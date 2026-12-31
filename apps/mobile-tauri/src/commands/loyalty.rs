@@ -143,29 +143,6 @@ pub async fn get_or_create_loyalty_account_scoped(
     .map_err(Into::into)
 }
 
-/// Verify a loyalty permission against the global identity database.
-///
-/// Users and roles are global authentication records; loyalty business data
-/// is read from the store-scoped connection after this check succeeds.
-///
-/// Kept only as a test seam: the doors above reach the bridge directly, and
-/// this forwards rather than re-implements so the assertions in
-/// `loyalty_tests.rs` still observe the production gate — including the
-/// `From<BridgeError> for AppError` translation that turns a
-/// `CoreError::PermissionDenied` into the `AppError::PermissionDenied` they
-/// match on.
-#[cfg(test)]
-async fn require_loyalty_permission(
-    state: &AppState,
-    user_id: &str,
-    permission: &str,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::loyalty::require_loyalty_permission(&ctx, user_id, permission)
-        .await
-        .map_err(Into::into)
-}
-
 #[cfg(test)]
 #[path = "loyalty_tests.rs"]
 mod tests;

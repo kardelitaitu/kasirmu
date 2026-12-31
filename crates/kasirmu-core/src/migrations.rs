@@ -765,6 +765,21 @@ pub const ALL: &[Migration] = &[
         id: "20261230_webhook_stock_product_events.sql",
         sql: include_str!("../migrations/20261230_webhook_stock_product_events.sql"),
     },
+    // Phase 8 slice 5: money leaves the drawer for a reason, so a cash payout
+    // needs two mappings of its own — the expense account debited and the cash
+    // account credited. SQLite cannot widen a CHECK in place, so the mapping
+    // table is rebuilt with the same columns and a wider purpose set.
+    Migration {
+        id: "20261231_ledger_payout_mappings.sql",
+        sql: include_str!("../migrations/20261231_ledger_payout_mappings.sql"),
+    },
+    // Phase 8 slice 6: collecting a receivable and paying a payable are money
+    // events too, and each needs a control-account mapping of its own. Same
+    // table rebuild as the payout widening, wider purpose set.
+    Migration {
+        id: "20261231_ledger_settlement_mappings.sql",
+        sql: include_str!("../migrations/20261231_ledger_settlement_mappings.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

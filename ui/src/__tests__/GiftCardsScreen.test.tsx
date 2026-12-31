@@ -569,6 +569,48 @@ describe('GiftCardsScreen — a double-tapped top-up credits once', () => {
   });
 });
 
+describe('GiftCardsScreen — a double-tapped freeze writes once', () => {
+  it('freezes once when Freeze is tapped twice while the first write is in flight', async () => {
+    // The Freeze/Unfreeze button has no busy/disabled state and the handler
+    // had no synchronous guard, so it stayed live for the whole IPC round
+    // trip. The core refuses the replay (freeze_gift_card refuses an
+    // already-frozen card, unfreeze_gift_card an active one), so the second
+    // tap landed in the catch and toasted 'Failed to toggle freeze' over a
+    // freeze that had succeeded -- and both taps raced load().
+    mockListGiftCards.mockResolvedValue(sampleCards);
+    let rejectFreeze: (e: Error) => void = () => {};
+    mockFreezeGiftCard.mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectFreeze = reject; }),
+    );
+    renderWithFluentSync(<ToastProvider><GiftCardsScreen /></ToastProvider>, giftCardsFtl, sharedFtl);
+    await expandCard('GC-001');
+    const freeze = await screen.findByRole('button', { name: /freeze/i });
+
+    await act(async () => {
+      fireEvent.click(freeze);
+      fireEvent.click(freeze);
+    });
+    expect(
+      mockFreezeGiftCard.mock.calls.length,
+      'a double tap on Freeze sent the freeze twice; the core refuses the ' +
+        'replay, so the operator gets a freeze error toast over a freeze ' +
+        'that succeeded',
+    ).toBe(1);
+
+    // The guard releases when the write settles, even on failure: the card
+    // is still active after a refused freeze and a deliberate retry must
+    // reach the handler again, not be swallowed by a latched ref.
+    await act(async () => { rejectFreeze(new Error('boom')); });
+    await waitFor(
+      () => expect(screen.getByText('Failed to toggle freeze')).toBeInTheDocument(),
+      FAST_WAIT,
+    );
+    mockFreezeGiftCard.mockResolvedValue({});
+    fireEvent.click(screen.getByRole('button', { name: /freeze/i }));
+    await waitFor(() => expect(mockFreezeGiftCard).toHaveBeenCalledTimes(2), FAST_WAIT);
+  });
+});
+
 // ── The store-day instant reader, both filters and the two refusals ─────
 //
 // Round 117. The suite's fixtures only ever carried date-only stamps, so formatDate's

@@ -33,7 +33,12 @@ fn sample_sale() -> Sale {
         },
     ))
     .unwrap();
-    Sale::from_cart_with_user(&cart, Some("u-42".to_string())).unwrap()
+    let mut sale = Sale::from_cart_with_user(&cart, Some("u-42".to_string())).unwrap();
+    // `from_cart_with_user` leaves the header money zero for the
+    // settlement doors to stamp; a sale this repository will persist
+    // carries the coherent header its lines prove (700 + 500, no tax).
+    sale.subtotal.minor_units = 1_200;
+    sale
 }
 
 /// Seed one `sales` row through raw SQL with a status spelling the enum cannot
@@ -113,6 +118,7 @@ fn create_sale_persists_tax_and_breakdown_fields() {
         minor_units: 35,
         currency: usd(),
     };
+    sale.tax_total.minor_units = 35;
     sale.lines[0].tax_rate_id = Some("rate-1".to_string());
     sale.lines[0].tax_breakdown_json =
         Some("[{\"rate_id\":\"rate-1\",\"rate_bps\":1000}]".to_string());
@@ -879,6 +885,85 @@ fn create_sale_tx_refuses_line_count_that_disagrees_with_lines() {
     assert_eq!(count_rows(&conn, "sale_lines"), 0);
 }
 
+/// The header money must be the lines' money: `subtotal` is documented
+/// as the sum of line totals and `tax_total` as the total tax across
+/// line items, and every reader (discount residual, refund proration,
+/// the sync money block) trusts that identity. `Sale::from_cart_with_user`
+/// leaves both zero until a settlement door stamps them, so a caller
+/// persisting a hand-built or unstamped sale through this door stored
+/// subtotal 0 against real lines -- the shape the checkout door was
+/// repaired for, still open here. Refuse the disagreement pre-write,
+/// in both directions, and keep the coherent sale writable.
+#[test]
+fn create_sale_tx_refuses_header_money_that_disagrees_with_lines() {
+    type SaleMutation = Box<dyn Fn(&mut Sale)>;
+    let mutations: Vec<(&str, &str, SaleMutation)> = vec![
+        (
+            "unstamped subtotal",
+            "subtotal",
+            Box::new(|s: &mut Sale| s.subtotal.minor_units = 0),
+        ),
+        (
+            "subtotal above the line sum",
+            "subtotal",
+            Box::new(|s: &mut Sale| s.subtotal.minor_units = 1_201),
+        ),
+        (
+            "tax_total with untaxed lines",
+            "tax_total",
+            Box::new(|s: &mut Sale| s.tax_total.minor_units = 222),
+        ),
+        (
+            "taxed line under a zero tax_total",
+            "tax_total",
+            Box::new(|s: &mut Sale| s.lines[0].tax_amount.minor_units = 35),
+        ),
+    ];
+
+    for (seat, field, mutate) in mutations {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        // Normalise to the coherent header the lines prove (700 + 500,
+        // no line tax), then break exactly one side of one identity.
+        sale.subtotal.minor_units = 1_200;
+        sale.tax_total.minor_units = 0;
+        mutate(&mut sale);
+
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("header money disagreeing with the lines must be refused");
+        tx.commit().unwrap();
+
+        assert!(
+            matches!(&err, SalesError::Validation { field: f, .. } if *f == field),
+            "{seat}: expected a Validation error on `{field}`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{seat}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{seat}: lines written");
+    }
+
+    // Control: the coherent header (including a taxed line whose tax
+    // the header carries) still writes and reads back.
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.subtotal.minor_units = 1_200;
+    sale.lines[0].tax_amount.minor_units = 35;
+    sale.lines[1].tax_amount.minor_units = 50;
+    sale.tax_total.minor_units = 85;
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    let fetched = SalesRepository::new(&conn)
+        .get_sale(&sale.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.subtotal.minor_units, 1_200);
+    assert_eq!(fetched.tax_total.minor_units, 85);
+}
+
 /// Re-creating an existing sale id is a database refusal and leaves the
 /// original header and lines exactly as they were — no partial overwrite,
 /// no duplicated lines.
@@ -945,10 +1030,15 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
     let mut sale = sample_sale();
     sale.discount_percent = 7;
     sale.discount_label = Some("Senior 7%".to_string());
+    // Coherent with the lines (subtotal is their 700 + 500 sum; the
+    // line tax below sums to the header tax) while every header
+    // column still carries a distinguishable number.
     sale.subtotal = Money {
-        minor_units: 1_111,
+        minor_units: 1_200,
         currency: usd(),
     };
+    sale.lines[0].tax_amount.minor_units = 111;
+    sale.lines[1].tax_amount.minor_units = 111;
     sale.tax_total = Money {
         minor_units: 222,
         currency: usd(),
@@ -974,7 +1064,7 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
         .unwrap();
     assert_eq!(fetched.discount_percent, 7);
     assert_eq!(fetched.discount_label.as_deref(), Some("Senior 7%"));
-    assert_eq!(fetched.subtotal.minor_units, 1_111);
+    assert_eq!(fetched.subtotal.minor_units, 1_200);
     assert_eq!(fetched.tax_total.minor_units, 222);
     assert_eq!(fetched.tip_minor, 33);
     assert_eq!(fetched.service_charge_minor, 44);

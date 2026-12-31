@@ -800,4 +800,58 @@ mod doors {
             );
         }
     }
+
+    #[tokio::test]
+    async fn a_pairing_start_never_sends_a_blank_or_garbled_device_name() {
+        let _guard = env_lock().await;
+        let body = r#"{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string();
+        let (origin, server) = multi_shot_server(vec![
+            ("HTTP/1.1 200 OK", body.clone()),
+            ("HTTP/1.1 200 OK", body.clone()),
+            ("HTTP/1.1 200 OK", body.clone()),
+            ("HTTP/1.1 200 OK", body),
+        ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        // The name is what the account owner reads on the claim page
+        // before approving this device. The wizard always sends a real
+        // one; a blank, control-carrying or oversized renderer-supplied
+        // name must not reach the server as-is (the server only trims),
+        // and a padded real name is sent trimmed.
+        for name in [
+            Some("   ".to_string()),
+            Some("Counter\u{0007}bell".to_string()),
+            Some("x".repeat(65)),
+            Some("  Counter POS  ".to_string()),
+        ] {
+            start_device_pairing(name, state.clone())
+                .await
+                .expect("a pairing session starts");
+        }
+        let seen = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
+
+        assert_eq!(seen.len(), 4);
+        for request in &seen[..3] {
+            assert!(
+                request.contains(r#""device_name":"Desktop POS""#),
+                "blank/garbled/oversized names fall back to the default: {request}"
+            );
+        }
+        assert!(
+            seen[3].contains(r#""device_name":"Counter POS""#),
+            "a padded real name is sent trimmed: {}",
+            seen[3]
+        );
+    }
 }

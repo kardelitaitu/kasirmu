@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::SaleStatus;
-use crate::foundation::{Currency, Money};
-use crate::sale::SaleLine;
+use crate::sales::SaleLine;
+use crate::{Currency, Money};
 
 fn idr() -> Currency {
     Currency(*b"IDR")

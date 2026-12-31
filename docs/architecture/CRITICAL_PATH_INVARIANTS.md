@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:207`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:223`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.

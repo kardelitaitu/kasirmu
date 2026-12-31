@@ -328,9 +328,9 @@ pub mod product;
 pub mod product_bundle;
 /// Product variants — sizes, colours, options.
 pub mod product_variant;
-/// Discount and promotion rules.
-pub mod promotion;
-/// Promotion discount engine — pure, fail-closed discount computation.
+/// Discount and promotion rules (in `foundation`; re-exported).
+pub use foundation::promotion;
+/// Promotion discount engine — `CoreError` wrappers over the foundation engine.
 pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
 pub use foundation::purchase_order;

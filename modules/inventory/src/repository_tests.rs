@@ -652,3 +652,43 @@ fn get_product_refuses_a_negative_stored_cost() {
         .expect("zero cost must still read back");
     assert_eq!(p.cost_minor, 0);
 }
+
+/// `products.version` is the optimistic-concurrency token: minted
+/// at 1 (schema DEFAULT 1, `default_version`) and only ever
+/// incremented by write doors, with no CHECK on the column. A
+/// stored 0 or negative is therefore corrupt data (restored or
+/// imported row). Forwarding it hands callers a CAS token from
+/// before the product existed: a writer holding that rewound
+/// version can match the row and overwrite a newer price, and the
+/// next increment lands back on a version a stale holder may
+/// already carry. Same fail-closed shape as the negative-cost
+/// refusal above; version 1 (fresh product) stays legitimate.
+#[test]
+fn get_product_refuses_a_non_positive_stored_version() {
+    let conn = fresh();
+    seed_product(&conn, "p-ver", "VER-1", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in [0_i64, -3] {
+        conn.execute(
+            "UPDATE products SET version = ?1 WHERE id = 'p-ver'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-ver")
+            .expect_err("a non-positive stored version must refuse, not read back");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "version"),
+            "version {bad}: refusal must be a typed Validation naming version, got: {err:?}"
+        );
+    }
+
+    conn.execute("UPDATE products SET version = 1 WHERE id = 'p-ver'", [])
+        .unwrap();
+    let p = repo
+        .get_product("p-ver")
+        .unwrap()
+        .expect("version 1 must still read back");
+    assert_eq!(p.version, 1);
+}

@@ -17,14 +17,10 @@
 use tauri::State;
 
 // Retained for the sibling test module, which reaches these through
-// `use super::*`; the command bodies themselves no longer name them.
-#[allow(unused_imports)]
+// `use super::*`; the command bodies themselves no longer name them,
+// so they are cfg(test) and stay out of the production shell count.
+#[cfg(test)]
 use kasirmu_core::Store;
-#[allow(unused_imports)]
-// sibling products_tests.rs reaches `permissions` via `use super::*`
-use kasirmu_core::permissions;
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -78,16 +74,6 @@ pub async fn list_products_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for listing products (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::products::run_list_products`: the name,
-/// parameter list and `Result<_, AppError>` type are unchanged so the
-/// sibling test module keeps matching on `AppError::Core`.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_list_products(conn: &rusqlite::Connection) -> Result<Vec<ProductDto>, AppError> {
-    kasirmu_bridge::products::run_list_products(conn).map_err(AppError::from)
-}
-
 /// Fetch inventory-tracked products with stock at a specific location.
 ///
 /// Used by the warehouse workspace to show per-location stock levels.
@@ -127,19 +113,6 @@ pub async fn lookup_by_barcode_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for barcode lookup (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::products::run_lookup_by_barcode`: the
-/// name, parameter list and `Result<_, AppError>` type are unchanged so
-/// the sibling test module keeps matching on `AppError::Core`.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_lookup_by_barcode(
-    conn: &rusqlite::Connection,
-    barcode: &str,
-) -> Result<Option<ProductDto>, AppError> {
-    kasirmu_bridge::products::run_lookup_by_barcode(conn, barcode).map_err(AppError::from)
-}
-
 /// Look up a product by SKU for the store resolved from a
 /// session token. ADR #7 scoped variant.
 #[tauri::command]
@@ -153,19 +126,6 @@ pub async fn lookup_product_by_sku_scoped(
     kasirmu_bridge::products::lookup_product_by_sku(&ctx, &session_token, &sku)
         .await
         .map_err(Into::into)
-}
-
-/// Business logic for SKU lookup (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::products::run_lookup_product_by_sku`:
-/// the name, parameter list and `Result<_, AppError>` type are unchanged
-/// so the sibling test module keeps matching on `AppError::Core`.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_lookup_product_by_sku(
-    conn: &rusqlite::Connection,
-    sku: &str,
-) -> Result<Option<ProductDto>, AppError> {
-    kasirmu_bridge::products::run_lookup_product_by_sku(conn, sku).map_err(AppError::from)
 }
 
 // ── Create product ──────────────────────────────────────────────────
@@ -235,20 +195,6 @@ pub async fn get_product_track_serial_batch_scoped(
     kasirmu_bridge::products::get_product_track_serial_batch(&ctx, &session_token, &skus)
         .await
         .map_err(Into::into)
-}
-
-/// Business logic for the batch serial-tracking lookup (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::products::run_get_product_track_serial_batch`:
-/// the name, parameter list and `Result<_, AppError>` type are unchanged so
-/// the sibling test module keeps matching on `AppError::Core`.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_get_product_track_serial_batch(
-    store: &Store<'_>,
-    skus: &[String],
-) -> Result<Vec<SerialTrackRow>, AppError> {
-    kasirmu_bridge::products::run_get_product_track_serial_batch(store, skus)
-        .map_err(AppError::from)
 }
 
 // ── Popularity search signal (ADR #37) ──────────────────────────────
@@ -336,6 +282,50 @@ pub async fn delete_recipe_scoped(
         .await
         .map_err(Into::into)
 }
+
+// Test-only AppError adapters over the moved bridge bodies: the
+// sibling *_tests.rs is their only caller, so they live in a
+// cfg(test) module instead of the production shell count. Names,
+// parameter lists and `Result<_, AppError>` types are unchanged so
+// the sibling test module keeps matching on `AppError::Core`.
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
+
+    pub(super) fn run_list_products(
+        conn: &rusqlite::Connection,
+    ) -> Result<Vec<ProductDto>, AppError> {
+        kasirmu_bridge::products::run_list_products(conn).map_err(AppError::from)
+    }
+
+    pub(super) fn run_lookup_by_barcode(
+        conn: &rusqlite::Connection,
+        barcode: &str,
+    ) -> Result<Option<ProductDto>, AppError> {
+        kasirmu_bridge::products::run_lookup_by_barcode(conn, barcode).map_err(AppError::from)
+    }
+
+    pub(super) fn run_lookup_product_by_sku(
+        conn: &rusqlite::Connection,
+        sku: &str,
+    ) -> Result<Option<ProductDto>, AppError> {
+        kasirmu_bridge::products::run_lookup_product_by_sku(conn, sku).map_err(AppError::from)
+    }
+
+    pub(super) fn run_get_product_track_serial_batch(
+        store: &Store<'_>,
+        skus: &[String],
+    ) -> Result<Vec<SerialTrackRow>, AppError> {
+        kasirmu_bridge::products::run_get_product_track_serial_batch(store, skus)
+            .map_err(AppError::from)
+    }
+}
+
+#[cfg(test)]
+use test_adapters::{
+    run_get_product_track_serial_batch, run_list_products, run_lookup_by_barcode,
+    run_lookup_product_by_sku,
+};
 
 #[cfg(test)]
 #[path = "products_tests.rs"]

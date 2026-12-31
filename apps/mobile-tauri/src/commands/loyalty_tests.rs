@@ -64,12 +64,23 @@ async fn permission_check_uses_global_identity_db() {
     let state = AppState::for_test_with_conn(conn);
 
     assert!(
-        require_loyalty_permission(&state, "user-cashier", permissions::LOYALTY_VIEW)
-            .await
-            .is_ok()
+        kasirmu_bridge::loyalty::require_loyalty_permission(
+            &state.bridge_ctx(),
+            "user-cashier",
+            permissions::LOYALTY_VIEW,
+        )
+        .await
+        .map_err(AppError::from)
+        .is_ok()
     );
     assert!(matches!(
-        require_loyalty_permission(&state, "user-cashier", permissions::LOYALTY_MANAGE).await,
+        kasirmu_bridge::loyalty::require_loyalty_permission(
+            &state.bridge_ctx(),
+            "user-cashier",
+            permissions::LOYALTY_MANAGE,
+        )
+        .await
+        .map_err(AppError::from),
         Err(AppError::PermissionDenied(_))
     ));
 }
@@ -80,7 +91,13 @@ async fn permission_check_rejects_missing_user() {
     let state = AppState::for_test_with_conn(conn);
 
     assert!(matches!(
-        require_loyalty_permission(&state, "missing-user", permissions::LOYALTY_VIEW).await,
+        kasirmu_bridge::loyalty::require_loyalty_permission(
+            &state.bridge_ctx(),
+            "missing-user",
+            permissions::LOYALTY_VIEW,
+        )
+        .await
+        .map_err(AppError::from),
         Err(AppError::PermissionDenied(_))
     ));
 }

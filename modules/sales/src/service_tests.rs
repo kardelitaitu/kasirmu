@@ -26,6 +26,16 @@ fn fresh_conn() -> rusqlite::Connection {
     kasirmu_core::migrations::fresh_db()
 }
 
+/// A sale the repository will persist: `from_cart_with_user` leaves
+/// the header subtotal zero for a settlement door to stamp, and the
+/// repository refuses header money that disagrees with the lines, so
+/// a directly-seeded sale stamps the line sum (2 x 350) itself.
+fn seedable_sale() -> Sale {
+    let mut sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    sale.subtotal.minor_units = 700;
+    sale
+}
+
 #[test]
 fn process_checkout_persists_completed_sale() {
     let mut conn = fresh_conn();
@@ -73,7 +83,7 @@ fn void_sale_marks_active_sale_voided() {
     // MSL-2 fix: only Active→Voided is legal. Seed an Active sale
     // directly through the repository (process_checkout emits Completed
     // sales, which must go through the refund flow, not void_sale).
-    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    let sale = seedable_sale();
     {
         let repo = SalesRepository::new(&conn);
         let tx = conn.unchecked_transaction().unwrap();
@@ -101,7 +111,7 @@ fn void_sale_not_found_errors() {
 #[test]
 fn void_sale_already_voided_errors() {
     let conn = fresh_conn();
-    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    let sale = seedable_sale();
     {
         let repo = SalesRepository::new(&conn);
         let tx = conn.unchecked_transaction().unwrap();
@@ -145,7 +155,7 @@ fn void_sale_completed_errors_routes_to_refund_flow() {
 // and never asserted no-state-change; Pending was untested.
 
 fn seed_sale_in_status(conn: &rusqlite::Connection, status: SaleStatus) -> String {
-    let sale = Sale::from_cart_with_user(&cart_with_line(), None).unwrap();
+    let sale = seedable_sale();
     {
         let repo = SalesRepository::new(conn);
         let tx = conn.unchecked_transaction().unwrap();
@@ -332,4 +342,68 @@ fn process_checkout_refuses_an_empty_cart_and_writes_nothing() {
     assert_eq!(sale.status, SaleStatus::Completed);
     assert_eq!(sale.total.minor_units, 0);
     assert_eq!(sale.line_count, 1);
+}
+
+#[test]
+fn process_checkout_subtotal_is_the_sum_of_line_totals() {
+    // Invariant: a completed sale's header subtotal is the sum of its
+    // line totals (the Sale field's own contract), so the discount the
+    // customer received is exactly `subtotal - total` and refund
+    // proration / history detail never read a zero subtotal against a
+    // real total. `Sale::from_cart_with_user` leaves subtotal zero
+    // (tax computation owns it on the core doors); this door computes
+    // no tax, so it must stamp the line sum itself.
+    for (label, total_expected) in [("percent", 900), ("fixed", 1000), ("none", 1200)] {
+        let mut cart = Cart::new(usd());
+        cart.add_line(CartLine::new(
+            Sku::new("COFFEE"),
+            2,
+            foundation::Money {
+                minor_units: 350,
+                currency: usd(),
+            },
+        ))
+        .unwrap();
+        cart.add_line(CartLine::new(
+            Sku::new("CAKE"),
+            1,
+            foundation::Money {
+                minor_units: 500,
+                currency: usd(),
+            },
+        ))
+        .unwrap();
+        match label {
+            "percent" => cart.set_discount(foundation::Percentage::new(25).unwrap(), None),
+            "fixed" => cart.set_fixed_discount(200, None),
+            _ => {}
+        }
+
+        let mut conn = fresh_conn();
+        let sale =
+            SalesService::process_checkout(&mut conn, &cart, None, "cash".to_string()).unwrap();
+        let fetched = SalesService::get_sale(&conn, &sale.id).unwrap().unwrap();
+        let line_sum: i64 = fetched.lines.iter().map(|l| l.line_total.minor_units).sum();
+
+        assert_eq!(line_sum, 1200, "{label}: fixture line sum");
+        assert_eq!(
+            fetched.subtotal.minor_units, line_sum,
+            "{label}: persisted subtotal must equal the sum of line totals"
+        );
+        assert_eq!(
+            fetched.subtotal.currency,
+            usd(),
+            "{label}: subtotal currency"
+        );
+        assert_eq!(fetched.total.minor_units, total_expected, "{label}: total");
+        assert_eq!(
+            fetched.subtotal.minor_units - fetched.total.minor_units,
+            1200 - total_expected,
+            "{label}: discount residual is subtotal - total"
+        );
+        assert_eq!(
+            sale.subtotal.minor_units, line_sum,
+            "{label}: returned sale carries the same subtotal it persisted"
+        );
+    }
 }

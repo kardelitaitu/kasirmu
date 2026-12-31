@@ -7,8 +7,6 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
-#[allow(unused_imports)] // sibling reports_tests.rs depends on it
-use kasirmu_core::db::Store;
 use kasirmu_core::db::popularity::{
     CategoryForecastRow, CategoryPopularityRow, CategoryTrendPoint,
 };
@@ -19,20 +17,16 @@ use kasirmu_core::db::reports::{
     TableTurnoverRow, TopProductRow, VoidedItemRow, VoidedSummaryRow, WeeklyRevenueRow,
 };
 use kasirmu_core::export::{CustomReportRequest, CustomReportResponse};
-#[allow(unused_imports)] // sibling reports_tests.rs depends on it
-use kasirmu_core::permissions;
 
 pub use kasirmu_bridge::reports::{
     MAX_CATEGORY_TOP, MAX_TOP_PRODUCTS, MAX_TREND_CATEGORIES, validate_category_top,
     validate_top_product_limit, validate_top_product_order, validate_trend_args,
 };
 
-/// Resolve the session's store database for a report command.
-///
-/// Thin `AppError` adapter over `kasirmu_bridge::reports::resolve_report_scope`; the
-/// body moved with the command bodies, but the sibling tests assert on this
-/// signature.
-#[allow(dead_code)] // retained by the Wave-E extraction contract for sibling tests
+/// Test-only adapter over `kasirmu_bridge::reports::resolve_report_scope`: the
+/// sibling tests assert on this `AppError` signature; production doors
+/// reach the bridge directly, so this stays out of the shell count.
+#[cfg(test)]
 async fn resolve_report_scope(
     state: &AppState,
     session_token: &str,

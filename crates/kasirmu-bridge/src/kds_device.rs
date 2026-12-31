@@ -20,7 +20,7 @@
 use kasirmu_core::kds::{KdsConnectionStatus, KdsDevice, RegisterKdsDeviceInput};
 use kasirmu_core::permissions;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db, open_store_conn};
 use crate::error::BridgeError;
 
 /// Register a new KDS device bound to a Restaurant POS.
@@ -42,13 +42,8 @@ pub async fn register_kds_device(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::KDS_UPDATE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let device = modules_kitchen::devices::register(&db, input)?;
     Ok(device)
 }
@@ -67,13 +62,8 @@ pub async fn list_kds_devices(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::KDS_VIEW)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     // Use the restaurant_pos_id from the session, or fall back to terminal_id.
     let resto_id = session
         .restaurant_pos_id
@@ -98,13 +88,8 @@ pub async fn get_kds_device(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::KDS_VIEW)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let device = modules_kitchen::devices::get(&db, device_id)?;
     Ok(device)
 }
@@ -128,13 +113,8 @@ pub async fn update_kds_device_status(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::KDS_UPDATE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     modules_kitchen::devices::update_status(&db, device_id, status)?;
     Ok(())
 }
@@ -157,13 +137,8 @@ pub async fn deactivate_kds_device(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::KDS_UPDATE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     modules_kitchen::devices::deactivate(&db, device_id)?;
     Ok(())
 }
@@ -188,13 +163,8 @@ pub async fn ack_kds_order(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::KDS_UPDATE)
         .await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let acked = modules_kitchen::devices::ack_order(&db, order_id, device_id)?;
     Ok(acked)
 }

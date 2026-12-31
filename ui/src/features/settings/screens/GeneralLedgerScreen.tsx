@@ -17,9 +17,10 @@
  * Fluent-only copy: `settings-ledger-*` keys in settings.ftl + settings.id.ftl.
  *
  * Split by concern, in this file so the screen-extraction class walk sees
- * every class name it renders: `useGeneralLedger` owns the reads, the
- * mutation runner and the banners; each card below owns one table (and, for
- * the mappings card, its form state). The screen itself only composes them.
+ * every class name it renders: `useGeneralLedger` owns the reads (chart,
+ * mappings, trial balance and the dated financial statements), the mutation
+ * runner and the banners; each card below owns one table (and, for the
+ * mappings card, its form state). The screen itself only composes them.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
@@ -27,6 +28,8 @@ import { Card } from '@/components/Card';
 import { requiredLocalized } from '@/components/requiredLocalized';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import {
+  getLedgerBalanceSheetScoped,
+  getLedgerIncomeStatementScoped,
   getLedgerTrialBalanceScoped,
   listLedgerAccountsScoped,
   listLedgerMappingsScoped,
@@ -34,6 +37,8 @@ import {
   setLedgerMappingActiveScoped,
   upsertLedgerMappingScoped,
   type LedgerAccount,
+  type LedgerBalanceSheet,
+  type LedgerIncomeStatement,
   type LedgerMapping,
   type TrialBalanceRow,
 } from '@/api/ledger';
@@ -43,7 +48,7 @@ import { asArray } from '@/utils/ipc-payload';
 import './GeneralLedgerScreen.css';
 
 /** Purposes a mapping may carry; tender additionally needs a method. */
-const PURPOSES = ['revenue', 'returns', 'tender'] as const;
+const PURPOSES = ['revenue', 'returns', 'tender', 'expense', 'cash', 'receivable', 'payable'] as const;
 type Purpose = (typeof PURPOSES)[number];
 
 /** Literal keys (not composed) so the bundle-parity gate can see each one. */
@@ -51,6 +56,10 @@ const PURPOSE_LABEL: Record<Purpose, string> = {
   revenue: 'settings-ledger-purpose-revenue',
   returns: 'settings-ledger-purpose-returns',
   tender: 'settings-ledger-purpose-tender',
+  expense: 'settings-ledger-purpose-expense',
+  cash: 'settings-ledger-purpose-cash',
+  receivable: 'settings-ledger-purpose-receivable',
+  payable: 'settings-ledger-purpose-payable',
 };
 
 const ACCOUNT_TYPE_LABEL: Record<string, string> = {
@@ -61,6 +70,15 @@ const ACCOUNT_TYPE_LABEL: Record<string, string> = {
   cost_of_goods_sold: 'settings-ledger-type-cogs',
   expense: 'settings-ledger-type-expense',
 };
+
+/** Today as a `YYYY-MM-DD` string in the machine's local zone. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function todayIso(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
 
 /** Format one minor-unit amount in the account's own currency. */
 // skipcq: JS-0067 -- ES module scope, not the global scope
@@ -73,9 +91,10 @@ function money(minor: number, currency: string): string {
  *
  * Every mutation goes through `run`: it refuses without a session (with the
  * shared auth-required copy, never a silent no-op), clears both banners,
- * reloads all three reads after the write, and surfaces failures through
- * `l10nErrorMessage`. The form state is NOT here — it belongs to the
- * mappings form that edits it.
+ * reloads the chart/mappings/trial-balance reads after the write, and
+ * surfaces failures through `l10nErrorMessage`. The statements reload
+ * whenever their period/as-of dates change. The mappings form state is NOT
+ * here — it belongs to the form that edits it.
  */
 // skipcq: JS-0067 -- ES module scope, not the global scope
 function useGeneralLedger() {
@@ -85,6 +104,12 @@ function useGeneralLedger() {
   const [accounts, setAccounts] = useState<LedgerAccount[]>([]);
   const [mappings, setMappings] = useState<LedgerMapping[]>([]);
   const [trialBalance, setTrialBalance] = useState<TrialBalanceRow[]>([]);
+  const [incomeStatement, setIncomeStatement] = useState<LedgerIncomeStatement | null>(null);
+  const [balanceSheet, setBalanceSheet] = useState<LedgerBalanceSheet | null>(null);
+  const today = todayIso();
+  const [startDate, setStartDate] = useState(`${today.slice(0, 8)}01`);
+  const [endDate, setEndDate] = useState(today);
+  const [asOfDate, setAsOfDate] = useState(today);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -123,6 +148,27 @@ function useGeneralLedger() {
       cancelled = true;
     };
   }, [sessionToken, load, l10n]);
+
+  const loadStatements = useCallback(
+    async (token: string, start: string, end: string, asOf: string) => {
+      const [income, balance] = await Promise.all([
+        getLedgerIncomeStatementScoped(token, start, end),
+        getLedgerBalanceSheetScoped(token, asOf),
+      ]);
+      // The shared IPC mock answers unknown commands with `undefined`, so a
+      // non-object answer is "no statement yet", never a crash.
+      setIncomeStatement(income && Array.isArray(income.rows) ? income : null);
+      setBalanceSheet(balance && Array.isArray(balance.rows) ? balance : null);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!sessionToken) return;
+    void loadStatements(sessionToken, startDate, endDate, asOfDate).catch((err) => {
+      setError(l10nErrorMessage(err, l10n));
+    });
+  }, [sessionToken, loadStatements, startDate, endDate, asOfDate, l10n]);
 
   const totals = useMemo(() => {
     let debit = 0;
@@ -187,6 +233,14 @@ function useGeneralLedger() {
     accounts,
     mappings,
     trialBalance,
+    incomeStatement,
+    balanceSheet,
+    startDate,
+    endDate,
+    asOfDate,
+    setStartDate,
+    setEndDate,
+    setAsOfDate,
     totals,
     currency,
     postingEnabled,
@@ -517,6 +571,252 @@ function TrialBalanceCard({ trialBalance, totals, currency }: TrialBalanceCardPr
   );
 }
 
+interface StatementDatesFormProps {
+  startDate: string;
+  endDate: string;
+  asOfDate: string;
+  onStartDateChange: (value: string) => void;
+  onEndDateChange: (value: string) => void;
+  onAsOfDateChange: (value: string) => void;
+}
+
+/** The statement period/as-of date fields; changing one reloads the reads. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StatementDatesForm({
+  startDate,
+  endDate,
+  asOfDate,
+  onStartDateChange,
+  onEndDateChange,
+  onAsOfDateChange,
+}: StatementDatesFormProps) {
+  const { l10n } = useLocalization();
+
+  return (
+    <div className="general-ledger-form general-ledger-dates">
+      <label className="general-ledger-field">
+        <span><Localized id="settings-ledger-period-start">Period start</Localized></span>
+        <input
+          type="date"
+          value={startDate}
+          onChange={(event) => onStartDateChange(event.target.value)}
+          aria-label={l10n.getString('settings-ledger-period-start')}
+        />
+      </label>
+      <label className="general-ledger-field">
+        <span><Localized id="settings-ledger-period-end">Period end</Localized></span>
+        <input
+          type="date"
+          value={endDate}
+          onChange={(event) => onEndDateChange(event.target.value)}
+          aria-label={l10n.getString('settings-ledger-period-end')}
+        />
+      </label>
+      <label className="general-ledger-field">
+        <span><Localized id="settings-ledger-as-of">Balance sheet as of</Localized></span>
+        <input
+          type="date"
+          value={asOfDate}
+          onChange={(event) => onAsOfDateChange(event.target.value)}
+          aria-label={l10n.getString('settings-ledger-as-of')}
+        />
+      </label>
+    </div>
+  );
+}
+
+interface IncomeStatementSectionProps {
+  statement: LedgerIncomeStatement | null;
+}
+
+/** The income statement for the chosen period, with its totals. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function IncomeStatementSection({ statement }: IncomeStatementSectionProps) {
+  return (
+    <>
+      <h3 className="general-ledger-subtitle">
+        <Localized id="settings-ledger-income-title">Income statement</Localized>
+      </h3>
+      {!statement || statement.rows.length === 0 ? (
+        <p className="general-ledger-hint">
+          <Localized id="settings-ledger-income-empty">No revenue or expense postings in this period.</Localized>
+        </p>
+      ) : (
+        <table className="general-ledger-table">
+          <thead>
+            <tr>
+              <th scope="col"><Localized id="settings-ledger-col-code">Code</Localized></th>
+              <th scope="col"><Localized id="settings-ledger-col-name">Name</Localized></th>
+              <th scope="col"><Localized id="settings-ledger-col-amount">Amount</Localized></th>
+            </tr>
+          </thead>
+          <tbody>
+            {statement.rows.map((row) => (
+              <tr key={row.accountId}>
+                <td className="general-ledger-code">{row.accountCode}</td>
+                <td>{row.accountName}</td>
+                <td className="general-ledger-amount">{money(row.balanceMinor, row.currency)}</td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th scope="row" colSpan={2}><Localized id="settings-ledger-revenue-total">Revenue</Localized></th>
+              <td className="general-ledger-amount">
+                {money(statement.totalRevenueMinor, statement.currency)}
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" colSpan={2}><Localized id="settings-ledger-cogs-total">Cost of goods sold</Localized></th>
+              <td className="general-ledger-amount">
+                {money(statement.totalCostOfGoodsSoldMinor, statement.currency)}
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" colSpan={2}><Localized id="settings-ledger-expense-total">Expenses</Localized></th>
+              <td className="general-ledger-amount">
+                {money(statement.totalExpenseMinor, statement.currency)}
+              </td>
+            </tr>
+            <tr>
+              <th scope="row" colSpan={2}><Localized id="settings-ledger-net-income">Net income</Localized></th>
+              <td className="general-ledger-amount">
+                {money(statement.netIncomeMinor, statement.currency)}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      )}
+    </>
+  );
+}
+
+interface BalanceSheetSectionProps {
+  statement: LedgerBalanceSheet | null;
+}
+
+/** The balance sheet as of the chosen date, with the balance verdict. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function BalanceSheetSection({ statement }: BalanceSheetSectionProps) {
+  return (
+    <>
+      <h3 className="general-ledger-subtitle">
+        <Localized id="settings-ledger-balance-title">Balance sheet</Localized>
+      </h3>
+      {!statement || statement.rows.length === 0 ? (
+        <p className="general-ledger-hint">
+          <Localized id="settings-ledger-balance-empty">No asset, liability, or equity postings yet.</Localized>
+        </p>
+      ) : (
+        <>
+          <table className="general-ledger-table">
+            <thead>
+              <tr>
+                <th scope="col"><Localized id="settings-ledger-col-code">Code</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-name">Name</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-type">Class</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-amount">Amount</Localized></th>
+              </tr>
+            </thead>
+            <tbody>
+              {statement.rows.map((row) => (
+                <tr key={row.accountId}>
+                  <td className="general-ledger-code">{row.accountCode}</td>
+                  <td>{row.accountName}</td>
+                  <td>
+                    <Localized id={ACCOUNT_TYPE_LABEL[row.accountType] ?? 'settings-ledger-type-asset'}>
+                      {row.accountType}
+                    </Localized>
+                  </td>
+                  <td className="general-ledger-amount">{money(row.balanceMinor, row.currency)}</td>
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th scope="row" colSpan={3}><Localized id="settings-ledger-assets-total">Total assets</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(statement.totalAssetsMinor, statement.currency)}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row" colSpan={3}><Localized id="settings-ledger-liabilities-total">Total liabilities</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(statement.totalLiabilitiesMinor, statement.currency)}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row" colSpan={3}><Localized id="settings-ledger-equity-total">Total equity</Localized></th>
+                <td className="general-ledger-amount">
+                  {money(statement.totalEquityMinor, statement.currency)}
+                </td>
+              </tr>
+              <tr>
+                <th scope="row" colSpan={3}>
+                  <Localized id="settings-ledger-liabilities-equity-total">Liabilities, equity, and net income</Localized>
+                </th>
+                <td className="general-ledger-amount">
+                  {money(statement.totalLiabilitiesAndEquityMinor, statement.currency)}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+          <p className="general-ledger-hint" role="status">
+            {statement.totalAssetsMinor === statement.totalLiabilitiesAndEquityMinor ? (
+              <Localized id="settings-ledger-balance-balanced">
+                Assets equal liabilities plus equity. The books balance.
+              </Localized>
+            ) : (
+              <Localized id="settings-ledger-balance-unbalanced">
+                Assets do not equal liabilities plus equity — inspect the journals.
+              </Localized>
+            )}
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
+interface FinancialStatementsCardProps {
+  incomeStatement: LedgerIncomeStatement | null;
+  balanceSheet: LedgerBalanceSheet | null;
+  startDate: string;
+  endDate: string;
+  asOfDate: string;
+  onStartDateChange: (value: string) => void;
+  onEndDateChange: (value: string) => void;
+  onAsOfDateChange: (value: string) => void;
+}
+
+/** Financial statements: the date fields, income statement and balance sheet. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function FinancialStatementsCard({
+  incomeStatement,
+  balanceSheet,
+  startDate,
+  endDate,
+  asOfDate,
+  onStartDateChange,
+  onEndDateChange,
+  onAsOfDateChange,
+}: FinancialStatementsCardProps) {
+  return (
+    <Card shadow="sm" header={<h2><Localized id="settings-ledger-statements-title">Financial statements</Localized></h2>}>
+      <StatementDatesForm
+        startDate={startDate}
+        endDate={endDate}
+        asOfDate={asOfDate}
+        onStartDateChange={onStartDateChange}
+        onEndDateChange={onEndDateChange}
+        onAsOfDateChange={onAsOfDateChange}
+      />
+      <IncomeStatementSection statement={incomeStatement} />
+      <BalanceSheetSection statement={balanceSheet} />
+    </Card>
+  );
+}
+
 /** Settings → General Ledger. */
 // skipcq: JS-0067 -- ES module scope, not the global scope
 export function GeneralLedgerScreen() {
@@ -566,6 +866,16 @@ export function GeneralLedgerScreen() {
         trialBalance={ledger.trialBalance}
         totals={ledger.totals}
         currency={ledger.currency}
+      />
+      <FinancialStatementsCard
+        incomeStatement={ledger.incomeStatement}
+        balanceSheet={ledger.balanceSheet}
+        startDate={ledger.startDate}
+        endDate={ledger.endDate}
+        asOfDate={ledger.asOfDate}
+        onStartDateChange={ledger.setStartDate}
+        onEndDateChange={ledger.setEndDate}
+        onAsOfDateChange={ledger.setAsOfDate}
       />
     </section>
   );

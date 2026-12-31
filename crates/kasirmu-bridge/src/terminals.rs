@@ -31,7 +31,7 @@ use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::permissions;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db, open_store_conn};
 use crate::error::BridgeError;
 use crate::memo::DEFAULT_TENANT_ID;
 type HmacSha256 = Hmac<Sha256>;
@@ -302,13 +302,8 @@ pub async fn list_terminals_scoped(
 ) -> Result<Vec<TerminalDto>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     run_list_terminals(&db)
 }
 
@@ -334,13 +329,8 @@ pub async fn get_terminal_scoped(
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let terminal = store.get_terminal(&id)?;
     let dto = terminal.map(|t| to_terminal_dto(&store, t)).transpose()?;
@@ -358,13 +348,8 @@ pub async fn ping_terminal_scoped(
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.ping_terminal(&id)?;
 
@@ -383,13 +368,8 @@ pub async fn list_terminal_overrides_scoped(
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let overrides = store.list_terminal_overrides(&terminal_id)?;
 
@@ -403,13 +383,8 @@ pub async fn list_terminal_profiles_scoped(
 ) -> Result<Vec<TerminalProfileDto>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let profiles = store.list_terminal_profiles()?;
     Ok(profiles.into_iter().map(TerminalProfileDto::from).collect())
@@ -426,13 +401,8 @@ pub async fn get_terminal_profile_scoped(
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let profile = store.get_terminal_profile(&terminal_id)?;
 
@@ -536,10 +506,7 @@ pub async fn register_terminal_scoped(
     };
     sub.verify_signature()?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
     let mut terminal = Terminal::new(args.name, args.device_id);
     if let Some(secret) = args.terminal_secret {
@@ -549,9 +516,7 @@ pub async fn register_terminal_scoped(
         terminal = terminal.with_metadata(meta);
     }
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     // Ledger time (store DB), as at the product door: the global-ledger
     // rollback check cannot see trading time, so the quota tier is
@@ -574,14 +539,9 @@ pub async fn update_terminal_scoped(
     validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
 
     let mut terminal = store
@@ -623,14 +583,9 @@ pub async fn delete_terminal_scoped(
 
     let session =
         require_permission_live(ctx, session_token, permissions::TERMINALS_DELETE).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.delete_terminal(&id)?;
 
@@ -651,14 +606,9 @@ pub async fn set_terminal_override_scoped(
     validate_identity("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.set_terminal_override(&terminal_id, &feature, enabled)?;
 
@@ -683,14 +633,9 @@ pub async fn delete_terminal_override_scoped(
     validate_identity("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.delete_terminal_override(&terminal_id, &feature)?;
 
@@ -753,14 +698,9 @@ pub async fn set_terminal_profile_scoped(
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.set_terminal_profile(
         &args.terminal_id,
@@ -786,14 +726,9 @@ pub async fn delete_terminal_profile_scoped(
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
 
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.delete_terminal_profile(&terminal_id)?;
 
@@ -856,13 +791,8 @@ fn store_registered_terminal(
     session_store_id: &str,
     terminal_id: &str,
 ) -> Result<Terminal, BridgeError> {
-    let conn = ctx
-        .db_manager
-        .open_store(session_store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, session_store_id)?;
+    let db = lock_store_db(&conn)?;
     Store::new(&db).get_terminal(terminal_id)?.ok_or_else(|| {
         CoreError::NotFound {
             entity: "terminal",

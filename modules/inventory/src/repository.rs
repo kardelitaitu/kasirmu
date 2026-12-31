@@ -147,7 +147,23 @@ impl<'a> InventoryRepository<'a> {
                 }
             },
             product_type,
-            version: row.get(12)?,
+            // `version` is the optimistic-concurrency token, minted
+            // at 1 (schema DEFAULT 1) and only incremented by write
+            // doors; the column has no CHECK, so a stored 0 or
+            // negative is corrupt (restored/imported row). Forwarding
+            // a rewound token lets a stale writer CAS-match and
+            // overwrite a newer price, and the next increment lands
+            // back on a version another holder may already carry.
+            // Refuse by field name like `cost_minor` below.
+            version: match row.get::<_, i64>(12)? {
+                version if version < 1 => {
+                    return Err(InventoryError::validation(
+                        "version",
+                        format!("version must be positive, got {version}"),
+                    ));
+                }
+                version => version,
+            },
             // `cost_minor` has no schema CHECK and every write door
             // refuses a negative cost (COST-SIGN-01), so a stored
             // negative is corrupt data; forwarding it would read as

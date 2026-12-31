@@ -271,8 +271,8 @@ async fn get_regional_config_scoped_denies_staff_without_settings_read() {
 // ── slice 3: write command ──────────────────────────────────────────
 
 /// The write command persists through the core validator and returns the
-/// freshly resolved config (same contract as the desktop twin; the tablet
-/// shell layers only the `settings:edit` session gate).
+/// freshly resolved config (same contract and ADR #47 location-resource
+/// gate as the desktop twin, via the shared bridge body).
 #[tokio::test]
 async fn set_regional_config_scoped_persists_and_returns_the_effective_config() {
     let conn = migrations::fresh_db();
@@ -407,4 +407,71 @@ async fn set_regional_config_scoped_denies_staff_without_settings_edit() {
     .await;
 
     assert!(matches!(result, Err(AppError::PermissionDenied(_))));
+}
+
+/// ADR #47 parity with the bridge door the desktop shell delegates
+/// to: `settings:edit` on the session alone does not authorise
+/// writing the regional configuration of a location outside the
+/// caller's assignment. The covering location writes normally, and
+/// the denied write leaves the stored row untouched.
+#[tokio::test]
+async fn set_regional_config_scoped_denies_location_outside_the_assignment() {
+    let conn = migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    seed_owner(&conn);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-elsewhere', 'elsewhere', 'hash', 'Elsewhere', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner', 'role-owner', 'global', 'all', 'all', 'location', 'default'),
+                ('user-elsewhere', 'role-owner', 'global', 'all', 'all', 'location', 'elsewhere-location');",
+    )
+    .unwrap();
+    let state = flow_state(conn);
+    owner_session(&state, "owner-tok");
+    state.session_store.write().unwrap().insert(
+        "elsewhere-tok".into(),
+        SessionContext::new(
+            "user-elsewhere".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "default".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = mock_app(state);
+    let config = || SetRegionalConfig {
+        locale: "id-ID".into(),
+        timezone: "Asia/Makassar".into(),
+        currency: "IDR".into(),
+        country_code: "ID".into(),
+    };
+
+    let denied = set_regional_config_scoped(
+        "default".into(),
+        config(),
+        "elsewhere-tok".into(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(AppError::PermissionDenied(_))),
+        "a regional write outside the assignment must deny: {denied:?}"
+    );
+
+    // The denied write moved nothing: the seeded sentinels still read back.
+    let untouched = get_regional_config_scoped("default".into(), "owner-tok".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(untouched.timezone.value, "UTC");
+
+    // The covered caller writes the same location normally.
+    let written =
+        set_regional_config_scoped("default".into(), config(), "owner-tok".into(), app.state())
+            .await
+            .unwrap();
+    assert_eq!(written.timezone.value, "Asia/Makassar");
 }

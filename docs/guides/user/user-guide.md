@@ -104,6 +104,11 @@ The selected language is remembered on the device when storage is available. If 
 - A heartbeat dated more than 5 minutes in the future does **not** count as online, and the panel shows that future date instead of "Just now". That usually means the sending device's clock is wrong — fix its date/time, then let it report in again rather than deleting and re-registering the terminal.
 - A terminal with no heartbeat, or an unreadable one, counts as offline.
 
+## LAN terminal approval
+
+- Approving or rejecting a pending terminal happens one decision at a time: repeated taps, or tapping another terminal's **Approve**/**Reject** while a decision is still processing, do not start a second decision. Once the first decision finishes — including after a failure — the next terminal can be decided deliberately.
+- If the pending list is re-read after a failed decision and another terminal is settled while that re-read is still in flight, the older list does not bring the settled terminal back, and a failure of that older re-read is not reported over the newer list.
+
 ---
 
 > last audited 21-12-26 by docs-auditor

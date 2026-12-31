@@ -98,6 +98,35 @@ pub(crate) fn anchorable_created_at(created_at: &str) -> bool {
     refuse_implausible_created_at(created_at).is_ok()
 }
 
+/// The anchor a snapshot recovery may persist from the server's
+/// `oldest_available` boundary.
+///
+/// The boundary is server-supplied text (the HTTP 410 body, or the
+/// oldest retained row's stamp on the PG lane, which a broken
+/// producer clock can poison), and it becomes the durable resume
+/// point verbatim at every recovery site. A far-future boundary
+/// strands every real row behind the anchor — the server sees a
+/// fresh anchor and serves nothing, forever, with no error — and a
+/// garbage boundary re-triggers anchor expiry (and a full snapshot
+/// fetch) every cycle. Both are the poisoned-anchor shape
+/// [`anchorable_created_at`] already refuses for page stamps; the
+/// recovery door must apply the same verdict. A refused boundary
+/// clears the anchor (`None`), exactly like an omitted one: the
+/// next pull is a full one and the receipt ledger absorbs replay.
+pub(crate) fn recovery_anchor(oldest_available: Option<&str>) -> Option<&str> {
+    match oldest_available {
+        Some(stamp) if anchorable_created_at(stamp) => Some(stamp),
+        Some(stamp) => {
+            tracing::warn!(
+                oldest_available = stamp,
+                "sync: refusing implausible oldest_available as pull anchor; clearing anchor for full re-pull"
+            );
+            None
+        }
+        None => None,
+    }
+}
+
 /// Wraps the offline queue database operations with sync-specific helpers.
 pub struct SyncQueue;
 

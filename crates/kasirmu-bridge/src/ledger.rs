@@ -105,6 +105,10 @@ fn key_parts(key: &LedgerMappingKey) -> (String, String) {
         LedgerMappingKey::Revenue => ("revenue".to_string(), String::new()),
         LedgerMappingKey::Returns => ("returns".to_string(), String::new()),
         LedgerMappingKey::Tender(method) => ("tender".to_string(), method.clone()),
+        LedgerMappingKey::PayoutExpense => ("expense".to_string(), String::new()),
+        LedgerMappingKey::PayoutCash => ("cash".to_string(), String::new()),
+        LedgerMappingKey::ReceivableAccount => ("receivable".to_string(), String::new()),
+        LedgerMappingKey::PayableAccount => ("payable".to_string(), String::new()),
     }
 }
 
@@ -154,15 +158,19 @@ fn mapping_key(purpose: &str, method: Option<&str>) -> Result<LedgerMappingKey, 
     match purpose.trim().to_ascii_lowercase().as_str() {
         "revenue" if method.is_empty() => Ok(LedgerMappingKey::Revenue),
         "returns" if method.is_empty() => Ok(LedgerMappingKey::Returns),
+        "expense" if method.is_empty() => Ok(LedgerMappingKey::PayoutExpense),
+        "cash" if method.is_empty() => Ok(LedgerMappingKey::PayoutCash),
+        "receivable" if method.is_empty() => Ok(LedgerMappingKey::ReceivableAccount),
+        "payable" if method.is_empty() => Ok(LedgerMappingKey::PayableAccount),
         "tender" if !method.is_empty() => Ok(LedgerMappingKey::Tender(method)),
-        "revenue" | "returns" => Err(BridgeError::Invalid(
-            "this purpose does not take a tender method".into(),
-        )),
+        "revenue" | "returns" | "expense" | "cash" | "receivable" | "payable" => Err(
+            BridgeError::Invalid("this purpose does not take a tender method".into()),
+        ),
         "tender" => Err(BridgeError::Invalid(
             "a tender mapping requires a payment method".into(),
         )),
         other => Err(BridgeError::Invalid(format!(
-            "unknown ledger mapping purpose {other:?}: expected revenue, returns, or tender"
+            "unknown ledger mapping purpose {other:?}: expected revenue, returns, tender, expense, cash, receivable, or payable"
         ))),
     }
 }

@@ -500,33 +500,6 @@ pub async fn build_custom_report_scoped(
         .map_err(Into::into)
 }
 
-// ── Test seam ─────────────────────────────────────────────────────────────
-//
-// The bodies now live in `kasirmu_bridge::reports`; `reports_tests.rs` drives the
-// scope helper and the top-products bound directly. These forwarders keep that
-// coverage pointed at the production implementation — including the
-// `From<BridgeError> for AppError` seam, which is what the two error
-// assertions actually observe — rather than at a private copy that could drift
-// from it. `#[cfg(test)]` because nothing in a release build calls them: the
-// doors above reach the bridge directly.
-
-#[cfg(test)]
-async fn resolve_report_scope(
-    state: &AppState,
-    session_token: &str,
-    permission: &str,
-) -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::reports::resolve_report_scope(&ctx, session_token, permission)
-        .await
-        .map_err(Into::into)
-}
-
-#[cfg(test)]
-fn validate_top_product_limit(limit: i64) -> Result<(), AppError> {
-    Ok(kasirmu_bridge::reports::validate_top_product_limit(limit)?)
-}
-
 #[cfg(test)]
 #[path = "reports_tests.rs"]
 mod tests;

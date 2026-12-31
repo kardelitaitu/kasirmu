@@ -88,6 +88,7 @@ live work.
 //! - [`shift`] — cashier shift with cash reconciliation
 //! - [`time_verdict`] — deadline/window/freshness verdicts with the boundary named
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
+//! - [`promotion`] / [`promotion_engine`] — promotion rules and the pure, fail-closed discount engine
 //! - [`updater`] — Android update manifest contract and pure update decision
 
 #![deny(unsafe_code)]
@@ -134,6 +135,8 @@ pub mod popularity;
 pub mod pre_pull_backup;
 pub mod products_dto;
 pub mod profile;
+pub mod promotion;
+pub mod promotion_engine;
 pub mod purchase_order;
 pub mod rate_limiter;
 pub mod receipt_code;

@@ -13,6 +13,9 @@
 //! `use super::*` in `tax_tests.rs` still resolves them, and the `run_*`
 //! helpers stay here as thin `AppError`-returning adapters because the
 //! sibling test module calls them directly and matches on `AppError::Core`.
+//! Those adapters, and the imports only they and the tests name, are
+//! cfg(test)-only: no production caller reaches them, so they stay out
+//! of the production shell count instead of shipping as dead code.
 //!
 //! The permission gate (TAX-01) and store resolution run inside the bridge, in
 //! the same order as before: resolve the session, authorize the user against
@@ -23,11 +26,10 @@
 //! context is out of scope is denied fail-closed on both shells.
 
 // Retained for the sibling test module, which reaches these through
-// `use super::*`; the command bodies themselves no longer name them.
-#[allow(unused_imports)]
+// `use super::*`; the command bodies themselves no longer name them,
+// so they are cfg(test) and stay out of the production shell count.
+#[cfg(test)]
 use kasirmu_core::db::Store;
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use kasirmu_core::tax_rate::RoundingMode;
@@ -39,24 +41,6 @@ pub use kasirmu_bridge::tax::{
     CategoryTaxRateRow, CreateTaxRateArgs, SetCategoryTaxRatesArgs, TaxRateDependencyCountsDto,
     TaxRateDto, TaxRateScopeDto, TaxRateWindowDto, UpdateTaxRateArgs,
 };
-
-/// Verify a tax permission against the global identity database.
-///
-/// Thin adapter over `kasirmu_bridge::tax::require_tax_permission`: the name,
-/// parameter list and `Result<_, AppError>` type are unchanged so the sibling
-/// test module keeps exercising the global-identity-DB gate (ADR #4 / ADR #7)
-/// through `AppState`.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-async fn require_tax_permission(
-    state: &AppState,
-    user_id: &str,
-    permission: &str,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::tax::require_tax_permission(&ctx, user_id, permission)
-        .await
-        .map_err(AppError::from)
-}
 
 // ── Tax Rate CRUD ─────────────────────────────────────────────────────
 
@@ -73,19 +57,6 @@ pub async fn list_tax_rates_scoped(
     kasirmu_bridge::tax::list_rates_scoped(&ctx, &session_token)
         .await
         .map_err(Into::into)
-}
-
-/// Business logic for listing tax rates (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_list_tax_rates` — unchanged name,
-/// parameter list and `Result<_, AppError>` type so the sibling test module
-/// keeps matching on `AppError::Core`. The bridge joins
-/// `list_tax_rate_scopes()` so each row carries its authoring scope and
-/// validity window (Option B side-channel composition: the core `TaxRate`
-/// struct is not widened and the sync snapshot wire is untouched).
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_list_tax_rates(conn: &rusqlite::Connection) -> Result<Vec<TaxRateDto>, AppError> {
-    kasirmu_bridge::tax::run_list_tax_rates(conn).map_err(AppError::from)
 }
 
 /// Create a tax rate in the store resolved from a session token. ADR #7.
@@ -105,21 +76,6 @@ pub async fn create_tax_rate_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for creating a tax rate (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_create_tax_rate`, which routes on
-/// the optional scope/window args: any of them present sends the write to the
-/// tier-scoped core fn; all absent keeps the legacy global-arm write so
-/// existing callers behave byte-identically. Both-set entity+location is
-/// refused there, before the core could see it.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_create_tax_rate(
-    conn: &rusqlite::Connection,
-    args: &CreateTaxRateArgs,
-) -> Result<TaxRateDto, AppError> {
-    kasirmu_bridge::tax::run_create_tax_rate(conn, args).map_err(AppError::from)
-}
-
 /// Update a tax rate in the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: resolves the store from the session and enforces
@@ -135,20 +91,6 @@ pub async fn update_tax_rate_scoped(
     kasirmu_bridge::tax::update_rate_scoped(&ctx, &session_token, &args)
         .await
         .map_err(Into::into)
-}
-
-/// Business logic for updating a tax rate (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_update_tax_rate` — same routing
-/// rule as [`run_create_tax_rate`]. F1 SURFACING DEBT: a tier change (new
-/// legal_entity_id or location_id) silently empties the vacated tier's
-/// default — the UI must warn before saving, because nothing re-fills it.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_update_tax_rate(
-    conn: &rusqlite::Connection,
-    args: &UpdateTaxRateArgs,
-) -> Result<TaxRateDto, AppError> {
-    kasirmu_bridge::tax::run_update_tax_rate(conn, args).map_err(AppError::from)
 }
 
 /// Delete (archive) a tax rate in the store resolved from a session token.
@@ -217,17 +159,6 @@ pub async fn list_category_tax_rates_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for listing category tax rates (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_list_category_tax_rates`:
-/// unchanged name, parameter list and `Result<_, AppError>` type.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_list_category_tax_rates(
-    db: &rusqlite::Connection,
-) -> Result<Vec<CategoryTaxRateRow>, AppError> {
-    kasirmu_bridge::tax::run_list_category_tax_rates(db).map_err(AppError::from)
-}
-
 /// Set (replace) the tax rates assigned to a category in the store resolved
 /// from a session token. ADR #7. TAX-01: session-scoped with `SETTINGS_EDIT`.
 #[tauri::command]
@@ -269,6 +200,88 @@ pub async fn list_tax_rate_rounding_modes_scoped(
         .await
         .map_err(Into::into)
 }
+
+// Test-only AppError adapters over the moved bridge bodies: the
+// sibling tax_tests.rs is their only caller, so they live in a
+// cfg(test) module instead of the production shell count.
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
+
+    /// Verify a tax permission against the global identity database.
+    ///
+    /// Thin adapter over `kasirmu_bridge::tax::require_tax_permission`: the name,
+    /// parameter list and `Result<_, AppError>` type are unchanged so the sibling
+    /// test module keeps exercising the global-identity-DB gate (ADR #4 / ADR #7)
+    /// through `AppState`.
+    pub(super) async fn require_tax_permission(
+        state: &AppState,
+        user_id: &str,
+        permission: &str,
+    ) -> Result<(), AppError> {
+        let ctx = state.bridge_ctx();
+        kasirmu_bridge::tax::require_tax_permission(&ctx, user_id, permission)
+            .await
+            .map_err(AppError::from)
+    }
+
+    /// Business logic for listing tax rates (extracted for testing).
+    ///
+    /// Thin adapter over `kasirmu_bridge::tax::run_list_tax_rates` — unchanged name,
+    /// parameter list and `Result<_, AppError>` type so the sibling test module
+    /// keeps matching on `AppError::Core`. The bridge joins
+    /// `list_tax_rate_scopes()` so each row carries its authoring scope and
+    /// validity window (Option B side-channel composition: the core `TaxRate`
+    /// struct is not widened and the sync snapshot wire is untouched).
+    pub(super) fn run_list_tax_rates(
+        conn: &rusqlite::Connection,
+    ) -> Result<Vec<TaxRateDto>, AppError> {
+        kasirmu_bridge::tax::run_list_tax_rates(conn).map_err(AppError::from)
+    }
+
+    /// Business logic for creating a tax rate (extracted for testing).
+    ///
+    /// Thin adapter over `kasirmu_bridge::tax::run_create_tax_rate`, which routes on
+    /// the optional scope/window args: any of them present sends the write to the
+    /// tier-scoped core fn; all absent keeps the legacy global-arm write so
+    /// existing callers behave byte-identically. Both-set entity+location is
+    /// refused there, before the core could see it.
+    pub(super) fn run_create_tax_rate(
+        conn: &rusqlite::Connection,
+        args: &CreateTaxRateArgs,
+    ) -> Result<TaxRateDto, AppError> {
+        kasirmu_bridge::tax::run_create_tax_rate(conn, args).map_err(AppError::from)
+    }
+
+    /// Business logic for updating a tax rate (extracted for testing).
+    ///
+    /// Thin adapter over `kasirmu_bridge::tax::run_update_tax_rate` — same routing
+    /// rule as [`run_create_tax_rate`]. F1 SURFACING DEBT: a tier change (new
+    /// legal_entity_id or location_id) silently empties the vacated tier's
+    /// default — the UI must warn before saving, because nothing re-fills it.
+    pub(super) fn run_update_tax_rate(
+        conn: &rusqlite::Connection,
+        args: &UpdateTaxRateArgs,
+    ) -> Result<TaxRateDto, AppError> {
+        kasirmu_bridge::tax::run_update_tax_rate(conn, args).map_err(AppError::from)
+    }
+
+    /// Business logic for listing category tax rates (extracted for testing).
+    ///
+    /// Thin adapter over `kasirmu_bridge::tax::run_list_category_tax_rates`:
+    /// unchanged name, parameter list and `Result<_, AppError>` type.
+    pub(super) fn run_list_category_tax_rates(
+        db: &rusqlite::Connection,
+    ) -> Result<Vec<CategoryTaxRateRow>, AppError> {
+        kasirmu_bridge::tax::run_list_category_tax_rates(db).map_err(AppError::from)
+    }
+}
+
+#[cfg(test)]
+use test_adapters::{
+    require_tax_permission, run_create_tax_rate, run_list_category_tax_rates, run_list_tax_rates,
+    run_update_tax_rate,
+};
 
 #[cfg(test)]
 #[path = "tax_tests.rs"]

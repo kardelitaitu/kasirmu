@@ -77,6 +77,15 @@ export default function GiftCardsScreen() {
   // Same shape as KasbonSettlementModal's paymentPendingRef, for the same reason.
   const topUpPendingRef = useRef(false);
   const [topUpBusy, setTopUpBusy] = useState(false);
+  // Same double-tap class for freeze/unfreeze: the button has no
+  // busy/disabled state, so it stayed live for the whole IPC round trip.
+  // The core refuses the replay (freeze_gift_card refuses an already-frozen
+  // card, unfreeze_gift_card an active one), so a second tap landed in the
+  // catch and toasted 'Failed to toggle freeze' over a toggle that had
+  // succeeded, and both taps raced load(). Keyed by card number so a
+  // deliberate toggle on another card mid-flight is not swallowed.
+  // Released in finally so a failed toggle can be retried deliberately.
+  const freezePendingRef = useRef<Set<string>>(new Set());
   const { addToast } = useToast();
   // A rejected read used to be reported only by an auto-dismissing toast, so the
   // render fell through to the empty state and claimed there are no gift cards,
@@ -120,6 +129,8 @@ export default function GiftCardsScreen() {
   useEffect(() => { load(); }, [load]);
 
   const handleFreezeToggle = useCallback(async (cardNumber: string, currentStatus: string) => {
+    if (freezePendingRef.current.has(cardNumber)) return;
+    freezePendingRef.current.add(cardNumber);
     try {
       if (currentStatus === 'frozen') {
         await unfreezeGiftCard(sessionToken, cardNumber);
@@ -129,6 +140,8 @@ export default function GiftCardsScreen() {
       await load();
     } catch (err) {
       addToast({ message: l10nErrorMessage(err, l10n, 'gift-cards-error-freeze'), type: 'error' });
+    } finally {
+      freezePendingRef.current.delete(cardNumber);
     }
   }, [load, addToast, l10n, sessionToken]);
 

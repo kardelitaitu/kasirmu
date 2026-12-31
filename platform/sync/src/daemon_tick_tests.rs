@@ -110,6 +110,29 @@ fn a_garbage_stamp_never_becomes_the_anchor() {
     );
 }
 
+/// A poisoned anchor already durable (written before the page-stamp
+/// filter, or by a recovery path that trusted the server) must not
+/// be preserved by `max(prev, page_max)`: preserving it strands every
+/// real row behind it forever. The plausible page stamp takes over;
+/// with no plausible stamp the anchor clears so the next pull is a
+/// full one the receipt ledger absorbs.
+#[test]
+fn a_poisoned_previous_anchor_is_not_preserved() {
+    let page = [item("a", "2026-12-22T12:00:00.000Z")];
+    for poison in ["9999-12-31T23:59:59.999Z", "zzzz-not-a-timestamp"] {
+        assert_eq!(
+            monotonic_anchor(Some(poison), &page).as_deref(),
+            Some("2026-12-22T12:00:00.000Z"),
+            "poisoned previous anchor {poison:?} must yield to the page stamp"
+        );
+        assert_eq!(
+            monotonic_anchor(Some(poison), &[]),
+            None,
+            "poisoned previous anchor {poison:?} with no page stamp must clear"
+        );
+    }
+}
+
 // ── CRL poll cadence ─────────────────────────────────────────
 //
 // `should_poll_crl` gates the licence ride-along's revocation-list download.
@@ -1893,6 +1916,52 @@ async fn http_harness_tick_recovers_from_anchor_expiry_via_snapshot() {
         "the anchor moves to the oldest retained boundary after import"
     );
     assert_eq!(anchor.cursor, None);
+}
+
+/// Snapshot recovery must not trust a poisoned `oldest_available`:
+/// a far-future boundary written as the durable anchor would strand
+/// every real row behind it (the server sees a fresh anchor and
+/// serves nothing, forever), and a garbage boundary re-triggers
+/// expiry every cycle. The snapshot still imports; the anchor
+/// clears instead, so the next pull is a full one the receipt
+/// ledger absorbs — the same treatment as an omitted boundary.
+#[tokio::test]
+async fn http_harness_snapshot_recovery_refuses_poisoned_oldest_available() {
+    use crate::transport::SyncTransport;
+
+    for poison in ["9999-12-31T23:59:59.999Z", "zzzz-not-a-timestamp"] {
+        let db = http_harness_db(Some("2025-12-01T00:00:00.000Z"));
+        let (transport, script) = SyncTransport::scripted(
+            vec![],
+            vec![Err(crate::SyncError::AnchorExpired {
+                oldest_available: Some(poison.into()),
+            })],
+        );
+        script.set_snapshot(Ok(snapshot_fixture()));
+        let status = harness_status().await;
+
+        run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+        let conn = db.lock().await;
+        let name: Option<String> = conn
+            .query_row(
+                "SELECT name FROM products WHERE sku = 'HTTP-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        assert_eq!(
+            name.as_deref(),
+            Some("HTTP Snapshot Product"),
+            "the snapshot still imports for poisoned boundary {poison:?}"
+        );
+        let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+        assert_eq!(
+            anchor.since, None,
+            "poisoned oldest_available {poison:?} must clear the anchor, not become it"
+        );
+        assert_eq!(anchor.cursor, None);
+    }
 }
 
 /// Anchor and stored key expired together: the scripted snapshot

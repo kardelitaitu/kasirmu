@@ -33,6 +33,14 @@ command substitution hides which command supplied the status.
 EXIT CODES
     0  no condition reads a swallower's exit code
     1  findings
+    2  REFUSED: no shell script read, or an unrecognised argument
+
+Any argument other than a lone --self-test is REFUSED (exit 2, naming the
+offender): --self-test is the only flag this gate implements and it stands
+alone, so an unknown flag, a typo (--self-tset), a positional, or a companion
+used to be searched past and the ordinary sweep (or the self-test) ran
+instead -- a green verdict for a check nobody asked for, indistinguishable
+from the bare run.
 """
 
 from __future__ import annotations
@@ -277,6 +285,74 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_finding_rung(build, run, tmp, bug, needle) -> bool:
+    """Rung 1 of _shell_ladder_body: the fixture swallower is verdicted.
+
+    Returns False, after printing the rung's failure, if the verdict does
+    not name the fixture-relative file:line and the swallower; the caller
+    counts the rung on True.
+    """
+    # rung 1 -- the killing rung: the fixture's bug is named, file and swallower.
+    root = build(tmp, {"scripts/bad.sh": bug})
+    rc, said = run(root)
+    # The prefix half, and the reason this rung is a real root proof: the
+    # path must be reported RELATIVE TO THE FIXTURE (exactly
+    # "scripts/bad.sh:1" at the start of a line). A main() that sweeps the
+    # fixture but derives paths from ROOT still passes the substring test
+    # above -- it prints "v243/tmpXXXX/scripts/bad.sh:1", and "scripts/bad.sh:1"
+    # is a suffix of that. Measured by mutation in r245: the base-only
+    # mutant survived all five rungs until this anchor was exact.
+    anchored = False
+    for ln in said.splitlines():
+        if ln.strip().startswith("scripts/bad.sh:1 "):
+            anchored = True
+    if rc != 1 or not anchored or needle not in said:
+        print("  x rung 1: a fixture swallower verdict must exit 1 with a "
+              "FIXTURE-RELATIVE file:line and the swallower's name "
+              "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_argv_rungs(build, run, tmp, clean) -> bool:
+    """Rungs 5-6 of _shell_ladder_body: --self-test dispatch, strict argv.
+
+    Returns False, after printing the rung's failure, on the first rung
+    that does not hold; the caller counts both rungs on True.
+    """
+    # rung 5 -- --self-test dispatch flows through argv; re-entry is guarded.
+    root = build(tmp, {"scripts/ok.sh": clean})
+    rc, said = run(root, "--self-test")
+    if rc != 0 or "SELF-TEST OK" not in said or "ladder re-entry" not in said:
+        print("  x rung 5: --self-test through argv must pass rc 0 and skip the "
+              "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return False
+    # rung 6 -- strict argv: --self-test stands alone and nothing else is
+    # accepted. Every argument used to be searched past (only the exact
+    # --self-test string was read, at __main__ and in main), so
+    # --bogus-flag, the typo --self-tset and a positional all swept the
+    # tree to a green rc 0, and --self-test with a companion ran the
+    # self-test as if the companion were not there. Each malformed shape
+    # must refuse rc 2 naming the offender before self-testing or
+    # sweeping; rungs 2 and 5 are the positive controls (bare, lone flag).
+    root = build(tmp, {"scripts/ok.sh": clean})
+    for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                     ("some-positional",),
+                     ("--self-test", "--bogus-flag"),
+                     ("--self-test", "--self-test")):
+        rc, said = run(root, *bad_argv)
+        unknown = [a for a in bad_argv if a != "--self-test"]
+        offender = unknown[0] if unknown else bad_argv[1]
+        if rc != 2 or "unrecognised argument" not in said \
+                or offender not in said or "SELF-TEST OK" in said \
+                or "shell script(s) read" in said:
+            print("  x rung 6: argv %r must refuse rc 2 naming %r without "
+                  "grading (rc=%r said=%r)" % (bad_argv, offender, rc, said[-240:]),
+                  file=sys.stderr)
+            return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """r242: the root contract, graded on fixture shell trees through main().
 
@@ -329,24 +405,7 @@ def _shell_ladder_body() -> int:
     shell = 0
     with tempfile.TemporaryDirectory(dir=fixture_root(),
                                      ignore_cleanup_errors=True) as tmp:
-        # rung 1 -- the killing rung: the fixture's bug is named, file and swallower.
-        root = build(tmp, {"scripts/bad.sh": BUG})
-        rc, said = run(root)
-        # The prefix half, and the reason this rung is a real root proof: the
-        # path must be reported RELATIVE TO THE FIXTURE (exactly
-        # "scripts/bad.sh:1" at the start of a line). A main() that sweeps the
-        # fixture but derives paths from ROOT still passes the substring test
-        # above -- it prints "v243/tmpXXXX/scripts/bad.sh:1", and "scripts/bad.sh:1"
-        # is a suffix of that. Measured by mutation in r245: the base-only
-        # mutant survived all five rungs until this anchor was exact.
-        anchored = False
-        for ln in said.splitlines():
-            if ln.strip().startswith("scripts/bad.sh:1 "):
-                anchored = True
-        if rc != 1 or not anchored or NEEDLE not in said:
-            print("  x rung 1: a fixture swallower verdict must exit 1 with a "
-                  "FIXTURE-RELATIVE file:line and the swallower's name "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        if not _ladder_finding_rung(build, run, tmp, BUG, NEEDLE):
             return 1
         shell += 1
         # rung 2 -- a clean fixture greens and counts the FIXTURE corpus.
@@ -374,17 +433,13 @@ def _shell_ladder_body() -> int:
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
-        # rung 5 -- --self-test dispatch flows through argv; re-entry is guarded.
-        root = build(tmp, {"scripts/ok.sh": CLEAN})
-        rc, said = run(root, "--self-test")
-        if rc != 0 or "SELF-TEST OK" not in said or "ladder re-entry" not in said:
-            print("  x rung 5: --self-test through argv must pass rc 0 and skip the "
-                  "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        if not _ladder_argv_rungs(build, run, tmp, CLEAN):
             return 1
-        shell += 1
+        shell += 2
 
-    print("PIPELINE-VERDICTS SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print("PIPELINE-VERDICTS SHELL LADDER OK (%d cases through argv and root: "
+          "finding, clean, middle swallower, empty corpus, nested --self-test, "
+          "strict argv; no repository file touched)" % shell)
     return 0
 
 
@@ -423,7 +478,24 @@ def verdict(scanned: int, findings: int) -> int:
 def main(argv=None, root=None) -> int:
     """r188: argv and root parameterized, the r166..r187 contract -- root
     redirects the sweep AND the reported paths together."""
-    if "--self-test" in ([] if argv is None else argv):
+    args = list(sys.argv[1:] if argv is None else argv)
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for that one string let unknown flags, typos
+    # (--self-tset swept the tree), positionals and companions ride along
+    # silently to a green verdict. Refuse rc 2 naming the offender (the
+    # first unrecognised argument, or the companion/repeat when every
+    # argument is the known flag) before self-testing or sweeping.
+    if args and args != ["--self-test"]:
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        sys.stderr.write(
+            "check-pipeline-verdicts: REFUSED -- unrecognised argument %r. "
+            "This gate implements no such argument.\n" % offender)
+        sys.stderr.write(
+            "  usage: python3 scripts/checks/check-pipeline-verdicts.py "
+            "[--self-test]\n")
+        return 2
+    if args == ["--self-test"]:
         return self_test()
     bad: list[str] = []
     scanned = 0
@@ -467,6 +539,7 @@ def main(argv=None, root=None) -> int:
 
 
 if __name__ == "__main__":
-    if "--self-test" in sys.argv[1:]:
-        sys.exit(self_test())
-    sys.exit(main())
+    # Route through main() so the strict-argv refusal grades the real command
+    # line too: dispatching --self-test here used to let a companion ride
+    # along unexamined.
+    sys.exit(main(sys.argv[1:]))

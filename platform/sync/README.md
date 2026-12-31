@@ -11,11 +11,11 @@ Offline-first sync engine for kasir.mu. Provides an offline queue, HTTP transpor
 
 When a retained pull anchor expires, both `SyncEngine` and the SQLite-backed
 `SyncDaemon` fetch the authoritative snapshot, import it transactionally, and
-reset the durable pull anchor to the server's `oldest_available` boundary.
+reset the durable pull anchor to the server's `oldest_available` boundary — but only when that boundary is a plausible producer stamp (`recovery_anchor`, the same `anchorable_created_at` verdict page stamps get). A garbage or far-future boundary is refused with a warning and the anchor clears instead, exactly like an omitted boundary: the snapshot still imports, the next pull is a full one, and the receipt ledger absorbs replay. A poisoned boundary persisted verbatim would strand every real row behind it forever (or re-trigger expiry every cycle).
 This prevents a terminal from re-fetching the same snapshot on every daemon
 cycle.
 
-The durable pull anchor only advances over plausible producer stamps. `monotonic_anchor` (the one rule the HTTP daemon, `SyncEngine`, and the PostgreSQL daemon all use) filters each page through `anchorable_created_at` — the same verdict the payload arms quarantine on — so a garbage or far-future envelope `created_at` never becomes the resume point and strands every real row behind it. The page still applies/quarantines per arm; the poison row re-serves and the receipt ledger absorbs the replay, and a poison-only first page leaves a fresh install unanchored. The filter guards advancement only: an anchor already poisoned before this rule existed is not healed by it.
+The durable pull anchor only advances over plausible producer stamps. `monotonic_anchor` (the one rule the HTTP daemon, `SyncEngine`, and the PostgreSQL daemon all use) filters each page through `anchorable_created_at` — the same verdict the payload arms quarantine on — so a garbage or far-future envelope `created_at` never becomes the resume point and strands every real row behind it. The page still applies/quarantines per arm; the poison row re-serves and the receipt ledger absorbs the replay, and a poison-only first page leaves a fresh install unanchored. A poisoned anchor already durable is not preserved either: `monotonic_anchor` filters the previous anchor through the same verdict, so a plausible page stamp takes over, or the anchor clears for a full re-pull when the page carries none.
 
 Push-outcome application is per-item independent in `SyncEngine` too: one unwritable conflict/failed-marking row does not abort the batch — Accepted siblings are still marked synced, the tail still processes, each failure is logged, and the first error is returned after the batch so the cycle still reports the broken write while the failed row stays pending for retry. (The HTTP and PostgreSQL daemon appliers already behaved this way; this closes the `SyncEngine` twin.)
 
@@ -84,8 +84,8 @@ let engine = SyncEngine::new(config);
 let result = engine.run_sync_cycle(&store).await?;
 ```
 
-`SyncConfig` is not re-exported by `platform_sync`, and `kasirmu_core` no longer
-re-exports it at the crate root either: it lives in `sync_client`
+`SyncConfig` is re-exported by neither `platform_sync` nor the `kasirmu_core`
+crate root; it lives in `sync_client`
 (`crates/kasirmu-core/src/sync_client.rs:58`), reached as
 `kasirmu_core::sync_client::SyncConfig`.
 

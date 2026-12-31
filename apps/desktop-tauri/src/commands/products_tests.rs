@@ -2,8 +2,8 @@
 //!
 //! \`products.rs\` keeps fifteen \`#[tauri::command]\` shims that borrow a
 //! \`BridgeCtx\` and delegate to \`kasirmu_bridge::products\`; the module doc names
-//! this file as the sibling that reaches the re-exported DTOs, and the three
-//! \`#[allow(dead_code)]\` helpers (\`run_list_products\`, \`run_lookup_by_barcode\`,
+//! this file as the sibling that reaches the re-exported DTOs, and the four
+//! \`#[cfg(test)]\` helpers (\`run_list_products\`, \`run_lookup_by_barcode\`,
 //! \`run_lookup_product_by_sku\`, \`run_get_product_track_serial_batch\`) exist for
 //! it. Before this file the module measured 0 / 193 lines: the bridge owns the
 //! bodies and its own tests, but nothing entered the shell surface.

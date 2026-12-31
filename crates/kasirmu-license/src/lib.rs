@@ -16,6 +16,7 @@ next: none | perf: N/A
 
 use std::collections::HashMap;
 
+use foundation::identity::classify_identity;
 use foundation::time_verdict::{Boundary, deadline_verdict};
 use serde::{Deserialize, Serialize};
 
@@ -663,6 +664,37 @@ pub use crl::{
 
 // ── HTTP Client Functions ───────────────────────────────────────────
 
+/// Bind a signature-verified payload to the tenant it will be
+/// stored under. Verification proves the server signed *some*
+/// payload; without this check a genuine payload for another
+/// tenant — replayed by a hijacked origin or returned by a
+/// server fault — is stored verbatim, granting that tenant's
+/// tier/quota/expiry under our tenant id and api_key. The
+/// payload must parse and name exactly `expected_tenant`, itself
+/// a canonical identity under [`classify_identity`] (non-blank,
+/// unpadded, control-free -- never trimmed into a tenant the
+/// payload did not name): the request tenant on renew, where the
+/// producer signs `TenantID: req.TenantID`, and the response
+/// tenant on activate, so the unsigned response field and the
+/// signed payload cannot disagree about whose licence this is.
+fn verify_payload_tenant(
+    signed_payload: &str,
+    expected_tenant: &str,
+    door: &str,
+) -> Result<(), LicenseError> {
+    let payload: SignedSubscriptionPayload = serde_json::from_str(signed_payload).map_err(|e| {
+        LicenseError::InvalidSubscriptionSignature(format!(
+            "{door} payload does not parse as a subscription: {e}"
+        ))
+    })?;
+    if classify_identity(expected_tenant).is_err() || payload.tenant_id != expected_tenant {
+        return Err(LicenseError::InvalidSubscriptionSignature(format!(
+            "{door} payload names a different tenant than the one being bound"
+        )));
+    }
+    Ok(())
+}
+
 /// Activate a license key with the `PocketBase` license server.
 ///
 /// POSTs to `/api/v1/license/activate` with the license key, tenant ID,
@@ -727,6 +759,7 @@ pub(crate) async fn activate_license_at(
         tracing::warn!("activation signature verification failed: {e}");
         return Err(e);
     }
+    verify_payload_tenant(&result.signed_payload, &result.tenant_id, "activation")?;
 
     Ok(result)
 }
@@ -782,6 +815,7 @@ pub(crate) async fn renew_license_at(
         tracing::warn!("renewal signature verification failed: {e}");
         return Err(e);
     }
+    verify_payload_tenant(&result.signed_payload, &req.tenant_id, "renewal")?;
 
     Ok(result)
 }

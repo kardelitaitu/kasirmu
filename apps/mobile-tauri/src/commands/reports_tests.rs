@@ -7,7 +7,13 @@ use kasirmu_core::session::SessionContext;
 #[tokio::test]
 async fn scoped_report_rejects_invalid_session() {
     let state = AppState::for_test();
-    let result = resolve_report_scope(&state, "missing-token", permissions::REPORTS_VIEW).await;
+    let result = kasirmu_bridge::reports::resolve_report_scope(
+        &state.bridge_ctx(),
+        "missing-token",
+        permissions::REPORTS_VIEW,
+    )
+    .await
+    .map_err(AppError::from);
     assert!(matches!(result, Err(AppError::InvalidSession)));
 }
 
@@ -38,20 +44,26 @@ async fn scoped_report_denies_user_without_reports_permission() {
         ),
     );
 
-    let result = resolve_report_scope(&state, "custom-token", permissions::REPORTS_VIEW).await;
+    let result = kasirmu_bridge::reports::resolve_report_scope(
+        &state.bridge_ctx(),
+        "custom-token",
+        permissions::REPORTS_VIEW,
+    )
+    .await
+    .map_err(AppError::from);
     assert!(matches!(result, Err(AppError::PermissionDenied(_))));
 }
 
 #[test]
 fn top_product_limit_accepts_bounded_values() {
-    assert!(validate_top_product_limit(1).is_ok());
-    assert!(validate_top_product_limit(MAX_TOP_PRODUCTS).is_ok());
+    assert!(kasirmu_bridge::reports::validate_top_product_limit(1).is_ok());
+    assert!(kasirmu_bridge::reports::validate_top_product_limit(MAX_TOP_PRODUCTS).is_ok());
 }
 
 #[test]
 fn top_product_limit_rejects_unbounded_values() {
     for limit in [0, -1, MAX_TOP_PRODUCTS + 1, i64::MAX] {
-        assert!(validate_top_product_limit(limit).is_err());
+        assert!(kasirmu_bridge::reports::validate_top_product_limit(limit).is_err());
     }
 }
 

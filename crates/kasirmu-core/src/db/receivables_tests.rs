@@ -1105,3 +1105,149 @@ fn create_receivable_refuses_an_erased_customer() {
         .unwrap();
     assert_eq!(rows, 0, "erased receivable was booked");
 }
+
+/// Configure the standard chart plus settlement mappings for tenant `default`.
+fn configure_settlement_ledger(
+    conn: &Connection,
+    control_code: &str,
+    purpose: crate::ledger_mapping::LedgerMappingKey,
+) {
+    crate::ledger_seed::seed_chart_of_accounts(conn, "default", "IDR").unwrap();
+    let account = |code: &str| -> String {
+        conn.query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = 'default' AND code = ?1",
+            [code],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    crate::ledger_mapping::upsert_ledger_account_mapping(
+        conn,
+        &crate::ledger_mapping::LedgerAccountMapping {
+            id: format!("map-default-IDR-{control_code}"),
+            tenant_id: "default".into(),
+            currency: "IDR".into(),
+            key: purpose.clone(),
+            account_id: account(control_code),
+            active: true,
+        },
+    )
+    .unwrap();
+    crate::ledger_mapping::upsert_ledger_account_mapping(
+        conn,
+        &crate::ledger_mapping::LedgerAccountMapping {
+            id: "map-default-IDR-tender-cash".into(),
+            tenant_id: "default".into(),
+            currency: "IDR".into(),
+            key: crate::ledger_mapping::LedgerMappingKey::Tender("cash".into()),
+            account_id: account("1000"),
+            active: true,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn receivable_collection_posts_balanced_journal_when_configured() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s
+        .create_receivable(&nr("cust-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+    configure_settlement_ledger(
+        &conn,
+        "1100",
+        crate::ledger_mapping::LedgerMappingKey::ReceivableAccount,
+    );
+
+    let (_updated, payment) = s
+        .record_receivable_payment("default", &r.id, money("IDR", 40_000), "cash", None, "")
+        .unwrap();
+
+    let (source_type, journal_id): (String, String) = conn
+        .query_row(
+            "SELECT source_type, id FROM ledger_journals WHERE source_id = ?1",
+            [payment.id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(source_type, "receivable_payment");
+    let (debits, credits): (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(CASE WHEN direction = 'debit' THEN amount_minor END), 0),
+                    COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor END), 0)
+             FROM ledger_lines WHERE journal_id = ?1",
+            [journal_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((debits, credits), (40_000, 40_000));
+}
+
+#[test]
+fn receivable_collection_posts_nothing_when_unconfigured() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s
+        .create_receivable(&nr("cust-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+
+    let (_updated, payment) = s
+        .record_receivable_payment("default", &r.id, money("IDR", 40_000), "cash", None, "")
+        .unwrap();
+    let journals: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_id = ?1",
+            [payment.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(journals, 0);
+}
+
+#[test]
+fn receivable_collection_rolls_back_when_control_mapping_lacks_tender() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    let r = s
+        .create_receivable(&nr("cust-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+    crate::ledger_seed::seed_chart_of_accounts(&conn, "default", "IDR").unwrap();
+    let receivable_id: String = conn
+        .query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = 'default' AND code = '1100'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    crate::ledger_mapping::upsert_ledger_account_mapping(
+        &conn,
+        &crate::ledger_mapping::LedgerAccountMapping {
+            id: "map-only-receivable".into(),
+            tenant_id: "default".into(),
+            currency: "IDR".into(),
+            key: crate::ledger_mapping::LedgerMappingKey::ReceivableAccount,
+            account_id: receivable_id,
+            active: true,
+        },
+    )
+    .unwrap();
+
+    // Configured store, missing tender mapping: the collection must not be
+    // recorded at all, because debt relief without its cash side is wrong.
+    let err = s
+        .record_receivable_payment("default", &r.id, money("IDR", 40_000), "cash", None, "")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "ledger"));
+    let paid: i64 = conn
+        .query_row(
+            "SELECT paid_minor FROM receivables WHERE id = ?1",
+            [r.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(paid, 0);
+}

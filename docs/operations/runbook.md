@@ -1179,7 +1179,7 @@ than it sounds:
 
 > ⚠️ **The portable family keys are obfuscation, not confidentiality — and one rung
 > is out of reach from the row alone.** For these credentials
-> `encrypt_sync_api_key` and its siblings derive through `portable_key`, whose
+> `encrypt_sync_api_key` and its siblings derive through `portable_key_checked`, whose
 > fallback is `derive_key` over SHA-256 of the domain prefix concatenated with the
 > literal `"static"` — not machine-bound. The crate says so about itself, plainly,
 > in the threat-model note on `derive_static_key` in `crates/kasirmu-crypto/src/lib.rs`:
@@ -1196,8 +1196,9 @@ than it sounds:
 > that variable is absent — a shaped row that fails to decrypt is therefore not
 > evidence of tampering and not evidence of cleartext either; it may simply be a
 > different derivation. For the process in front of you, ask the code rather than
-> guessing: `kasirmu_crypto::master_key_derivation_active()` reports which derivation
-> this process selected, and nothing else — a historical install may have had the
+> guessing: `kasirmu_crypto::master_key_derivation_active()` is `true` only for a valid
+> master key — unset, malformed and all-zero all report `false` (use
+> `master_key_posture` to distinguish) — and nothing else — a historical install may have had the
 > variable set and be long gone. Whether these families should move to
 > machine-bound derivation is a rewrap decision, and it is deliberately not taken
 > here: it changes what every existing install can read back.
@@ -1250,7 +1251,7 @@ after anything in this section — it is the only evidence either way.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
-`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:563`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:156` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:393`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:275`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:272`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:323`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1176`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1142`), has no caller left in the
+`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:563`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:156` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:393`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:275`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:272`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:323`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1211`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1177`), has no caller left in the
 tree at all. A reader who looks for that function as the exemplar lane will not find
 one; what they can follow is the seam above, and that seam is a recommendation about
 an envelope shape, not a conversion any of the four surfaces above performs.

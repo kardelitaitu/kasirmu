@@ -12,6 +12,10 @@
 //! variant-for-variant. The DTOs moved with the bodies and are re-exported so
 //! `use super::*` in `categories_tests.rs` still resolves them.
 //!
+//! The `run_*` adapter is cfg(test)-only: the sibling test module is its
+//! only caller, so it stays out of the production shell count instead of
+//! shipping as dead code.
+//!
 //! The permission gate (F-017) and store resolution run inside the bridge, in
 //! the same order as before: resolve the session, authorize against the GLOBAL
 //! identity DB, then open the store-scoped connection.
@@ -38,16 +42,6 @@ pub async fn list_categories_scoped(
     kasirmu_bridge::categories::list_scoped(&ctx, &session_token)
         .await
         .map_err(Into::into)
-}
-
-/// Business logic for listing categories (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::categories::run_list_categories`: the name,
-/// parameter list and `Result<_, AppError>` type are unchanged so the sibling
-/// test module keeps matching on `AppError::Core`.
-#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests
-fn run_list_categories(conn: &rusqlite::Connection) -> Result<Vec<CategoryDto>, AppError> {
-    kasirmu_bridge::categories::run_list_categories(conn).map_err(AppError::from)
 }
 
 // ── Create category ──────────────────────────────────────────────────
@@ -108,6 +102,28 @@ pub async fn delete_category_scoped(
         .await
         .map_err(Into::into)
 }
+
+// Test-only AppError adapter over the moved bridge body: the sibling
+// categories_tests.rs is its only caller, so it lives in a cfg(test)
+// module instead of the production shell count.
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
+
+    /// Business logic for listing categories (extracted for testing).
+    ///
+    /// Thin adapter over `kasirmu_bridge::categories::run_list_categories`: the name,
+    /// parameter list and `Result<_, AppError>` type are unchanged so the sibling
+    /// test module keeps matching on `AppError::Core`.
+    pub(super) fn run_list_categories(
+        conn: &rusqlite::Connection,
+    ) -> Result<Vec<CategoryDto>, AppError> {
+        kasirmu_bridge::categories::run_list_categories(conn).map_err(AppError::from)
+    }
+}
+
+#[cfg(test)]
+use test_adapters::run_list_categories;
 
 #[cfg(test)]
 #[path = "categories_tests.rs"]

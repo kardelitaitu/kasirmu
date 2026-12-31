@@ -24,11 +24,11 @@ next: none — crate is stable and well-tested | perf: N/A
 //! Reads are branch-tolerant: a row is accepted under whichever candidate
 //! derivation authenticates it - the family's legacy derivation, the
 //! `OZ_MASTER_KEY` HMAC derivation, or (C1 slice S2b-1) a per-install key
-//! installed into this process with [`set_install_key`]. Writes still use
-//! exactly one derivation, selected by [`portable_key`]: install key when one is
-//! installed, else `OZ_MASTER_KEY`, else legacy. With no key installed the
-//! selection is byte-identical to the pre-S2b-1 behaviour, so this seam alone
-//! changes nothing at runtime.
+//! installed into this process with [`set_install_key`]. Writes use exactly
+//! one derivation, selected by [`portable_key_checked`]: install key when one
+//! is installed, else `OZ_MASTER_KEY`, else legacy. With no key installed
+//! and no malformed master key, that selection is the pre-S2b-1 behaviour,
+//! so this seam alone changes nothing at runtime.
 //!
 //! Reads stay tolerant of a MALFORMED master key (it is treated as absent, so
 //! legacy rows still open); writes do not. [`portable_key_checked`] refuses to
@@ -42,11 +42,11 @@ next: none — crate is stable and well-tested | perf: N/A
 // The crate's public API is small (`encrypt`, `decrypt`, `install_key`,
 // `set_install_key`, `install_key_derivation_active`,
 // `master_key_derivation_active`) but its correctness argument lives in the
-// PRIVATE derivation helpers: `portable_key`, `candidate_keys`, `hmac_key`
-// and `master_key_from_env`. The public doc comments reference those helpers
-// by intra-doc link because naming the actual function is more precise than a
-// prose description — "falls back in `portable_key`" says something a reader
-// can verify, "falls back to the legacy derivation" does not.
+// PRIVATE derivation helpers: `portable_key_checked`, `candidate_keys`,
+// `hmac_key` and `master_key_from_env`. The public docs reference those
+// helpers by intra-doc link because naming the actual function is more
+// precise than prose — "falls back in `portable_key_checked`" is verifiable,
+// "falls back to the legacy derivation" is not.
 //
 // Rustdoc cannot resolve a link to a private item from a public doc, so
 // `RUSTDOCFLAGS="-D warnings"` turns each one into an error (measured
@@ -423,8 +423,8 @@ fn master_key_checked_from(state: &MasterKeyState) -> Result<bool, MasterKeyErro
 /// Derive the portable at-rest key a WRITE must use, refusing a malformed master
 /// key.
 ///
-/// Precedence is [`portable_key`]'s — install > master > legacy — with one
-/// difference: when the variable is present and malformed this returns an error
+/// Precedence is install > master > legacy, with one difference: when the
+/// variable is present and malformed this returns an error
 /// instead of falling through to `legacy`. That fall-through is the H1 defect:
 /// `legacy` is a compile-time function of the domain, so sealing under it hands
 /// the column to anyone who can read this source, silently.
@@ -517,11 +517,12 @@ fn hmac_key(master: &[u8; 32], domain: &[u8]) -> [u8; 32] {
 /// With no install key installed this is exactly the pre-S2b-1 selection, so the
 /// seam alone changes no ciphertext.
 ///
-/// **This is the tolerant, READ-side selector, and it must not be used to seal.**
+/// **This tolerant selector is `#[cfg(test)]`-only and must not seal.**
 /// A master key that is present but malformed resolves to `None` here, which is
 /// what keeps pre-existing legacy rows readable; a writer that accepted that
 /// `None` would put new rows under the public constant. Every `encrypt_*` and
 /// every rewrap calls [`portable_key_checked`] instead, which refuses.
+#[cfg(test)]
 fn portable_key(domain: &[u8], legacy: impl FnOnce(&[u8]) -> [u8; 32]) -> [u8; 32] {
     let install = install_key_from_process();
     let master = master_key_from_env();
@@ -535,6 +536,7 @@ fn portable_key(domain: &[u8], legacy: impl FnOnce(&[u8]) -> [u8; 32]) -> [u8; 3
 /// global that cannot be un-set, so a test that installed one to observe the
 /// precedence would race every other case in this binary. Injecting the
 /// candidate sources makes the ordering observable without touching the global.
+#[cfg(test)]
 fn portable_key_from(
     domain: &[u8],
     install: Option<&[u8; 32]>,
@@ -550,8 +552,8 @@ fn portable_key_from(
     }
 }
 
-/// Whether [`portable_key`] is currently selecting the master-key HMAC
-/// derivation, as a plain bool.
+/// Whether the master-key HMAC derivation is currently usable, as a plain
+/// bool.
 ///
 /// Returns `true` when a master key is set to a usable 32-byte value -
 /// i.e. when the five portable credential families derive through [`hmac_key`]
@@ -560,12 +562,15 @@ fn portable_key_from(
 /// nothing else: not whether the setting is correct, not whether the deployment is
 /// secure, and never the key material.
 ///
-/// Reads the same [`master_key_from_env`] the derivation itself reads, so the
-/// answer cannot drift from the code path it describes: a set-but-malformed value
-/// reports `false` here because no master derivation is usable.
+/// Reads the same resolved state the derivation itself reads, so the
+/// answer cannot drift from the code path it describes: a set-but-malformed
+/// value reports `false` here because no master derivation is usable, and
+/// so does the all-zero key — reads keep it as a candidate so sealed rows
+/// stay migratable, but no writer may seal under publicly known material,
+/// so it is not an active derivation.
 ///
-/// `false` therefore covers two different situations — unset, and set-but-broken —
-/// and this report deliberately does not distinguish them. A caller that must tell
+/// `false` therefore covers unset and set-but-unusable alike, and this
+/// report deliberately does not distinguish them. A caller that must tell
 /// them apart (a boot path, a health probe) calls
 /// [`master_key_from_env_checked`], which returns an error for the malformed case
 /// instead of folding it into "not active".
@@ -576,7 +581,7 @@ fn portable_key_from(
 /// discloses nothing they do not know; omitting it is what leaves them unable to explain
 /// why five credential families stopped decrypting.
 pub fn master_key_derivation_active() -> bool {
-    master_key_from_env().is_some()
+    matches!(master_key_state(), MasterKeyState::Valid(_))
 }
 
 /// [`portable_key`] with an injected master and NO install key (test seam).
@@ -599,12 +604,12 @@ fn portable_key_with(
 /// a rotation is in flight (S2c), then the family's `legacy` derivation, then the
 /// master-key HMAC derivation when a master key decodes to 32 bytes.
 ///
-/// This is [`portable_key`] widened for READING only. Writes still call
-/// [`portable_key`] (envelope v2 since G5.1, same derivation selection); a reader that
-/// finds a newly installed key can still open rows the legacy and master
-/// branches wrote before it existed.
+/// This is the checked write selection widened for READING only: writes
+/// call [`portable_key_checked`] (envelope v2 since G5.1), while a reader
+/// that finds a newly installed key can still open rows the legacy and
+/// master branches wrote before it existed.
 ///
-/// The install branch lands in the SAME slice as the [`portable_key`] arm
+/// The install branch lands in the SAME slice as the checked write arm
 /// (hazard H1): a writer that used a derivation no reader tries would brick the
 /// install immediately, on its own rows.
 fn candidate_keys(domain: &[u8], legacy: impl Fn(&[u8]) -> [u8; 32]) -> Vec<[u8; 32]> {
@@ -664,21 +669,21 @@ fn candidate_keys_from(
 /// Nothing in production calls this directly yet — there is still no keychain
 /// read, which is S2b-2. But as of S2b-1 the derivation is reachable through the
 /// public path: [`set_install_key`] installs a secret into this process, and
-/// [`portable_key`] and [`candidate_keys`] then select and try it. This function
-/// stays the pure, stateless form of that derivation — what the tests drive, and
-/// what S2c's re-encryption calls per row.
+/// [`portable_key_checked`] and [`candidate_keys`] then select and try it.
+/// This function stays the pure, stateless form of that derivation — what
+/// the tests drive, and what S2c's re-encryption calls per row.
 ///
 /// **S2b-2** resolves the secret from the OS keychain (entry
 /// `oz-pos/at-rest-key.v1`) at boot and hands it to [`set_install_key`];
 /// **S2c** (`oz rekey`) re-writes rows under a newly rotated secret.
 ///
-/// # Why the derivation is separate from [`portable_key`]
+/// # Why the derivation is separate from [`portable_key_checked`]
 ///
-/// [`portable_key`] is load-bearing for READING and its `legacy` arm must stay
-/// byte-identical forever — existing rows decrypt through it. This function is a
-/// third, additive derivation (public-constant legacy, `OZ_MASTER_KEY`,
-/// per-install), and it is reached only through an *installed* key, so a process
-/// that installs none derives exactly as it did before this seam existed.
+/// [`candidate_keys`] is load-bearing for READING and its `legacy` candidate
+/// must stay byte-identical forever — existing rows decrypt through it. This
+/// function is a third, additive derivation (public-constant legacy,
+/// `OZ_MASTER_KEY`, per-install), reached only through an *installed* key, so
+/// a process that installs none derives as it did before this seam existed.
 ///
 /// # Threat model
 ///
@@ -803,11 +808,11 @@ fn install_key_from_process() -> Option<[u8; 32]> {
 /// bool.
 ///
 /// Returns `true` exactly when [`set_install_key`] has installed a key, i.e. when
-/// that key is the derivation [`portable_key`] selects and the first candidate
-/// [`candidate_keys`] tries. It reports **which derivation this process selected**
-/// and nothing else: not whether a keychain source exists, not whether a
-/// deployment is correctly configured, and never any key material — the same
-/// reasoning [`master_key_derivation_active`] records for itself.
+/// that key is the derivation [`portable_key_checked`] selects (when the
+/// writer does not refuse) and first candidate [`candidate_keys`] tries. It
+/// reports **which derivation this process selected** and nothing else: not
+/// whether a keychain source exists, not whether a deployment is correctly
+/// configured, and never key material — cf. [`master_key_derivation_active`].
 ///
 /// It reads the same [`install_key_from_process`] the derivations read, so the
 /// answer cannot drift from the code path it describes.
@@ -829,8 +834,8 @@ pub fn install_key_derivation_active() -> bool {
 /// order is "park the OLD key, promote the NEW one" rather than the reverse — see
 /// `docs/plans/_done/done-plan-c1-install-key-s2b-s2c.md` §6 S2c.
 ///
-/// **It is a READ-ONLY slot and is deliberately NOT consulted by [`portable_key`].**
-/// A write must always use the current key; if the old key could win a write, a
+/// **READ-ONLY slot, deliberately NOT consulted by [`portable_key_checked`].**
+/// A write must always use the current key; if the old key could win one, a
 /// rekey that died half way would leave the surviving rows split across two
 /// writers, which is hazard H1 (candidate branch and write arm ship together) read
 /// in the other direction. It is absent in the steady state, so a process that never
@@ -1045,19 +1050,43 @@ pub fn decrypt_license_api_key(
 /// A value without the crate's ciphertext shape (a pre-sealing plaintext) answers
 /// `false`: it needs sealing too.
 ///
-/// The tolerance asymmetry is deliberate: this uses [`portable_key`], the
-/// read-side selector, because it is only asked about a value that already
-/// DECRYPTED. A malformed master key therefore answers `false` here and the
-/// re-seal attempt that follows is refused by the checked writer — logged by the
-/// caller, never raised as a read error.
+/// This asks the CHECKED writer ([`portable_key_checked`]), never the
+/// tolerant read-side selector: when the writer would refuse — a malformed
+/// or all-zero master key, or confidential writes required with only the
+/// legacy derivation available — there is no current key, so every row
+/// answers `false` and the re-seal attempt that follows is refused by the
+/// checked writer, logged by the caller and never raised as a read error.
+/// Answering through the read selector instead would call a legacy row
+/// (malformed master) or a row sealed under the all-zero key "current"
+/// and a sweep would report a clean no-op over publicly known material.
 #[must_use]
 pub fn is_current_license_api_key_seal(value: &str) -> bool {
+    is_current_license_api_key_seal_from(
+        value,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        confidential_at_rest_writes_required(),
+    )
+}
+
+/// [`is_current_license_api_key_seal`] with every key source injected
+/// (test seam, for the same process-global reason as
+/// [`portable_key_checked_from`]).
+fn is_current_license_api_key_seal_from(
+    value: &str,
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
+) -> bool {
     has_ciphertext_shape(value)
-        && decrypt(
-            value,
-            &portable_key(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
+        && portable_key_checked_policy_from(
+            LICENSE_API_KEY_DOMAIN,
+            install,
+            state,
+            require_confidential,
+            |d| derive_key(d, "static"),
         )
-        .is_ok()
+        .is_ok_and(|key| decrypt(value, &key).is_ok())
 }
 
 /// Re-wrap one stored licence api_key under the CURRENT install/master key, for a
@@ -1097,6 +1126,12 @@ pub fn rewrap_license_api_key(
     value: &str,
     machine_id: Option<&str>,
 ) -> Result<Option<String>, CryptoError> {
+    // Resolve the WRITE key before any no-op shortcut, exactly as
+    // `rewrap_resumable` does: a sweep whose writer would refuse (malformed
+    // or all-zero master, confidential writes with only legacy available)
+    // must say so at once instead of reporting a clean sweep over rows it
+    // cannot seal — including an already-current-looking or empty row.
+    portable_key_checked(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static"))?;
     if value.is_empty() {
         return Ok(None);
     }
@@ -1602,10 +1637,33 @@ pub fn is_legacy_local_api_secret(value: &str) -> bool {
 /// Lets a sweep survey which rows already sit under the current key
 /// without decrypting anything: compare each row's [`survey_envelope`]
 /// key-id against this. It identifies a derivation, never key material.
+///
+/// Empty when the writer would refuse (malformed or all-zero master key,
+/// or confidential writes required with only the legacy derivation
+/// available): a refusing writer stamps nothing, and no envelope carries
+/// an empty key-id, so every survey comparison fails closed instead of
+/// naming the legacy or all-zero derivation as current.
 #[must_use]
 pub fn current_key_id(family: AtRestFamily) -> String {
+    current_key_id_from(
+        family,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        confidential_at_rest_writes_required(),
+    )
+}
+
+/// [`current_key_id`] with every key source injected (test seam).
+fn current_key_id_from(
+    family: AtRestFamily,
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
+) -> String {
     let (domain, legacy) = family.derivation();
-    key_id_for(&portable_key(domain, legacy))
+    portable_key_checked_policy_from(domain, install, state, require_confidential, legacy)
+        .map(|key| key_id_for(&key))
+        .unwrap_or_default()
 }
 
 /// Whether `value` is already a v2 envelope under `family`'s current key.
@@ -1678,7 +1736,7 @@ pub fn rewrap_resumable(family: AtRestFamily, value: &str) -> Result<RewrapOutco
 /// use [`rewrap_resumable`] to tell that state apart from a rewrite.
 ///
 /// This is the read half of a rotation. The write half is the `encrypt_*` arm
-/// [`portable_key`] selects, which is always the current key.
+/// [`portable_key_checked`] selects, which is always the current key.
 ///
 /// # Errors
 ///
@@ -1700,10 +1758,33 @@ pub fn rewrap(family: AtRestFamily, value: &str) -> Result<Option<String>, Crypt
 /// must block the retirement. Envelope version is not asked here: a v1 row
 /// under the current key answers `true` (retirement is safe) even though
 /// [`is_current_envelope`] answers `false` (conversion is incomplete).
+///
+/// A writer that would refuse has no current key, so this answers
+/// `false` for every row in that state — retirement must not proceed on
+/// the strength of a legacy or all-zero derivation the writer rejects.
 #[must_use]
 pub fn opens_under_current_key_only(family: AtRestFamily, value: &str) -> bool {
+    opens_under_current_key_only_from(
+        family,
+        value,
+        install_key_from_process().as_ref(),
+        master_key_state(),
+        confidential_at_rest_writes_required(),
+    )
+}
+
+/// [`opens_under_current_key_only`] with every key source injected
+/// (test seam).
+fn opens_under_current_key_only_from(
+    family: AtRestFamily,
+    value: &str,
+    install: Option<&[u8; 32]>,
+    state: &MasterKeyState,
+    require_confidential: bool,
+) -> bool {
     let (domain, legacy) = family.derivation();
-    decrypt(value, &portable_key(domain, legacy)).is_ok()
+    portable_key_checked_policy_from(domain, install, state, require_confidential, legacy)
+        .is_ok_and(|key| decrypt(value, &key).is_ok())
 }
 
 // ── Internal encrypt / decrypt ───────────────────────────────────────

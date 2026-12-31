@@ -148,6 +148,11 @@ const DECLARED: string[] = [
   'features/settings/hooks/useDataSyncDraft.ts',
   'features/settings/screens/CreditFacilityCard.tsx',
   'features/settings/screens/DiagnosticExportCard.tsx',
+  // LOAD: the statements effect re-reads income/balance on period/token change;
+  // tokenless it reads nothing and the cards render their empty states. The
+  // mutations go through the run helper, which reports a missing session with the
+  // auth-required copy instead of returning silently.
+  'features/settings/screens/GeneralLedgerScreen.tsx',
   'features/settings/screens/LocalPaymentSettingsCard.tsx',
   'features/settings/screens/ReceiptFormatSettingsCard.tsx',
   'features/settings/screens/RegionalSettingsCard.tsx',
@@ -194,7 +199,7 @@ function offenders(): string[] {
 
 describe('a bare sessionToken guard is a load, not a silent action', () => {
   it('the set of files with a bare guard is exactly the declared debt', () => {
-    // A DECLARED ledger, not a pass. 70 files carry 153 bare guards and the sweep is
+    // A DECLARED ledger, not a pass. 71 files carry 154 bare guards and the sweep is
     // not done, so the file states which ones rather than pretending the shape is gone.
     //
     // It fails in BOTH directions, which is what makes it a ledger rather than a

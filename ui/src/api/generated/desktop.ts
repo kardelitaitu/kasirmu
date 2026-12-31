@@ -13061,7 +13061,7 @@ export type SaleLineMargin = {
 	margin_minor: number,
 	/**
 	 *  Margin as a percentage of the line total (`margin / total × 100`).
-	 *  0.0 when the line total is zero. Negative for loss-leader lines.
+	 *  0.0 when the line total is non-positive. Negative for loss-leader lines.
 	 */
 	margin_percent: number | null,
 };

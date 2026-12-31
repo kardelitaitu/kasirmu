@@ -18,12 +18,13 @@
 //! All key material here is synthetic and fixed; nothing real is read.
 
 use kasirmu_crypto::{
-    AtRestFamily, CryptoError, MasterKeyError, decrypt_sync_api_key, encrypt_cloud_export_secret,
-    encrypt_lan_psk, encrypt_lan_tls_key, encrypt_license_api_key, encrypt_local_api_secret,
-    encrypt_payment_gateway_config, encrypt_pg_sync_password, encrypt_profile_field,
-    encrypt_rate_api_key, encrypt_smtp_at_rest, encrypt_sync_api_key, encrypt_sync_terminal_secret,
-    encrypt_webhook_secret, master_key_derivation_active, master_key_from_env_checked,
-    rewrap_license_api_key, rewrap_resumable,
+    AtRestFamily, CryptoError, MasterKeyError, current_key_id, decrypt_sync_api_key,
+    encrypt_cloud_export_secret, encrypt_lan_psk, encrypt_lan_tls_key, encrypt_license_api_key,
+    encrypt_local_api_secret, encrypt_payment_gateway_config, encrypt_pg_sync_password,
+    encrypt_profile_field, encrypt_rate_api_key, encrypt_smtp_at_rest, encrypt_sync_api_key,
+    encrypt_sync_terminal_secret, encrypt_webhook_secret, is_current_envelope,
+    is_current_license_api_key_seal, master_key_derivation_active, master_key_from_env_checked,
+    opens_under_current_key_only, rewrap_license_api_key, rewrap_resumable,
 };
 
 const CHILD_ENV: &str = "KASIRMU_CRYPTO_ENV_CHILD";
@@ -107,6 +108,18 @@ fn master_key_env_child_entry() {
                 "a malformed key is not an active derivation"
             );
         }
+        "known-zero" => {
+            let err = master_key_from_env_checked()
+                .expect_err("the all-zero master key must be refused by the checked accessor");
+            assert!(
+                matches!(err, MasterKeyError::KnownZero { var } if var == PREFERRED_ENV),
+                "the error must name {PREFERRED_ENV}, got {err:?}"
+            );
+            assert!(
+                !master_key_derivation_active(),
+                "publicly known key material is not an active master derivation"
+            );
+        }
         other => panic!("unknown child kind {other}"),
     }
 
@@ -115,6 +128,50 @@ fn master_key_env_child_entry() {
             let sealed = encrypt_sync_api_key(PLAINTEXT).expect("seal in child");
             assert_ne!(sealed, PLAINTEXT);
             println!("SEALED={sealed}");
+        }
+        "seal-licence" => {
+            let sealed = encrypt_license_api_key(PLAINTEXT).expect("seal licence in child");
+            println!("SEALED={sealed}");
+        }
+        "refuse-current" => {
+            // Input is "<sync legacy row>|<licence legacy row>", both sealed
+            // with no master key. A writer that would REFUSE (malformed or
+            // all-zero master) has no current key, so no row may report
+            // current and no rewrap may report a clean no-op over it.
+            let input = std::env::var(CHILD_INPUT_ENV).expect("refuse-current needs rows");
+            let (sync_row, licence_row) = input
+                .split_once('|')
+                .expect("refuse-current input must be <sync>|<licence>");
+            assert!(
+                !is_current_license_api_key_seal(licence_row),
+                "a legacy licence row is not current when the writer refuses"
+            );
+            assert!(
+                matches!(
+                    rewrap_license_api_key(licence_row, None),
+                    Err(CryptoError::MalformedMasterKey(_))
+                ),
+                "licence rewrap must refuse, never report Ok(None) as a clean sweep"
+            );
+            assert!(
+                matches!(
+                    rewrap_license_api_key("", None),
+                    Err(CryptoError::MalformedMasterKey(_))
+                ),
+                "even an empty licence row must not report a clean sweep"
+            );
+            assert!(
+                !is_current_envelope(AtRestFamily::SyncApiKey, sync_row),
+                "a legacy row is not a current envelope when the writer refuses"
+            );
+            assert!(
+                !opens_under_current_key_only(AtRestFamily::SyncApiKey, sync_row),
+                "no current key exists when the writer refuses"
+            );
+            assert!(
+                current_key_id(AtRestFamily::SyncApiKey).is_empty(),
+                "a refusing writer stamps no key id, so survey compares fail closed"
+            );
         }
         "open-ok" => {
             let input = std::env::var(CHILD_INPUT_ENV).expect("open-ok needs an input row");
@@ -232,6 +289,15 @@ fn seal_in_child(kind: &str, preferred: Option<&str>, legacy: Option<&str>) -> S
         .to_string()
 }
 
+fn seal_licence_in_child(kind: &str, preferred: Option<&str>, legacy: Option<&str>) -> String {
+    let stdout = run_child(kind, "seal-licence", preferred, legacy, None);
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("SEALED="))
+        .unwrap_or_else(|| panic!("child {kind}:seal-licence printed no SEALED line: {stdout}"))
+        .to_string()
+}
+
 #[test]
 fn master_key_environment_governs_writers_and_readers_across_processes() {
     let (a, b) = (key_a(), key_b());
@@ -309,5 +375,28 @@ fn master_key_environment_governs_writers_and_readers_across_processes() {
         None,
         Some(MALFORMED),
         None,
+    );
+
+    // Current-writer predicates under a refusing master: the legacy rows
+    // above must not report current, and licence rewrap must not report a
+    // clean no-op, in either the malformed or the all-zero state. The
+    // all-zero state also refuses every writer exactly like malformed.
+    let licence_legacy_row = seal_licence_in_child("absent", None, None);
+    let combined = format!("{legacy_row}|{licence_legacy_row}");
+    run_child(
+        "malformed-preferred",
+        "refuse-current",
+        Some(MALFORMED),
+        None,
+        Some(&combined),
+    );
+    let zero = "00".repeat(32);
+    run_child("known-zero", "refuse-writes", Some(&zero), None, None);
+    run_child(
+        "known-zero",
+        "refuse-current",
+        Some(&zero),
+        None,
+        Some(&combined),
     );
 }

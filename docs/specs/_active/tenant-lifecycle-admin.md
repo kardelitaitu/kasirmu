@@ -67,7 +67,7 @@ Mirror of `handleWebRevokeDevice` with `adminAuth` instead of session auth.
 
 ### 3. `POST /api/v1/admin/tenants/{id}/renew` — extended (backward compatible)
 Body gains optional `"expires_at": "YYYY-MM-DD"`. Rules:
-- Both `days` and `expires_at` → `400`; neither → `days` defaults 365 (unchanged).
+- Both `days` and `expires_at` → `400`; neither → `days` defaults 365 (unchanged), where "neither" means an empty body or `{}` only — an unknown/misspelled field, explicit `null`, `days:0`, or empty `expires_at` → `400`, subscription untouched (never the silent default year).
 - Date is **inclusive**: stored as `23:59:59Z` of that date (operator intent: "paid through Aug 1").
 - Must be in the future → `400 {"error": "expires_at must be in the future"}`.
 - **Re-signs** the subscription with the new expiry (payload must match the row or offline POS trust breaks) — same `signSubscription` path as B29.

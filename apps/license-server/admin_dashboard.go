@@ -19,13 +19,13 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -447,10 +447,18 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 func parseRenewRequest(e *core.RequestEvent) (req renewRequest, handled bool, err error) {
 	if e.Request.Body != nil {
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			// Malformed/oversized body must not silently renew
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil {
+			// Oversized/unreadable body must not silently renew
 			// for the 365-day default.
 			return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
+			decoded, handled, err := decodeRenewBody(e, raw)
+			if handled {
+				return decoded, true, err
+			}
+			req = decoded
 		}
 	}
 	if req.Days < 0 || req.Days > 3650 {
@@ -458,6 +466,47 @@ func parseRenewRequest(e *core.RequestEvent) (req renewRequest, handled bool, er
 	}
 	if req.ExpiresAt != "" && req.Days > 0 {
 		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "use days or expires_at, not both"})
+	}
+	return req, false, nil
+}
+
+// decodeRenewBody validates and decodes a non-empty renew body:
+// presence is checked on the raw object (see the comment inside), so
+// an instruction the struct cannot see refuses instead of granting
+// the default year. When handled is true the refusal response has
+// already been written.
+func decodeRenewBody(e *core.RequestEvent, raw []byte) (req renewRequest, handled bool, err error) {
+	// An empty body or {} is the deliberate 365-day
+	// default. A body carrying an instruction the
+	// struct cannot see must refuse instead of
+	// decoding to the zero value and granting that
+	// default year: a misspelled field name, an
+	// explicit null, days:0, or an empty expires_at
+	// all used to renew +365d. Presence is checked
+	// on the raw object because null and absent
+	// decode identically into the struct.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	for name, value := range fields {
+		if name != "days" && name != "expires_at" {
+			return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "unknown field in renew body (use days or expires_at)"})
+		}
+		if string(value) == "null" {
+			return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+		}
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if _, present := fields["days"]; present && req.Days == 0 {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "days must be between 1 and 3650"})
+	}
+	if _, present := fields["expires_at"]; present && req.ExpiresAt == "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be YYYY-MM-DD"})
 	}
 	return req, false, nil
 }
@@ -558,23 +607,9 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
 		}
 
-		var req tierOverrideRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-		if req.TierKey == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "tier_key is required"})
-		}
-		// B30: validate against the known tier set up front. An unknown
-		// key used to fall through to the SelectField schema and surface
-		// as a 500 "tier override failed" — an internal error for what is
-		// really bad input (and MRR would price unknown keys at $0).
-		if _, known := TierPriceUSD[req.TierKey]; !known {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "unknown tier_key"})
-		}
-		if len([]rune(req.Reason)) > 1024 {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+		req, handled, err := parseTierOverrideRequest(e)
+		if handled {
+			return err
 		}
 
 		// Serialize on the per-tenant lock the tenant-facing
@@ -611,37 +646,8 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier", "change tier"); handled {
 			return handledErr
 		}
-		switch sub.GetString("status") {
-		case "expired":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"})
-		case "grace_period":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
-		case "active":
-			// The only status a tier change may re-sign (subject to
-			// the lapsed-date check below).
-		default:
-			// Fail closed on an unrecognised status (future schema
-			// value, legacy/imported row, empty): falling through
-			// would force it active and re-sign it at the new tier,
-			// the same resurrection the named refusals above close,
-			// reached by spelling. Mirrors the pause/resume default
-			// arms and mapPaddleStatus.
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to change tier"})
-		}
-
-		// Active-but-lapsed is the same resurrection with a stale
-		// status string: nothing flips an active row to expired at
-		// expires_at (pause.go errPauseSubscriptionExpired), so the
-		// date decides. This handler re-signs status active at the
-		// new tier without extending expires_at, and the client
-		// grace deadline is expires_at + the NEW tier offline grace
-		// (premium 30d / enterprise 60d vs pro 14d) — upgrading a
-		// lapsed row would extend or revive an unpaid period at the
-		// higher quotas. Renew first (it extends from now and
-		// reactivates), then change tier. A missing/zero expiry
-		// fails closed the same way.
-		if !sub.GetDateTime("expires_at").Time().After(time.Now().UTC()) {
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription period has lapsed; renew before changing tier"})
+		if handledErr, handled := refuseTierChangeStatus(e, sub); handled {
+			return handledErr
 		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
@@ -681,6 +687,128 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			tenant.Id, maskEmail(tenant.GetString("email")), req.TierKey, req.Reason)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok", "tier_key": req.TierKey})
 	}
+}
+
+// parseTierOverrideRequest decodes and validates the tier-override
+// body, mirroring parseRenewRequest: a body carrying an instruction
+// the struct cannot see refuses instead of applying the tier change
+// anyway. When handled is true the refusal response has already
+// been written.
+func parseTierOverrideRequest(e *core.RequestEvent) (req tierOverrideRequest, handled bool, err error) {
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		// Oversized/unreadable/empty body must not silently
+		// apply (or half-apply) a tier change.
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	// tier_key is required and reason is the optional audit
+	// trail, so {"tier_key":"premium"} and an explicit empty
+	// reason are legitimate. A body carrying an instruction
+	// the struct cannot see must refuse instead of applying
+	// the tier change anyway: a misspelled or null reason
+	// used to drop the audit trail silently, an unknown
+	// field (e.g. months) was ignored while the operator
+	// believed the override constrained, a whitespace-only
+	// reason recorded an audit entry that says nothing, and
+	// a null tier_key decoded to the empty string. Presence
+	// is checked on the raw object because null and absent
+	// decode identically into the struct. Mirrors the admin
+	// renew / enterprise-code field refusals.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if handled, err := validateTierOverrideFields(e, fields); handled {
+		return req, true, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if req.Reason != "" && strings.TrimSpace(req.Reason) == "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must not be blank"})
+	}
+	if req.TierKey == "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "tier_key is required"})
+	}
+	// B30: validate against the known tier set up front. An unknown
+	// key used to fall through to the SelectField schema and surface
+	// as a 500 "tier override failed" — an internal error for what is
+	// really bad input (and MRR would price unknown keys at $0).
+	if _, known := TierPriceUSD[req.TierKey]; !known {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "unknown tier_key"})
+	}
+	if len([]rune(req.Reason)) > 1024 {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+	}
+	return req, false, nil
+}
+
+// validateTierOverrideFields refuses unknown or null fields in the
+// tier-override body, in sorted name order so the refusal names a
+// deterministic field. When handled is true the refusal response has
+// already been written.
+func validateTierOverrideFields(e *core.RequestEvent, fields map[string]json.RawMessage) (handled bool, err error) {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "tier_key", "reason":
+		default:
+			return true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "unknown field " + name + " in tier-override body (use tier_key or reason)",
+			})
+		}
+		if string(fields[name]) == "null" {
+			return true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+		}
+	}
+	return false, nil
+}
+
+// refuseTierChangeStatus refuses a tier change on a subscription
+// whose status (or lapsed expiry) would make re-signing it active a
+// resurrection; only a live active row may change tier. When handled
+// is true the refusal response has already been written.
+func refuseTierChangeStatus(e *core.RequestEvent, sub *core.Record) (error, bool) {
+	switch sub.GetString("status") {
+	case "expired":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"}), true
+	case "grace_period":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"}), true
+	case "active":
+		// The only status a tier change may re-sign (subject to
+		// the lapsed-date check below).
+	default:
+		// Fail closed on an unrecognised status (future schema
+		// value, legacy/imported row, empty): falling through
+		// would force it active and re-sign it at the new tier,
+		// the same resurrection the named refusals above close,
+		// reached by spelling. Mirrors the pause/resume default
+		// arms and mapPaddleStatus.
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to change tier"}), true
+	}
+
+	// Active-but-lapsed is the same resurrection with a stale
+	// status string: nothing flips an active row to expired at
+	// expires_at (pause.go errPauseSubscriptionExpired), so the
+	// date decides. This handler re-signs status active at the
+	// new tier without extending expires_at, and the client
+	// grace deadline is expires_at + the NEW tier offline grace
+	// (premium 30d / enterprise 60d vs pro 14d) — upgrading a
+	// lapsed row would extend or revive an unpaid period at the
+	// higher quotas. Renew first (it extends from now and
+	// reactivates), then change tier. A missing/zero expiry
+	// fails closed the same way.
+	if !sub.GetDateTime("expires_at").Time().After(time.Now().UTC()) {
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription period has lapsed; renew before changing tier"}), true
+	}
+	return nil, false
 }
 
 // ── GET /api/v1/admin/health ──────────────────────────────────────

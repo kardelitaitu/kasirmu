@@ -36,7 +36,7 @@ Features are gated by the `get_subscription_capabilities` IPC. The dev database 
      so the failure paths stay exercisable. If you are checking "does the gate hold", a
      dev build will not automatically hide the answer.
   3. It is **desktop-only**. The caller passes `debug_upgrade: true`
-     (`apps/desktop-tauri/src/commands/subscription.rs:143`, the `#[allow(dead_code)]` helper its sibling test file calls); the tablet never calls it. That divergence is
+     (the desktop bridge context sets it at `apps/desktop-tauri/src/commands/authz.rs:212`); the tablet never calls it. That divergence is
      preserved on purpose by the consolidation design, and the tablet caps gap is
      recorded as its owner's separate task — so a feature that works under `cargo tauri
      dev` on desktop can still be correctly gated off on tablet.

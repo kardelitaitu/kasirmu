@@ -6,13 +6,13 @@ findings: MSL-2 FIXED — void_sale enforces the transition matrix (Active-to-Vo
 next: none | perf: N/A
 MSL-2 is CLOSED: void_sale enforces the transition matrix via
 SaleStatus::can_transition_to(sale.status, SaleStatus::Voided) at
-service.rs:76, so an already-voided sale is rejected and a Completed sale is
+service.rs:108, so an already-voided sale is rejected and a Completed sale is
 refused with refund-flow guidance instead of being voided directly, verified
 2026-10-04.
 */
 
 use crate::error::SalesError;
-use foundation::{Cart, SaleStatus};
+use foundation::{Cart, Money, SaleStatus};
 use rusqlite::Connection;
 
 use crate::models::Sale;
@@ -42,6 +42,28 @@ impl SalesService {
         let mut sale = Sale::from_cart_with_user(cart, user_id).ok_or_else(|| {
             SalesError::validation("cart", "failed to construct sale from cart — corrupt total")
         })?;
+
+        // `Sale::from_cart_with_user` leaves `subtotal` zero because
+        // tax computation owns it on the core settlement doors; this
+        // door computes no tax, so without this stamp every completed
+        // sale it persists reads subtotal 0 against a real total and
+        // its lines — the discount residual (`subtotal - total`) and
+        // any refund proration keyed on the subtotal then have no
+        // gross figure to work from. The header contract is subtotal
+        // == sum of line totals, checked like every other money sum.
+        let subtotal_minor = sale
+            .lines
+            .iter()
+            .try_fold(0_i64, |acc, line| {
+                acc.checked_add(line.line_total.minor_units)
+            })
+            .ok_or_else(|| {
+                SalesError::validation("subtotal", "sale subtotal overflows minor units")
+            })?;
+        sale.subtotal = Money {
+            minor_units: subtotal_minor,
+            currency: sale.currency,
+        };
 
         sale.payment_method = Some(payment_method);
         sale.transition_to(SaleStatus::Active)?;

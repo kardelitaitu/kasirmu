@@ -451,3 +451,39 @@ fn dangling_symlink_grants_file_is_an_error_not_empty_grants() {
         "expected Manifest refusal, got {err:?}"
     );
 }
+
+#[test]
+fn grants_value_that_is_not_an_object_is_refused() {
+    // `grants` as a list or scalar is not "no approvals" — it is a
+    // malformed approval store and must fail closed naming the file.
+    for body in [
+        r#"{"schema_version":1,"grants":[]}"#,
+        r#"{"schema_version":1,"grants":"cart:read"}"#,
+        r#"{"schema_version":1,"grants":42}"#,
+    ] {
+        let dir = kasirmu_test_support::tempdir();
+        std::fs::write(dir.path().join(GRANTS_FILE_NAME), body).unwrap();
+        let err = load(dir.path())
+            .expect_err("non-object grants must refuse")
+            .to_string();
+        assert!(
+            err.contains(GRANTS_FILE_NAME),
+            "refusal must name the file, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn non_utf8_grants_file_is_refused_not_read_as_empty() {
+    // Invalid UTF-8 in the approval store is a broken store, never an
+    // absent one: it must refuse rather than load as no grants.
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::write(dir.path().join(GRANTS_FILE_NAME), [0xff, 0xfe, b'{']).unwrap();
+    let err = load(dir.path())
+        .expect_err("non-UTF-8 grants must refuse")
+        .to_string();
+    assert!(
+        err.contains("UTF-8"),
+        "refusal must name the encoding problem, got: {err}"
+    );
+}

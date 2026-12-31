@@ -7,28 +7,16 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
-// Retained for the sibling test module, which reaches these through its
-// glob import of this module; the command bodies no longer name them.
-#[allow(unused_imports)]
-use kasirmu_core::db::Store;
 use kasirmu_core::loyalty::{
     LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction,
 };
 
-// Retained for the sibling test module (gate keys);
-// the shims no longer name the permission constants.
-#[allow(unused_imports)]
-use kasirmu_core::permissions;
-
 pub use kasirmu_bridge::loyalty::RedeemResult;
 
-/// Verify a loyalty permission against the global identity database.
-///
-/// Thin adapter over `kasirmu_bridge::loyalty::require_loyalty_permission`: the
-/// name, parameter list and `Result<_, AppError>` type are unchanged so the
-/// sibling test module keeps exercising the global-identity-DB gate (ADR #4 /
-/// ADR #7) through `AppState`.
-#[allow(dead_code)] // retained by the Wave-B extraction contract for sibling tests
+/// Test-only adapter over `kasirmu_bridge::loyalty::require_loyalty_permission`: the
+/// sibling tests exercise the global-identity-DB gate (ADR #4 / ADR #7)
+/// through `AppState`; production doors reach the bridge directly.
+#[cfg(test)]
 async fn require_loyalty_permission(
     state: &AppState,
     user_id: &str,

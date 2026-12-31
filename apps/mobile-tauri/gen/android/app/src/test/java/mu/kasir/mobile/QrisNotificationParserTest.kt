@@ -1141,7 +1141,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(text, settled)
-            assertEquals(text, 50000L, settled!!.amountMinor)
+            assertEquals(text, 50000L, requireNotNull(settled).amountMinor)
         }
     }
 
@@ -1504,6 +1504,52 @@ class QrisNotificationParserTest {
             )
             assertNotNull(text, settled)
             assertEquals(text, amount, requireNotNull(settled).amountMinor)
+        }
+    }
+
+    // Expense / balance-decrease phrasing with no destination:
+    // "Pengeluaran QRIS Rp 50.000 berhasil" (the owner spending
+    // from the same e-wallet the POS listens to) and "Pembayaran
+    // QRIS Rp 50.000 berhasil, saldo berkurang" carry the
+    // qris/pembayaran/berhasil payment keywords, name no ke
+    // destination, and matched no reject phrase, so money that
+    // left read as money arriving and could auto-confirm a
+    // pending sale of that amount. Refusing is fail-safe: a
+    // settled payment whose text also mentions an expense or a
+    // decrease falls back to manual confirmation.
+    @Test
+    fun expenseAndBalanceDecreaseNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "id.dana" to "Pengeluaran QRIS Rp 50.000 berhasil",
+            "com.bca" to
+                "Pengeluaran sebesar Rp 50.000, transaksi berhasil",
+            "id.dana" to "Pengeluaranmu Rp 50.000, pembayaran berhasil",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 berhasil, saldo berkurang",
+            "com.bca" to "Dana berkurang Rp 50.000, transaksi berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI",
+            "com.bca" to
+                "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(50000L, requireNotNull(settled).amountMinor)
         }
     }
 

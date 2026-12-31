@@ -1196,7 +1196,7 @@ fn recover_pg_snapshot(
     oldest_available: Option<&str>,
 ) -> SyncResult<usize> {
     let imported = import_snapshot(store, snapshot)?;
-    store.set_sync_pull_state(oldest_available, None)?;
+    store.set_sync_pull_state(crate::queue::recovery_anchor(oldest_available), None)?;
     Ok(imported)
 }
 

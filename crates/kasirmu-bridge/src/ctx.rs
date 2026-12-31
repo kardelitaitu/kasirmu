@@ -186,6 +186,28 @@ pub(crate) fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
     }
 }
 
+/// Open a store connection by id, naming a failed open as the Internal
+/// fault it is. The one bridge spelling of the `db_manager.open_store`
+/// plus `opening store db: {e}` pair every scoped door used to
+/// inline (some modules still carry local copies).
+pub(crate) fn open_store_conn(
+    ctx: &BridgeCtx<'_>,
+    store_id: &str,
+) -> Result<Arc<StdMutex<Connection>>, BridgeError> {
+    ctx.db_manager
+        .open_store(store_id)
+        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
+}
+
+/// Lock an opened store connection, naming a poisoned lock as the
+/// Internal fault it is — the lock twin of [`open_store_conn`].
+pub(crate) fn lock_store_db(
+    conn: &Arc<StdMutex<Connection>>,
+) -> Result<std::sync::MutexGuard<'_, Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
 /// How long a token may keep resolving before the identity DB is re-read.
 ///
 /// [`BridgeCtx::resolve_session`](crate::ctx::BridgeCtx::resolve_session) runs on every scoped command, so a read there

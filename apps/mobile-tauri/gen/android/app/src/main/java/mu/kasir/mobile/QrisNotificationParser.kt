@@ -329,7 +329,12 @@ object QrisNotificationParser {
     // berhasil", "Pembayaran cicilan Rp 50.000 berhasil" and
     // debt repayment ("Pembayaran pinjaman/kredit/utang/hutang
     // Rp 50.000 berhasil", the plain nouns beside the cicilan/
-    // angsuran and kartu kredit forms) carry
+    // angsuran and kartu kredit forms), and expense / balance-
+    // decrease phrasing ("Pengeluaran QRIS Rp 50.000 berhasil",
+    // "Pembayaran QRIS Rp 50.000 berhasil, saldo berkurang" --
+    // the owner spending from the same e-wallet the POS listens
+    // to, the amount ahead of the decrease so no balance label
+    // sets the figure aside) carry
     // the pembayaran/berhasil/qris payment keywords, name no
     // destination for OUTGOING_DIRECTION_REGEX, and match no
     // reject phrase, so money that just left read as money
@@ -349,7 +354,8 @@ object QrisNotificationParser {
             """isi\s+ulang\b|cicilan\b|angsuran\b)""" +
             """|\bpembayaran\s+(?:pln|listrik|bpjs|pdam|telkom|""" +
             """indihome|internet|telepon|pascabayar|pajak|""" +
-            """kartu\s+kredit|pinjaman|kredit|utang|hutang)\b"""
+            """kartu\s+kredit|pinjaman|kredit|utang|hutang)\b""" +
+            """|\b(?:pengeluaran(?:mu|nya)?|berkurang)\b"""
     )
 
     // Outgoing subject with an auxiliary the reject phrases do not

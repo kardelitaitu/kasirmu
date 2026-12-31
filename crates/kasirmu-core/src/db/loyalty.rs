@@ -170,17 +170,10 @@ impl Store<'_> {
              WHERE account_id = ?1 AND sale_id = ?2 AND txn_type = ?3
              LIMIT 1",
         )?;
-        match stmt.query_row(params![account_id, sale_id, txn_type], |row| {
-            Ok(LoyaltyTransaction {
-                id: row.get("id")?,
-                account_id: row.get("account_id")?,
-                sale_id: row.get("sale_id")?,
-                points: row.get("points")?,
-                txn_type: row.get("txn_type")?,
-                description: row.get("description")?,
-                created_at: row.get("created_at")?,
-            })
-        }) {
+        match stmt.query_row(
+            params![account_id, sale_id, txn_type],
+            loyalty_transaction_from_row,
+        ) {
             Ok(transaction) => Ok(Some(transaction)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(error) => Err(error.into()),
@@ -231,17 +224,7 @@ impl Store<'_> {
              ORDER BY created_at DESC LIMIT 20",
         )?;
         let recent_transactions: Vec<LoyaltyTransaction> = stmt
-            .query_map(params![account.id], |row| {
-                Ok(LoyaltyTransaction {
-                    id: row.get("id")?,
-                    account_id: row.get("account_id")?,
-                    sale_id: row.get("sale_id")?,
-                    points: row.get("points")?,
-                    txn_type: row.get("txn_type")?,
-                    description: row.get("description")?,
-                    created_at: row.get("created_at")?,
-                })
-            })?
+            .query_map(params![account.id], loyalty_transaction_from_row)?
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
 
@@ -303,17 +286,7 @@ impl Store<'_> {
                  ORDER BY created_at DESC LIMIT 5",
             )?;
             let recent_transactions: Vec<LoyaltyTransaction> = txn_stmt
-                .query_map(params![account.id], |row| {
-                    Ok(LoyaltyTransaction {
-                        id: row.get("id")?,
-                        account_id: row.get("account_id")?,
-                        sale_id: row.get("sale_id")?,
-                        points: row.get("points")?,
-                        txn_type: row.get("txn_type")?,
-                        description: row.get("description")?,
-                        created_at: row.get("created_at")?,
-                    })
-                })?
+                .query_map(params![account.id], loyalty_transaction_from_row)?
                 .map(|r| Ok(r?))
                 .collect::<Result<Vec<_>, CoreError>>()?;
 
@@ -620,6 +593,22 @@ impl Store<'_> {
     }
 }
 
+/// Map one `loyalty_transactions` row (the shared column list every
+/// loyalty reader selects) to a [`LoyaltyTransaction`].
+fn loyalty_transaction_from_row(
+    row: &rusqlite::Row<'_>,
+) -> Result<LoyaltyTransaction, rusqlite::Error> {
+    Ok(LoyaltyTransaction {
+        id: row.get("id")?,
+        account_id: row.get("account_id")?,
+        sale_id: row.get("sale_id")?,
+        points: row.get("points")?,
+        txn_type: row.get("txn_type")?,
+        description: row.get("description")?,
+        created_at: row.get("created_at")?,
+    })
+}
+
 /// Fetch the `earn` ledger row for a sale, if any (idempotency lookup).
 fn fetch_earn_txn(
     conn: &rusqlite::Connection,
@@ -632,17 +621,7 @@ fn fetch_earn_txn(
          WHERE account_id = ?1 AND sale_id = ?2 AND txn_type = 'earn'
          LIMIT 1",
     )?;
-    let result = stmt.query_row(params![account_id, sale_id], |row| {
-        Ok(LoyaltyTransaction {
-            id: row.get("id")?,
-            account_id: row.get("account_id")?,
-            sale_id: row.get("sale_id")?,
-            points: row.get("points")?,
-            txn_type: row.get("txn_type")?,
-            description: row.get("description")?,
-            created_at: row.get("created_at")?,
-        })
-    });
+    let result = stmt.query_row(params![account_id, sale_id], loyalty_transaction_from_row);
     match result {
         Ok(t) => Ok(Some(t)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),

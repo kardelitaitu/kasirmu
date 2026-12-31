@@ -762,6 +762,123 @@ fn requeue_across_stores_finds_bound_store_and_not_found_shape() {
     assert_eq!(delivery.status, "pending");
 }
 
+#[test]
+fn requeue_across_stores_bound_refuses_foreign_and_orphaned_rows() {
+    // Twin of `list_webhook_deliveries_bound` for the mutation door:
+    // authorizing the store DBs in the scan set is not enough when a
+    // dead letter sitting in store-1's DB names an endpoint bound to
+    // store-b (migration, restored backup, writer drift) -- a
+    // store-1-only caller must not resurrect another branch's
+    // delivery. An orphaned row (endpoint deleted) can never
+    // deliver, so it refuses too, unlike the log where it stays.
+    // Both answer the not-found shape and stay dead-lettered. A
+    // foreign copy must not shadow the legit copy in its bound
+    // store later in the scan.
+    let global = conn();
+    let own = create(&global, "store-1", Some(5)).unwrap();
+    let foreign = create(&global, "store-b", Some(5)).unwrap();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-requeue-bound");
+    let store1_path = scratch.path().join("store-1.sqlite");
+    {
+        let mut c = Connection::open(&store1_path).unwrap();
+        kasirmu_core::migrations::run(&mut c).unwrap();
+    }
+    let store1 = Connection::open(&store1_path).unwrap();
+    seed_delivery(
+        &store1,
+        "del-mismatched",
+        &foreign.endpoint.id,
+        "evt-mismatched",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    seed_delivery(
+        &store1,
+        "del-orphaned",
+        "endpoint-gone",
+        "evt-orphaned",
+        "dead_letter",
+        "2026-12-20T12:01:00.000Z",
+    );
+    for delivery_id in ["del-mismatched", "del-orphaned"] {
+        let store1 = Connection::open(&store1_path).unwrap();
+        let err = requeue_delivery_across_stores_bound(
+            &global,
+            vec![("store-1".into(), store1)],
+            delivery_id,
+            now(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, WebhookDoorError::Invalid(ref m) if m == DELIVERY_NOT_FOUND),
+            "{delivery_id}: {err:?}"
+        );
+        let check = Connection::open(&store1_path).unwrap();
+        assert_eq!(
+            get_webhook_delivery(&check, delivery_id)
+                .unwrap()
+                .unwrap()
+                .status,
+            "dead_letter",
+            "{delivery_id} must not be requeued"
+        );
+    }
+    // Same delivery id legitimately in its bound store, foreign
+    // copy first in the scan: the bound copy requeues, and the
+    // endpoint rides back for the caller's audit write.
+    let store_b = conn();
+    seed_delivery(
+        &store_b,
+        "del-mismatched",
+        &foreign.endpoint.id,
+        "evt-mismatched-b",
+        "dead_letter",
+        "2026-12-20T12:02:00.000Z",
+    );
+    let store1 = Connection::open(&store1_path).unwrap();
+    let (store_id, delivery, _conn, endpoint) = requeue_delivery_across_stores_bound(
+        &global,
+        vec![("store-1".into(), store1), ("store-b".into(), store_b)],
+        "del-mismatched",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(store_id, "store-b");
+    assert_eq!(delivery.status, "pending");
+    assert_eq!(delivery.attempts, 0);
+    assert_eq!(endpoint.id, foreign.endpoint.id);
+    assert_eq!(endpoint.store_id, "store-b");
+    let check = Connection::open(&store1_path).unwrap();
+    assert_eq!(
+        get_webhook_delivery(&check, "del-mismatched")
+            .unwrap()
+            .unwrap()
+            .status,
+        "dead_letter",
+        "foreign copy stays untouched"
+    );
+    // Own-bound row requeues through the bound door as before.
+    let store1 = Connection::open(&store1_path).unwrap();
+    seed_delivery(
+        &store1,
+        "del-own",
+        &own.endpoint.id,
+        "evt-own",
+        "dead_letter",
+        "2026-12-20T12:03:00.000Z",
+    );
+    let (store_id, delivery, _conn, endpoint) = requeue_delivery_across_stores_bound(
+        &global,
+        vec![("store-1".into(), store1)],
+        "del-own",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(store_id, "store-1");
+    assert_eq!(delivery.status, "pending");
+    assert_eq!(endpoint.id, own.endpoint.id);
+}
+
 /// A destination that revalidation refuses at ping time (the
 /// endpoint was registered before the port became one of the
 /// desktop's own listeners) is a caller-fixable refusal, not a

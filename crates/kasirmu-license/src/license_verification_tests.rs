@@ -570,7 +570,7 @@ fn activate_req(api_key: Option<&str>) -> ActivateLicenseRequest {
 async fn activate_success_sends_key_in_header_never_body() {
     let mut stub = stub_server(vec![(
         200,
-        r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
+        r#"{"signed_payload":"{\"tenant_id\":\"t1\",\"tier_key\":\"pro\",\"status\":\"active\",\"starts_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2027-12-01T00:00:00Z\",\"grace_until\":\"2027-12-15T00:00:00Z\",\"issued_at\":\"2026-12-31T00:00:00Z\"}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
             .into(),
     )])
     .await;
@@ -635,7 +635,7 @@ async fn renew_status_pause_resume_doors() {
     let mut stub = stub_server(vec![
         (
             200,
-            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE"}"#.into(),
+            r#"{"signed_payload":"{\"tenant_id\":\"t1\",\"tier_key\":\"pro\",\"status\":\"active\",\"starts_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2027-12-01T00:00:00Z\",\"grace_until\":\"2027-12-15T00:00:00Z\",\"issued_at\":\"2026-12-31T00:00:00Z\"}","signature":"BOOTSTRAP_FREE"}"#.into(),
         ),
         (400, r#"{"error":"bad key"}"#.into()),
         (
@@ -809,12 +809,12 @@ async fn public_doors_honour_env_override_in_child_process() {
         (200, r#"{"status":"ok","db_connected":true}"#.into()),
         (
             200,
-            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
+            r#"{"signed_payload":"{\"tenant_id\":\"t1\",\"tier_key\":\"pro\",\"status\":\"active\",\"starts_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2027-12-01T00:00:00Z\",\"grace_until\":\"2027-12-15T00:00:00Z\",\"issued_at\":\"2026-12-31T00:00:00Z\"}","signature":"BOOTSTRAP_FREE","tenant_id":"t1","api_key":"ak1"}"#
                 .into(),
         ),
         (
             200,
-            r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE"}"#.into(),
+            r#"{"signed_payload":"{\"tenant_id\":\"t1\",\"tier_key\":\"pro\",\"status\":\"active\",\"starts_at\":\"2026-12-01T00:00:00Z\",\"expires_at\":\"2027-12-01T00:00:00Z\",\"grace_until\":\"2027-12-15T00:00:00Z\",\"issued_at\":\"2026-12-31T00:00:00Z\"}","signature":"BOOTSTRAP_FREE"}"#.into(),
         ),
         (
             200,
@@ -1440,4 +1440,126 @@ fn effective_max_locations_primary_name_wins_on_both_shapes() {
         serde_json::from_str(r#"{"tenant_id":"t","status":"active","tier":"free","active":true}"#)
             .unwrap();
     assert_eq!(status.effective_max_locations(), 0);
+}
+
+/// Signed-payload tenant binding (replay refusal): signature
+/// verification proves the server signed *some* payload, not that
+/// the payload names the tenant it is about to be stored under.
+/// A genuine signed payload for another tenant — replayed by a
+/// hijacked origin, or returned by a server fault — verified
+/// cleanly on both doors, so renew overwrote the local
+/// subscription with a foreign tenant's tier/quota/expiry while
+/// the stored tenant id and api_key stayed ours, and activate
+/// mixed an unsigned response `tenant_id` with a payload naming
+/// someone else. The payload must parse and name exactly the
+/// tenant the door is binding: the request tenant on renew
+/// (producer: renew.go signs `TenantID: req.TenantID`), the
+/// response tenant on activate, non-empty on both.
+#[tokio::test]
+async fn activate_and_renew_refuse_payload_naming_another_tenant() {
+    fn payload_for(tenant_id: &str) -> String {
+        serde_json::json!({
+            "tenant_id": tenant_id,
+            "tier_key": "enterprise",
+            "status": "active",
+            "starts_at": "2026-12-01T00:00:00Z",
+            "expires_at": "2029-12-01T00:00:00Z",
+            "grace_until": "2030-01-30T00:00:00Z",
+            "issued_at": "2026-12-31T00:00:00Z",
+        })
+        .to_string()
+    }
+    fn activate_body(payload_tenant: &str, response_tenant: &str) -> String {
+        serde_json::json!({
+            "signed_payload": payload_for(payload_tenant),
+            "signature": "BOOTSTRAP_FREE",
+            "tenant_id": response_tenant,
+            "api_key": "ak1",
+        })
+        .to_string()
+    }
+    fn renew_body(payload_tenant: &str) -> String {
+        serde_json::json!({
+            "signed_payload": payload_for(payload_tenant),
+            "signature": "BOOTSTRAP_FREE",
+        })
+        .to_string()
+    }
+    let stub = stub_server(vec![
+        (200, renew_body("other-tenant")),
+        (200, renew_body("t1")),
+        (
+            200,
+            serde_json::json!({"signed_payload": "{}", "signature": "BOOTSTRAP_FREE"}).to_string(),
+        ),
+        (200, activate_body("other-tenant", "t1")),
+        (200, activate_body("t1", "t1")),
+        (200, activate_body("", "")),
+        (200, activate_body(" t1 ", " t1 ")),
+        (200, activate_body("   ", "   ")),
+    ])
+    .await;
+    let renew = RenewLicenseRequest {
+        tenant_id: "t1".into(),
+        api_key: "ak1".into(),
+        key: "KEY-2".into(),
+        machine_id: "machine-1".into(),
+    };
+    // Foreign payload on renew: refused as a binding failure, in
+    // every profile (release refuses the sentinel even earlier).
+    let err = renew_license_at(&stub.base, &renew).await.unwrap_err();
+    assert!(
+        matches!(err, LicenseError::InvalidSubscriptionSignature(_)),
+        "foreign renew payload must refuse: {err:?}"
+    );
+    // The matching payload still renews (debug sentinel path).
+    #[cfg(debug_assertions)]
+    assert!(renew_license_at(&stub.base, &renew).await.is_ok());
+    #[cfg(not(debug_assertions))]
+    assert!(renew_license_at(&stub.base, &renew).await.is_err());
+    // An unparseable payload names no tenant: refused at the door,
+    // not stored for a later parse to trip over.
+    assert!(renew_license_at(&stub.base, &renew).await.is_err());
+    // Foreign payload on activate: unsigned response tenant and
+    // signed payload tenant disagree, so neither is trusted.
+    let err = activate_license_at(&stub.base, &activate_req(None))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, LicenseError::InvalidSubscriptionSignature(_)),
+        "foreign activate payload must refuse: {err:?}"
+    );
+    #[cfg(debug_assertions)]
+    assert!(
+        activate_license_at(&stub.base, &activate_req(None))
+            .await
+            .is_ok()
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(
+        activate_license_at(&stub.base, &activate_req(None))
+            .await
+            .is_err()
+    );
+    // Empty tenant on both sides is not a binding.
+    assert!(
+        activate_license_at(&stub.base, &activate_req(None))
+            .await
+            .is_err()
+    );
+    // Nor is a padded or blank-spaces tenant, even when the signed
+    // payload and the response agree verbatim: tenant ids are
+    // canonical identities (foundation::identity), never trimmed
+    // into the tenant they almost name.
+    assert!(
+        activate_license_at(&stub.base, &activate_req(None))
+            .await
+            .is_err()
+    );
+    assert!(
+        activate_license_at(&stub.base, &activate_req(None))
+            .await
+            .is_err()
+    );
+    stub.task.abort();
 }

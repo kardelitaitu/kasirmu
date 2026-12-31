@@ -730,13 +730,19 @@ pub fn requeue_webhook_delivery(
         .ok_or_else(|| WebhookDoorError::Internal(DELIVERY_NOT_FOUND.to_string()))
 }
 
-/// Find a delivery's bound store among already-opened,
-/// already-authorized store DBs and requeue it there. The shell
-/// authorizes each store before opening it, so a delivery in a
-/// store outside the caller's branches is simply not in the scan
-/// set and answers the same not-found shape as an unknown id.
-/// Returns the bound store id, the requeued row, and that store's
-/// connection (for the caller's audit write).
+/// Find a delivery among already-opened, already-authorized store
+/// DBs and requeue it there. The shell authorizes each store
+/// before opening it, so a delivery in a store outside the
+/// caller's branches is simply not in the scan set and answers
+/// the same not-found shape as an unknown id. Returns the store
+/// id, the requeued row, and that store's connection (for the
+/// caller's audit write).
+///
+/// Raw scan: it cannot see the endpoint registry, so a row in an
+/// authorized store's DB naming an endpoint bound to another
+/// store (migration, restored backup, writer drift) requeues
+/// here. Callers serving a branch-scoped operator must use
+/// [`requeue_delivery_across_stores_bound`] instead.
 pub fn requeue_delivery_across_stores(
     stores: Vec<(String, Connection)>,
     delivery_id: &str,
@@ -747,6 +753,40 @@ pub fn requeue_delivery_across_stores(
             let delivery = requeue_webhook_delivery(&store_conn, delivery_id, now)?;
             return Ok((store_id, delivery, store_conn));
         }
+    }
+    Err(WebhookDoorError::Invalid(DELIVERY_NOT_FOUND.to_string()))
+}
+
+/// The across-stores requeue authorized by each endpoint's BOUND
+/// store, not just the DB holding the row: a dead letter in an
+/// authorized store's DB naming another store's endpoint does not
+/// requeue for that store's operator, and an orphaned row
+/// (endpoint deleted, so it can never deliver) refuses too --
+/// unlike the delivery log, where an orphan stays readable. Both
+/// answer the same not-found shape as an unknown id and stay
+/// dead-lettered. A foreign or orphaned copy does not shadow a
+/// legit copy in its bound store later in the scan. Returns the
+/// bound store id, the requeued row, that store's connection, and
+/// the endpoint (for the caller's audit write, so the shell need
+/// not re-read the registry after the mutation).
+pub fn requeue_delivery_across_stores_bound(
+    global: &Connection,
+    stores: Vec<(String, Connection)>,
+    delivery_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(String, WebhookDeliveryDto, Connection, WebhookEndpointDto), WebhookDoorError> {
+    for (store_id, store_conn) in stores {
+        let Some(row) = get_webhook_delivery(&store_conn, delivery_id)? else {
+            continue;
+        };
+        let Some(endpoint) = get_webhook(global, &row.endpoint_id)? else {
+            continue;
+        };
+        if endpoint.store_id != store_id {
+            continue;
+        }
+        let delivery = requeue_webhook_delivery(&store_conn, delivery_id, now)?;
+        return Ok((store_id, delivery, store_conn, endpoint));
     }
     Err(WebhookDoorError::Invalid(DELIVERY_NOT_FOUND.to_string()))
 }

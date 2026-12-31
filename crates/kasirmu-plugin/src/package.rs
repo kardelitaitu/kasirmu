@@ -931,15 +931,79 @@ fn write_contained(
             )));
         }
     }
-    if std::fs::symlink_metadata(target_path)
-        .map(|meta| meta.file_type().is_symlink())
-        .unwrap_or(false)
+    // A pre-existing entry at the target must be a regular file:
+    // a symlink would redirect the write outside the destination,
+    // and a FIFO would block plain `fs::write` in `open` waiting
+    // for a reader, hanging extraction on one planted pipe. Only
+    // `NotFound` means "create it"; any other metadata failure is
+    // surfaced, never read as absence.
+    match std::fs::symlink_metadata(target_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(PluginError::Archive(format!(
+                "entry '{name}' would overwrite a symlink in the destination — rejected"
+            )));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(PluginError::Archive(format!(
+                "entry '{name}' would overwrite a non-regular file in the destination — rejected"
+            )));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Open without following or blocking, closing the swap window
+    // between the check above and the write: a target swapped for
+    // a symlink after the check fails `O_NOFOLLOW` instead of
+    // redirecting the bytes outside, and one swapped for a FIFO
+    // fails `O_NONBLOCK` instead of hanging. Flag values are
+    // spelled per-OS (no `libc` dependency in this crate, as in
+    // `open_without_blocking`); unlisted Unixes fall back to the
+    // pre-check plus the handle check below.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NOFOLLOW_NONBLOCK: i32 = 0x0100 | 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NOFOLLOW_NONBLOCK: i32 = 0o400000 | 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NOFOLLOW_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NOFOLLOW_NONBLOCK);
+    }
+    let mut file = options.open(target_path).map_err(|e| {
+        PluginError::Archive(format!(
+            "entry '{name}' cannot be written in the destination: {e}"
+        ))
+    })?;
+    // Re-check on the opened handle before truncating: whatever
+    // the path named by open time, only a regular file is written.
+    if !file.metadata()?.is_file() {
         return Err(PluginError::Archive(format!(
-            "entry '{name}' would overwrite a symlink in the destination — rejected"
+            "entry '{name}' would overwrite a non-regular file in the destination — rejected"
         )));
     }
-    std::fs::write(target_path, data)?;
+    file.set_len(0)?;
+    use std::io::Write as _;
+    file.write_all(data)?;
     Ok(())
 }
 

@@ -204,10 +204,10 @@ END $$;
 --     stays exactly where it was — in the completion script.
 --
 --     THE ONE WITH A LIVE WRITE PATH: sale_idempotency. The cloud server
---     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:1103,
---     crates/kasirmu-api/src/lib.rs:475 mounts POST /api/v1/sales), and the
+--     mounts the full kasirmu_api router (apps/cloud-server/src/main.rs:1118,
+--     crates/kasirmu-api/src/lib.rs:595 mounts POST /api/v1/sales), and the
 --     PG branch of that handler CLAIMS IDEMPOTENCY BEFORE ANY SALE ROW IS
---     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:385 ->
+--     WRITTEN (crates/kasirmu-api/src/routes/sales.rs:407 ->
 --     crates/kasirmu-api/src/pg/sales.rs:613, INSERT INTO
 --     sale_idempotency). That insert is GUC-scoped (set_config precedes it
 --     at :607), so the policy is satisfied — it was the missing GRANT,

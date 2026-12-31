@@ -1731,20 +1731,21 @@ async fn slice17_child_sequence() {
     assert!(message.contains("activation failed"), "{message}");
     assert!(message.contains("key already bound"), "{message}");
 
-    // 5: renewal. Debug lands the premium payload and the renewed
-    // tenant id parsed out of it; release refuses at verify.
+    // 5: renewal. The payload must name the tenant being renewed
+    // (tenant binding): debug lands the premium payload under that
+    // same tenant; release refuses at verify.
     let renewed = renew_license(&ctx, "KEY-S17-NEW".into()).await;
     if cfg!(debug_assertions) {
         assert!(renewed.expect("renew"));
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
-            Some(slice17_payload("premium", "tenant-s17-renewed"))
+            Some(slice17_payload("premium", "tenant-s17"))
         );
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            Some("tenant-s17-renewed".to_string()),
-            "the tenant id follows the renewed payload"
+            Some("tenant-s17".to_string()),
+            "the bound tenant is unchanged by renewal"
         );
     } else {
         slice17_internal(renewed);
@@ -1887,7 +1888,7 @@ async fn slice17_server_bound_doors_against_loopback_stub() {
     })
     .to_string();
     let renew_ok = serde_json::json!({
-        "signed_payload": slice17_payload("premium", "tenant-s17-renewed"),
+        "signed_payload": slice17_payload("premium", "tenant-s17"),
         "signature": "BOOTSTRAP_FREE",
     })
     .to_string();
@@ -2281,11 +2282,11 @@ async fn s21b_persist_child_sequence() {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
-            Some(slice17_payload("premium", "tenant-s21b-new"))
+            Some(slice17_payload("premium", "tenant-s21b-old"))
         );
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            Some("tenant-s21b-new".to_string())
+            Some("tenant-s21b-old".to_string())
         );
     } else {
         slice17_internal(renewed);
@@ -2305,7 +2306,7 @@ async fn s21b_server_doors_persist_failures_refuse_and_roll_back() {
         return;
     }
     let renew_ok = serde_json::json!({
-        "signed_payload": slice17_payload("premium", "tenant-s21b-new"),
+        "signed_payload": slice17_payload("premium", "tenant-s21b-old"),
         "signature": "BOOTSTRAP_FREE",
     })
     .to_string();
@@ -2539,7 +2540,8 @@ async fn s23d_activate(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeError> {
 }
 
 /// Child half of the s23d server-door sequence: isolated revocation
-/// verdicts, an empty-tenant renewal, and activation persist failures.
+/// verdicts, an empty-tenant renewal refusal, and activation persist
+/// failures.
 async fn s23d_child_sequence() {
     let conn = crate::testing::temp_conn();
     Settings::set(&conn, keys::MACHINE_ID, "machine-s23d").expect("seed machine");
@@ -2621,20 +2623,23 @@ async fn s23d_child_sequence() {
         Err(BridgeError::InvalidSession)
     ));
 
-    // 5: a renewal payload naming no tenant must not clobber the known
-    // tenant row with an empty string — the next renewal would refuse
-    // as unactivated despite the licence having just renewed.
-    let renewed = renew_license(&ctx, "KEY-S23D-RENEW".into()).await;
+    // 5: a renewal payload naming no tenant refuses at tenant
+    // binding — it must not land, and must not clobber the known
+    // tenant row with an empty string.
+    let message = slice17_internal(renew_license(&ctx, "KEY-S23D-RENEW".into()).await);
     if cfg!(debug_assertions) {
-        assert!(renewed.expect("renew"));
+        assert!(
+            message.contains("different tenant"),
+            "the binding refusal is the refusal: {message}"
+        );
+    }
+    {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
-            Some(slice17_payload("premium", "")),
-            "the renewed payload still lands"
+            Some(slice17_payload("pro", "tenant-s23d-old")),
+            "a tenantless renewed payload never lands"
         );
-    } else {
-        slice17_internal(renewed);
     }
     {
         let conn = ctx.lock_global().await;
@@ -2766,30 +2771,27 @@ async fn s23d_child_sequence() {
         slice17_internal(activated);
     }
 
-    // 9: an activation response naming no tenant falls back to the
-    // signed payload's tenant instead of clobbering the row empty.
+    // 9: an activation response naming no tenant cannot bind the
+    // signed payload, even though the payload names a tenant: the
+    // unsigned response field and the payload must agree exactly,
+    // so the activation refuses and the known tenant stays.
     let tenant_before = {
         let conn = ctx.lock_global().await;
         Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read")
     };
-    let activated = s23d_activate(&ctx).await;
+    let message = slice17_internal(s23d_activate(&ctx).await);
     if cfg!(debug_assertions) {
-        assert!(activated.expect("activate with empty response tenant"));
-        let conn = ctx.lock_global().await;
-        assert_eq!(
-            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            Some("tenant-s23d-final".to_string()),
-            "the payload tenant wins over an empty response tenant"
-        );
-    } else {
-        slice17_internal(activated);
-        let conn = ctx.lock_global().await;
-        assert_eq!(
-            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            tenant_before,
-            "a refused activation keeps the known tenant"
+        assert!(
+            message.contains("different tenant"),
+            "the binding refusal is the refusal: {message}"
         );
     }
+    let conn = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+        tenant_before,
+        "a refused activation keeps the known tenant"
+    );
 }
 
 #[tokio::test]
@@ -3336,8 +3338,8 @@ async fn s24d_activate(ctx: &BridgeCtx<'_>) -> Result<bool, BridgeError> {
     .await
 }
 
-/// Child half: tenant normalisation, a leaked transaction, a blocked
-/// renewal write and commit-time failures on both persist lanes.
+/// Child half: tenant-binding refusals, a leaked transaction, a
+/// blocked renewal write and commit-time failures on both lanes.
 async fn s24d_child_sequence() {
     let conn = crate::testing::temp_conn();
     Settings::set(&conn, keys::MACHINE_ID, "machine-s24d").expect("seed machine");
@@ -3353,37 +3355,45 @@ async fn s24d_child_sequence() {
     let app = crate::testing::TestBridge::new().with_conn(conn);
     let ctx = app.ctx();
 
-    // 1: a padded response tenant is stored trimmed — the padded form
-    // would never match the server tenant on renewal or CRL checks.
-    let activated = s24d_activate(&ctx).await;
+    // 1: a padded response tenant that disagrees with the signed
+    // payload refuses at tenant binding — never trimmed into a
+    // tenant the payload did not name.
+    let message = slice17_internal(s24d_activate(&ctx).await);
     if cfg!(debug_assertions) {
-        assert!(activated.expect("activate padded tenant"));
+        assert!(
+            message.contains("different tenant"),
+            "the binding refusal is the refusal: {message}"
+        );
+    }
+    {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            Some("tenant-s24d-padded".to_string())
+            Some("tenant-s24d-old".to_string()),
+            "a refused activation keeps the known tenant"
         );
-    } else {
-        slice17_internal(activated);
     }
 
-    // 2: whitespace on both sides names no tenant: the known row is
-    // preserved while the rest of the activation lands.
+    // 2: whitespace on both sides names no tenant: the activation
+    // refuses at tenant binding and nothing lands.
     let tenant_before = {
         let conn = ctx.lock_global().await;
         Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read")
     };
-    let activated = s24d_activate(&ctx).await;
+    let message = slice17_internal(s24d_activate(&ctx).await);
     if cfg!(debug_assertions) {
-        assert!(activated.expect("activate tenantless"));
+        assert!(
+            message.contains("different tenant"),
+            "the binding refusal is the refusal: {message}"
+        );
+    }
+    {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
-            Some(slice17_payload("enterprise", "  ")),
-            "the tenantless payload still lands"
+            Some(slice17_payload("pro", "tenant-s24d-old")),
+            "the tenantless payload never lands"
         );
-    } else {
-        slice17_internal(activated);
     }
     {
         let conn = ctx.lock_global().await;
@@ -3397,24 +3407,27 @@ async fn s24d_child_sequence() {
         Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s24d-old").expect("restore tenant");
     }
 
-    // 3: a padded renewed-payload tenant is never trimmed into the
-    // tenant row: the renewal lands, the known tenant stays.
-    let renewed = renew_license(&ctx, "KEY-S24D-RENEW".into()).await;
+    // 3: a padded renewed-payload tenant refuses at tenant binding:
+    // never trimmed into the tenant row, and the payload never lands.
+    let message = slice17_internal(renew_license(&ctx, "KEY-S24D-RENEW".into()).await);
     if cfg!(debug_assertions) {
-        assert!(renewed.expect("renew padded tenant"));
+        assert!(
+            message.contains("different tenant"),
+            "the binding refusal is the refusal: {message}"
+        );
+    }
+    {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
-            Some(slice17_payload("premium", " tenant-s24d-renewed ")),
-            "the renewed payload still lands"
+            Some(slice17_payload("pro", "tenant-s24d-old")),
+            "the inexact renewed payload never lands"
         );
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
             Some("tenant-s24d-old".to_string()),
             "an inexact renewed tenant never overwrites the known tenant"
         );
-    } else {
-        slice17_internal(renewed);
     }
 
     // 4: renewal whose settings write is blocked rolls the whole
@@ -3583,7 +3596,7 @@ async fn s24d_child_sequence() {
 }
 
 #[tokio::test]
-async fn s24d_server_doors_tenant_normalisation_and_tx_refusals() {
+async fn s24d_server_doors_tenant_binding_and_tx_refusals() {
     if std::env::var_os("KASIRMU_BRIDGE_LICENSE_S24D_CHILD").is_some() {
         s24d_child_sequence().await;
         return;
@@ -3607,6 +3620,13 @@ async fn s24d_server_doors_tenant_normalisation_and_tx_refusals() {
         "signature": "BOOTSTRAP_FREE",
     })
     .to_string();
+    // The persist-lane arms below renew the bound tenant itself, so
+    // their payload names tenant-s24d-old and reaches the write path.
+    let renew_bound = serde_json::json!({
+        "signed_payload": slice17_payload("premium", "tenant-s24d-old"),
+        "signature": "BOOTSTRAP_FREE",
+    })
+    .to_string();
     let activate_ok = serde_json::json!({
         "signed_payload": slice17_payload("enterprise", "tenant-s24d-final"),
         "signature": "BOOTSTRAP_FREE",
@@ -3617,19 +3637,12 @@ async fn s24d_server_doors_tenant_normalisation_and_tx_refusals() {
     let mut stub = slice17_stub(vec![
         (200, activate_padded),
         (200, activate_tenantless),
-        (200, renew_padded.clone()),
-        (200, renew_padded.clone()),
-        (200, activate_ok.clone()),
         (200, renew_padded),
+        (200, renew_bound.clone()),
         (200, activate_ok.clone()),
-        (
-            200,
-            serde_json::json!({
-                "signed_payload": slice17_payload("premium", "tenant-s24d-renewed"),
-                "signature": "BOOTSTRAP_FREE",
-            })
-            .to_string(),
-        ),
+        (200, renew_bound.clone()),
+        (200, activate_ok.clone()),
+        (200, renew_bound),
         (200, activate_ok),
     ])
     .await;
@@ -3639,7 +3652,7 @@ async fn s24d_server_doors_tenant_normalisation_and_tx_refusals() {
         std::process::Command::new(exe)
             .args([
                 "--exact",
-                "license::license_tests::s24d_server_doors_tenant_normalisation_and_tx_refusals",
+                "license::license_tests::s24d_server_doors_tenant_binding_and_tx_refusals",
                 "--nocapture",
             ])
             .env("KASIRMU_BRIDGE_LICENSE_S24D_CHILD", "1")
@@ -3951,7 +3964,7 @@ const KASIRMU_BRIDGE_LICENSE_IDR_CHILD_ENV: &str = "KASIRMU_BRIDGE_LICENSE_IDR_C
 
 /// Child half: inexact stored identities refuse before the server,
 /// an empty machine id still renews (old-client compat), and an
-/// inexact renewed tenant never overwrites the known row.
+/// inexact renewed tenant refuses at tenant binding.
 async fn idr_child_sequence() {
     let conn = crate::testing::temp_conn();
     Settings::set(&conn, keys::MACHINE_ID, "machine-idr").expect("seed machine");
@@ -4009,33 +4022,36 @@ async fn idr_child_sequence() {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            Some("tenant-idr-renewed".to_string()),
-            "an exact renewed tenant still lands"
+            Some("tenant-idr-old".to_string()),
+            "the bound tenant is unchanged by renewal"
         );
     } else {
         slice17_internal(renewed);
     }
 
-    // A padded renewed tenant does not fail the server-completed
-    // renewal and is never trimmed into Settings: payload lands,
-    // known tenant stays.
-    {
+    // A padded renewed tenant refuses at tenant binding: never
+    // trimmed into Settings, and the payload never lands.
+    let payload_before = {
         let conn = ctx.lock_global().await;
         Settings::set(&conn, keys::MACHINE_ID, "machine-idr").expect("restore machine");
         Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-idr-known")
             .expect("seed known tenant");
-    }
-    let renewed = renew_license(&ctx, "KEY-IDR-PADDED-RENEWED".into()).await;
+        Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read")
+    };
+    let message = slice17_internal(renew_license(&ctx, "KEY-IDR-PADDED-RENEWED".into()).await);
     if cfg!(debug_assertions) {
-        assert!(renewed.expect("renew padded renewed tenant"));
+        assert!(
+            message.contains("different tenant"),
+            "the binding refusal is the refusal: {message}"
+        );
+    }
+    {
         let conn = ctx.lock_global().await;
         assert_eq!(
             Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
-            Some(slice17_payload("premium", " tenant-idr-padded ")),
-            "the renewed payload still lands"
+            payload_before,
+            "the inexact renewed payload never lands"
         );
-    } else {
-        slice17_internal(renewed);
     }
     let conn = ctx.lock_global().await;
     assert_eq!(
@@ -4051,10 +4067,11 @@ async fn renew_license_refuses_inexact_stored_identities_before_the_server() {
         idr_child_sequence().await;
         return;
     }
-    // Only the two legitimate renewals are queued: every refusal above
-    // must happen locally, or the routes/bodies below shift.
+    // Only the two server-reaching renewals are queued: every
+    // stored-identity refusal above must happen locally, or the
+    // routes/bodies below shift.
     let renew_exact = serde_json::json!({
-        "signed_payload": slice17_payload("premium", "tenant-idr-renewed"),
+        "signed_payload": slice17_payload("premium", "tenant-idr-old"),
         "signature": "BOOTSTRAP_FREE",
     })
     .to_string();

@@ -84,18 +84,30 @@ Navigate to **Admin → Reports** for:
 ### General ledger (opt-in)
 
 **Settings → General Ledger** seeds a standard 16-account chart of accounts
-and wires posting mappings (revenue, returns, and one tender mapping per
-payment method). Seeding is idempotent and never overwrites an existing
+and wires posting mappings (revenue, returns, one tender mapping per
+payment method, payout expense, payout cash, receivable control and
+payable control). Seeding is idempotent and never overwrites an existing
 account. Posting stays off — checkout behaves exactly as before — until an
 **active revenue mapping** exists. From then on, every completed sale writes
 a balanced journal (debit each tender account, credit revenue for the gross
 total; tax and cost of goods are not split out yet), and a sale paid by a
 method with no active tender mapping is refused and stays pending until the
 mapping is added — configure every tender method you accept before enabling
-the revenue mapping. Refunds, voids, and cash payouts do not post journals
-automatically yet. The screen shows the chart, mappings and trial balance;
-income-statement and balance-sheet queries exist over IPC but have no screen
-yet. The trial balance must show debits equal to credits; if it does not,
+the revenue mapping. Cash payouts post a balanced journal (debit payout
+expense, credit payout cash) only when **both** payout mappings are active;
+with only one, payouts proceed unposted. Collecting a receivable or paying
+a payable posts (debit tender / credit receivable control; debit payable
+control / credit tender) only when that control mapping is active — and
+then a payment method with no active tender mapping is refused and rolled
+back, so configure every tender method before enabling a control mapping.
+Raising or writing off a receivable/payable does not post. Refunds and
+voids do not post journals automatically yet. The screen shows the chart,
+mappings, trial balance, and a Financial statements card: an income
+statement for a chosen period (defaulting to the current month to date)
+and a balance sheet as of a chosen date (defaulting to today), each with
+totals and, for the balance sheet, a books-balance check. Dates are
+interpreted as UTC days by the backend, and there is no cash-flow
+statement screen yet. The trial balance must show debits equal to credits; if it does not,
 inspect the journals before relying on the figures.
 
 ## Backup & Restore

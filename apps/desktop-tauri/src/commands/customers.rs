@@ -6,8 +6,8 @@
 //! the registered IPC surface and the serialized error shape are unchanged; it
 //! borrows a `BridgeCtx` from `AppState`, calls the bridge, and maps
 //! `BridgeError` back to `AppError` variant-for-variant. The DTOs moved with
-//! the bodies and are re-exported, and the two module helpers stay here as thin
-//! `AppError`-returning adapters under the extraction contract.
+//! the bodies and are re-exported; the two module helpers stay here only as
+//! `#[cfg(test)]` adapters for the sibling tests.
 //!
 //! The mixed gate shapes are deliberately unchanged: the session-scoped
 //! writes/read/search/history commands gate through `require_customer_permission`
@@ -21,42 +21,45 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
-#[allow(unused_imports)] // sibling customers_tests.rs depends on it
-use kasirmu_core::db::Store;
-
 pub use kasirmu_bridge::customers::{
     CreateCustomerScopedArgs, CustomerDto, CustomerHistoryDto, CustomerLoyaltySummaryDto,
     CustomerSaleSummaryDto, CustomerSearchPage, UpdateCustomerScopedArgs,
 };
 
-/// Verify a customer permission against the global identity database.
-///
-/// Thin adapter over `kasirmu_bridge::customers::require_customer_permission`: the
-/// name, parameter list and `Result<_, AppError>` type are unchanged so the
-/// gate stays reachable through `AppState`.
-#[allow(dead_code)] // retained by the Wave-B extraction contract for sibling tests
-async fn require_customer_permission(
-    state: &AppState,
-    user_id: &str,
-    permission: &str,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::customers::require_customer_permission(&ctx, user_id, permission)
-        .await
-        .map_err(AppError::from)
+// Test-seam adapters: customers_tests.rs is their only caller, so they live
+// in a cfg(test) module instead of the production shell count (a lone
+// cfg(test) fn still counts); production doors reach the bridge directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+
+    /// Verify a customer permission against the global identity database,
+    /// exercising the gate through `AppState` as the sibling tests assert.
+    pub(super) async fn require_customer_permission(
+        state: &AppState,
+        user_id: &str,
+        permission: &str,
+    ) -> Result<(), AppError> {
+        let ctx = state.bridge_ctx();
+        kasirmu_bridge::customers::require_customer_permission(&ctx, user_id, permission)
+            .await
+            .map_err(AppError::from)
+    }
+
+    /// Validate fields shared by customer create and update commands, on the
+    /// `AppError` signature the sibling tests assert.
+    pub(super) fn validate_customer_fields(
+        name: &str,
+        email: Option<&str>,
+        phone: Option<&str>,
+    ) -> Result<(), AppError> {
+        kasirmu_bridge::customers::validate_customer_fields(name, email, phone)
+            .map_err(AppError::from)
+    }
 }
 
-/// Validate fields shared by customer create and update commands.
-///
-/// Thin adapter over `kasirmu_bridge::customers::validate_customer_fields`.
-#[allow(dead_code)] // retained by the Wave-B extraction contract for sibling tests
-fn validate_customer_fields(
-    name: &str,
-    email: Option<&str>,
-    phone: Option<&str>,
-) -> Result<(), AppError> {
-    kasirmu_bridge::customers::validate_customer_fields(name, email, phone).map_err(AppError::from)
-}
+#[cfg(test)]
+use test_seams::{require_customer_permission, validate_customer_fields};
 
 // ── List customers ──────────────────────────────────────────────────
 

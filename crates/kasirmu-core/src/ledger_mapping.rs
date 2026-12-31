@@ -17,6 +17,14 @@ pub enum LedgerMappingKey {
     Returns,
     /// Account used for a normalized payment tender method.
     Tender(String),
+    /// Account debited when cash leaves the drawer (expense side of a payout).
+    PayoutExpense,
+    /// Account credited when cash leaves the drawer (cash side of a payout).
+    PayoutCash,
+    /// Control account credited when a customer settles a receivable.
+    ReceivableAccount,
+    /// Control account debited when the store settles a payable.
+    PayableAccount,
 }
 
 impl LedgerMappingKey {
@@ -28,6 +36,10 @@ impl LedgerMappingKey {
                 let method = normalize_method(method)?;
                 Ok(("tender", method))
             }
+            Self::PayoutExpense => Ok(("expense", String::new())),
+            Self::PayoutCash => Ok(("cash", String::new())),
+            Self::ReceivableAccount => Ok(("receivable", String::new())),
+            Self::PayableAccount => Ok(("payable", String::new())),
         }
     }
 }
@@ -174,6 +186,10 @@ fn mapping_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerAccountMa
         "revenue" if method.is_empty() => LedgerMappingKey::Revenue,
         "returns" if method.is_empty() => LedgerMappingKey::Returns,
         "tender" if !method.trim().is_empty() => LedgerMappingKey::Tender(method),
+        "expense" if method.is_empty() => LedgerMappingKey::PayoutExpense,
+        "cash" if method.is_empty() => LedgerMappingKey::PayoutCash,
+        "receivable" if method.is_empty() => LedgerMappingKey::ReceivableAccount,
+        "payable" if method.is_empty() => LedgerMappingKey::PayableAccount,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     let active: i64 = row.get(6)?;

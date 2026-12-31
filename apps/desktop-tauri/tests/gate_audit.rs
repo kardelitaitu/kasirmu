@@ -817,8 +817,11 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // (849438925); gates still run there and are pinned under the desktop
     // refunds row (bridge root). Tablet census sees only the shell root.
     ("refunds", 0, &[]),
-    // 2 -> 3 by the same d635b58f0 as the desktop row.
-    ("regional", 3, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 3 -> 0: the tablet regional bodies delegate to
+    // kasirmu_bridge::regional; the SETTINGS_READ/SETTINGS_EDIT gates
+    // still run there, pinned under the desktop regional row (bridge
+    // root). The tablet census sees only the shell root.
+    ("regional", 0, &[]),
     // The tablet ledger landed in 3c793f8e3 and still sits at the top of
     // src/commands (the desktop copy moved under tests/ -- see the desktop
     // `tests` row), and the census walks every non-skipped .rs in the

@@ -142,11 +142,14 @@ fn snapshot_recovery_imports_before_resetting_anchor() {
         users: vec![],
     };
 
-    let imported = recover_pg_snapshot(&store, &snapshot, Some("oldest"))
+    let imported = recover_pg_snapshot(&store, &snapshot, Some("2026-01-01T00:00:00.000Z"))
         .expect("valid snapshot should recover the PG anchor");
     assert_eq!(imported, 1);
     let pull_state = store.get_sync_pull_state().unwrap();
-    assert_eq!(pull_state.since.as_deref(), Some("oldest"));
+    assert_eq!(
+        pull_state.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z")
+    );
     assert_eq!(pull_state.cursor, None);
     let product_name: String = conn
         .query_row(
@@ -156,6 +159,37 @@ fn snapshot_recovery_imports_before_resetting_anchor() {
         )
         .unwrap();
     assert_eq!(product_name, "PG Snapshot Product");
+}
+
+/// PG twin of the HTTP recovery guard: a poisoned
+/// `oldest_available` (far-future or garbage — the PG transport
+/// reads it from the oldest retained row, whose stamp a broken
+/// producer clock can poison) must not become the durable anchor.
+/// The snapshot imports and the anchor clears for a full re-pull.
+#[test]
+fn snapshot_recovery_refuses_poisoned_oldest_available() {
+    for poison in ["9999-12-31T23:59:59.999Z", "zzzz-not-a-timestamp"] {
+        let conn = migrations::fresh_db();
+        let store = Store::new(&conn);
+        store
+            .set_sync_pull_state(Some("2025-12-01T00:00:00.000Z"), Some("stale-cursor"))
+            .unwrap();
+        let snapshot = crate::transport::SyncSnapshotResponse {
+            version: 1,
+            products: vec![],
+            tax_rates: vec![],
+            users: vec![],
+        };
+
+        recover_pg_snapshot(&store, &snapshot, Some(poison))
+            .expect("snapshot recovery succeeds with a poisoned boundary");
+        let pull_state = store.get_sync_pull_state().unwrap();
+        assert_eq!(
+            pull_state.since, None,
+            "poisoned oldest_available {poison:?} must clear the anchor, not become it"
+        );
+        assert_eq!(pull_state.cursor, None);
+    }
 }
 
 #[test]
@@ -172,7 +206,7 @@ fn snapshot_recovery_keeps_stale_anchor_when_import_fails() {
         users: vec![],
     };
 
-    assert!(recover_pg_snapshot(&store, &snapshot, Some("oldest")).is_err());
+    assert!(recover_pg_snapshot(&store, &snapshot, Some("2026-01-01T00:00:00.000Z")).is_err());
     let pull_state = store.get_sync_pull_state().unwrap();
     assert_eq!(pull_state.since.as_deref(), Some("stale"));
     assert_eq!(pull_state.cursor.as_deref(), Some("stale-cursor"));

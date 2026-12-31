@@ -6472,7 +6472,7 @@ fn hold_cart_refuses_a_negative_header_or_a_bad_currency() {
 
 /// PROMO-DISCOUNTS-TIP-AND-SERVICE-01: `compute_sale_tax_for_location` adds tip and
 /// service to `sale.total` BEFORE `compute_checkout_promotions` runs, and the engine
-/// reads `sale.total` as its base (`promotion_engine.rs:89,142,250`). So a "10% off"
+/// reads `sale.total` as its base (`foundation/src/promotion_engine.rs:90,143,251`). So a "10% off"
 /// promotion discounted the tip the customer chose — the staff were shorted by the
 /// same percentage — and `min_order_minor` could be met by a total inflated by tip.
 /// A tip is not merchandise: promotions must price the goods only.

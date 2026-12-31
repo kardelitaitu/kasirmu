@@ -90,12 +90,12 @@ ROOT_FILE_ALLOWLIST = frozenset({
     # repo carrying a Technology Stack table or a repo-root Repository Structure
     # tree, so it belongs with the entry points, not beside README.md.
     # README-bahasa.md is the Bahasa Indonesia product README, added with the
-    # README slim in f130fe40b8 (2026-12-25): README.md:22 links it as
+    # README slim in f130fe40b8 (2026-12-25): README.md:17 links it as
     # ./README-bahasa.md and it links back to ./README.md, so it is a human
     # entry point beside README.md, not a docs/ page.
     # SECURITY.md (same commit) is GitHub's name-resolved security-policy
     # contract: the Security tab / advisory flow resolves that exact name at
-    # the root, and both READMEs link ./SECURITY.md (README.md:216,
+    # the root, and both READMEs link ./SECURITY.md (README.md:221,
     # README-bahasa.md:167) for private vulnerability reporting. Moving it
     # would break the name contract and both links.
     "README.md", "README-bahasa.md", "README-technical.md", "CHANGELOG.md",

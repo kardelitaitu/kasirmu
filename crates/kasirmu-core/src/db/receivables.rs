@@ -538,6 +538,14 @@ impl Store<'_> {
                 params![&paid_at, recorded_by, sale_id],
             )?;
         }
+        // Post the settlement journal in the SAME transaction as the payment row,
+        // so a configured store cannot record debt relief with no cash side. A
+        // store without the control mapping posts nothing.
+        crate::ledger_store::post_receivable_payment_journal_if_configured_in_tx(&tx, &payment_id)
+            .map_err(|error| CoreError::Validation {
+                field: "ledger",
+                message: error.to_string(),
+            })?;
         tx.commit()?;
 
         let updated = self

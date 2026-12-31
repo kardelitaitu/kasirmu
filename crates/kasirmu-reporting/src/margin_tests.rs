@@ -82,6 +82,44 @@ fn margin_percent_zero_total_is_zero() {
     assert_eq!(margin_percent(-5, 0), 0.0);
 }
 
+#[test]
+fn margin_percent_negative_total_is_zero_not_sign_flipped() {
+    // A line whose stored total is negative (price override / discount
+    // past zero; `sale_lines.line_minor` carries no CHECK) with a
+    // positive cost has a margin more negative than the total.
+    // Dividing the two negatives reported +150% for a loss line, and
+    // the sales-history screen colours only negative percents as
+    // losses, so the line read as profitable. The revenue/shift
+    // twins guard with `> 0`; a non-positive total has no meaningful
+    // margin percentage and reports 0, like the zero-total case.
+    assert_eq!(margin_percent(-1500, -1000), 0.0);
+    assert_eq!(margin_percent(500, -1000), 0.0);
+}
+
+#[test]
+fn margin_percent_sign_and_finiteness_invariant_over_grid() {
+    // Property sweep (deterministic grid, incl. i64 extremes): the
+    // percent is always finite, a non-positive total reports exactly
+    // 0, and a negative margin never reports a positive percent.
+    let margins = [i64::MIN, -1500, -1, 0, 1, 1700, i64::MAX];
+    let totals = [i64::MIN, -1000, -1, 0, 1, 2500, i64::MAX];
+    for margin in margins {
+        for total in totals {
+            let pct = margin_percent(margin, total);
+            assert!(pct.is_finite(), "margin={margin} total={total} pct={pct}");
+            if total <= 0 {
+                assert_eq!(pct, 0.0, "margin={margin} total={total}");
+            }
+            if margin < 0 {
+                assert!(pct <= 0.0, "margin={margin} total={total} pct={pct}");
+            }
+            if margin > 0 && total > 0 {
+                assert!(pct > 0.0, "margin={margin} total={total} pct={pct}");
+            }
+        }
+    }
+}
+
 // ── query_sale_lines_with_margin ──────────────────────────────
 
 #[test]

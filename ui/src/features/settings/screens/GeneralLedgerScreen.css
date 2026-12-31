@@ -112,3 +112,15 @@
   background: var(--color-bg-primary);
   color: var(--color-fg-primary);
 }
+
+.general-ledger-dates {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.general-ledger-subtitle {
+  margin: var(--space-4, 1rem) 0 var(--space-2, 0.5rem);
+  font-size: var(--text-base);
+  color: var(--color-fg-primary);
+}

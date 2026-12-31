@@ -612,6 +612,38 @@ fn insert_audit(conn: &rusqlite::Connection, entry: &AuditEntry) -> Result<(), C
     Ok(())
 }
 
+/// Map one `audit_log` row (the shared column list every audit reader
+/// selects) to an [`AuditEntry`].
+fn audit_entry_from_row(row: &rusqlite::Row<'_>) -> Result<AuditEntry, rusqlite::Error> {
+    Ok(AuditEntry {
+        id: row.get("id")?,
+        user_id: row.get("user_id")?,
+        action: row.get("action")?,
+        target_type: row.get("target_type")?,
+        target_id: row.get("target_id")?,
+        details: row.get("details")?,
+        outcome: row.get("outcome")?,
+        created_at: row.get("created_at")?,
+    })
+}
+
+/// Run an audit-reader query and collect every row, in query order.
+fn collect_audit_entries(
+    conn: &Connection,
+    sql: &str,
+    params: &[Box<dyn rusqlite::ToSql>],
+) -> Result<Vec<AuditEntry>, CoreError> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(
+        params.iter().map(std::convert::AsRef::as_ref),
+    ))?;
+    let mut items = Vec::new();
+    while let Some(row) = rows.next()? {
+        items.push(audit_entry_from_row(row)?);
+    }
+    Ok(items)
+}
+
 impl Store<'_> {
     /// The settings-table key the retention sweep sets while it deletes
     /// expired rows (migration 20260920's trigger carve-out). The
@@ -919,18 +951,7 @@ impl Store<'_> {
         offset: i64,
     ) -> Result<Vec<AuditEntry>, CoreError> {
         let mut stmt = self.conn.prepare(LIST_AUDIT_ENTRIES_SQL)?;
-        let rows = stmt.query_map(rusqlite::params![limit, offset], |row| {
-            Ok(AuditEntry {
-                id: row.get("id")?,
-                user_id: row.get("user_id")?,
-                action: row.get("action")?,
-                target_type: row.get("target_type")?,
-                target_id: row.get("target_id")?,
-                details: row.get("details")?,
-                outcome: row.get("outcome")?,
-                created_at: row.get("created_at")?,
-            })
-        })?;
+        let rows = stmt.query_map(rusqlite::params![limit, offset], audit_entry_from_row)?;
         rows.map(|r| Ok(r?)).collect()
     }
 
@@ -998,16 +1019,7 @@ impl Store<'_> {
         ))?;
         let mut items: Vec<AuditEntry> = Vec::new();
         while let Some(row) = rows.next()? {
-            items.push(AuditEntry {
-                id: row.get("id")?,
-                user_id: row.get("user_id")?,
-                action: row.get("action")?,
-                target_type: row.get("target_type")?,
-                target_id: row.get("target_id")?,
-                details: row.get("details")?,
-                outcome: row.get("outcome")?,
-                created_at: row.get("created_at")?,
-            });
+            items.push(audit_entry_from_row(row)?);
             if items.len() as u64 > bounded {
                 break;
             }
@@ -1064,24 +1076,7 @@ impl Store<'_> {
              FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx} OFFSET ?{}",
             idx + 1
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(
-            params.iter().map(std::convert::AsRef::as_ref),
-        ))?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.next()? {
-            items.push(AuditEntry {
-                id: row.get("id")?,
-                user_id: row.get("user_id")?,
-                action: row.get("action")?,
-                target_type: row.get("target_type")?,
-                target_id: row.get("target_id")?,
-                details: row.get("details")?,
-                outcome: row.get("outcome")?,
-                created_at: row.get("created_at")?,
-            });
-        }
-        Ok(items)
+        collect_audit_entries(self.conn, &sql, &params)
     }
 
     /// Return ALL audit entries matching the optional filters (AUD-09).
@@ -1102,27 +1097,14 @@ impl Store<'_> {
             build_audit_where(outcome, query, None, None, None, None, None);
 
         params.push(Box::new(MAX_AUDIT_EXPORT_ROWS));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
-             FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
-        ))?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(
-            params.iter().map(std::convert::AsRef::as_ref),
-        ))?;
-        let mut items: Vec<AuditEntry> = Vec::new();
-        while let Some(row) = rows.next()? {
-            items.push(AuditEntry {
-                id: row.get("id")?,
-                user_id: row.get("user_id")?,
-                action: row.get("action")?,
-                target_type: row.get("target_type")?,
-                target_id: row.get("target_id")?,
-                details: row.get("details")?,
-                outcome: row.get("outcome")?,
-                created_at: row.get("created_at")?,
-            });
-        }
-        Ok(items)
+        collect_audit_entries(
+            self.conn,
+            &format!(
+                "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
+                 FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
+            ),
+            &params,
+        )
     }
 
     /// Return EVERY audit entry matching the security-event export filters
@@ -1156,27 +1138,14 @@ impl Store<'_> {
         );
 
         params.push(Box::new(MAX_AUDIT_EXPORT_ROWS));
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
-             FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
-        ))?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(
-            params.iter().map(std::convert::AsRef::as_ref),
-        ))?;
-        let mut items: Vec<AuditEntry> = Vec::new();
-        while let Some(row) = rows.next()? {
-            items.push(AuditEntry {
-                id: row.get("id")?,
-                user_id: row.get("user_id")?,
-                action: row.get("action")?,
-                target_type: row.get("target_type")?,
-                target_id: row.get("target_id")?,
-                details: row.get("details")?,
-                outcome: row.get("outcome")?,
-                created_at: row.get("created_at")?,
-            });
-        }
-        Ok(items)
+        collect_audit_entries(
+            self.conn,
+            &format!(
+                "SELECT id, user_id, action, target_type, target_id, details, outcome, created_at
+                 FROM audit_log{where_sql} ORDER BY created_at DESC, id DESC LIMIT ?{idx}"
+            ),
+            &params,
+        )
     }
 
     // ── Review checkpoints (AUD-04) ────────────────────────────────

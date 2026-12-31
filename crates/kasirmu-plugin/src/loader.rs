@@ -280,7 +280,37 @@ pub fn load_plugins(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> {
     for entry in std::fs::read_dir(plugins_dir)? {
         let entry = entry?;
         let path = entry.path();
-        if !path.is_dir() {
+        // Judge the entry itself before following it: `Path::is_dir`
+        // follows symlinks, so a plugin-directory link whose target
+        // was moved or deleted read as "not a directory" and the
+        // plugin silently vanished -- the broken-install shape the
+        // root and manifest checks above refuse. Regular files in
+        // the root (the grants store) and links to them still skip;
+        // only a link whose target cannot be resolved at all, or an
+        // entry that cannot even be stat'ed, refuses the load.
+        let entry_meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            // Listed a moment ago, gone now: nothing to load or refuse.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(PluginError::Manifest(format!(
+                    "cannot inspect plugin entry {}: {e}",
+                    path.display()
+                )));
+            }
+        };
+        if entry_meta.file_type().is_symlink() {
+            match std::fs::metadata(&path) {
+                Ok(target) if target.is_dir() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    return Err(PluginError::Manifest(format!(
+                        "plugin entry {} is a broken symlink: {e}",
+                        path.display()
+                    )));
+                }
+            }
+        } else if !entry_meta.is_dir() {
             continue;
         }
 

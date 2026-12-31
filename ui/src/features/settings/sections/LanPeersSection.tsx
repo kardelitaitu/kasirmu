@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useToast } from '@/components/Toast';
@@ -41,16 +41,44 @@ export default function LanPeersSection() {
 
   const [peers, setPeers] = useState<PendingLanPeerDto[] | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // Synchronous re-entry latch for approve/reject, same shape as the
+  // stock-transfer send and gift-card freeze guards. busyKey alone cannot
+  // hold the line: it only disables a button once React re-renders (a
+  // double tap in one batch reaches the handler twice), and it names ONE
+  // key, so a second peer's buttons stay live mid-flight. Concurrent
+  // actions race their returned lists into setPeers -- the slower answer
+  // can resurrect a peer the other action already settled -- and the
+  // first finally clears the second action's busy mark. One shared latch
+  // serialises peer decisions instead of keying per peer; released in
+  // finally so a failed action can be retried deliberately.
+  const actionPendingRef = useRef(false);
+  // Sequencing token for every write into peers, same shape as the
+  // Currency/Brand refreshSeq guards. The action latch serialises
+  // decisions, but it does not cover refresh(): a failed action
+  // fire-and-forgets its re-read and finally releases the latch before
+  // that read settles, so the operator can settle another peer while the
+  // older snapshot is still in flight. Without sequencing the slow read
+  // lands last and resurrects the settled peer (or its failure toasts
+  // over the newer success). A refresh captures the next token and drops
+  // its answer if a newer writer has claimed one since; a completed
+  // decision claims a fresh token, invalidating any read started before
+  // it settled. A refresh started after the decision still wins, as it
+  // reads the newer truth.
+  const peersSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!sessionToken) return;
     if (isTabletShell()) {
       return;
     } else {
+      const seq = ++peersSeqRef.current;
+      const stale = () => peersSeqRef.current !== seq;
       try {
         const list = await listPendingLanPeersScoped(sessionToken);
+        if (stale()) return;
         if (Array.isArray(list)) setPeers(list);
       } catch {
+        if (stale()) return;
         addToast({ message: l10n.getString('settings-lan-peers-load-failed'), type: 'error' });
       }
     }
@@ -71,14 +99,19 @@ export default function LanPeersSection() {
         addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      if (actionPendingRef.current) return;
+      actionPendingRef.current = true;
       setBusyKey(key);
       try {
-        setPeers(await approveLanPeerScoped(sessionToken, key));
+        const list = await approveLanPeerScoped(sessionToken, key);
+        peersSeqRef.current += 1;
+        setPeers(list);
         addToast({ message: l10n.getString('settings-lan-peers-approved'), type: 'success' });
       } catch {
         addToast({ message: l10n.getString('settings-lan-peers-action-failed'), type: 'error' });
         void refresh();
       } finally {
+        actionPendingRef.current = false;
         setBusyKey(null);
       }
     }
@@ -92,14 +125,19 @@ export default function LanPeersSection() {
         addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      if (actionPendingRef.current) return;
+      actionPendingRef.current = true;
       setBusyKey(key);
       try {
-        setPeers(await rejectLanPeerScoped(sessionToken, key));
+        const list = await rejectLanPeerScoped(sessionToken, key);
+        peersSeqRef.current += 1;
+        setPeers(list);
         addToast({ message: l10n.getString('settings-lan-peers-rejected'), type: 'success' });
       } catch {
         addToast({ message: l10n.getString('settings-lan-peers-action-failed'), type: 'error' });
         void refresh();
       } finally {
+        actionPendingRef.current = false;
         setBusyKey(null);
       }
     }
@@ -190,6 +228,7 @@ export default function LanPeersSection() {
                 <Button
                   variant="ghost"
                   loading={busyKey === peer.key}
+                  disabled={busyKey !== null && busyKey !== peer.key}
                   onClick={() => void onApprove(peer.key)}
                 >
                   <Localized id="settings-lan-peers-approve">
@@ -198,7 +237,7 @@ export default function LanPeersSection() {
                 </Button>
                 <Button
                   variant="ghost"
-                  disabled={busyKey === peer.key}
+                  disabled={busyKey !== null}
                   onClick={() => void onReject(peer.key)}
                 >
                   <Localized id="settings-lan-peers-reject">
