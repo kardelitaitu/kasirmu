@@ -1773,3 +1773,33 @@ fn trashed_caller_role_holds_no_grants_in_assignment_policy() {
     enforce_role_assignment_policy(&store, "user-cashier", None, "role-empty", true)
         .expect("empty grant set needs no caller grants");
 }
+
+#[test]
+fn authoring_ceiling_store_fault_is_core_not_a_denial() {
+    // Kills: `assignment_unreadable` collapsing a store fault into
+    // "unreadable" (`Err(_) => Ok(true)`), so a broken assignment
+    // table dressed as an ordinary grant denial in the authoring
+    // ceiling — the caller held nothing, the Owner exemption
+    // vanished, and the fault never reached the wire as the
+    // Core(Db) it is. Only a corrupt row (PermissionDenied from
+    // the verdict) is "unreadable"; every other fault propagates
+    // (mutation audit 2027-01-01).
+    let conn = seeded();
+    let store = Store::new(&conn);
+    // Positive controls while the table stands.
+    enforce_role_authoring_grants(&store, "user-cashier", &["sales:view".to_string()])
+        .expect("live cashier authors its held key");
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect("live owner is exempt");
+
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+        .unwrap();
+    for (user, key) in [("user-cashier", "sales:view"), ("user-owner", "sales:void")] {
+        let fault = enforce_role_authoring_grants(&store, user, &[key.to_string()]);
+        assert!(
+            matches!(&fault, Err(StaffPolicyError::Core(e))
+                if matches!(e.kind(), kasirmu_core::CoreErrorKind::Db)),
+            "{user}: fault must stay Core(Db), got {fault:?}"
+        );
+    }
+}
