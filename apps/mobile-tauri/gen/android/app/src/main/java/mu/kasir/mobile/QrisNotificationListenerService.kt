@@ -86,19 +86,27 @@ internal object QrisNotificationContent {
      * colon-separated list of flattened components
      * (`package/class`, class relative or fully qualified).
      *
-     * Exact package match only. A substring check over the raw
-     * setting reports the listener enabled when only a lookalike
-     * package (`mu.kasir.mobile.evil`) or another app whose class
-     * name carries our package string is enabled, and the UI then
-     * arms QRIS auto-confirm that can never fire. Malformed entries
-     * (no class part) never count.
+     * Exact package and class match only. A substring check over
+     * the raw setting reports the listener enabled when only a
+     * lookalike package (`mu.kasir.mobile.evil`) or another app
+     * whose class name carries our package string is enabled, and
+     * the UI then arms QRIS auto-confirm that can never fire. The
+     * class must be this listener too (relative or fully
+     * qualified): an entry under our package naming any other
+     * class -- a stale component left in the setting by a class
+     * rename across an update, say -- is not this service being
+     * enabled, and reading it as enabled arms the same dead
+     * auto-confirm. Malformed entries (no class part) never count.
      */
     fun isListenerEnabled(enabledListeners: String?, packageName: String): Boolean {
         if (enabledListeners.isNullOrBlank() || packageName.isBlank()) return false
         return enabledListeners.split(':').any { entry ->
             val slash = entry.indexOf('/')
-            slash > 0 && slash < entry.length - 1 &&
-                entry.substring(0, slash) == packageName
+            if (slash <= 0 || slash >= entry.length - 1) return@any false
+            if (entry.substring(0, slash) != packageName) return@any false
+            val className = entry.substring(slash + 1)
+            className == ".QrisNotificationListenerService" ||
+                className == packageName + ".QrisNotificationListenerService"
         }
     }
 
