@@ -127,7 +127,7 @@ async fn session_config(
 ///
 /// The amount arrives from the UI (`useAutoQr.ts` sends
 /// `effectiveTotalInCartCurrency`), NOT from the sale row, and the cloud's
-/// `qris_charge_handler` (`apps/cloud-server/src/payment_api.rs:212`) validates
+/// `qris_charge_handler` (`apps/cloud-server/src/payment_api.rs:213`) validates
 /// only that the amount is positive — it trusts the client for the figure. So
 /// nothing on either side of the wire compared the charge to the sale it names:
 /// a stale or recomputed UI total raises a REAL dynamic QR for the wrong money,
