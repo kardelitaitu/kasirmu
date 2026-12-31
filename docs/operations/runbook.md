@@ -48,7 +48,8 @@ variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
 `master_key_posture` is the boot-resolved state of `KASIRMU_MASTER_KEY` (legacy
-alias `OZ_MASTER_KEY`): `"valid"`, `"absent"`, or `"malformed"`. A malformed key
+alias `OZ_MASTER_KEY`): `"valid"`, `"absent"`, or `"malformed"`. A malformed key — and the all-zero
+key (64 zeros, publicly known material, `MasterKeyError::KnownZero`) —
 refuses the boot and clears `posture_ok` (ADR-83) — the distinction
 `portable_derivation_uses_master_key` cannot make, since it is false for both.
 
