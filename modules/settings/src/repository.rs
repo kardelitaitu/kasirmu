@@ -11,8 +11,33 @@ use crate::error::SettingsError;
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
-use kasirmu_core::settings::keys::is_secret_setting_key;
+use kasirmu_core::settings::keys::{
+    CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
+    RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
+    TAX_ROUNDING_MODE, is_secret_setting_key,
+};
+
 use rusqlite::Connection;
+
+/// The keys the canonical typed-value gate
+/// (`Settings::validated_value`) types, by their exact spellings —
+/// the same arms that gate matches, named through the constants that
+/// own the spellings. `store.default_currency` is the legacy fallback
+/// currency key; its constant is crate-private upstream, so the
+/// literal is carried here. When the gate gains a typed arm, this
+/// list gains the key in the same change.
+const TYPED_KEYS: &[&str] = &[
+    DEFAULT_CURRENCY,
+    "store.default_currency",
+    RATE_SYNC_BASE_CURRENCY,
+    CREDIT_MAX_LIMIT,
+    CREDIT_REMINDER_INTERVAL,
+    RECEIPT_MARGIN_TOP,
+    RECEIPT_MARGIN_BOTTOM,
+    RECEIPT_MARGIN_LEFT,
+    RECEIPT_MARGIN_RIGHT,
+    TAX_ROUNDING_MODE,
+];
 
 /// The settings module's own namespace id, as the ownership map names it.
 const OWNER: ModuleId = ModuleId("settings");
@@ -49,7 +74,8 @@ impl<'a> SettingsRepository<'a> {
 
     /// Validate a key before either door touches the table: empty or
     /// whitespace-padded keys write rows no canonical reader reads (the
-    /// tracked funnel refuses the same shapes), and deny-listed credential
+    /// tracked funnel refuses the same shapes), case variants of typed
+    /// keys refuse (a spelling no reader reads), and deny-listed credential
     /// keys refuse via platform-core's predicate, reached through the
     /// kasirmu-core re-export — the deny list itself is never copied here.
     /// The refusal names the key, never the value.
@@ -58,6 +84,23 @@ impl<'a> SettingsRepository<'a> {
             return Err(SettingsError::validation(
                 "key",
                 "settings key must be non-empty and unpadded",
+            ));
+        }
+        // A case variant of a typed key names a money/tax setting in
+        // a spelling neither the typed-value gate nor any canonical
+        // reader matches: admitted, it lands as a distinct row that
+        // silently never takes effect (and stores verbatim the
+        // garbage the exact spelling refuses). Refuse the variant;
+        // case variants of ordinary keys stay distinct rows.
+        if let Some(canonical) = TYPED_KEYS
+            .iter()
+            .find(|typed| **typed != key && typed.eq_ignore_ascii_case(key))
+        {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is a case variant of the typed setting {canonical} — use the exact spelling"
+                ),
             ));
         }
         if is_secret_setting_key(key) {

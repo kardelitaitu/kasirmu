@@ -1000,3 +1000,69 @@ fn set_asks_the_table_capacity_gate() {
     repo.set("other.new", "v").unwrap();
     assert_eq!(repo.get("other.new").unwrap().as_deref(), Some("v"));
 }
+
+/// The canonical typed-value gate matches its money/tax keys by exact
+/// spelling, and every canonical reader reads the exact spelling too.
+/// A case variant (`CREDIT.MAX_LIMIT`) therefore slips past the gate
+/// as an unknown free-text key and lands as a distinct row no reader
+/// reads: the write reports success, the credit ceiling / default
+/// currency / tax rounding it meant to set never moves, and even a
+/// garbage value (`-1`, which exact-spelling refuses as no-ceiling)
+/// is stored verbatim, ready to activate if any reader ever folds.
+/// The mirror refuses the variant spelling on both doors instead;
+/// exact typed keys and case variants of ordinary keys are unaffected
+/// (the latter stay distinct rows, pinned above).
+#[test]
+fn typed_key_case_variants_refuse_on_both_doors() {
+    use kasirmu_core::settings::keys::{
+        CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
+        RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
+        TAX_ROUNDING_MODE,
+    };
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    repo.set(CREDIT_MAX_LIMIT, "100").unwrap();
+
+    // A value that is valid under the exact spelling, so only the
+    // variant spelling itself can be the reason for refusal.
+    // `store.default_currency` is the legacy fallback currency key the
+    // gate also types; its constant is crate-private upstream.
+    for (key, value) in [
+        (DEFAULT_CURRENCY, "IDR"),
+        ("store.default_currency", "IDR"),
+        (RATE_SYNC_BASE_CURRENCY, "IDR"),
+        (CREDIT_MAX_LIMIT, "7500"),
+        (CREDIT_REMINDER_INTERVAL, "24"),
+        (RECEIPT_MARGIN_TOP, "1"),
+        (RECEIPT_MARGIN_BOTTOM, "1"),
+        (RECEIPT_MARGIN_LEFT, "1"),
+        (RECEIPT_MARGIN_RIGHT, "1"),
+        (TAX_ROUNDING_MODE, "half_up"),
+    ] {
+        let variant = key.to_ascii_uppercase();
+        let err = repo
+            .set(&variant, value)
+            .expect_err("case variant of a typed key must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {variant}, got {err:?}"
+        );
+        let err = repo
+            .get(&variant)
+            .expect_err("case variant of a typed key must refuse on read too");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal reading {variant}, got {err:?}"
+        );
+    }
+
+    // The garbage the exact spelling refuses must not land under the
+    // variant either, and the canonical row is untouched.
+    assert!(repo.set("Credit.Max_Limit", "-1").is_err());
+    assert_eq!(repo.get(CREDIT_MAX_LIMIT).unwrap().as_deref(), Some("100"));
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land");
+}
