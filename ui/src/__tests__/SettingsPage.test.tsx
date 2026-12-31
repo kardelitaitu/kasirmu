@@ -537,6 +537,12 @@ describe('SettingsPage admin shell — flat IA', () => {
       // Card renders on either shell (the tablet gets a notice in place of the controls),
       // so .settings-section-title is what proves the body mounted.
       'local-api': ['settings-section-title'],
+
+      // Phase 8: the General Ledger screen renders its own body — chart, mappings
+      // and trial balance cards. With the mocked IPC answering `undefined`, every
+      // list read is normalized to empty by `asArray`, so the intro paragraph and
+      // the three card headings are the elements that prove it mounted.
+      'general-ledger': ['general-ledger-intro'],
       // Migrated 2026-10-06: composes the real GeneralSection, driven by
       // hooks/useStoreDraft. The form is the body; there is no wrapper class of
       // its own, so the marker is the store-name field the rebuild dropped.

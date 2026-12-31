@@ -70,8 +70,7 @@ export const commands = {
 	 *  Create an exchange rate in the store resolved from a session token. ADR #7.
 	 * 
 	 *  CUR-03: resolves the store from the session and enforces
-	 *  `SETTINGS_EDIT` on the backend. CUR-05 validation is shared with the
-	 *  legacy path.
+	 *  `SETTINGS_EDIT` on the backend, after CUR-05 validation.
 	 */
 	createExchangeRateScoped: (sessionToken: string, args: CreateExchangeRateArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExchangeRateDto>("create_exchange_rate_scoped", { sessionToken, args }, options),
 	/**
@@ -750,6 +749,22 @@ export const commands = {
 	 *  plugin hooks and event publishing run without holding any DB lock.
 	 */
 	completeSaleScoped: (sessionToken: string, args: CompleteSaleScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CompleteSaleResult_Serialize>("complete_sale_scoped", { sessionToken, args }, options),
+	/**  List the chart of accounts for the session store. Requires settings:read. */
+	listLedgerAccountsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerAccountDto_Serialize[]>("list_ledger_accounts_scoped", { sessionToken }, options),
+	/**  Seed the standard chart of accounts; returns the number created. Requires settings:edit. */
+	seedLedgerChartScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("seed_ledger_chart_scoped", { sessionToken }, options),
+	/**  List posting mappings for the session store, inactive included. Requires settings:read. */
+	listLedgerMappingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerMappingDto[]>("list_ledger_mappings_scoped", { sessionToken }, options),
+	/**  Create or replace one posting mapping. Requires settings:edit. */
+	upsertLedgerMappingScoped: (args: UpsertLedgerMappingArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerMappingDto>("upsert_ledger_mapping_scoped", { args, sessionToken }, options),
+	/**  Enable or disable one posting mapping. Requires settings:edit. */
+	setLedgerMappingActiveScoped: (args: SetLedgerMappingActiveArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("set_ledger_mapping_active_scoped", { args, sessionToken }, options),
+	/**  Debit and credit totals per account. Requires settings:read. */
+	getLedgerTrialBalanceScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<TrialBalanceDto[]>("get_ledger_trial_balance_scoped", { sessionToken }, options),
+	/**  Income statement for an inclusive date period. Requires settings:read. */
+	getLedgerIncomeStatementScoped: (startDate: string, endDate: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerIncomeStatementDto>("get_ledger_income_statement_scoped", { startDate, endDate, sessionToken }, options),
+	/**  Balance sheet as of an inclusive date. Requires settings:read. */
+	getLedgerBalanceSheetScoped: (asOfDate: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerBalanceSheetDto>("get_ledger_balance_sheet_scoped", { asOfDate, sessionToken }, options),
 	/**  List receivables. Requires `receivables:view`. */
 	listReceivablesScoped: (status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }, options),
 	/**  List receivables for a single customer. Requires `receivables:view`. */
@@ -1556,7 +1571,14 @@ export const commands = {
 	listKdsOrdersScoped: (sessionToken: string, status: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("list_kds_orders_scoped", { sessionToken, status }, options),
 	/**  Get the kitchen queue for the store resolved from a session token. ADR #7. */
 	getKdsQueueScoped: (sessionToken: string, kdsZone: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize[]>("get_kds_queue_scoped", { sessionToken, kdsZone }, options),
-	/**  Update the items on a KDS order in the store resolved from a session token. ADR #7. */
+	/**
+	 *  Update the items on a KDS order in the store resolved from a session token. ADR #7.
+	 * 
+	 *  kds-sync: the replacement refreshes the queue cache with this order
+	 *  dirty, like every other committed kitchen transition here — without
+	 *  it a reconnecting peer was served the pre-replacement summary, count
+	 *  and line rows until some later transition happened to refresh.
+	 */
 	updateKdsOrderItemsScoped: (sessionToken: string, args: UpdateKdsOrderItemsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<KdsOrder_Serialize>("update_kds_order_items_scoped", { sessionToken, args }, options),
 	/**
 	 *  Update a KDS order's status in the store resolved from a session token. ADR #7.
@@ -8055,6 +8077,127 @@ export type LanStatusDto_Serialize = {
 	tierRefusal: string | null,
 };
 
+/**  One chart-of-accounts entry on the wire. */
+export type LedgerAccountDto = LedgerAccountDto_Serialize | LedgerAccountDto_Deserialize;
+
+/**  One chart-of-accounts entry on the wire. */
+export type LedgerAccountDto_Deserialize = {
+	/**  Stable account identifier. */
+	id: string,
+	/**  Human-facing account code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Accounting class as stored (asset, revenue, …). */
+	accountType: string,
+	/**  Currency of the account. */
+	currency: string,
+	/**  Optional parent account for hierarchy. */
+	parentId?: string | null,
+	/**  Whether the account may receive postings. */
+	active: boolean,
+};
+
+/**  One chart-of-accounts entry on the wire. */
+export type LedgerAccountDto_Serialize = {
+	/**  Stable account identifier. */
+	id: string,
+	/**  Human-facing account code. */
+	code: string,
+	/**  Display name. */
+	name: string,
+	/**  Accounting class as stored (asset, revenue, …). */
+	accountType: string,
+	/**  Currency of the account. */
+	currency: string,
+	/**  Optional parent account for hierarchy. */
+	parentId: string | null,
+	/**  Whether the account may receive postings. */
+	active: boolean,
+};
+
+/**  Balance-sheet totals on the wire. */
+export type LedgerBalanceSheetDto = {
+	/**  Per-account rows. */
+	rows: LedgerBalanceSheetRowDto[],
+	/**  Total assets in minor units. */
+	totalAssetsMinor: number,
+	/**  Total liabilities in minor units. */
+	totalLiabilitiesMinor: number,
+	/**  Total posted equity in minor units. */
+	totalEquityMinor: number,
+	/**  Net income earned in the period, in minor units. */
+	currentNetIncomeMinor: number,
+	/**  Liabilities plus equity plus net income, in minor units. */
+	totalLiabilitiesAndEquityMinor: number,
+	/**  Reporting currency. */
+	currency: string,
+};
+
+/**  One balance-sheet row on the wire. */
+export type LedgerBalanceSheetRowDto = {
+	/**  Account identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Display name. */
+	accountName: string,
+	/**  Asset, liability, or equity. */
+	accountType: string,
+	/**  Currency of the total. */
+	currency: string,
+	/**  Balance in the account's normal direction, in minor units. */
+	balanceMinor: number,
+};
+
+/**  Income statement totals on the wire. */
+export type LedgerIncomeStatementDto = {
+	/**  Per-account rows. */
+	rows: LedgerIncomeStatementRowDto[],
+	/**  Total revenue in minor units. */
+	totalRevenueMinor: number,
+	/**  Total cost of goods sold in minor units. */
+	totalCostOfGoodsSoldMinor: number,
+	/**  Total operating expenses in minor units. */
+	totalExpenseMinor: number,
+	/**  Revenue less COGS and expenses in minor units. */
+	netIncomeMinor: number,
+	/**  Reporting currency. */
+	currency: string,
+};
+
+/**  One income-statement row on the wire. */
+export type LedgerIncomeStatementRowDto = {
+	/**  Account identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Display name. */
+	accountName: string,
+	/**  Revenue, cost of goods sold, or expense. */
+	accountType: string,
+	/**  Currency of the total. */
+	currency: string,
+	/**  Balance in the account's normal direction, in minor units. */
+	balanceMinor: number,
+};
+
+/**  One persisted posting mapping on the wire. */
+export type LedgerMappingDto = {
+	/**  Stable mapping identifier. */
+	id: string,
+	/**  Currency the mapping applies to. */
+	currency: string,
+	/**  Stored purpose (revenue, returns, tender). */
+	purpose: string,
+	/**  Tender method for tender mappings; empty otherwise. */
+	method: string,
+	/**  Referenced account identifier. */
+	accountId: string,
+	/**  Whether the mapping may be used for automatic posting. */
+	active: boolean,
+};
+
 /**  JSON representation of a Legal Entity returned to the front-end. */
 export type LegalEntityDto = {
 	/**  Stable entity identifier. */
@@ -13536,6 +13679,29 @@ export type SetFeaturesBulkArgs = {
 	enabled: boolean,
 };
 
+/**  Arguments for enabling or disabling one mapping. */
+export type SetLedgerMappingActiveArgs = SetLedgerMappingActiveArgs_Serialize | SetLedgerMappingActiveArgs_Deserialize;
+
+/**  Arguments for enabling or disabling one mapping. */
+export type SetLedgerMappingActiveArgs_Deserialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method?: string | null,
+	/**  Desired active flag. */
+	active: boolean,
+};
+
+/**  Arguments for enabling or disabling one mapping. */
+export type SetLedgerMappingActiveArgs_Serialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method: string | null,
+	/**  Desired active flag. */
+	active: boolean,
+};
+
 /**  Setlinecourseargs. */
 export type SetLineCourseArgs = SetLineCourseArgs_Serialize | SetLineCourseArgs_Deserialize;
 
@@ -15834,6 +16000,22 @@ export type TransferWithLines_Serialize = {
 	lines: StockTransferLine[],
 };
 
+/**  One trial-balance row on the wire. */
+export type TrialBalanceDto = {
+	/**  Account identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Display name. */
+	accountName: string,
+	/**  Currency of the totals. */
+	currency: string,
+	/**  Total debits in minor units. */
+	debitMinor: number,
+	/**  Total credits in minor units. */
+	creditMinor: number,
+};
+
 /**  Arguments for updating an existing category. */
 export type UpdateCategoryArgs = {
 	/**  Existing category id (immutable). */
@@ -16601,6 +16783,29 @@ export type UpsertDocumentNumberSequenceArgs = {
 	 *  refused by the core).
 	 */
 	padding: number,
+};
+
+/**  Arguments for creating or replacing one mapping. */
+export type UpsertLedgerMappingArgs = UpsertLedgerMappingArgs_Serialize | UpsertLedgerMappingArgs_Deserialize;
+
+/**  Arguments for creating or replacing one mapping. */
+export type UpsertLedgerMappingArgs_Deserialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method?: string | null,
+	/**  Ledger account the purpose posts to. */
+	accountId: string,
+};
+
+/**  Arguments for creating or replacing one mapping. */
+export type UpsertLedgerMappingArgs_Serialize = {
+	/**  Journal purpose: revenue, returns, or tender. */
+	purpose: string,
+	/**  Tender method; required for tender and refused otherwise. */
+	method: string | null,
+	/**  Ledger account the purpose posts to. */
+	accountId: string,
 };
 
 /**  Static metadata about a discovered USB device. */

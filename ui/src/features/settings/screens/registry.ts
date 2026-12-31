@@ -74,4 +74,5 @@ export const SETTINGS_SCREENS: Record<string, ComponentType> = {
   'email-reports': lazy(() => import('./EmailReportsScreen').then((m) => ({ default: m.EmailReportsScreen }))),
   'appearance': lazy(() => import('./AppearanceScreen').then((m) => ({ default: m.AppearanceScreen }))),
   'local-api': lazy(() => import('./LocalApiScreen').then((m) => ({ default: m.LocalApiScreen }))),
+  'general-ledger': lazy(() => import('./GeneralLedgerScreen').then((m) => ({ default: m.GeneralLedgerScreen }))),
 };

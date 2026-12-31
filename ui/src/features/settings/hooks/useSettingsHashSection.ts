@@ -43,6 +43,7 @@ export const KEPT_SECTIONS = new Set([
   'email-reports',
   'appearance',
   'local-api',
+  'general-ledger',
 ]);
 
 export interface UseSettingsHashSectionParams {

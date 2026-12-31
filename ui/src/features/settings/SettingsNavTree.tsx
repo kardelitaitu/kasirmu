@@ -229,6 +229,18 @@ const NAV_ITEMS: SettingsNavItem[] = [
       </svg>
     ),
   },
+  {
+    key: 'general-ledger',
+    label: 'General Ledger',
+    icon: (
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 20h16" />
+        <path d="M6 20V9" />
+        <path d="M12 20V4" />
+        <path d="M18 20v-7" />
+      </svg>
+    ),
+  },
 ];
 
 // Fluent keys for the localized nav labels. 'settings-nav-general' is
@@ -252,6 +264,7 @@ const NAV_L10N_KEYS: Record<string, string> = {
   'email-reports': 'settings-nav-email-reports',
   'appearance': 'settings-nav-appearance',
   'local-api': 'settings-nav-local-api',
+  'general-ledger': 'settings-nav-general-ledger',
 };
 
 // ── Exported for SettingsPage topbar/breadcrumb ─────────────────
