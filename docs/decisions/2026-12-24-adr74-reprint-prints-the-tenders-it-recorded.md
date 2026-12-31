@@ -97,4 +97,4 @@ credit reprint, and the freeze exists to stop breaking things, not to keep print
 
 `REPRINT-FABRICATES-TENDER-01` is **PARTIAL** (2026-12-25): D2 shipped the honest copy
 (`c0c14c6f8`); D3's read path closes it with its parity pin and is scheduled in Wave 3
-slice 1a. This ADR remains the record of why the copy stamps rather than invents.
+slice 1a. This ADR remains the record of why the copy stamps rather than invents. Current-state addendum (2026-12-31): D2's tender row now applies to completed sales only — reprinting a non-completed sale (voided, pending, active, or unrecognised status) stamps `REPRINT — <localized status>`, prints no tender row and no tenders-unavailable line, since the recorded tender survives a void and an unstamped copy would read as proof of a reversed payment.

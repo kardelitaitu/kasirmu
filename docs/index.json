@@ -2441,7 +2441,7 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying finding"
    ],
-   "keywords": "amount balance carries checkout copy credit detail document equals every exists fabricates fabrication features freeze honest later list paper path pay paymentmethod payments pembayaran penjualan read row sale sales split src stamp struk total tsx"
+   "keywords": "amount balance carries checkout copy credit detail document equals every exists fabricates fabrication features freeze later localized paper path pay paymentmethod payments pembayaran penjualan read row sale sales split src stamp struk total tsx unavailable"
   },
   {
    "path": "docs/decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md",
@@ -3616,7 +3616,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 116,
+   "lines": 118,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3634,7 +3634,7 @@
     "Terminal status",
     "LAN terminal approval"
    ],
-   "keywords": "again another back bill cannot cashier clock counts customer decision device edit enter label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan print produk read refund refused resume retur saved screen section stays still stored tab table tap time",
+   "keywords": "again another back bill cannot cashier clock counts customer decision edit enter label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan print produk read refund refused resume retur saved screen section stays still stored tab table tap tender time",
    "audited": "2026-10-11"
   },
   {
