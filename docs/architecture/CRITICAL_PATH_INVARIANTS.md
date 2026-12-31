@@ -89,15 +89,15 @@ derives the header from the lines, so the two cannot disagree unless a caller
 mutates a `Sale` directly — which the negative-value guards then catch. Currency is guarded the same way: a line whose unit or overridden price currency differs from the cart's (or whose overridden currency differs from its unit currency) — reachable only past the add-line door, via serde or direct mutation — makes `CartLine::total`, `Cart::total`, and `Cart::discount_amount` return `None` in every profile, never a debug panic and never a total laundered through an override in the cart currency. At persistence, `insert_sale_line` (`crates/kasirmu-core/src/db/sales.rs:259`) files every line under the header sale id and ignores the caller-claimed `line.sale_id`, so a foreign line claim can neither strip the own header of its lines (void/refund bounds) nor mint quantity under another sale.
 
 **Enforced by:**
-- `foundation/src/cart_tests.rs:849` — `cart_with_multiple_lines_total`
+- `foundation/src/cart_tests.rs:859` — `cart_with_multiple_lines_total`
 - `foundation/src/cart_tests.rs:326` — `cart_line_total_calculated`
 - `foundation/src/cart_tests.rs:97` — `total_overflow_returns_none` (the sum is checked, not wrapping)
 - `foundation/src/cart_tests.rs:389` — `cart_line_total_fails_closed_on_negative_price_from_serde`
-- `foundation/src/cart_tests.rs:421` — `cart_total_and_discount_fail_closed_on_negative_price_line`
-- `foundation/src/cart_tests.rs:432` — `cart_totals_fail_closed_on_currency_mismatch_from_serde`
-- `foundation/src/cart_tests.rs:667` — `cart_total_fails_closed_on_line_currency_mismatch`
-- `foundation/src/cart_tests.rs:688` — `cart_discount_amount_fails_closed_on_line_currency_mismatch`
-- `foundation/src/cart_tests.rs:464` — `zero_price_is_a_legitimate_comped_line`
+- `foundation/src/cart_tests.rs:431` — `cart_total_and_discount_fail_closed_on_negative_price_line`
+- `foundation/src/cart_tests.rs:442` — `cart_totals_fail_closed_on_currency_mismatch_from_serde`
+- `foundation/src/cart_tests.rs:677` — `cart_total_fails_closed_on_line_currency_mismatch`
+- `foundation/src/cart_tests.rs:698` — `cart_discount_amount_fails_closed_on_line_currency_mismatch`
+- `foundation/src/cart_tests.rs:474` — `zero_price_is_a_legitimate_comped_line`
 - `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:7042` — `sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header`
