@@ -262,14 +262,27 @@ export default function StockTransfersScreen() {
     detailExit.requestClose();
   }, [detailExit]);
 
+  // Re-entry guard for the send, same shape as create/receive below. The
+  // Send button has no disabled state, so it stays live for the whole IPC
+  // round trip and a double tap dispatches this handler twice. The backend
+  // refuses the replay (send deducts the source exactly once; a second send
+  // is a Validation refusal), so the second tap landed in the catch and
+  // reported stock-transfers-error-send over a send that had succeeded --
+  // and both taps raced load/openDetail. Released in `finally` so a failed
+  // send can still be retried deliberately.
+  const sendPendingRef = useRef(false);
   const openSend = useCallback(async () => {
     if (!detailId) return;
+    if (sendPendingRef.current) return;
+    sendPendingRef.current = true;
     try {
       await sendStockTransfer(sessionToken, detailId);
       await load();
       if (detailId) openDetail(detailId);
     } catch {
       setError(l10n.getString('stock-transfers-error-send'));
+    } finally {
+      sendPendingRef.current = false;
     }
   }, [detailId, load, openDetail, l10n, sessionToken]);
 

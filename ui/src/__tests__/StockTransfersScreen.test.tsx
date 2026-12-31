@@ -568,6 +568,55 @@ describe('StockTransfersScreen', () => {
     });
   });
 
+  it('sends a transfer once for a double tap while the first send is in flight', async () => {
+    // Send is the one write on this screen with neither a synchronous ref
+    // guard (create/receive have one) nor a disabled state: the button stays
+    // live for the whole IPC round trip. The backend refuses the replay --
+    // send deducts the source exactly once and a second send is a Validation
+    // refusal (bridge stock_transfers_tests double-send pin) -- so the second
+    // tap lands in openSend's catch and reports stock-transfers-error-send
+    // over a send that actually succeeded, and both taps race load/openDetail.
+    const user = userEvent.setup();
+    mockListTransfers.mockResolvedValue(sampleTransfers);
+    mockGetTransfer.mockResolvedValue(sampleDetail);
+    let releaseSend: ((v: unknown) => void) | undefined;
+    const heldSend = new Promise((resolve) => { releaseSend = resolve; });
+    mockSendTransfer.mockImplementation(() => heldSend as never);
+    renderWithFluentSync(<StockTransfersScreen />, stockTransfersFtl, sharedFtl);
+
+    await waitFor(() => {
+      expect(screen.getByText('ST-001')).toBeInTheDocument();
+    });
+    await user.click(screen.getByText('ST-001'));
+    const sendBtn = await screen.findByRole('button', { name: /send transfer/i });
+
+    // Both taps inside ONE act() batch, the shape a real double tap takes.
+    await act(async () => {
+      fireEvent.click(sendBtn);
+      fireEvent.click(sendBtn);
+    });
+
+    expect(
+      mockSendTransfer.mock.calls.length,
+      'a double tap on Send Transfer sent the transfer twice; the backend ' +
+        'refuses the replay, so the operator gets a send-error banner over ' +
+        'a send that succeeded',
+    ).toBe(1);
+
+    // The guard releases when the send settles: a later deliberate tap (the
+    // detail still reads draft here) must reach the handler again, not be
+    // swallowed by a latched ref.
+    releaseSend?.({});
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /send transfer/i })).toBeInTheDocument();
+    });
+    mockSendTransfer.mockResolvedValue({});
+    await user.click(screen.getByRole('button', { name: /send transfer/i }));
+    await waitFor(() => {
+      expect(mockSendTransfer).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('calls cancelStockTransfer when Cancel is clicked on the list row', async () => {
     const user = userEvent.setup();
     mockListTransfers.mockResolvedValue([sampleTransfers[0]!]);
