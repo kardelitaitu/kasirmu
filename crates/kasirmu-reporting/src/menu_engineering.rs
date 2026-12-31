@@ -216,7 +216,7 @@ impl MenuEngineeringResult {
 /// // REP-A, C22 and O-M54 comments live at the call site below.
 const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku) AS product_id, sl.sku AS sku,
                 COALESCE(sl.product_name, p.name, sl.sku) AS name,
-                sl.currency AS currency,
+                UPPER(TRIM(sl.currency)) AS currency,
                 COALESCE(SUM(sl.qty), 0) AS total_volume,
                 sl.unit_minor AS unit_price_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
@@ -230,7 +230,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                                    (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
+         GROUP BY COALESCE(sl.product_id, p.id, sl.sku), UPPER(TRIM(sl.currency)), sl.unit_minor,
                   COALESCE(sl.cost_minor, p.cost_minor, 0),
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC, product_id, sku, currency, name,\
@@ -249,7 +249,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
 /// snapshot when present, one deterministic legacy row otherwise.
 const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS product_id,
                 rl.sku AS sku,
-                rl.currency AS currency,
+                UPPER(TRIM(rl.currency)) AS currency,
                 COALESCE(SUM(rl.qty), 0) AS refunded_volume,
                 COALESCE(SUM(rl.line_minor), 0) AS refunded_revenue_minor,
                 COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * rl.qty), 0) AS refunded_cost_minor
@@ -258,7 +258,7 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS prod
          LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
          LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
          WHERE r.created_at >= ?1 AND r.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), rl.currency, rl.sku";
+         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), UPPER(TRIM(rl.currency)), rl.sku";
 
 /// Subtract the refunds processed in the window from the sold totals.
 ///
@@ -364,6 +364,14 @@ pub fn query_menu_engineering(
         // `kasirmu_core::db::reports`'s daily aggregates still counted those
         // lines (reproduced: 0 rows after delete_product). `sale_lines.sku` has
         // no foreign key to products.
+        // Currency identity is case/trim-insensitive (`Currency::from_str`
+        // normalises to uppercase; core refund lookups compare via
+        // `UPPER(TRIM(...))`), so both aggregates group on
+        // `UPPER(TRIM(currency))`: grouping on the raw string split one
+        // product in one currency spelled two ways into two half-volume
+        // rows, and a refund in another spelling matched neither row and
+        // never netted. The merge key and the refund match then compare
+        // already-normalised codes.
         // C22: `sl.currency` is part of BOTH the grouping and the ordering key.
         // Without it, USD and IDR amounts were added into one number that is
         // money in no currency, and the row carried no code for the UI to

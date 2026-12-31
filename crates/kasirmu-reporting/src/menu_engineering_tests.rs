@@ -849,6 +849,59 @@ fn a_single_currency_period_still_yields_one_row_per_product() {
     assert_eq!(result.rows[0].total_revenue_minor, 7500);
 }
 
+/// Currency identity is case/trim-insensitive everywhere else in the
+/// system (`Currency::from_str` normalises to uppercase; core refund
+/// lookups compare via `UPPER(TRIM(...))`), so a stored `usd` line is
+/// the same money as a `USD` line. This report grouped and merged on
+/// the raw string, so one currency spelled two ways split one product
+/// into two rows (each judged against the medians at half its real
+/// volume/margin), and a refund recorded in a third spelling matched
+/// neither row, so the refunded unit still counted as sold at full
+/// margin. Twin of the EOD spelling-variant fix.
+#[test]
+fn menu_engineering_currency_spelling_variants_are_one_currency() {
+    let conn = fresh();
+    seed_product(&conn, "ME-CURR", 700, 40);
+    seed_sale_with_line(&conn, "me-curr-upper", "ME-CURR", "USD", 700);
+    seed_sale_with_line(&conn, "me-curr-lower", "ME-CURR", " usd ", 700);
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by)
+         VALUES ('rf-curr', 'me-curr-upper', 700, 'uSd', 'damaged', 'u1')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+         VALUES ('rfl-curr', 'rf-curr', 'sl-me-curr-upper', 'ME-CURR', 1, 700, 700, 'uSd')",
+        [],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+
+    assert_eq!(
+        result.rows.len(),
+        1,
+        "one product in one currency spelled two ways is one row, got {:?}",
+        result
+            .rows
+            .iter()
+            .map(|r| (&r.currency, r.total_volume, r.total_revenue_minor))
+            .collect::<Vec<_>>()
+    );
+    let row = &result.rows[0];
+    assert_eq!(row.currency, "USD", "the row carries the normalised code");
+    assert_eq!(
+        row.total_volume, 1,
+        "2 sold across spellings minus 1 refunded in a third spelling"
+    );
+    assert_eq!(row.total_revenue_minor, 700);
+    assert_eq!(
+        row.total_margin_minor, 660,
+        "one net unit at 700 charged minus 40 cost"
+    );
+}
+
 // ── O-L20: the published scalar and the classifier must never disagree ────
 //
 // The menu-engineering screen does NOT consume `classify_quadrant`; it
