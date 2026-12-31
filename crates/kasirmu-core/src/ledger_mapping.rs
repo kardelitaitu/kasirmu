@@ -167,6 +167,89 @@ pub fn upsert_ledger_account_mapping(
     Ok(())
 }
 
+fn mapping_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerAccountMapping> {
+    let purpose: String = row.get(3)?;
+    let method: String = row.get(4)?;
+    let key = match purpose.as_str() {
+        "revenue" if method.is_empty() => LedgerMappingKey::Revenue,
+        "returns" if method.is_empty() => LedgerMappingKey::Returns,
+        "tender" if !method.trim().is_empty() => LedgerMappingKey::Tender(method),
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    let active: i64 = row.get(6)?;
+    let active = match active {
+        0 => false,
+        1 => true,
+        _ => return Err(rusqlite::Error::InvalidQuery),
+    };
+    Ok(LedgerAccountMapping {
+        id: row.get(0)?,
+        tenant_id: row.get(1)?,
+        currency: row.get(2)?,
+        key,
+        account_id: row.get(5)?,
+        active,
+    })
+}
+
+/// List every mapping for one tenant and currency, including inactive mappings.
+///
+/// Currency matching uses the same trimmed uppercase form as writes and resolver
+/// lookups. Rows are returned in stable purpose and method order.
+pub fn list_ledger_account_mappings(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Vec<LedgerAccountMapping>, LedgerMappingError> {
+    let tenant_id = tenant_id.trim();
+    if tenant_id.is_empty() {
+        return Err(LedgerMappingError::EmptyField { field: "tenant_id" });
+    }
+    let currency = currency.trim().to_ascii_uppercase();
+    if currency.is_empty() {
+        return Err(LedgerMappingError::EmptyField { field: "currency" });
+    }
+    let mut statement = conn.prepare(
+        "SELECT id, tenant_id, currency, purpose, method, account_id, active
+         FROM ledger_account_mappings
+         WHERE tenant_id = ?1 AND currency = ?2
+         ORDER BY purpose, method, id",
+    )?;
+    let rows = statement.query_map(params![tenant_id, currency], mapping_from_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Change whether a scoped mapping may be used for automatic posting.
+///
+/// The mapping remains available to configuration views and historical data.
+/// Returns false when no mapping exists for the requested scope and key.
+pub fn set_ledger_account_mapping_active(
+    conn: &Connection,
+    tenant_id: &str,
+    currency: &str,
+    key: &LedgerMappingKey,
+    active: bool,
+) -> Result<bool, LedgerMappingError> {
+    let tenant_id = tenant_id.trim();
+    if tenant_id.is_empty() {
+        return Err(LedgerMappingError::EmptyField { field: "tenant_id" });
+    }
+    let currency = currency.trim().to_ascii_uppercase();
+    if currency.is_empty() {
+        return Err(LedgerMappingError::EmptyField { field: "currency" });
+    }
+    let (purpose, method) = key.storage_parts()?;
+    let tx = conn.unchecked_transaction()?;
+    let changed = tx.execute(
+        "UPDATE ledger_account_mappings
+         SET active = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE tenant_id = ?2 AND currency = ?3 AND purpose = ?4 AND method = ?5",
+        params![active as i64, tenant_id, currency, purpose, method],
+    )?;
+    tx.commit()?;
+    Ok(changed == 1)
+}
+
 /// Resolve one active account mapping inside a caller-owned transaction.
 pub fn resolve_ledger_account_mapping(
     tx: &Transaction<'_>,
