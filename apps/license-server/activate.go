@@ -736,6 +736,14 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 		// tenants for the same human.
 		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 
+		// Canonicalize the machine identity the same way pairing/start
+		// does: a whitespace-only machine_id is no identity (it passed
+		// the required check below, minted a payload, and then could
+		// not be stored as a seat, so re-activations read an empty
+		// seat count), and a padded id must name the same seat as its
+		// trimmed form rather than an unregistrable padded row.
+		req.MachineID = strings.TrimSpace(req.MachineID)
+
 		// ── Validate required fields ──────────────────────────────
 		if req.Key == "" || req.Email == "" || req.MachineID == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{
