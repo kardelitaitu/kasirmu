@@ -1,7 +1,7 @@
 //! Tests for the promotions module stub lifecycle.
 
 use super::*;
-use platform_kernel::{Kernel, KernelError};
+use platform_kernel::{Kernel, KernelError, ModuleManifest};
 
 /// Minimal stand-in for a dependency the kernel must resolve.
 #[derive(Debug)]
@@ -253,4 +253,50 @@ fn error_display_formats_are_exact() {
 fn promotions_module_claims_no_namespace_grants() {
     assert!(PromotionsModule::new().namespace_grants().is_empty());
     assert!(PromotionsModule::default().namespace_grants().is_empty());
+}
+
+/// The manifest pins above parse generic JSON, so they cannot see the
+/// kernel schema, mirroring the reporting stub: `ModuleManifest` denies
+/// unknown fields and `validate` refuses an empty name and a non-semver
+/// version, so a manifest drifting past those rules is one tooling
+/// rejects while this crate stays green. Parse the shipped file through
+/// the kernel type itself and pin every typed field exactly. In
+/// particular the stub owns no stores — the working engine and its
+/// tables live in kasirmu-core — so it must claim no
+/// `database_namespace` table prefix: a `sales_` prefix would pass
+/// generic-JSON pins and kernel format validation alike while silently
+/// claiming the sales namespace its discounts are evaluated against.
+/// The description's stub claim is pinned for the same reason: the
+/// migration that moves the engine here must update it deliberately.
+#[test]
+fn manifest_passes_kernel_validation_with_exact_typed_fields() {
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+    manifest
+        .validate()
+        .expect("manifest.json must pass kernel validation");
+
+    assert_eq!(manifest.id, PromotionsModule::new().id());
+    assert_eq!(manifest.name, "Promotions");
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(
+        manifest.description,
+        "Promotion and discount rules: buy-X-get-Y, percentage off, fixed \
+         amount off, and time-limited campaigns. Stub: lifecycle only, \
+         domain logic not yet migrated."
+    );
+    assert_eq!(manifest.author, "kasir.mu contributors");
+    assert_eq!(
+        manifest.dependencies,
+        PromotionsModule::new().dependencies()
+    );
+    assert_eq!(
+        manifest.permissions,
+        ["promotions:view", "promotions:apply", "promotions:manage"]
+    );
+    assert_eq!(
+        manifest.capabilities,
+        ["read:promotions", "read:sales", "write:promotions"]
+    );
+    assert!(manifest.database_namespace.is_empty());
 }
