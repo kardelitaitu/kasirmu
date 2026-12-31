@@ -81,6 +81,23 @@ Navigate to **Admin → Reports** for:
 - **Custom Report**: Build your own reports by selecting columns and date ranges. Money columns carry a selectable Currency column beside them — include it whenever the store trades in more than one currency
 - **Inventory Report**: Stock levels, low stock alerts, stock value
 
+### General ledger (opt-in)
+
+**Settings → General Ledger** seeds a standard 16-account chart of accounts
+and wires posting mappings (revenue, returns, and one tender mapping per
+payment method). Seeding is idempotent and never overwrites an existing
+account. Posting stays off — checkout behaves exactly as before — until an
+**active revenue mapping** exists. From then on, every completed sale writes
+a balanced journal (debit each tender account, credit revenue for the gross
+total; tax and cost of goods are not split out yet), and a sale paid by a
+method with no active tender mapping is refused and stays pending until the
+mapping is added — configure every tender method you accept before enabling
+the revenue mapping. Refunds, voids, and cash payouts do not post journals
+automatically yet. The screen shows the chart, mappings and trial balance;
+income-statement and balance-sheet queries exist over IPC but have no screen
+yet. The trial balance must show debits equal to credits; if it does not,
+inspect the journals before relying on the figures.
+
 ## Backup & Restore
 
 ### Backup

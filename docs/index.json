@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 133,
+   "lines": 150,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2833,13 +2833,14 @@
     "Roles",
     "Shift Management",
     "Reporting",
+    "General ledger (opt-in)",
     "Backup & Restore",
     "Backup",
     "Restore",
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "again auditor auth automatically cadangan cart cash cashier check close columns core currency day dialog dmg end error features inventory karyawan open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
+   "keywords": "account automatically balance cadangan cart cash cashier check close day dialog dmg inventory karyawan mapping open opname owner payout pengguna pin pos preset report revenue sales screen server settings sinkronisasi src staff stays stock stok store tab tenant tender toko until v0 v1",
    "audited": "2026-10-19"
   },
   {
