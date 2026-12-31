@@ -25,6 +25,12 @@ pub enum LedgerMappingKey {
     ReceivableAccount,
     /// Control account debited when the store settles a payable.
     PayableAccount,
+    /// Cost-of-goods-sold account debited when a sale moves inventory.
+    Cogs,
+    /// Inventory account credited when a sale moves stock.
+    Inventory,
+    /// Tax payable account credited for tax collected on a sale.
+    TaxPayable,
 }
 
 impl LedgerMappingKey {
@@ -40,6 +46,9 @@ impl LedgerMappingKey {
             Self::PayoutCash => Ok(("cash", String::new())),
             Self::ReceivableAccount => Ok(("receivable", String::new())),
             Self::PayableAccount => Ok(("payable", String::new())),
+            Self::Cogs => Ok(("cogs", String::new())),
+            Self::Inventory => Ok(("inventory", String::new())),
+            Self::TaxPayable => Ok(("tax", String::new())),
         }
     }
 }
@@ -190,6 +199,9 @@ fn mapping_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LedgerAccountMa
         "cash" if method.is_empty() => LedgerMappingKey::PayoutCash,
         "receivable" if method.is_empty() => LedgerMappingKey::ReceivableAccount,
         "payable" if method.is_empty() => LedgerMappingKey::PayableAccount,
+        "cogs" if method.is_empty() => LedgerMappingKey::Cogs,
+        "inventory" if method.is_empty() => LedgerMappingKey::Inventory,
+        "tax" if method.is_empty() => LedgerMappingKey::TaxPayable,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     let active: i64 = row.get(6)?;

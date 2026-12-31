@@ -780,6 +780,13 @@ pub const ALL: &[Migration] = &[
         id: "20261231_ledger_settlement_mappings.sql",
         sql: include_str!("../migrations/20261231_ledger_settlement_mappings.sql"),
     },
+    // Phase 8 slice 8: a sale moves inventory as well as money, and the tax it
+    // collects is a liability rather than revenue. Both pairs are opt-in
+    // through their own mappings; the table is widened the same way.
+    Migration {
+        id: "20261232_ledger_cogs_mappings.sql",
+        sql: include_str!("../migrations/20261232_ledger_cogs_mappings.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

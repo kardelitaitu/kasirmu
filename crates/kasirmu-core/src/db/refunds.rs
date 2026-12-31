@@ -25,7 +25,6 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::audit::AuditEntry;
 use crate::error::CoreError;
-use crate::ledger_mapping::{LedgerMappingKey, resolve_ledger_account_mapping};
 use crate::money::Currency;
 use crate::{Money, Refund, RefundLine};
 use foundation::money::refund_line_claim_ceiling;
@@ -625,32 +624,7 @@ impl Store<'_> {
                     )
                 }
                 RefundLedger::Mapped(tenders) => {
-                    let returns_account_id = resolve_ledger_account_mapping(
-                        &tx,
-                        tenant_id,
-                        &cur_str,
-                        &LedgerMappingKey::Returns,
-                    )
-                    .map_err(|error| CoreError::Validation {
-                        field: "ledger".into(),
-                        message: error.to_string(),
-                    })?;
-                    let mut tender_accounts = BTreeMap::new();
-                    for tender in tenders {
-                        let account_id = resolve_ledger_account_mapping(
-                            &tx,
-                            tenant_id,
-                            &cur_str,
-                            &LedgerMappingKey::Tender(tender.method.clone()),
-                        )
-                        .map_err(|error| CoreError::Validation {
-                            field: "ledger".into(),
-                            message: error.to_string(),
-                        })?;
-                        tender_accounts
-                            .insert(tender.method.trim().to_ascii_lowercase(), account_id);
-                    }
-                    crate::ledger_store::post_refund_journal_in_tx(
+                    crate::ledger_store::post_refund_journal_from_mappings_in_tx(
                         &tx,
                         tenant_id,
                         &refund.id,
@@ -658,8 +632,6 @@ impl Store<'_> {
                         &cur_str,
                         refund.total.minor_units,
                         tenders,
-                        &returns_account_id,
-                        &tender_accounts,
                     )
                 }
             }

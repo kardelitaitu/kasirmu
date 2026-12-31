@@ -109,6 +109,9 @@ fn key_parts(key: &LedgerMappingKey) -> (String, String) {
         LedgerMappingKey::PayoutCash => ("cash".to_string(), String::new()),
         LedgerMappingKey::ReceivableAccount => ("receivable".to_string(), String::new()),
         LedgerMappingKey::PayableAccount => ("payable".to_string(), String::new()),
+        LedgerMappingKey::Cogs => ("cogs".to_string(), String::new()),
+        LedgerMappingKey::Inventory => ("inventory".to_string(), String::new()),
+        LedgerMappingKey::TaxPayable => ("tax".to_string(), String::new()),
     }
 }
 
@@ -162,15 +165,19 @@ fn mapping_key(purpose: &str, method: Option<&str>) -> Result<LedgerMappingKey, 
         "cash" if method.is_empty() => Ok(LedgerMappingKey::PayoutCash),
         "receivable" if method.is_empty() => Ok(LedgerMappingKey::ReceivableAccount),
         "payable" if method.is_empty() => Ok(LedgerMappingKey::PayableAccount),
+        "cogs" if method.is_empty() => Ok(LedgerMappingKey::Cogs),
+        "inventory" if method.is_empty() => Ok(LedgerMappingKey::Inventory),
+        "tax" if method.is_empty() => Ok(LedgerMappingKey::TaxPayable),
         "tender" if !method.is_empty() => Ok(LedgerMappingKey::Tender(method)),
-        "revenue" | "returns" | "expense" | "cash" | "receivable" | "payable" => Err(BridgeError::Invalid(
+        "revenue" | "returns" | "expense" | "cash" | "receivable" | "payable" | "cogs"
+        | "inventory" | "tax" => Err(BridgeError::Invalid(
             "this purpose does not take a tender method".into(),
         )),
         "tender" => Err(BridgeError::Invalid(
             "a tender mapping requires a payment method".into(),
         )),
         other => Err(BridgeError::Invalid(format!(
-            "unknown ledger mapping purpose {other:?}: expected revenue, returns, tender, expense, cash, receivable, or payable"
+            "unknown ledger mapping purpose {other:?}: expected revenue, returns, tender, expense, cash, receivable, payable, cogs, inventory, or tax"
         ))),
     }
 }

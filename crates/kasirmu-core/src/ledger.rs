@@ -223,6 +223,26 @@ pub struct SaleTender {
     pub amount_minor: i64,
 }
 
+/// Optional cost-of-goods pair attached to a sale or refund journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalCost {
+    /// Total recorded cost of the goods moved, in minor units.
+    pub cost_minor: i64,
+    /// Cost-of-goods-sold account.
+    pub cogs_account_id: String,
+    /// Inventory account.
+    pub inventory_account_id: String,
+}
+
+/// Optional tax pair attached to a sale journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalTax {
+    /// Tax collected on the sale, in minor units.
+    pub tax_minor: i64,
+    /// Tax payable account.
+    pub tax_account_id: String,
+}
+
 /// Build a balanced sale journal from explicit tender-to-account mappings.
 ///
 /// Every tender becomes a debit line and the configured revenue account receives
@@ -236,6 +256,38 @@ pub fn sale_journal(
     tenders: &[SaleTender],
     revenue_account_id: &str,
     tender_accounts: &BTreeMap<String, String>,
+) -> Result<Journal, LedgerError> {
+    sale_journal_with_adjustments(
+        tenant_id,
+        sale_id,
+        currency,
+        sale_total_minor,
+        tenders,
+        revenue_account_id,
+        tender_accounts,
+        None,
+        None,
+    )
+}
+
+/// Build a sale journal including optional cost-of-goods and tax pairs.
+///
+/// Every tender becomes a debit line. The revenue account is credited for the
+/// sale total minus any supplied tax, the tax payable account for the tax
+/// itself, and a supplied cost debits cost of goods sold against inventory for
+/// the recorded cost of the goods the sale moved. Both pairs are optional so a
+/// store that has not configured them keeps the plain tender/revenue journal.
+#[allow(clippy::too_many_arguments)]
+pub fn sale_journal_with_adjustments(
+    tenant_id: &str,
+    sale_id: &str,
+    currency: &str,
+    sale_total_minor: i64,
+    tenders: &[SaleTender],
+    revenue_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+    cost: Option<&JournalCost>,
+    tax: Option<&JournalTax>,
 ) -> Result<Journal, LedgerError> {
     let mut tendered_minor = 0_i64;
     let mut lines = Vec::with_capacity(tenders.len() + 1);
@@ -267,12 +319,51 @@ pub fn sale_journal(
             tendered: tendered_minor,
         });
     }
-    lines.push(JournalLine {
-        account_id: revenue_account_id.to_owned(),
-        currency: currency.to_owned(),
-        amount_minor: sale_total_minor,
-        direction: EntryDirection::Credit,
-    });
+    let tax_minor = match tax {
+        Some(tax) if tax.tax_minor < 0 => {
+            return Err(LedgerError::NonPositiveAmount { index: lines.len() });
+        }
+        Some(tax) => tax.tax_minor,
+        None => 0,
+    };
+    let revenue_minor = sale_total_minor
+        .checked_sub(tax_minor)
+        .ok_or(LedgerError::AmountOverflow { index: 0 })?;
+    if tax_minor > 0 {
+        let tax = tax.expect("a positive tax amount came from a tax pair");
+        lines.push(JournalLine {
+            account_id: tax.tax_account_id.to_owned(),
+            currency: currency.to_owned(),
+            amount_minor: tax_minor,
+            direction: EntryDirection::Credit,
+        });
+    }
+    if revenue_minor > 0 {
+        lines.push(JournalLine {
+            account_id: revenue_account_id.to_owned(),
+            currency: currency.to_owned(),
+            amount_minor: revenue_minor,
+            direction: EntryDirection::Credit,
+        });
+    }
+    if let Some(cost) = cost {
+        if cost.cost_minor > 0 {
+            lines.push(JournalLine {
+                account_id: cost.cogs_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor: cost.cost_minor,
+                direction: EntryDirection::Debit,
+            });
+            lines.push(JournalLine {
+                account_id: cost.inventory_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor: cost.cost_minor,
+                direction: EntryDirection::Credit,
+            });
+        } else if cost.cost_minor < 0 {
+            return Err(LedgerError::NonPositiveAmount { index: lines.len() });
+        }
+    }
     let journal = Journal {
         id: format!("sale:{sale_id}"),
         tenant_id: tenant_id.to_owned(),
@@ -299,6 +390,36 @@ pub fn refund_journal(
     tenders: &[SaleTender],
     returns_account_id: &str,
     tender_accounts: &BTreeMap<String, String>,
+) -> Result<Journal, LedgerError> {
+    refund_journal_with_cost(
+        tenant_id,
+        refund_id,
+        sale_id,
+        currency,
+        refund_total_minor,
+        tenders,
+        returns_account_id,
+        tender_accounts,
+        None,
+    )
+}
+
+/// Build a refund journal including the cost of the goods returned to stock.
+///
+/// The journal is the mirror of the sale: the returns account is debited against
+/// the tenders, and a supplied cost debits inventory against cost of goods sold
+/// for the recorded cost of the returned units.
+#[allow(clippy::too_many_arguments)]
+pub fn refund_journal_with_cost(
+    tenant_id: &str,
+    refund_id: &str,
+    sale_id: &str,
+    currency: &str,
+    refund_total_minor: i64,
+    tenders: &[SaleTender],
+    returns_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+    cost: Option<&JournalCost>,
 ) -> Result<Journal, LedgerError> {
     let mut tendered_minor = 0_i64;
     let mut credit_lines = Vec::with_capacity(tenders.len());
@@ -339,6 +460,24 @@ pub fn refund_journal(
         direction: EntryDirection::Debit,
     });
     lines.extend(credit_lines);
+    if let Some(cost) = cost {
+        if cost.cost_minor > 0 {
+            lines.push(JournalLine {
+                account_id: cost.inventory_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor: cost.cost_minor,
+                direction: EntryDirection::Debit,
+            });
+            lines.push(JournalLine {
+                account_id: cost.cogs_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor: cost.cost_minor,
+                direction: EntryDirection::Credit,
+            });
+        } else if cost.cost_minor < 0 {
+            return Err(LedgerError::NonPositiveAmount { index: lines.len() });
+        }
+    }
     let journal = Journal {
         id: format!("refund:{refund_id}"),
         tenant_id: tenant_id.to_owned(),
