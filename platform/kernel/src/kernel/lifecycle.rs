@@ -716,12 +716,16 @@ impl Kernel {
     ///
     /// When restarting a [`Stopped`](ModuleStatus::Stopped) module,
     /// `on_load()` is re-run first to restore the load-time invariant
-    /// (configuration validation and event-handler registration). This
-    /// is required because `stop_module` removes the module's event-bus
-    /// handlers via `unsubscribe_module`; without re-running `on_load`,
-    /// a restarted module would silently lose every event-bus
-    /// subscription (the `Module` contract documents `on_load` as the
-    /// hook where handlers are registered).
+    /// (configuration validation and event-handler registration), and
+    /// the capability context is re-delivered through `on_context`,
+    /// mirroring `load_all`. This is required because `stop_module`
+    /// removes the module's event-bus handlers via
+    /// `unsubscribe_module`; without re-running `on_load`, a restarted
+    /// module would silently lose every event-bus subscription (the
+    /// `Module` contract documents `on_load` as the hook where
+    /// handlers are registered), and without re-delivering the
+    /// context a module that resets state in `on_load` would restart
+    /// holding no grants.
     ///
     /// Only starts the module itself — dependencies must be started
     /// separately via `start_all()`.
@@ -761,6 +765,8 @@ impl Kernel {
                 operation: "load",
                 source: e,
             })?;
+            let ctx = KernelContext::new(id, &self.capabilities);
+            module.on_context(&ctx);
         }
 
         debug!(module = id, "starting single module");

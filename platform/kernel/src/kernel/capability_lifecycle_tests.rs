@@ -450,3 +450,70 @@ fn redeclare_after_a_failed_capability_load_still_recovers() {
     kernel.load_all().expect("retry load succeeds");
     assert!(kernel.context_for("inventory").has("read:sales"));
 }
+
+/// Restarting a stopped module re-runs `on_load` to restore the
+/// load-time invariant, so it must also re-deliver the context:
+/// `on_context` is documented as arriving after the kernel loads the
+/// module, and `load_all` delivers it on every (re)load. The
+/// `stop_module` → `start_module` path re-ran `on_load` alone, so a
+/// module that resets its state in `on_load` and reads its grants in
+/// `on_context` restarted with no context at all — while the
+/// `stop_all` → `start_all` path delivered it. Both restart paths
+/// must leave the module holding its granted capabilities.
+#[test]
+fn restart_via_start_module_re_delivers_the_context() {
+    #[derive(Debug)]
+    struct ResettingModule {
+        context_calls: Arc<AtomicUsize>,
+        observed: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl Module for ResettingModule {
+        fn id(&self) -> &'static str {
+            "inventory"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            // Reload resets load-time state; on_context repopulates it.
+            self.observed.lock().unwrap().clear();
+            Ok(())
+        }
+        fn on_context(&mut self, ctx: &dyn ModuleContext) {
+            self.context_calls.fetch_add(1, Ordering::SeqCst);
+            *self.observed.lock().unwrap() = ctx.granted_capabilities();
+        }
+    }
+
+    let context_calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ResettingModule {
+            context_calls: Arc::clone(&context_calls),
+            observed: Arc::clone(&observed),
+        }))
+        .unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("read:inventory"))
+            .grant(cap("read:inventory")),
+    );
+    kernel.start_all().unwrap();
+    assert_eq!(context_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *observed.lock().unwrap(),
+        vec!["read:inventory".to_string()]
+    );
+
+    kernel.stop_module("inventory").unwrap();
+    kernel.start_module("inventory").unwrap();
+    assert_eq!(
+        context_calls.load(Ordering::SeqCst),
+        2,
+        "restart re-runs on_load, so it must re-deliver on_context"
+    );
+    assert_eq!(
+        *observed.lock().unwrap(),
+        vec!["read:inventory".to_string()],
+        "the restarted module holds its granted capabilities again"
+    );
+}
