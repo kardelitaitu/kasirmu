@@ -81,11 +81,21 @@ fn migrate_legacy_db_copies_verifies_and_removes_legacy() {
     let old_db = old_dir.join("oz-pos.db");
     std::fs::write(&old_db, b"legacy-bytes").unwrap();
     std::fs::write(old_dir.join("oz-pos.db-wal"), b"wal").unwrap();
+    std::fs::write(old_dir.join("oz-pos.db-shm"), b"shm").unwrap();
+    std::fs::write(old_dir.join("oz-pos.db-journal"), b"journal").unwrap();
     let new_db = new_dir.join("kasir.db");
     assert!(migrate_legacy_db(&old_db, &new_db).unwrap());
     assert_eq!(std::fs::read(&new_db).unwrap(), b"legacy-bytes");
     assert!(!old_db.exists(), "legacy copy must not survive migration");
     assert!(!old_dir.join("oz-pos.db-wal").exists());
+    assert!(
+        !old_dir.join("oz-pos.db-shm").exists(),
+        "legacy -shm sidecar must not survive migration"
+    );
+    assert!(
+        !old_dir.join("oz-pos.db-journal").exists(),
+        "legacy -journal sidecar must not survive migration"
+    );
     #[cfg(unix)]
     {
         assert_eq!(mode(&new_dir), 0o700);
@@ -96,4 +106,18 @@ fn migrate_legacy_db_copies_verifies_and_removes_legacy() {
     assert!(!migrate_legacy_db(&old_db, &new_db).unwrap());
     assert_eq!(std::fs::read(&old_db).unwrap(), b"other");
     assert_eq!(std::fs::read(&new_db).unwrap(), b"legacy-bytes");
+}
+
+#[test]
+fn secure_delete_refuses_a_directory_without_touching_it() {
+    // The non-regular refusal is what stands between a planted path and
+    // the overwrite loop: a directory (or FIFO/device) must be refused
+    // up front with InvalidInput, never opened for writing.
+    let (_g, dir) = scratch("fh-delete-dir");
+    let sub = dir.join("not-a-file.db");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("keep.txt"), b"keep").unwrap();
+    let err = secure_delete_file(&sub).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(std::fs::read(sub.join("keep.txt")).unwrap(), b"keep");
 }
