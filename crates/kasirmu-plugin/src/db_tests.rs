@@ -1369,3 +1369,63 @@ fn mutation_survivor_shapes_are_decided_correctly() {
             .unwrap_or_else(|e| panic!("VALUES subquery must pass: {sql} -> {e:?}"));
     }
 }
+
+// ── Mutation survivors 2026-12-31 22:08: lexical-surface pins ──────
+
+/// Shapes a 28-mutant sweep of the SQL validator found unpinned. Each
+/// statement below is decided correctly by the intact validator and
+/// wrongly by exactly one weakened check: the DDL token scan is the
+/// only guard for lowercase DROP INDEX/VIEW/TRIGGER and CREATE TEMP
+/// INDEX (no blocked-keyword entry names them), the keyword regexes
+/// need BOTH word boundaries, multi-word blocked keywords rely on
+/// whitespace normalisation, the prefix must anchor at the start of
+/// the table name, and the comma-join / REFERENCES lexical scans must
+/// recognise their keywords in any case (SQLite keywords are
+/// case-insensitive, so a lowercase `from ..., sales` reaches the
+/// same core table as the uppercase form).
+#[test]
+fn mutation_survivor_lexical_shapes_are_decided_correctly() {
+    let prefix = "plugin_test_";
+    for sql in [
+        // Lowercase/mixed-case DDL the token scan alone refuses.
+        "drop index idx_sales_total",
+        "DrOp ViEw sales_view",
+        "drop trigger trg_sales_audit",
+        "create temp index plugin_test_idx on plugin_test_items (id)",
+        "CREATE TEMPORARY INDEX plugin_test_idx ON plugin_test_items (id)",
+        // Multi-word blocked keywords across whitespace runs.
+        "ALTER  SYSTEM SET x = 1",
+        "ALTER\nROLE admin",
+        "ALTER\tDATABASE main",
+        // The prefix anchors at the start: a name merely CONTAINING
+        // it is a different, unprefixed table.
+        "SELECT * FROM xplugin_test_items",
+        "SELECT * FROM aplugin_test_items",
+        "INSERT INTO xplugin_test_items VALUES (1)",
+        // Lowercase comma-join operands name core tables too.
+        "select * from plugin_test_items i, sales",
+        "select * from plugin_test_items join (sales) on 1 = 1",
+        "SeLeCt * FrOm plugin_test_items i, SaLeS",
+        // Lowercase REFERENCES binds a foreign parent too.
+        "create table plugin_test_items (a integer references sales(id))",
+        "CREATE TABLE plugin_test_items (a INTEGER ReFeReNcEs sales(id))",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "must refuse as PermissionDenied: {sql} -> {err:?}"
+        );
+    }
+    for sql in [
+        // A blocked keyword as the tail of a longer identifier is a
+        // column name, not the keyword (leading word boundary).
+        "SELECT xpragma, xattach, xvacuum FROM plugin_test_items",
+        // Prefixed controls for the anchored-prefix shapes above.
+        "SELECT * FROM plugin_test_items",
+        "select * from plugin_test_items i, plugin_test_tags",
+        "create table plugin_test_items (a integer references plugin_test_tags(id))",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
+    }
+}
