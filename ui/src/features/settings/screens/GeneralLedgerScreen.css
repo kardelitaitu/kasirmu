@@ -124,3 +124,15 @@
   font-size: var(--text-base);
   color: var(--color-fg-primary);
 }
+
+/* The inspected journal's lines, below the journals table: a separated
+ * sub-section of the card, following the form rule's spacing pattern. */
+.general-ledger-journal {
+  margin-top: var(--space-4, 1rem);
+  padding-top: var(--space-3, 0.75rem);
+  border-top: 1px solid var(--color-border);
+}
+
+.general-ledger-journal .general-ledger-subtitle {
+  margin-top: 0;
+}
