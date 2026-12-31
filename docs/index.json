@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 150,
+   "lines": 162,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2840,7 +2840,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account automatically balance cadangan cart cash cashier check close day dialog dmg inventory karyawan mapping open opname owner payout pengguna pin pos preset report revenue sales screen server settings sinkronisasi src staff stays stock stok store tab tenant tender toko until v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit day debit dmg karyawan mapping method open owner payout pengguna pos preset report revenue sales screen server settings sinkronisasi src staff store tab tenant tender toko until v0 v1",
    "audited": "2026-10-19"
   },
   {
