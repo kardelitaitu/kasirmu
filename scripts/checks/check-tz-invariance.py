@@ -21,6 +21,11 @@ what --self-test checks.
   --self-test   Asserts the sensitivity arithmetic and the zone preflight. Pure: no
                 file is written and no vitest is started. Dispatched ABOVE the
                 module-level run at the bottom, which is why this file has no main().
+                It is the ONLY argument and it stands alone: anything else is
+                refused rc 2 naming the offender, grading nothing. A typo
+                (--self-tset) used to fall through to the full vitest run and
+                exit 0 on a clean tree -- the self-test silently never ran --
+                and companions rode along with --self-test unexamined.
   zone_probe()  Runs before the expensive loop and fails if this host does not honour
                 a zone name. An unrecognised TZ does not error in Node -- it falls back
                 and the run still PASSES, which would silently remove a window. Costs
@@ -502,7 +507,34 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: disagree-kill, identical-pass, identical-fail, missing-ui, nested-selftest)" % shell)
+        # rung 6 -- strict argv: --self-test stands alone and nothing else is
+        # accepted. An unknown flag, a typo (--self-tset, which used to fall
+        # through to the full vitest run exiting 0 on a clean tree -- the
+        # self-test silently never ran), a positional and companions must
+        # each refuse rc 2 naming the offender without grading or
+        # self-testing; rungs 2 and 5 are the positive controls for the
+        # accepted shapes. The empty fixture root distinguishes refusal
+        # from fall-through, which would report the UI directory missing.
+        shell += 1
+        empty2 = base / "empty_root_strict_argv"
+        empty2.mkdir(parents=True, exist_ok=True)
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, text = run(*bad_argv, root=empty2, runner=fake_runner_pass)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if (rc != 2 or "unrecognised argument" not in text
+                    or offender not in text
+                    or "UI directory missing" in text
+                    or "SELF-TEST OK" in text):
+                print("  x rung 6: argv %r must refuse rc 2 naming %r "
+                      "without grading (rc=%r text=%r)"
+                      % (bad_argv, offender, rc, text[-240:]), file=sys.stderr)
+                return 1
+
+    print("LADDER OK (%d rungs: disagree-kill, identical-pass, identical-fail, missing-ui, nested-selftest, strict-argv)" % shell)
     return 0
 
 
@@ -641,8 +673,24 @@ def main(argv=None, root=None, _runner=None) -> int:
     """Run timezone invariance check or self-test."""
     if argv is None:
         argv = sys.argv[1:]
-    if "--self-test" in argv:
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for it anywhere let an unknown flag and a typo
+    # (--self-tset) fall through to the full vitest run that exited 0 on a
+    # clean tree -- a self-test that silently never ran -- and let
+    # companions ride along with --self-test. Refuse rc 2 naming the
+    # offender (the first unrecognised argument, or the companion when
+    # every argument is the known flag) before grading or self-testing.
+    if list(argv) == ["--self-test"]:
         return self_test()
+    if argv:
+        unknown = [a for a in argv if a != "--self-test"]
+        offender = unknown[0] if unknown else list(argv)[1]
+        print("check-tz-invariance: REFUSED -- unrecognised argument "
+              "%r. This gate implements no such argument." % offender,
+              file=sys.stderr)
+        print("  usage: python3 scripts/checks/check-tz-invariance.py "
+              "[--self-test]", file=sys.stderr)
+        return 2
 
     base = ROOT if root is None else Path(root).resolve()
     ui_dir = UI if root is None else base / "ui"
