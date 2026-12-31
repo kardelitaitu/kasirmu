@@ -127,6 +127,13 @@ pub fn validate_exchange_rate_request(
 
 /// Full rate history, ordered like the local repository (CUR-04):
 /// pair-major, newest effective date first WITHIN each pair.
+///
+/// Non-positive stored rows are treated as absent on every read
+/// path in this module: writes refuse `rate_millionths <= 0`, but
+/// the schema column defaults to 0 with no CHECK, so a
+/// legacy/foreign row can hold one -- returning it would hand a
+/// converter a zero or negative rate and convert money wrongly
+/// (twin of the modules-currency repository semantics).
 pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>, PgError> {
     let client = pool
         .get()
@@ -136,6 +143,7 @@ pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>,
         .query(
             &format!(
                 "SELECT {EXCHANGE_RATE_COLS} FROM exchange_rates
+                 WHERE rate_millionths > 0
                  ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC"
             ),
             &[],
@@ -163,6 +171,7 @@ pub async fn list_latest_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRa
                  SELECT e2.id FROM exchange_rates e2
                  WHERE e2.from_currency = er.from_currency
                    AND e2.to_currency = er.to_currency
+                   AND e2.rate_millionths > 0
                  ORDER BY e2.effective_date DESC, e2.created_at DESC
                  LIMIT 1
              )
@@ -189,7 +198,7 @@ pub async fn get_latest_exchange_rate_pg(
         .query_opt(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
-             WHERE from_currency = $1 AND to_currency = $2
+             WHERE from_currency = $1 AND to_currency = $2 AND rate_millionths > 0
              ORDER BY effective_date DESC, created_at DESC
              LIMIT 1",
             &[&from_currency.to_string(), &to_currency.to_string()],
@@ -278,3 +287,7 @@ pub async fn delete_exchange_rate_pg(pool: &Pool, id: &str) -> Result<(), PgErro
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "exchange_rates_tests.rs"]
+mod tests;
