@@ -233,7 +233,14 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # apps/cloud-server/src/sync_store_tests.rs 17 -> 18 (PG cases proper).
 # The file count moves 35 -> 39; the three ARM_CRATES each still hold
 # arms, the silent channel still measures 0, and the floor stays put.
-ARM_BASELINE = 206  # measured 2026-12-30 -- see the census history above
+# +4 measured 2026-12-31 (PR #188): per-file census at main (5f052be55)
+# vs the reconcile worktree attributes the whole delta to two files --
+# apps/cloud-server/src/webhooks_tests.rs 4 -> 5 (a PG webhook case) and
+# apps/desktop-tauri/src/commands/local_api_lan_tests.rs 14 -> 17 (LAN
+# cases with no assigned private interface, the same loud skip shape).
+# The file count holds at 39, membership is unchanged, the silent
+# channel still measures 0, and the floor stays put.
+ARM_BASELINE = 210  # measured 2026-12-31 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -571,7 +578,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-12-30 across 39 files).\n"
+            f"      {ARM_BASELINE} measured 2026-12-31 across 39 files).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"

@@ -67,6 +67,21 @@ fn authed_req(
     }
 }
 
+/// Make one rollout-control setting unreadable while every other
+/// settings row (including the token-revocation record auth consults)
+/// stays readable: rename the table and put a view in its place that
+/// serves the named key as a non-UTF8 blob, so the flag read errors
+/// exactly as a broken table would, without auth failing first.
+fn corrupt_rollout_setting(conn: &rusqlite::Connection, key: &str) {
+    conn.execute_batch(&format!(
+        "ALTER TABLE settings RENAME TO settings_real;
+         CREATE VIEW settings AS
+           SELECT key, value FROM settings_real WHERE key != '{key}'
+           UNION ALL SELECT '{key}', x'ff';"
+    ))
+    .unwrap();
+}
+
 fn seed_tenant_plan(
     db: &rusqlite::Connection,
     tenant_id: &str,
@@ -778,7 +793,7 @@ async fn kill_switch_read_failure_blocks_plan_and_publish_instead_of_failing_ope
     {
         let conn = db.lock().await;
         seed_tenant_plan(&conn, "tenant-kill-read-fail", "pro", 2);
-        conn.execute("DROP TABLE settings", []).unwrap();
+        corrupt_rollout_setting(&conn, "topology:kill_switch");
     }
 
     let plan_req = authed_req(
@@ -866,7 +881,7 @@ async fn shadow_mode_read_failure_refuses_pull_instead_of_returning_revisions() 
 
     {
         let conn = db.lock().await;
-        conn.execute("DROP TABLE settings", []).unwrap();
+        corrupt_rollout_setting(&conn, "topology:shadow_mode");
     }
 
     let pull_req = authed_req(

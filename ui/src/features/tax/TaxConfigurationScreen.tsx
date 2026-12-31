@@ -174,7 +174,7 @@ export default function TaxConfigurationScreen({ embedded = false }: TaxConfigur
         listCategoryTaxRatesScoped(sessionToken),
       ]);
       // Defensive array coercion, matching the repo's other list reads
-      // (EdcTerminalsCard.tsx:71, KdsDeviceStatusIndicator.tsx:98,
+      // (EdcTerminalsCard.tsx:86, KdsDeviceStatusIndicator.tsx:98,
       // useLocalPaymentRails.ts:166, and the sibling ExchangeRateScreen).
       //
       // The commands declare `Promise<T[]>`, but nothing at runtime ENFORCES

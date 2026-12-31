@@ -124,7 +124,7 @@ export default function ExchangeRateScreen({ embedded = false }: ExchangeRateScr
       ]);
       if (seq !== loadSeqRef.current) return;
       // Defensive array coercion, matching the repo's other list reads
-      // (EdcTerminalsCard.tsx:71, KdsDeviceStatusIndicator.tsx:98,
+      // (EdcTerminalsCard.tsx:86, KdsDeviceStatusIndicator.tsx:98,
       // useLocalPaymentRails.ts:166). The command's declared type is
       // `Promise<ExchangeRateDto[]>`, but nothing at runtime ENFORCES that: a
       // transport that answers `null`/undefined (a legacy build, a mocked or

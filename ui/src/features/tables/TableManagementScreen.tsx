@@ -3270,6 +3270,18 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             await loadTables();
             return;
           }
+          if (!parseHeldCartRecord(resFull.cart_data)) {
+            // The row read fine but its record is not readable -- the same
+            // refusal as a failed read above, for the same reason: seating
+            // blind parks an empty tab at the stored total and deletes the
+            // reservation that carried the pre-order.
+            addToast({
+              message: l10n.getString('tables-toast-reservation-unreadable'),
+              type: 'error',
+            });
+            await loadTables();
+            return;
+          }
           // CREATE FIRST, DELETE SECOND — the same fix as handleConfirmMoveTable and
           // handleConfirmMergeTable above, on the third handler in this file that
           // replaces a held cart.

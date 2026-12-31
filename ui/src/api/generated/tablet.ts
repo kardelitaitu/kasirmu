@@ -1048,10 +1048,11 @@ export const commands = {
 	/**  Create the first owner user in a fresh installation. */
 	bootstrapOwner: (args: BootstrapOwnerArgs, options?: InvokeOptions) => __TAURI_INVOKE<BootstrapOwnerResult_Serialize>("bootstrap_owner", { args }, options),
 	/**
-	 *  Void a completed sale within the session scope. ADR #7.
+	 *  Void a sale within the store resolved from a session token.
+	 *  ADR #7.
 	 * 
-	 *  The `user_id` for permission checks and audit logging is read from
-	 *  the resolved session context.
+	 *  The `user_id` for permission checks and audit logging is read
+	 *  from the resolved session context.
 	 */
 	voidSaleScoped: (sessionToken: string, args: VoidSaleScopedArgs, options?: InvokeOptions) => __TAURI_INVOKE<Sale_Serialize>("void_sale_scoped", { sessionToken, args }, options),
 	/**
@@ -1664,15 +1665,25 @@ export const commands = {
 	/**  Session-scoped variant of `set_brand_logo_path`. */
 	setBrandLogoPathScoped: (sessionToken: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_brand_logo_path_scoped", { sessionToken, path }, options),
 	/**
-	 *  Process a refund within the session scope. ADR #7.
+	 *  Process a refund within the store resolved from a session token.
+	 *  ADR #7.
 	 * 
 	 *  The `user_id` for permission checks and the refund record is read
 	 *  from the resolved session context.
 	 */
 	processRefundScoped: (sessionToken: string, args: ProcessRefundScopedArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProcessRefundResult>("process_refund_scoped", { sessionToken, args }, options),
-	/**  Look up a sale by receipt barcode in the session scope. ADR #7. */
+	/**
+	 *  Look up a sale by receipt barcode in the store resolved from a
+	 *  session token. ADR #7.
+	 * 
+	 *  Requires `SALES_PROCESS` permission.
+	 */
 	lookupSaleByReceiptBarcodeScoped: (sessionToken: string, barcode: string, options?: InvokeOptions) => __TAURI_INVOKE<Sale_Serialize | null>("lookup_sale_by_receipt_barcode_scoped", { sessionToken, barcode }, options),
-	/**  List refunds in the session scope. ADR #7. */
+	/**
+	 *  List refunds in the store resolved from a session token. ADR #7.
+	 * 
+	 *  Requires `SALES_PROCESS` permission.
+	 */
 	listRefundsScoped: (sessionToken: string, saleId: string, options?: InvokeOptions) => __TAURI_INVOKE<Refund[]>("list_refunds_scoped", { sessionToken, saleId }, options),
 	/**  List tables resolved from a session token. ADR #7. */
 	listTablesScoped: (sessionToken: string, section: string | null, options?: InvokeOptions) => __TAURI_INVOKE<Table_Serialize[]>("list_tables_scoped", { sessionToken, section }, options),
