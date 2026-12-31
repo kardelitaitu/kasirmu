@@ -12,6 +12,7 @@
 use super::*;
 use crate::state::AppState;
 use kasirmu_core::CoreErrorKind;
+use kasirmu_core::Store;
 use kasirmu_core::migrations;
 use kasirmu_core::regional::ConfigScope;
 use kasirmu_core::session::SessionContext;

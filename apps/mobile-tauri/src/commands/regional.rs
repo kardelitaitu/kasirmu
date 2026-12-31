@@ -26,11 +26,6 @@
 
 use tauri::State;
 
-// Retained for the sibling test module, which reaches it through
-// `use super::*`; the command bodies no longer name it.
-#[allow(unused_imports)]
-use kasirmu_core::Store;
-
 use crate::error::AppError;
 use crate::state::AppState;
 
