@@ -36,7 +36,7 @@ use tokio::sync::Mutex;
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
 use crate::local_api::api_key_doors as key_doors;
-use crate::local_api::api_key_doors::{ApiKeyDto, CreatedApiKeyDto, KeyDoorError};
+use crate::local_api::api_key_doors::{ApiKeyDto, CreatedApiKeyDto};
 use crate::local_api::{self, ApiKeyMount, LocalApiRotateResult, LocalApiStatus, StoreAuditSink};
 use crate::state::AppState;
 use kasirmu_core::permissions;
@@ -765,13 +765,6 @@ pub async fn local_api_mint_token_scoped(
 // never blocked by an audit failure (a compromised key must die
 // even if its store DB is broken); the failure is logged.
 
-fn key_err(e: KeyDoorError) -> AppError {
-    match e {
-        KeyDoorError::Invalid(m) => AppError::Invalid(m),
-        KeyDoorError::Internal(m) => AppError::Internal(m),
-    }
-}
-
 /// Authorize `permission` against the resolved target store
 /// (empty = primary) and require it to be a registered store.
 /// Permission refusal precedes the existence answer, so a
@@ -848,8 +841,7 @@ async fn create_key_door(
             expires_in_days,
             &session.user_id,
             chrono::Utc::now(),
-        )
-        .map_err(key_err)?
+        )?
     };
     let audit = {
         let conn = store_conn.lock().await;
@@ -887,7 +879,7 @@ async fn list_keys_door(
     let target =
         resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let db = state.db.lock().await;
-    key_doors::list_keys(&db, &target).map_err(key_err)
+    key_doors::list_keys(&db, &target).map_err(AppError::from)
 }
 
 /// Door body of `local_api_revoke_key_scoped`.
@@ -896,7 +888,7 @@ async fn revoke_key_door(state: &AppState, token: &str, key_id: &str) -> Result<
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     let key = {
         let db = state.db.lock().await;
-        key_doors::get_key(&db, key_id).map_err(key_err)?
+        key_doors::get_key(&db, key_id)?
     };
     let Some(key) = key else { return Ok(false) };
     // Authorize against the bound store before mutating; no
@@ -912,7 +904,7 @@ async fn revoke_key_door(state: &AppState, token: &str, key_id: &str) -> Result<
     .await?;
     let transitioned = {
         let db = state.db.lock().await;
-        key_doors::revoke_key(&db, key_id, chrono::Utc::now()).map_err(key_err)?
+        key_doors::revoke_key(&db, key_id, chrono::Utc::now())?
     };
     if transitioned {
         audit_key_best_effort(
@@ -940,7 +932,7 @@ async fn revoke_all_keys_door(
         resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     let count = {
         let db = state.db.lock().await;
-        key_doors::revoke_all_keys(&db, &target, chrono::Utc::now()).map_err(key_err)?
+        key_doors::revoke_all_keys(&db, &target, chrono::Utc::now())?
     };
     audit_key_best_effort(
         state,

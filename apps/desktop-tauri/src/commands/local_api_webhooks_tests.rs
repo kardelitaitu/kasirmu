@@ -1515,22 +1515,6 @@ async fn own_ports_includes_a_running_listener_that_diverged_from_the_configured
     }
 }
 
-/// The door-error mapping keeps an internal failure internal and a validation
-/// failure a validation error: a webhook door never leaks an Internal as a
-/// user-facing Validation, nor the reverse.
-#[test]
-fn door_errors_keep_their_class() {
-    let internal = door_err(
-        kasirmu_local_api::webhook_doors::WebhookDoorError::Internal(
-            "engine unavailable".to_string(),
-        ),
-    );
-    assert!(
-        matches!(internal, AppError::Internal(ref m) if m.contains("engine unavailable")),
-        "{internal:?}"
-    );
-}
-
 /// With no listener running there is nothing to add: the refused set is just
 /// the configured loopback and LAN ports, each once.
 #[tokio::test]

@@ -224,6 +224,26 @@ impl From<platform_core::error::PlatformError> for AppError {
     }
 }
 
+impl From<kasirmu_local_api::api_key_doors::KeyDoorError> for AppError {
+    fn from(e: kasirmu_local_api::api_key_doors::KeyDoorError) -> Self {
+        use kasirmu_local_api::api_key_doors::KeyDoorError;
+        match e {
+            KeyDoorError::Invalid(m) => Self::Invalid(m),
+            KeyDoorError::Internal(m) => Self::Internal(m),
+        }
+    }
+}
+
+impl From<kasirmu_local_api::webhook_doors::WebhookDoorError> for AppError {
+    fn from(e: kasirmu_local_api::webhook_doors::WebhookDoorError) -> Self {
+        use kasirmu_local_api::webhook_doors::WebhookDoorError;
+        match e {
+            WebhookDoorError::Invalid(m) => Self::Invalid(m),
+            WebhookDoorError::Internal(m) => Self::Internal(m),
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "error_tests.rs"]
 mod tests;
