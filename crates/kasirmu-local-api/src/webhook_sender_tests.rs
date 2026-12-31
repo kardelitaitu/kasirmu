@@ -401,6 +401,44 @@ fn verify_signature_rejects_malformed_headers_and_window_edges() {
 }
 
 #[test]
+fn verify_signature_refuses_duplicate_timestamp_and_signature_keys() {
+    // Twin of the cloud Stripe verifier fix (b8c4c91f5): this sender
+    // emits exactly one `t=` and one `v1=` -- there is no rotation
+    // duplication in this scheme -- so a second copy of either key is
+    // an ambiguous header. Last-wins silently picks which timestamp
+    // freshness and the HMAC preimage are judged against (and which
+    // signature is compared), a parser differential against any other
+    // reader of the header. Refuse the ambiguity outright, in either
+    // order and even when both copies agree; the genuine single-key
+    // header still verifies.
+    let header = signature_header("whsec_test", b"body", now());
+    let t = now().timestamp();
+    let v1 = header.split("v1=").nth(1).unwrap();
+    assert!(verify_signature("whsec_test", b"body", &header, now()));
+    for bad in [
+        // Stale first, fresh (signed) last: last-wins accepted this.
+        format!("t={},t={t},v1={v1}", t - 3600),
+        // Fresh (signed) first, stale last.
+        format!("t={t},t={},v1={v1}", t - 3600),
+        // Both copies identical and correctly signed: still a shape
+        // the sender never emits.
+        format!("t={t},t={t},v1={v1}"),
+        // An unparseable first `t` must not be overwritten by a good
+        // second one.
+        format!("t=oops,t={t},v1={v1}"),
+        // Duplicate `v1`: a wrong first copy must not be overwritten
+        // by the good one, nor identical copies accepted.
+        format!("t={t},v1={},v1={v1}", "0".repeat(64)),
+        format!("t={t},v1={v1},v1={v1}"),
+    ] {
+        assert!(
+            !verify_signature("whsec_test", b"body", &bad, now()),
+            "duplicate key must refuse: {bad:?}"
+        );
+    }
+}
+
+#[test]
 fn classify_answers_table_across_classes_and_schemes() {
     let cases: &[(&str, DestinationClass, &str, bool)] = &[
         // PublicHttps: only public answers, any scheme string.

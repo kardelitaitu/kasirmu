@@ -242,10 +242,27 @@ pub fn signature_header(secret: &str, body: &[u8], now: DateTime<Utc>) -> String
 pub fn verify_signature(secret: &str, body: &[u8], header: &str, now: DateTime<Utc>) -> bool {
     let mut t: Option<i64> = None;
     let mut v1: Option<&str> = None;
+    // Exactly one `t` and one `v1`: the sender emits one of each and
+    // this scheme has no rotation duplication, so a second copy of
+    // either key is an ambiguous header. Last-wins would silently
+    // pick which timestamp freshness and the HMAC preimage are judged
+    // against (and which signature is compared) -- a parser
+    // differential against any other reader of the header. Refuse it
+    // outright, even when the first copy is unparseable.
+    let mut seen_t = false;
+    let mut seen_v1 = false;
     for part in header.split(',') {
         if let Some(v) = part.strip_prefix("t=") {
+            if seen_t {
+                return false;
+            }
+            seen_t = true;
             t = v.parse().ok();
         } else if let Some(v) = part.strip_prefix("v1=") {
+            if seen_v1 {
+                return false;
+            }
+            seen_v1 = true;
             v1 = Some(v);
         }
     }
