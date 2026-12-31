@@ -461,7 +461,13 @@ pub fn prune_stale_deliveries<S: SettingsStore>(
 /// in `report_types`. Unchecked types are replaced with empty vectors.
 ///
 /// The email builder checks `is_empty()` before rendering each section,
-/// so zeroing out unchecked sections is equivalent to filtering.
+/// so zeroing out unchecked sections is equivalent to filtering. Every
+/// bundle section is cleared when unselected — including
+/// `category_popularity`/`category_forecast`, which have no email
+/// checkbox and are not rendered yet — so a filtered bundle never
+/// carries unselected data into a future renderer or another consumer.
+/// Naming either section in `report_types` keeps it, matching the
+/// cloud selection vocabulary.
 pub fn filter_analytics_bundle(bundle: &mut AnalyticsBundle, report_types: &[String]) {
     let has = |key: &str| report_types.iter().any(|r| r == key);
 
@@ -486,6 +492,12 @@ pub fn filter_analytics_bundle(bundle: &mut AnalyticsBundle, report_types: &[Str
     if !has("low_stock_alerts") {
         bundle.low_stock_alerts.clear();
         bundle.active_stock_alerts.clear();
+    }
+    if !has("category_popularity") {
+        bundle.category_popularity.clear();
+    }
+    if !has("category_forecast") {
+        bundle.category_forecast.clear();
     }
 }
 

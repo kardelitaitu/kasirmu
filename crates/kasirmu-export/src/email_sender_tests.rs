@@ -1154,8 +1154,10 @@ fn full_bundle() -> AnalyticsBundle {
     }
 }
 
-/// (daily, weekly, monthly, top, hourly, category, low, active) lengths.
-fn section_lens(bundle: &AnalyticsBundle) -> [usize; 8] {
+/// (daily, weekly, monthly, top, hourly, category, low, active,
+/// popularity, forecast) lengths — every bundle section, so a filter
+/// that forgets one cannot hide behind an unmeasured field.
+fn section_lens(bundle: &AnalyticsBundle) -> [usize; 10] {
     [
         bundle.daily_revenue.len(),
         bundle.weekly_revenue.len(),
@@ -1165,29 +1167,35 @@ fn section_lens(bundle: &AnalyticsBundle) -> [usize; 8] {
         bundle.category_breakdown.len(),
         bundle.low_stock_alerts.len(),
         bundle.active_stock_alerts.len(),
+        bundle.category_popularity.len(),
+        bundle.category_forecast.len(),
     ]
 }
 
 #[test]
 fn filter_keeps_exactly_the_checked_section() {
     // low_stock_alerts is the one checkbox governing two sections.
-    let cases: [(&str, [usize; 8]); 7] = [
-        ("daily_revenue", [1, 0, 0, 0, 0, 0, 0, 0]),
-        ("weekly_revenue", [0, 1, 0, 0, 0, 0, 0, 0]),
-        ("monthly_revenue", [0, 0, 1, 0, 0, 0, 0, 0]),
-        ("top_products", [0, 0, 0, 1, 0, 0, 0, 0]),
-        ("hourly_heatmap", [0, 0, 0, 0, 1, 0, 0, 0]),
-        ("category_breakdown", [0, 0, 0, 0, 0, 1, 0, 0]),
-        ("low_stock_alerts", [0, 0, 0, 0, 0, 0, 1, 1]),
+    // Popularity/forecast have no email checkbox and the builder does
+    // not render them yet, but they are bundle sections like the rest:
+    // unselected, they must be cleared, or a future renderer (or any
+    // other consumer of the filtered bundle) would leak unselected
+    // data. Naming them keeps them, matching the cloud selection
+    // vocabulary, which clears all ten sections.
+    let cases: [(&str, [usize; 10]); 9] = [
+        ("daily_revenue", [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ("weekly_revenue", [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+        ("monthly_revenue", [0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+        ("top_products", [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]),
+        ("hourly_heatmap", [0, 0, 0, 0, 1, 0, 0, 0, 0, 0]),
+        ("category_breakdown", [0, 0, 0, 0, 0, 1, 0, 0, 0, 0]),
+        ("low_stock_alerts", [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]),
+        ("category_popularity", [0, 0, 0, 0, 0, 0, 0, 0, 1, 0]),
+        ("category_forecast", [0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
     ];
     for (checked, expected) in cases {
         let mut bundle = full_bundle();
         filter_analytics_bundle(&mut bundle, &[checked.to_string()]);
         assert_eq!(section_lens(&bundle), expected, "only {checked} checked");
-        // Popularity/forecast are not email sections (the builder never
-        // renders them); the filter leaves them for other consumers.
-        assert_eq!(bundle.category_popularity.len(), 1);
-        assert_eq!(bundle.category_forecast.len(), 1);
     }
 }
 
@@ -1195,7 +1203,7 @@ fn filter_keeps_exactly_the_checked_section() {
 fn filter_with_no_types_checked_clears_every_email_section() {
     let mut bundle = full_bundle();
     filter_analytics_bundle(&mut bundle, &[]);
-    assert_eq!(section_lens(&bundle), [0; 8]);
+    assert_eq!(section_lens(&bundle), [0; 10]);
 }
 
 #[test]
@@ -1209,6 +1217,8 @@ fn filter_with_every_type_checked_keeps_everything() {
         "hourly_heatmap",
         "category_breakdown",
         "low_stock_alerts",
+        "category_popularity",
+        "category_forecast",
         // Duplicates from a double-save are harmless.
         "daily_revenue",
     ]
@@ -1216,7 +1226,7 @@ fn filter_with_every_type_checked_keeps_everything() {
     .map(|s| s.to_string())
     .collect();
     filter_analytics_bundle(&mut bundle, &all);
-    assert_eq!(section_lens(&bundle), [1; 8]);
+    assert_eq!(section_lens(&bundle), [1; 10]);
 }
 
 #[test]
@@ -1234,7 +1244,7 @@ fn filter_unknown_or_miscased_types_match_nothing() {
     ] {
         let mut bundle = full_bundle();
         filter_analytics_bundle(&mut bundle, &types);
-        assert_eq!(section_lens(&bundle), [0; 8], "types {types:?}");
+        assert_eq!(section_lens(&bundle), [0; 10], "types {types:?}");
     }
     // An unknown entry alongside a real one does not poison the real one.
     let mut bundle = full_bundle();
@@ -1242,7 +1252,7 @@ fn filter_unknown_or_miscased_types_match_nothing() {
         &mut bundle,
         &["nonsense".to_string(), "top_products".to_string()],
     );
-    assert_eq!(section_lens(&bundle), [0, 0, 0, 1, 0, 0, 0, 0]);
+    assert_eq!(section_lens(&bundle), [0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
 }
 
 // ── Load / render / generate ─────────────────────────────────────────
@@ -1304,7 +1314,7 @@ fn load_analytics_bundle_requests_the_lookback_window_unfiltered() {
 
     let bundle = load_analytics_bundle(&source, &schedule, "Corner Shop").unwrap();
     // Filtering is the render phase's job: load returns every section.
-    assert_eq!(section_lens(&bundle), [1; 8]);
+    assert_eq!(section_lens(&bundle), [1; 10]);
 
     let (config, tenant, store_name) = source.seen.borrow().clone().unwrap();
     assert_eq!(config.end_date, today);
