@@ -12,8 +12,8 @@
 //! `BridgeError` back to `AppError` variant-for-variant. The DTOs are
 //! re-exported from the bridge so the two shells speak one wire definition,
 //! and the `run_*` helpers stay here as thin `AppError`-returning adapters
-//! because the sibling test module calls them directly and matches on
-//! `AppError::Core`.
+//! behind `cfg(test)` because only the sibling test module calls them
+//! directly (matching on `AppError::Core`); they are not production shell.
 //!
 //! Gate order is the order the tablet bodies ran: resolve the session,
 //! authorize scope-aware against the GLOBAL identity DB
@@ -25,10 +25,6 @@
 //! the rate is stored under) inside the bridge, exactly as the deleted
 //! local `authorize_*` helpers did.
 
-// Retained for the sibling test module, which reaches this through
-// `use super::*`; the command bodies themselves no longer name it.
-#[allow(unused_imports)]
-use kasirmu_core::db::Store;
 use tauri::{State, command};
 
 use kasirmu_core::tax_rate::RoundingMode;
@@ -58,19 +54,6 @@ pub async fn list_tax_rates_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for listing tax rates (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_list_tax_rates` — unchanged
-/// name, parameter list and `Result<_, AppError>` type so the sibling test
-/// module keeps matching on `AppError::Core`. The bridge joins
-/// `list_tax_rate_scopes()` so each row carries its authoring scope and
-/// validity window (Option B side-channel composition: the core `TaxRate`
-/// struct is not widened and the sync snapshot wire is untouched).
-#[allow(dead_code)] // retained for the sibling test module
-fn run_list_tax_rates(conn: &rusqlite::Connection) -> Result<Vec<TaxRateDto>, AppError> {
-    kasirmu_bridge::tax::run_list_tax_rates(conn).map_err(AppError::from)
-}
-
 /// Create a tax rate in the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: resolves the store from the session and enforces
@@ -88,21 +71,6 @@ pub async fn create_tax_rate_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for creating a tax rate (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_create_tax_rate`, which
-/// routes on the optional scope/window args: any of them present sends the
-/// write to the tier-scoped core fn; all absent keeps the legacy
-/// global-arm write so existing callers behave byte-identically. Both-set
-/// entity+location is refused there, before the core could see it.
-#[allow(dead_code)] // retained for the sibling test module
-fn run_create_tax_rate(
-    conn: &rusqlite::Connection,
-    args: &CreateTaxRateArgs,
-) -> Result<TaxRateDto, AppError> {
-    kasirmu_bridge::tax::run_create_tax_rate(conn, args).map_err(AppError::from)
-}
-
 /// Update a tax rate in the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: resolves the store from the session and enforces
@@ -118,21 +86,6 @@ pub async fn update_tax_rate_scoped(
     kasirmu_bridge::tax::update_rate_scoped(&ctx, &session_token, &args)
         .await
         .map_err(Into::into)
-}
-
-/// Business logic for updating a tax rate (extracted for testing).
-///
-/// Thin adapter over `kasirmu_bridge::tax::run_update_tax_rate` — same
-/// routing rule as [`run_create_tax_rate`]. F1 SURFACING DEBT: a tier
-/// change (new legal_entity_id or location_id) silently empties the
-/// vacated tier's default — the UI must warn before saving, because
-/// nothing re-fills that tier.
-#[allow(dead_code)] // retained for the sibling test module
-fn run_update_tax_rate(
-    conn: &rusqlite::Connection,
-    args: &UpdateTaxRateArgs,
-) -> Result<TaxRateDto, AppError> {
-    kasirmu_bridge::tax::run_update_tax_rate(conn, args).map_err(AppError::from)
 }
 
 /// Delete (archive) a tax rate in the store resolved from a session token.
@@ -243,15 +196,57 @@ pub async fn list_tax_rate_rounding_modes_scoped(
         .map_err(Into::into)
 }
 
-/// Business logic for the batch rounding-mode read (extracted for
-/// testing, mirroring `run_list_tax_rates`).
+// Test-only AppError adapters over the moved bridge bodies: the
+// sibling tax_tests.rs is their only caller, so they live in a
+// cfg(test) module instead of the production shell count (a lone
+// #[cfg(test)] fn still counts). Names, parameter lists and
+// `Result<_, AppError>` types are unchanged so the sibling test
+// module keeps matching on `AppError::Core`. Routing/refusal
+// behaviour (scope/window arms, both-set entity+location refusal,
+// tier-change surfacing) is the bridge bodies' contract, pinned
+// through these adapters by the sibling tests. F1 SURFACING DEBT
+// stands: a tier change silently empties the vacated tier's
+// default and the UI must warn before saving.
 #[cfg(test)]
-fn run_list_tax_rate_rounding_modes(
-    conn: &rusqlite::Connection,
-    rate_ids: &[&str],
-) -> Result<std::collections::HashMap<String, Option<RoundingMode>>, AppError> {
-    kasirmu_bridge::tax::run_list_tax_rate_rounding_modes(conn, rate_ids).map_err(AppError::from)
+mod test_adapters {
+    use super::*;
+
+    pub(super) use kasirmu_core::db::Store;
+
+    pub(super) fn run_list_tax_rates(
+        conn: &rusqlite::Connection,
+    ) -> Result<Vec<TaxRateDto>, AppError> {
+        kasirmu_bridge::tax::run_list_tax_rates(conn).map_err(AppError::from)
+    }
+
+    pub(super) fn run_create_tax_rate(
+        conn: &rusqlite::Connection,
+        args: &CreateTaxRateArgs,
+    ) -> Result<TaxRateDto, AppError> {
+        kasirmu_bridge::tax::run_create_tax_rate(conn, args).map_err(AppError::from)
+    }
+
+    pub(super) fn run_update_tax_rate(
+        conn: &rusqlite::Connection,
+        args: &UpdateTaxRateArgs,
+    ) -> Result<TaxRateDto, AppError> {
+        kasirmu_bridge::tax::run_update_tax_rate(conn, args).map_err(AppError::from)
+    }
+
+    pub(super) fn run_list_tax_rate_rounding_modes(
+        conn: &rusqlite::Connection,
+        rate_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, Option<RoundingMode>>, AppError> {
+        kasirmu_bridge::tax::run_list_tax_rate_rounding_modes(conn, rate_ids)
+            .map_err(AppError::from)
+    }
 }
+
+#[cfg(test)]
+use test_adapters::{
+    Store, run_create_tax_rate, run_list_tax_rate_rounding_modes, run_list_tax_rates,
+    run_update_tax_rate,
+};
 
 // ── Tests ──────────────────────────────────────────────────────────────
 

@@ -22,11 +22,6 @@
 
 use tauri::{State, command};
 
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::db::Store;
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::{Money, RefundLine};
-
 use kasirmu_core::{Refund, Sale};
 
 use crate::error::AppError;
@@ -52,23 +47,6 @@ pub async fn process_refund_scoped(
     kasirmu_bridge::refunds::process_refund_scoped(&ctx, &session_token, &args)
         .await
         .map_err(Into::into)
-}
-
-/// Process an already-authorized refund against a store-scoped
-/// database. Scoped commands authorize the session against the
-/// global identity DB before opening the store connection, then
-/// call this business path.
-#[allow(dead_code)]
-fn run_process_refund_unchecked(
-    db: &rusqlite::Connection,
-    sale_id: &str,
-    reason: &str,
-    note: Option<&str>,
-    user_id: &str,
-    lines: &[RefundLineArg],
-) -> Result<ProcessRefundResult, AppError> {
-    kasirmu_bridge::refunds::process_refund_unchecked(db, sale_id, reason, note, user_id, lines)
-        .map_err(AppError::from)
 }
 
 /// Look up a sale by receipt barcode in the store resolved from a
@@ -103,6 +81,37 @@ pub async fn list_refunds_scoped(
         .await
         .map_err(Into::into)
 }
+
+// Test-only AppError adapter over the moved bridge body: the
+// sibling refunds_tests.rs is its only caller, so it lives in a
+// cfg(test) module instead of the production shell count (a lone
+// #[cfg(test)] fn still counts), with the test-only imports the
+// sibling reaches through `use super::*`. Name, parameter list
+// and `Result<_, AppError>` type are unchanged.
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
+
+    pub(super) use kasirmu_core::db::Store;
+    pub(super) use kasirmu_core::{Money, RefundLine};
+
+    /// Process an already-authorized refund against a store-scoped
+    /// database (the scoped command authorizes first, in the bridge).
+    pub(super) fn run_process_refund_unchecked(
+        db: &rusqlite::Connection,
+        sale_id: &str,
+        reason: &str,
+        note: Option<&str>,
+        user_id: &str,
+        lines: &[RefundLineArg],
+    ) -> Result<ProcessRefundResult, AppError> {
+        kasirmu_bridge::refunds::process_refund_unchecked(db, sale_id, reason, note, user_id, lines)
+            .map_err(AppError::from)
+    }
+}
+
+#[cfg(test)]
+use test_adapters::{Money, RefundLine, Store, run_process_refund_unchecked};
 
 #[cfg(test)]
 #[path = "refunds_tests.rs"]
