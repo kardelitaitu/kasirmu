@@ -936,3 +936,187 @@ fn terminal_connection_normalized_trims_and_refuses_blank() {
         None
     );
 }
+
+// ── mutation pins (2026-12-31) ───────────────────────────────────────
+
+#[test]
+fn parse_bt_and_ethernet_aliases_and_refuses_blank_bluetooth() {
+    // The alias arms are profile vocabulary a saved config may carry;
+    // dropping one silently skips that printer at startup.
+    assert_eq!(
+        Connection::parse("bt", "COM7", 0),
+        Some(Connection::Bluetooth {
+            port: "COM7".into()
+        })
+    );
+    assert_eq!(
+        Connection::parse("ethernet", "10.0.0.5:9100", 0),
+        Some(Connection::Network {
+            addr: "10.0.0.5:9100".into()
+        })
+    );
+    // Bluetooth shares the addressed-transport rule: no port, no driver.
+    assert_eq!(Connection::parse("bluetooth", "   ", 0), None);
+    assert_eq!(Connection::parse("bt", "", 0), None);
+}
+
+#[test]
+fn connection_address_names_only_addressed_transports() {
+    assert_eq!(Connection::Usb.address(), None);
+    assert_eq!(
+        Connection::Serial {
+            port: "COM3".into(),
+            baud: 9600
+        }
+        .address(),
+        Some("COM3")
+    );
+    assert_eq!(
+        Connection::Bluetooth {
+            port: "COM7".into()
+        }
+        .address(),
+        Some("COM7")
+    );
+    assert_eq!(
+        Connection::Network {
+            addr: "10.0.0.5:9100".into()
+        }
+        .address(),
+        Some("10.0.0.5:9100")
+    );
+}
+
+#[test]
+fn config_len_and_is_empty_count_drawers_and_terminals() {
+    // A drawer-only or terminal-only till is configured hardware:
+    // len/is_empty must not read it as an empty profile.
+    let drawer_only = HardwareConfig {
+        drawers: vec![DrawerConfig {
+            id: "till".into(),
+            port: "COM4".into(),
+            baud: 9600,
+            info: info("till"),
+        }],
+        ..HardwareConfig::default()
+    };
+    assert_eq!(drawer_only.len(), 1);
+    assert!(!drawer_only.is_empty());
+
+    let terminal_only = HardwareConfig {
+        terminals: vec![TerminalConfig {
+            id: "edc".into(),
+            connection: TerminalConnection::Wired {
+                port: "COM3".into(),
+                baud: 9600,
+            },
+            info: info("edc"),
+        }],
+        ..HardwareConfig::default()
+    };
+    assert_eq!(terminal_only.len(), 1);
+    assert!(!terminal_only.is_empty());
+
+    let all = HardwareConfig {
+        printers: vec![printer("default", Connection::Usb)],
+        displays: vec![DisplayConfig {
+            id: "pole".into(),
+            port: "COM2".into(),
+            baud: 9600,
+            info: info("pole"),
+        }],
+        drawers: drawer_only.drawers.clone(),
+        terminals: terminal_only.terminals.clone(),
+        autodetect_scanners: false,
+    };
+    assert_eq!(all.len(), 4);
+    assert!(!all.is_empty());
+}
+
+#[test]
+fn report_ok_is_false_when_anything_was_rejected() {
+    // ok() is the caller's one-bit summary: a rejection hidden behind
+    // ok() is a device the operator believes registered.
+    let rejected = BootstrapReport {
+        registered: vec!["printer:default".into()],
+        skipped: vec![],
+        rejected: vec![("terminal:edc".into(), "no driver".into())],
+    };
+    assert!(!rejected.ok());
+    let skipped_only = BootstrapReport {
+        registered: vec![],
+        skipped: vec!["printer:".into()],
+        rejected: vec![],
+    };
+    assert!(skipped_only.ok());
+}
+
+#[tokio::test]
+async fn wireless_terminal_with_blank_target_is_skipped_not_registered() {
+    for target in [
+        crate::drivers::edc::WirelessTarget::Bluetooth("  ".into()),
+        crate::drivers::edc::WirelessTarget::Network(String::new()),
+    ] {
+        assert_eq!(
+            normalized_terminal_connection(&TerminalConnection::Wireless { target }),
+            None
+        );
+    }
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        terminals: vec![TerminalConfig {
+            id: "edc".into(),
+            connection: TerminalConnection::Wireless {
+                target: crate::drivers::edc::WirelessTarget::Network("  ".into()),
+            },
+            info: info("edc"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(report.skipped, vec!["terminal:edc".to_string()]);
+    assert!(reg.terminal("edc").await.is_none());
+}
+
+#[tokio::test]
+async fn skipped_report_keys_name_the_category() {
+    // The skipped list is what the startup log shows the operator;
+    // each entry must name the category that was skipped.
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        printers: vec![printer("", Connection::Network { addr: "a:1".into() })],
+        displays: vec![DisplayConfig {
+            id: "pole".into(),
+            port: "  ".into(),
+            baud: 9600,
+            info: info("pole"),
+        }],
+        drawers: vec![DrawerConfig {
+            id: "till".into(),
+            port: String::new(),
+            baud: 9600,
+            info: info("till"),
+        }],
+        terminals: vec![TerminalConfig {
+            id: " ".into(),
+            connection: TerminalConnection::Wired {
+                port: "COM3".into(),
+                baud: 9600,
+            },
+            info: info("edc"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(
+        report.skipped,
+        vec![
+            "printer:".to_string(),
+            "display:pole".into(),
+            "drawer:till".into(),
+            "terminal:".into(),
+        ]
+    );
+}
