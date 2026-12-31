@@ -657,3 +657,89 @@ fn topology_structure_refuses_duplicate_wires_and_unknown_ports() {
     wire.to_port = Some(PortName::Left);
     validate_topology_structure(&nodes, &[wire]).unwrap();
 }
+
+#[tokio::test]
+async fn compensate_deletes_only_rows_matching_the_creation_payload() {
+    // AGENT3-1638-TOPOLOGY-RECOVERY-COMPENSATION-01: the recovery journal
+    // is persisted before workspace CRUD, so a crash before the journal
+    // is cleared can replay compensation for a creation that merely
+    // collided with a pre-existing workspace. That row must survive;
+    // only a row still matching what the creation would have inserted
+    // may be deleted.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-compensate-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        // Pre-existing workspace the duplicate creation collided with:
+        // same id/type/store, different payload.
+        db.execute(
+            "INSERT INTO workspace_instances \
+             (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
+             VALUES ('ws-pre-existing', 'store-pos', 'default', 'Original Till', 'keep me', '#123456', 'retail', 'active', \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+        // Row exactly as the Apply CRUD insert would have written it for
+        // the creation below (name trimmed, absent description stored as
+        // empty, absent purpose stored as 'general', status 'active').
+        db.execute(
+            "INSERT INTO workspace_instances \
+             (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
+             VALUES ('ws-created', 'store-pos', 'default', 'Created Till', '', NULL, 'general', 'active', \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    }
+    let creations = vec![
+        CreateInstanceRequest {
+            id: "ws-pre-existing".into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            name: "Duplicate Till".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        },
+        CreateInstanceRequest {
+            id: "ws-created".into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            name: "  Created Till  ".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        },
+    ];
+    compensate_workspace_diff(&manager, "default", &creations, &[])
+        .await
+        .unwrap();
+    let names: Vec<(String, String)> = {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name FROM workspace_instances \
+                 WHERE id IN ('ws-pre-existing', 'ws-created') ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        names,
+        vec![("ws-pre-existing".to_string(), "Original Till".to_string())],
+        "pre-existing mismatched workspace must survive compensation while the matching created row is deleted"
+    );
+}
