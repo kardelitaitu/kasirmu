@@ -102,19 +102,34 @@ impl ModuleManifest {
     /// following the rules in `docs/specs/module-manifest.schema.json`.
     ///
     /// Returns `Ok(())` if the manifest is valid, or a descriptive error.
+    /// Each field group is its own helper below; this fn only fixes
+    /// their order, so the first refusal a malformed manifest meets
+    /// is the same one it met before the split.
     pub fn validate(&self) -> Result<(), KernelError> {
-        // ── id must be non-empty and kebab-case ───────────────────
+        self.validate_id()?;
+        self.validate_text_fields()?;
+        self.validate_version()?;
+        self.validate_dependencies()?;
+        self.validate_permissions()?;
+        self.validate_capabilities()?;
+        self.validate_database_namespace()
+    }
+
+    /// One validation refusal, naming this manifest.
+    fn invalid(&self, message: String) -> KernelError {
+        KernelError::ManifestParseError {
+            module: self.id.clone(),
+            message,
+        }
+    }
+
+    /// id must be non-empty and kebab-case.
+    fn validate_id(&self) -> Result<(), KernelError> {
         if self.id.is_empty() {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest id must not be empty".into(),
-            });
+            return Err(self.invalid("manifest id must not be empty".into()));
         }
         if self.id.chars().count() > 64 {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest id must be at most 64 characters".into(),
-            });
+            return Err(self.invalid("manifest id must be at most 64 characters".into()));
         }
         if !self.id.as_bytes()[0].is_ascii_lowercase()
             || !self
@@ -122,146 +137,118 @@ impl ModuleManifest {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: format!(
-                    "manifest id must be kebab-case (lowercase, digits, hyphens only), got '{id}'",
-                    id = self.id
-                ),
-            });
+            return Err(self.invalid(format!(
+                "manifest id must be kebab-case (lowercase, digits, hyphens only), got '{id}'",
+                id = self.id
+            )));
         }
+        Ok(())
+    }
 
-        // ── name must be non-empty ────────────────────────────────
+    /// name must be non-empty; name, description and author are capped.
+    fn validate_text_fields(&self) -> Result<(), KernelError> {
         if self.name.is_empty() {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest name must not be empty".into(),
-            });
+            return Err(self.invalid("manifest name must not be empty".into()));
         }
-
         if self.name.chars().count() > 128 {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest name must be at most 128 characters".into(),
-            });
+            return Err(self.invalid("manifest name must be at most 128 characters".into()));
         }
         if self.description.chars().count() > 512 {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest description must be at most 512 characters".into(),
-            });
+            return Err(self.invalid("manifest description must be at most 512 characters".into()));
         }
         if self.author.chars().count() > 128 {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest author must be at most 128 characters".into(),
-            });
+            return Err(self.invalid("manifest author must be at most 128 characters".into()));
         }
+        Ok(())
+    }
 
-        // ── version must be non-empty and valid SemVer ─────────────
+    /// version must be non-empty and valid SemVer (X.Y.Z, digits only).
+    fn validate_version(&self) -> Result<(), KernelError> {
         if self.version.is_empty() {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: "manifest version must not be empty".into(),
-            });
+            return Err(self.invalid("manifest version must not be empty".into()));
         }
         let parts: Vec<&str> = self.version.split('.').collect();
         if parts.len() != 3
             || parts
                 .iter()
-                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+                .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
         {
-            return Err(KernelError::ManifestParseError {
-                module: self.id.clone(),
-                message: format!(
-                    "invalid version '{}': expected semver format (X.Y.Z)",
-                    self.version
-                ),
+            return Err(self.invalid(format!(
+                "invalid version '{}': expected semver format (X.Y.Z)",
+                self.version
+            )));
+        }
+        Ok(())
+    }
+
+    /// dependencies must be unique kebab-case module ids.
+    fn validate_dependencies(&self) -> Result<(), KernelError> {
+        let mut seen = std::collections::HashSet::new();
+        for dep in &self.dependencies {
+            if !seen.insert(dep) {
+                return Err(self.invalid(format!("duplicate dependency '{dep}' in manifest")));
+            }
+            if !is_kebab_id(dep) {
+                return Err(self.invalid(format!(
+                    "invalid dependency '{dep}': must be a kebab-case module id"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// permissions must be unique and follow domain:action.
+    fn validate_permissions(&self) -> Result<(), KernelError> {
+        let mut seen = std::collections::HashSet::new();
+        for perm in &self.permissions {
+            if !seen.insert(perm) {
+                return Err(self.invalid(format!("duplicate permission '{perm}' in manifest")));
+            }
+            // Schema pattern ^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$ — one
+            // colon, kebab-case domain and action.
+            let valid = perm
+                .split_once(':')
+                .is_some_and(|(domain, action)| is_kebab_id(domain) && is_kebab_id(action));
+            if !valid {
+                return Err(self.invalid(format!(
+                    "invalid permission '{perm}': expected <domain>:<action> format"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// capabilities must be unique and well-formed.
+    fn validate_capabilities(&self) -> Result<(), KernelError> {
+        let mut seen = std::collections::HashSet::new();
+        for cap in &self.capabilities {
+            if !seen.insert(cap) {
+                return Err(self.invalid(format!("duplicate capability '{cap}' in manifest")));
+            }
+            // Schema pattern ^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$ —
+            // stricter than Capability::parse, which accepts any
+            // non-empty halves for the open runtime vocabulary.
+            let valid = cap.split_once(':').is_some_and(|(ns, action)| {
+                is_kebab_id(ns)
+                    && action
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase())
+                    && action.chars().all(|c| {
+                        c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'
+                    })
             });
-        }
-
-        // ── dependencies must be unique ───────────────────────────
-        {
-            let mut seen = std::collections::HashSet::new();
-            for dep in &self.dependencies {
-                if !seen.insert(dep) {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!("duplicate dependency '{dep}' in manifest"),
-                    });
-                }
-                if !is_kebab_id(dep) {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!(
-                            "invalid dependency '{dep}': must be a kebab-case module id"
-                        ),
-                    });
-                }
+            if !valid {
+                return Err(self.invalid(format!(
+                    "invalid capability '{cap}': expected <namespace>:<action> format"
+                )));
             }
         }
+        Ok(())
+    }
 
-        // ── permissions must be unique and follow domain:action ────
-        {
-            let mut seen = std::collections::HashSet::new();
-            for perm in &self.permissions {
-                if !seen.insert(perm) {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!("duplicate permission '{perm}' in manifest"),
-                    });
-                }
-                // Schema pattern ^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$ — one
-                // colon, kebab-case domain and action.
-                let valid = perm
-                    .split_once(':')
-                    .is_some_and(|(domain, action)| is_kebab_id(domain) && is_kebab_id(action));
-                if !valid {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!(
-                            "invalid permission '{perm}': expected <domain>:<action> format"
-                        ),
-                    });
-                }
-            }
-        }
-
-        // ── capabilities must be unique and well-formed ───────────
-        {
-            let mut seen = std::collections::HashSet::new();
-            for cap in &self.capabilities {
-                if !seen.insert(cap) {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!("duplicate capability '{cap}' in manifest"),
-                    });
-                }
-                // Schema pattern ^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$ —
-                // stricter than Capability::parse, which accepts any
-                // non-empty halves for the open runtime vocabulary.
-                let valid = cap.split_once(':').is_some_and(|(ns, action)| {
-                    is_kebab_id(ns)
-                        && action
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_lowercase())
-                        && action.chars().all(|c| {
-                            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'
-                        })
-                });
-                if !valid {
-                    return Err(KernelError::ManifestParseError {
-                        module: self.id.clone(),
-                        message: format!(
-                            "invalid capability '{cap}': expected <namespace>:<action> format"
-                        ),
-                    });
-                }
-            }
-        }
-
-        // ── database_namespace, when declared, is a table prefix ──
+    /// database_namespace, when declared, is a table prefix.
+    fn validate_database_namespace(&self) -> Result<(), KernelError> {
         // Schema pattern ^[a-z][a-z0-9_]*_$ (max 64); empty = undeclared.
         if !self.database_namespace.is_empty() {
             let ns = &self.database_namespace;
@@ -272,15 +259,11 @@ impl ModuleManifest {
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
             if !valid {
-                return Err(KernelError::ManifestParseError {
-                    module: self.id.clone(),
-                    message: format!(
-                        "invalid database_namespace '{ns}': must match ^[a-z][a-z0-9_]*_$"
-                    ),
-                });
+                return Err(self.invalid(format!(
+                    "invalid database_namespace '{ns}': must match ^[a-z][a-z0-9_]*_$"
+                )));
             }
         }
-
         Ok(())
     }
 }

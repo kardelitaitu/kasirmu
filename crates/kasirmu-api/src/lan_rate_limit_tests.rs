@@ -876,7 +876,6 @@ fn queued_summary_survives_cap_pressure_from_a_new_peer() {
         max_peers: 2,
         aggregation_window: Duration::from_secs(10),
         stale_peer_idle: Duration::from_secs(60),
-        ..small_config()
     });
     let now = Instant::now();
     // ip(1) queues a summary via window rollover, then goes idle

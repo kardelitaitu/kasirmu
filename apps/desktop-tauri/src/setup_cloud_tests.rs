@@ -100,15 +100,13 @@ fn gated_off_derivation_never_touches_the_database() {
     // would error instead of returning the gated-off `Ok(false)`.
     let conn = rusqlite::Connection::open_in_memory().unwrap();
 
-    assert_eq!(
-        derive_sync_url_from_attested_origin(&conn, Some("https://license.kasir.mu"), true)
+    assert!(
+        !derive_sync_url_from_attested_origin(&conn, Some("https://license.kasir.mu"), true)
             .unwrap(),
-        false,
         "a debug build must short-circuit before the database"
     );
-    assert_eq!(
-        derive_sync_url_from_attested_origin(&conn, None, false).unwrap(),
-        false,
+    assert!(
+        !derive_sync_url_from_attested_origin(&conn, None, false).unwrap(),
         "no attested origin must short-circuit before the database"
     );
 }
@@ -126,7 +124,7 @@ fn configure_wires_the_cloud_phases_over_a_mock_runtime() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure wires the cloud phases");
+    configure(&mut app);
 
     assert!(
         app.try_state::<AppState>().is_some(),
@@ -148,6 +146,8 @@ fn configure_survives_an_unreadable_settings_table() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("a broken settings table must not fail the boot");
+    // A broken settings table must not fail the boot: configure is
+    // infallible and degrades instead of refusing to start.
+    configure(&mut app);
     assert!(app.try_state::<AppState>().is_some());
 }

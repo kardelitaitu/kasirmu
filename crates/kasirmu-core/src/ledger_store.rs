@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    refund_journal, sale_journal, validate_account, Account, EntryDirection, Journal, JournalLine,
-    LedgerError, SaleTender,
+    Account, EntryDirection, Journal, JournalLine, LedgerError, RefundJournalParams,
+    SaleJournalParams, SaleTender, refund_journal, sale_journal, validate_account,
 };
 use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
 
@@ -497,23 +497,9 @@ pub fn list_journals(
 /// valid balanced journal, or a persistence error when the ledger write is rejected.
 pub fn post_sale_journal_in_tx(
     tx: &rusqlite::Transaction<'_>,
-    tenant_id: &str,
-    sale_id: &str,
-    currency: &str,
-    sale_total_minor: i64,
-    tenders: &[SaleTender],
-    revenue_account_id: &str,
-    tender_accounts: &BTreeMap<String, String>,
+    params: SaleJournalParams<'_>,
 ) -> Result<PostStatus, LedgerStoreError> {
-    let journal = sale_journal(
-        tenant_id,
-        sale_id,
-        currency,
-        sale_total_minor,
-        tenders,
-        revenue_account_id,
-        tender_accounts,
-    )?;
+    let journal = sale_journal(params)?;
     post_journal_in_tx(tx, &journal)
 }
 
@@ -523,25 +509,9 @@ pub fn post_sale_journal_in_tx(
 /// commit or rollback so the posting can share the refund mutation transaction.
 pub fn post_refund_journal_in_tx(
     tx: &rusqlite::Transaction<'_>,
-    tenant_id: &str,
-    refund_id: &str,
-    sale_id: &str,
-    currency: &str,
-    refund_total_minor: i64,
-    tenders: &[SaleTender],
-    returns_account_id: &str,
-    tender_accounts: &BTreeMap<String, String>,
+    params: RefundJournalParams<'_>,
 ) -> Result<PostStatus, LedgerStoreError> {
-    let journal = refund_journal(
-        tenant_id,
-        refund_id,
-        sale_id,
-        currency,
-        refund_total_minor,
-        tenders,
-        returns_account_id,
-        tender_accounts,
-    )?;
+    let journal = refund_journal(params)?;
     post_journal_in_tx(tx, &journal)
 }
 
@@ -595,13 +565,15 @@ pub fn post_sale_journal_from_payments_in_tx(
     };
     post_sale_journal_in_tx(
         tx,
-        &tenant_id,
-        sale_id,
-        &sale_currency,
-        sale_total_minor,
-        &tenders,
-        revenue_account_id,
-        tender_accounts,
+        SaleJournalParams {
+            tenant_id: &tenant_id,
+            sale_id,
+            currency: &sale_currency,
+            sale_total_minor,
+            tenders: &tenders,
+            revenue_account_id,
+            tender_accounts,
+        },
     )
 }
 

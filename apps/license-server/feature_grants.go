@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -345,6 +346,24 @@ func resignSubscriptionWithGrants(app core.App, sub *core.Record, grants map[str
 		// Filter again at the signing site: this helper is the last
 		// door before the signature, whatever the caller assembled.
 		Features: filterFeatureGrants(grants),
+	}
+	// Idempotence: a re-POST of the same grants must produce the same
+	// signed_payload. IssuedAt is the only field that moves between
+	// identical re-signs, so when the stored payload already carries
+	// exactly these values, keep it (and its signature) instead of
+	// minting a fresh issued_at -- otherwise a re-POST straddling a
+	// second boundary changes the payload it claims is unchanged.
+	if existing := sub.GetString("signed_payload"); existing != "" && sub.GetString("signature") != "" {
+		var stored, fresh map[string]any
+		freshJSON, marshalErr := json.Marshal(payload)
+		if marshalErr == nil && json.Unmarshal([]byte(existing), &stored) == nil &&
+			json.Unmarshal(freshJSON, &fresh) == nil {
+			delete(stored, "issued_at")
+			delete(fresh, "issued_at")
+			if reflect.DeepEqual(stored, fresh) {
+				return nil
+			}
+		}
 	}
 	payloadStr, signature, err := resignSignSubscription(payload)
 	if err != nil {

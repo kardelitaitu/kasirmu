@@ -7,8 +7,17 @@
 //! The held-cart and reporting row types (`HeldCartRow`, `HeldCartFull`, `DailySummaryRow`,
 //! `SalesByHourRow`) came along although no facade re-exports them: they are shapes this file
 //! already defined, and leaving them behind would split one file's types across two tiers.
+//!
+//! The pure sale validators (`validate_sale_money`, `validate_sale_charges`,
+//! `validate_tender_currency_metadata`) also live here, moved down from
+//! kasirmu-core's `db::sales_crud` (core db-ceiling extraction): they judge a
+//! `Sale` value and touch no SQL, so the foundation tier is their home. They
+//! return [`ValidationError`]; kasirmu-core's existing
+//! `From<ValidationError> for CoreError` preserves the field/message pair
+//! exactly at every `?` call site, and its `validate_sale_charges` wrapper
+//! keeps the public `CoreError` signature.
 
-use crate::{Cart, Currency, InvalidTransition, Money, SaleStatus};
+use crate::{Cart, Currency, InvalidTransition, Money, SaleStatus, ValidationError};
 use serde::{Deserialize, Serialize};
 
 /// Default version generator for optimistic concurrency.
@@ -497,6 +506,244 @@ pub struct SalesByHourRow {
     pub sale_count: i64,
     /// Total revenue in minor units in this hour.
     pub total_revenue_minor: i64,
+}
+
+// ── Sale validation (pure; moved from kasirmu-core db::sales_crud) ──
+
+/// Validate the non-negative money/qty class guarded by MONEY-06/MONEY-07
+/// (shared by kasirmu-core's `create_sale` and `create_sale_in_tx` doors).
+///
+/// Only the quantity rule lives here. Every amount sign (header, line,
+/// tender, surcharge) is checked by `validate_sale_charges` below, which
+/// this function calls last and every settlement door calls directly.
+/// The amount signs used to be checked here as well, and that second copy
+/// is exactly how the settlement doors drifted: they insert the sale row
+/// directly, never pass through this function, and so settled a sale with
+/// a positive qty/total but a negative subtotal or line total verbatim
+/// (measured 2026-12-30) while this door refused the same shape.
+pub fn validate_sale_money(sale: &Sale) -> Result<(), ValidationError> {
+    for line in &sale.lines {
+        if line.qty <= 0 {
+            return Err(ValidationError {
+                field: "qty",
+                message: format!("sale line quantity must be positive, got {}", line.qty),
+            });
+        }
+    }
+    validate_sale_charges(sale)
+}
+
+/// NEGATIVE-CHARGE-UNDERCHARGE-01: the surcharge fields are ADDED to the sale
+/// total on the way in (`compute_sale_tax_for_location`: `total + tip + service`),
+/// so a negative value is not a quirk — it is a discount the cashier never
+/// granted, applied to the amount the customer is asked to pay. Measured
+/// before this guard: a USD 10.00 cart with `tip_minor = -500` and
+/// `service_charge_minor = -300` settled at a stored total of 200. Both fields
+/// are non-negative by definition, and `discount_percent` is documented 0-100;
+/// the range check keeps a wrapped or hand-edited percentage out of reporting.
+///
+/// Shared by every settlement door: the legacy deduction door and the
+/// shortfall-resolution door insert the sale row directly and never pass
+/// through `validate_sale_money`, so each calls this at its entry. That is
+/// why the whole amount-sign class lives here and not only in
+/// `validate_sale_money`: a negative total/subtotal/tax/line amount is a
+/// ledger row no till could produce, whichever door it arrives through,
+/// and the cloud materializer already refuses the same shape. (A negative
+/// total alone was also refused late by the payment-coverage check, as a
+/// `payments` overage; the header/line amounts beside a positive total
+/// were not refused at all.)
+pub fn validate_sale_charges(sale: &Sale) -> Result<(), ValidationError> {
+    // MONEY-BOUNDS: sane upper ceiling on every amount a crafted sale can
+    // carry in (IPC/sync/import). Sign checks alone accepted i64::MAX,
+    // which then poisoned every aggregate that summed the row (SQL SUM
+    // overflow, wrapped Rust folds). This function is the one choke point
+    // every settlement door and `validate_sale_money` share, so the
+    // ceiling is enforced here once rather than per door. Refusal, never
+    // saturation: a clamped total is a wrong ledger row that looks right.
+    let ceiling = crate::money::MAX_MINOR_UNITS;
+    let over = |field: &'static str, minor: i64| -> Result<(), ValidationError> {
+        if crate::money::minor_within_ceiling(minor) {
+            Ok(())
+        } else {
+            Err(ValidationError {
+                field,
+                message: format!(
+                    "{field} amount {minor} exceeds the maximum of {ceiling} minor units"
+                ),
+            })
+        }
+    };
+    // Amount signs, header first: a negative-qty hand-built sale carries
+    // negative totals too, and the settlement doors run this before their
+    // per-line quantity loop, so the refusal names the total.
+    let non_negative = |field: &'static str, label: &str, minor: i64| {
+        if minor < 0 {
+            Err(ValidationError {
+                field,
+                message: format!("{label} must be non-negative, got {minor}"),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    over("total", sale.total.minor_units)?;
+    non_negative("total", "sale total", sale.total.minor_units)?;
+    over("subtotal", sale.subtotal.minor_units)?;
+    non_negative("subtotal", "sale subtotal", sale.subtotal.minor_units)?;
+    over("tax_total", sale.tax_total.minor_units)?;
+    non_negative("tax_total", "sale tax total", sale.tax_total.minor_units)?;
+    over("tip_minor", sale.tip_minor)?;
+    over("service_charge_minor", sale.service_charge_minor)?;
+    if let Some(tendered) = sale.tendered_minor {
+        over("tendered_minor", tendered)?;
+    }
+    if let Some(base_total) = sale.base_total_minor {
+        over("base_total_minor", base_total)?;
+        // The conversion check below tolerates one minor unit of rounding,
+        // so a base total of -1 beside a zero total would pass it; the sign
+        // is not rounding.
+        non_negative("base_total_minor", "base total", base_total)?;
+    }
+    for line in &sale.lines {
+        // A negative unit price under a positive line_total is not a
+        // discount; only the +/- ceiling checked it, so the import door
+        // stored it verbatim. Guarded here, where every door passes.
+        let unit_price = line.unit_price.minor_units;
+        if unit_price < 0 {
+            return Err(ValidationError {
+                field: "unit_price",
+                message: format!("unit price must be non-negative, got {unit_price}"),
+            });
+        }
+        over("unit_price", unit_price)?;
+        over("line_total", line.line_total.minor_units)?;
+        non_negative("line_total", "sale line total", line.line_total.minor_units)?;
+        over("tax_amount", line.tax_amount.minor_units)?;
+        non_negative("tax_amount", "sale line tax", line.tax_amount.minor_units)?;
+    }
+    if sale.tip_minor < 0 {
+        return Err(ValidationError {
+            field: "tip_minor",
+            message: format!("tip must be non-negative, got {}", sale.tip_minor),
+        });
+    }
+    if sale.service_charge_minor < 0 {
+        return Err(ValidationError {
+            field: "service_charge_minor",
+            message: format!(
+                "service charge must be non-negative, got {}",
+                sale.service_charge_minor
+            ),
+        });
+    }
+    if !(0..=100).contains(&sale.discount_percent) {
+        return Err(ValidationError {
+            field: "discount_percent",
+            message: format!(
+                "discount percent must be between 0 and 100, got {}",
+                sale.discount_percent
+            ),
+        });
+    }
+    // TENDER-NEGATIVE-01: `validate_sale_money` has refused a negative tender
+    // since it was written, but the two SETTLEMENT doors deliberately call only
+    // this function (their own comments say so), and `sales.tendered_minor` has
+    // no CHECK — so a negative tender was persisted verbatim and read back by the
+    // receipt and the sale history as if it were an observation. The tender is a
+    // charge-side quantity like tip and service, so its guard belongs here, where
+    // every settlement door passes.
+    if let Some(tendered) = sale.tendered_minor
+        && tendered < 0
+    {
+        return Err(ValidationError {
+            field: "tendered_minor",
+            message: format!("tendered amount must be non-negative, got {tendered}"),
+        });
+    }
+    validate_tender_currency_metadata(sale)?;
+    Ok(())
+}
+
+/// CUR-02 consistency gate for the tender-currency metadata.
+///
+/// `base_currency`, `base_total_minor` and `tender_rate_millionths` are
+/// CALLER-SUPPLIED (the shells pass the UI's conversion result through), and
+/// until 2026-12-23 a COMPLETE triple was written verbatim: a sale could record
+/// a base total its own rate does not produce, and base-currency reporting reads
+/// that column — the stored base amount is what month-end sums, so such a row is
+/// a wrong number nobody can audit later.
+///
+/// Deliberately narrow, so it does not relitigate the documented stances next to
+/// it: a triple that claims to be a conversion must BE one, to within ONE base
+/// minor unit — the shells' last digit rounds differently and that is not a
+/// defect — and the loyalty spend fallback still bounds whatever value reaches
+/// it (`a_negative_client_base_total_cannot_reduce_lifetime_spend`).
+///
+/// TENDER-CONVERSION-PARTIAL-01: a PARTIAL triple is refused outright. It is not
+/// "no conversion"; it is a conversion claim whose proof is missing, and the
+/// loyalty award reads `base_total_minor` on its own
+/// (`sales_lifecycle.rs`: `earn_total = base_total_minor when > 0`), so an
+/// unproven base total mints redeemable points. The shipped payment screen
+/// always sends all three, and the sync appliers never replay these columns, so
+/// refusing changes no working path.
+///
+/// Exponents matter: minor units are per-currency, so a USD base (exp 2) and an
+/// IDR sale (exp 0) differ by 10^2. `rate` is millionths of sale units per base
+/// unit, so `base = sale * 10^(exp_base - exp_sale) * 1e6 / rate`.
+pub fn validate_tender_currency_metadata(sale: &Sale) -> Result<(), ValidationError> {
+    let present = u8::from(sale.base_currency.is_some())
+        + u8::from(sale.base_total_minor.is_some())
+        + u8::from(sale.tender_rate_millionths.is_some());
+    if present != 0 && present != 3 {
+        return Err(ValidationError {
+            field: "tender_rate_millionths",
+            message: "a base-currency conversion must carry all three of base_currency, \
+                      base_total_minor and tender_rate_millionths"
+                .into(),
+        });
+    }
+    let (Some(base_currency), Some(base_total), Some(rate)) = (
+        sale.base_currency.as_deref(),
+        sale.base_total_minor,
+        sale.tender_rate_millionths,
+    ) else {
+        return Ok(());
+    };
+
+    let base: Currency = base_currency.parse().map_err(|e| ValidationError {
+        field: "base_currency",
+        message: format!("not an ISO-4217 code: {e}"),
+    })?;
+    if rate <= 0 {
+        return Err(ValidationError {
+            field: "tender_rate_millionths",
+            message: format!("rate must be strictly positive, got {rate}"),
+        });
+    }
+
+    // Scale by the exponent gap in i128: a 10^3 gap times a 1e6 rate times a
+    // large total would overflow i64 long before it overflowed i128.
+    let exponent_gap =
+        i64::from(base.minor_unit_exponent()) - i64::from(sale.currency.minor_unit_exponent());
+    let mut numerator = i128::from(sale.total.minor_units) * 1_000_000;
+    if exponent_gap >= 0 {
+        numerator *= 10_i128.pow(u32::try_from(exponent_gap).unwrap_or(0));
+    } else {
+        numerator /= 10_i128.pow(u32::try_from(-exponent_gap).unwrap_or(0));
+    }
+    let denominator = i128::from(rate);
+    let expected = (numerator + denominator / 2) / denominator;
+    let diff = (i128::from(base_total) - expected).abs();
+    if diff > 1 {
+        return Err(ValidationError {
+            field: "base_total_minor",
+            message: format!(
+                "base total {base_total} does not match sale total {} minor in {} at rate {rate} (expected {expected})",
+                sale.total.minor_units, sale.currency
+            ),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

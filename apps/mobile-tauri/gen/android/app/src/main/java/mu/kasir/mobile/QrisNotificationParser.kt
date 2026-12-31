@@ -569,6 +569,22 @@ object QrisNotificationParser {
      * `Rp 50,50` -> 5050) inflates the amount a hundredfold.
      */
     fun extractAmount(text: String): Long? {
+        val candidates = collectAmountCandidates(text)
+        if (candidates.isEmpty()) return null
+        var amount: Long? = null
+        for ((index, candidate) in candidates.withIndex()) {
+            if (isNonPaymentFigure(text, candidates, index)) continue
+            val value = paymentCandidateValue(text, candidate) ?: return null
+            when {
+                amount == null -> amount = value
+                amount != value -> return null
+            }
+        }
+        return amount
+    }
+
+    /** Every Rp/IDR figure in [text], deduplicated by digit span, in order. */
+    private fun collectAmountCandidates(text: String): List<AmountCandidate> {
         val found = mutableListOf<AmountCandidate>()
         for ((regex, forceSigned) in listOf(
             IDR_PREFIX_REGEX to false,
@@ -583,39 +599,27 @@ object QrisNotificationParser {
                 }
             }
         }
-        if (found.isEmpty()) return null
-        val candidates = found.sortedWith(
-            compareBy({ it.span.first }, { it.span.last }))
+        return found.sortedWith(compareBy({ it.span.first }, { it.span.last }))
+    }
 
-        var amount: Long? = null
-        for ((index, candidate) in candidates.withIndex()) {
-            if (isNonPaymentFigure(text, candidates, index)) continue
-            if (candidate.signed) {
-                // Money leaving must never read as a payment received.
-                return null
-            }
-            val rest = text.substring(candidate.span.last + 1)
-            if (MULTIPLIER_SUFFIX_REGEX.find(rest)?.range?.first == 0) {
-                // Abbreviated figure: digits alone are not the amount.
-                return null
-            }
-            if (SPACE_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
-                SEPARATOR_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
-                hasSpaceGroupedPrefix(text, candidate.span)
-            ) {
-                // Space- or separator-grouped figure: the captured
-                // group alone is not the amount.
-                return null
-            }
-            // A malformed/fractional payment figure poisons the extraction:
-            // falling back to another figure would be guessing.
-            val value = parseIdrAmountString(text.substring(candidate.span)) ?: return null
-            when {
-                amount == null -> amount = value
-                amount != value -> return null
-            }
+    /**
+     * The whole-rupiah value of one payment candidate, or null when the
+     * figure poisons the extraction: signed (money leaving), abbreviated,
+     * space/separator-grouped, malformed or fractional -- the captured
+     * digits alone are not the amount, and guessing another figure
+     * would risk confirming the wrong sale.
+     */
+    private fun paymentCandidateValue(text: String, candidate: AmountCandidate): Long? {
+        if (candidate.signed) return null
+        val rest = text.substring(candidate.span.last + 1)
+        if (MULTIPLIER_SUFFIX_REGEX.find(rest)?.range?.first == 0) return null
+        if (SPACE_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            SEPARATOR_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            hasSpaceGroupedPrefix(text, candidate.span)
+        ) {
+            return null
         }
-        return amount
+        return parseIdrAmountString(text.substring(candidate.span))
     }
 
     /**

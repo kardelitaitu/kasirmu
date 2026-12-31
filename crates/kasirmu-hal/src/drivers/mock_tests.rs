@@ -226,8 +226,8 @@ fn scale_mock_counts_read_calls() {
 fn scale_mock_device_info_is_accessible() {
     let s = MockWeightScale::new();
     let info = s.device_info();
-    assert!(!info.vendor.is_empty());
-    assert!(!info.model.is_empty());
+    assert_ne!(info.vendor, "");
+    assert_ne!(info.model, "");
 }
 
 #[test]

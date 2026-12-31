@@ -28,7 +28,7 @@ fn list_exchange_rates_empty() {
     let conn = fresh();
     let repo = CurrencyRepository::new(&conn);
     let rates = repo.list_exchange_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn delete_exchange_rate_removes() {
         .unwrap();
     repo.delete_exchange_rate(&row.id).unwrap();
     let rates = repo.list_exchange_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -583,7 +583,15 @@ fn get_default_currency_canonicalizes_legacy_stored_value() {
     // hold " idr "; reading must hand consumers the canonical code so
     // exact-match money buckets line up without a migration.
     let conn = fresh();
-    platform_core::settings::Settings::set_default_currency(&conn, " idr ").unwrap();
+    // Seed the legacy row directly: the typed setter now
+    // canonicalises on write, which would bypass the read-side
+    // canonicalisation under test.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', ' idr ') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
     let repo = CurrencyRepository::new(&conn);
     assert_eq!(repo.get_default_currency().unwrap(), Some("IDR".into()));
 }
@@ -871,7 +879,7 @@ fn list_latest_exchange_rates_is_pair_independent() {
 fn list_latest_exchange_rates_empty_table() {
     let conn = fresh();
     let repo = CurrencyRepository::new(&conn);
-    assert!(repo.list_latest_exchange_rates().unwrap().is_empty());
+    assert_eq!(repo.list_latest_exchange_rates().unwrap(), []);
 }
 
 // ── Mutation-strength pins (manual mutant survivors) ────────────────

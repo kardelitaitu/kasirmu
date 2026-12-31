@@ -147,6 +147,32 @@ func adminAuth(app core.App, e *core.RequestEvent) bool {
 	return fail(http.StatusForbidden, "account is not an admin")
 }
 
+// refusePausedOrRevoked is the shared 409 contract for admin writes
+// that must not silently unpause or resurrect a subscription. It also
+// fails closed on an unrecognised status (future schema value,
+// legacy/imported row, empty): falling through would force the row
+// active and re-sign/extend it, granting entitlement on a status
+// nobody has mapped. Mirrors the pause/resume default arms and
+// mapPaddleStatus. action is the gerund for the paused message
+// ("renewing", "changing tier"); refuseAction is the infinitive
+// phrase for the unrecognised-status message ("renew", "change
+// tier"), preserving each caller's exact refusal wording. Known
+// active/expired/grace_period rows pass through: renew may extend
+// all three, and tier-override applies its own expired/grace_period
+// refusals after this call.
+func refusePausedOrRevoked(e *core.RequestEvent, sub *core.Record, action, refuseAction string) (error, bool) {
+	switch sub.GetString("status") {
+	case "paused":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before " + action}), true
+	case "revoked":
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"}), true
+	case "active", "expired", "grace_period":
+		return nil, false
+	default:
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to " + refuseAction}), true
+	}
+}
+
 // ── GET /api/v1/admin/tenants ─────────────────────────────────────
 
 // handleAdminListTenants returns a paginated tenant list with summary
@@ -338,20 +364,9 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
 		}
 
-		var req renewRequest
-		if e.Request.Body != nil {
-			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-			if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-				// Malformed/oversized body must not silently renew
-				// for the 365-day default.
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-			}
-		}
-		if req.Days < 0 || req.Days > 3650 {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "days must be between 1 and 3650"})
-		}
-		if req.ExpiresAt != "" && req.Days > 0 {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "use days or expires_at, not both"})
+		req, handled, err := parseRenewRequest(e)
+		if handled {
+			return err
 		}
 
 		// Serialize on the per-tenant lock the tenant-facing
@@ -379,49 +394,13 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 		// a revoked subscription. Unpausing is resume; revival is
 		// grant-subscription, which also flips the tenant and
 		// clears device revocations.
-		switch sub.GetString("status") {
-		case "paused":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before renewing"})
-		case "revoked":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
-		case "active", "expired", "grace_period":
-			// The statuses renew may extend/reactivate.
-		default:
-			// Fail closed on an unrecognised status (future schema
-			// value, legacy/imported row, empty): falling through
-			// would force it active and extend expires_at, granting
-			// entitlement on a status nobody has mapped. Mirrors the
-			// pause/resume default arms and mapPaddleStatus.
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to renew"})
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "renewing", "renew"); handled {
+			return handledErr
 		}
 
-		var newExpiry time.Time
-		if req.ExpiresAt != "" {
-			t, err := parseInclusiveDate(req.ExpiresAt)
-			if err != nil {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be YYYY-MM-DD"})
-			}
-			if !t.After(time.Now().UTC()) {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be in the future"})
-			}
-			if t.After(time.Now().UTC().AddDate(10, 0, 0)) {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be within 10 years"})
-			}
-			newExpiry = t
-		} else {
-			if req.Days <= 0 {
-				req.Days = 365
-			}
-			// B29: the old code anchored at time.Now(), so
-			// renewing a subscription that still had months of paid time left
-			// silently TRUNCATED it (2027-01-01 +30d became ~now+30d). Live
-			// subs extend from their current expiry; expired ones renew from
-			// now — max(now, expires_at) semantics.
-			base := time.Now().UTC()
-			if cur := sub.GetDateTime("expires_at").Time(); cur.After(base) {
-				base = cur
-			}
-			newExpiry = base.Add(time.Duration(req.Days) * 24 * time.Hour)
+		newExpiry, handled, err := renewExpiry(e, req, sub)
+		if handled {
+			return err
 		}
 		newExpiryStr := newExpiry.Format(time.RFC3339)
 		sub.Set("expires_at", newExpiryStr)
@@ -461,6 +440,60 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			"expires_at": newExpiryStr,
 		})
 	}
+}
+
+// parseRenewRequest decodes and validates the renew body. When
+// handled is true the refusal response has already been written.
+func parseRenewRequest(e *core.RequestEvent) (req renewRequest, handled bool, err error) {
+	if e.Request.Body != nil {
+		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			// Malformed/oversized body must not silently renew
+			// for the 365-day default.
+			return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+	}
+	if req.Days < 0 || req.Days > 3650 {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "days must be between 1 and 3650"})
+	}
+	if req.ExpiresAt != "" && req.Days > 0 {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "use days or expires_at, not both"})
+	}
+	return req, false, nil
+}
+
+// renewExpiry resolves the requested new expiry: the exact
+// expires_at date, or days added to max(now, current expiry). When
+// handled is true the refusal response has already been written.
+func renewExpiry(e *core.RequestEvent, req renewRequest, sub *core.Record) (newExpiry time.Time, handled bool, err error) {
+	if req.ExpiresAt != "" {
+		t, err := parseInclusiveDate(req.ExpiresAt)
+		if err != nil {
+			return time.Time{}, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be YYYY-MM-DD"})
+		}
+		if !t.After(time.Now().UTC()) {
+			return time.Time{}, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be in the future"})
+		}
+		if t.After(time.Now().UTC().AddDate(10, 0, 0)) {
+			return time.Time{}, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be within 10 years"})
+		}
+		newExpiry = t
+	} else {
+		if req.Days <= 0 {
+			req.Days = 365
+		}
+		// B29: the old code anchored at time.Now(), so
+		// renewing a subscription that still had months of paid time left
+		// silently TRUNCATED it (2027-01-01 +30d became ~now+30d). Live
+		// subs extend from their current expiry; expired ones renew from
+		// now — max(now, expires_at) semantics.
+		base := time.Now().UTC()
+		if cur := sub.GetDateTime("expires_at").Time(); cur.After(base) {
+			base = cur
+		}
+		newExpiry = base.Add(time.Duration(req.Days) * 24 * time.Hour)
+	}
+	return newExpiry, false, nil
 }
 
 // ── POST /api/v1/admin/tenants/{id}/revoke ────────────────────────
@@ -575,30 +608,13 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		// resume; revival is grant-subscription, which also flips
 		// the tenant and clears device revocations. Same 409
 		// contract as handleAdminRenew.
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier", "change tier"); handled {
+			return handledErr
+		}
 		switch sub.GetString("status") {
-		case "paused":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before changing tier"})
-		case "revoked":
-			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
 		case "expired":
-			// Expired is terminal here too: this handler forces
-			// status active and re-signs without extending
-			// expires_at, so flipping a lapsed row active would
-			// report active on /status and re-enter the client
-			// grace ladder at the new tier grace length on an
-			// unpaid period. Renew alone may revive expired,
-			// because it moves expiry into the future.
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"})
 		case "grace_period":
-			// Grace is the unpaid tail of a failed/canceled
-			// payment: /status reports it not-active and the
-			// signed payload carries grace_period. Forcing
-			// active here would resurrect it at the new tier
-			// quotas without extending expires_at or collecting
-			// payment, and would hide it from the grace-period
-			// dunning/expiry sweeps that key on this status.
-			// Renew first (it moves expiry into the future and
-			// reactivates), then change tier.
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
 		case "active":
 			// The only status a tier change may re-sign (subject to

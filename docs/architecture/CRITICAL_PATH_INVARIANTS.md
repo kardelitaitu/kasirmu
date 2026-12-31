@@ -100,7 +100,7 @@ mutates a `Sale` directly — which the negative-value guards then catch. Curren
 - `foundation/src/cart_tests.rs:464` — `zero_price_is_a_legitimate_comped_line`
 - `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
-- `crates/kasirmu-core/src/db/sales_tests.rs:7042` — `sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header`
+- `crates/kasirmu-core/src/db/sales_tests.rs:7086` — `sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header`
 
 **Caveat, stated because it is the weak point.** There is no single test asserting
 "header == Σ lines" over arbitrary carts. The invariant holds because

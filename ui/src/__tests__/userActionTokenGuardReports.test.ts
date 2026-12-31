@@ -156,6 +156,16 @@ const DECLARED: string[] = [
   'features/settings/sections/DiagnosticsSection.tsx',
   'features/settings/sections/GeneralSection.tsx',
   'features/settings/sections/LocalApiSection.tsx',
+  // LOAD: loadKeys is the mount/invalidate effect read; the create and
+  // revoke handlers report a missing session with a toast.
+  'features/settings/sections/LocalApiKeysPanel.tsx',
+  // LOAD: refresh is the mount/poll status read; the save, rotate and
+  // cert-export handlers report a missing session with a toast.
+  'features/settings/sections/LocalApiLanPanel.tsx',
+  // LOAD: loadEndpoints/loadDeliveries are the mount effect reads; the
+  // create/edit, pause, rotate, delete, ping and requeue handlers
+  // report a missing session with a toast.
+  'features/settings/sections/LocalApiWebhooksPanel.tsx',
   'features/settings/workspace-cards/TerminalPreferencesCard.tsx',
   'features/staff/components/RoleAuthoringPanel.tsx',
   'features/staff/components/StaffTrashPanel.tsx',
@@ -184,7 +194,7 @@ function offenders(): string[] {
 
 describe('a bare sessionToken guard is a load, not a silent action', () => {
   it('the set of files with a bare guard is exactly the declared debt', () => {
-    // A DECLARED ledger, not a pass. 64 files carry 153 bare guards and the sweep is
+    // A DECLARED ledger, not a pass. 70 files carry 153 bare guards and the sweep is
     // not done, so the file states which ones rather than pretending the shape is gone.
     //
     // It fails in BOTH directions, which is what makes it a ledger rather than a

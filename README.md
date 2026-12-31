@@ -57,6 +57,8 @@ v0.0.43 is the latest published release and publishes only the unsigned
 macOS arm64 DMG — no Windows, Android, or Linux build is attached, and
 Gatekeeper will warn on first launch. v0.0.44 is in development.
 
+**Current release** | **v0.0.44** (in development; v0.0.43 is the latest published release)
+
 
 ## Pricing
 

@@ -89,8 +89,7 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 //  * `unnecessary_wraps` (1) — `location_resolver` keeps `Result` on a path that
 //    is currently infallible so the caller's `?` chain does not change shape
 //    when it grows a fallible branch.
-#![allow(clippy::implicit_hasher)]
-#![allow(clippy::unnecessary_wraps)]
+#![allow(clippy::implicit_hasher, clippy::unnecessary_wraps)]
 // Intent judgements on match arms and file-name checks:
 //  * `match_wildcard_for_single_variants` (2) — the `_` arm is deliberate: it is
 //    the "any future variant" arm in a test asserting today's behaviour.
@@ -98,6 +97,12 @@ next: none — all open COR findings from the closed campaign resolved | perf: N
 //    against `.sql` / `.pg.sql` on purpose; `Path::extension()` returns only the
 //    last component and cannot express the `.pg.sql` case.
 #![allow(clippy::match_wildcard_for_single_variants)]
+// `deprecated_attributes_without_since` (newer clippy than the pinned
+// 1.98.1, hence `unknown_lints` in the same attribute): the seven
+// `#[deprecated]` items here predate any recorded deprecation version, and
+// inventing a `since` would state a release fact nobody verified. The note
+// on each item names the replacement, which is the actionable half.
+#![allow(unknown_lints, clippy::deprecated_attributes_without_since)]
 #![allow(clippy::case_sensitive_file_extension_comparisons)]
 
 /// Immutable audit log — cash management and data-modification events.
@@ -123,7 +128,7 @@ pub mod cash_payout;
 /// Product category tree.
 pub mod category;
 /// Startup configuration validator — checks env vars before the app boots.
-pub mod config_validator;
+pub use foundation::config_validator;
 /// Cryptographic helpers — encrypt sensitive data at rest.
 pub mod crypto;
 /// Customer profiles and contact data.
@@ -150,11 +155,11 @@ pub mod gift_card;
 /// Stock-on-hand queries and reservation.
 pub mod inventory;
 /// Inventory audit transactions (ADR-18 §9a + §9b; ADR-19 §3.2).
-pub mod inventory_transaction;
+pub use foundation::inventory_transaction;
 /// kasir.mu package metadata reader (`.kasirpkg` bundles).
 pub mod kasirpkg;
 /// Kitchen Display System order pipeline.
-pub mod kds;
+pub use foundation::kds;
 /// Organization/Tenant legal business identity.
 pub mod legal_entity;
 /// Licence cache/store lane (SQLite half; pure+HTTP in kasirmu-license).
@@ -285,13 +290,13 @@ pub mod location_profile;
 pub mod location_resolver;
 /// Loyalty program — points, tiers, and redemption.
 pub mod loyalty;
+/// General ledger posting contracts and double-entry invariants.
+pub use foundation::ledger;
 /// Memo lifecycle — status/delivery state machines, duration, and stop rule.
 ///
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
 /// re-exported so `kasirmu_core::memo::…` call sites are unchanged.
 pub use foundation::memo;
-/// General ledger posting contracts and double-entry invariants.
-pub mod ledger;
 /// Posted account history and running statements.
 pub mod ledger_history;
 /// Tenant and currency scoped account mappings for ledger posting.
@@ -307,9 +312,9 @@ pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
 pub mod money;
 /// Offline queue — queued mutations for sync when connectivity returns.
-pub mod offline;
+pub use foundation::offline;
 /// Accounts Payable (Hutang) domain model — status machine and row shapes.
-pub mod payable;
+pub use foundation::payable;
 /// Payment processing and split-tender allocation.
 pub mod payment;
 /// Product popularity scoring (ADR #37) — pure decayed/smoothed blend,
@@ -328,14 +333,14 @@ pub mod promotion;
 /// Promotion discount engine — pure, fail-closed discount computation.
 pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
-pub mod purchase_order;
+pub use foundation::purchase_order;
 /// Sliding-window rate limiter for login PIN attempts.
 ///
 /// Lives in `foundation` since 2026-12-28 (core-ceiling extraction);
 /// re-exported so `kasirmu_core::rate_limiter::…` call sites are unchanged.
 pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.
-pub mod receivable;
+pub use foundation::receivable;
 /// Product recipes — bill-of-materials for make-from-scratch items.
 pub mod recipe;
 /// Refund and return processing.
@@ -364,7 +369,7 @@ pub mod shift;
 /// Stock-keeping unit identifier.
 pub mod sku;
 /// Stock-count and inventory adjustment.
-pub mod stock_count;
+pub use foundation::stock_count;
 /// Inter-store stock transfers.
 pub mod stock_transfer;
 /// Read-only `stock_summary` vs `stock_movements` reconciliation report (C12).
@@ -454,7 +459,6 @@ pub use db::reports::{
     CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, MonthlyRevenueRow,
     StockAlertEvent, TopProductRow, WeeklyRevenueRow,
 };
-pub use db::sales::validate_sale_charges;
 pub use db::tax::TaxSaleScope;
 pub use db::{ProductWithDetails, RemoteSyncFailure, Store};
 pub use error::{CoreError, CoreErrorKind};
@@ -512,7 +516,7 @@ pub use regional::{
     regional_tax_regime_for_country, statutory_tax_rate_bps_for_country,
     verify_regional_mutation_allowed,
 };
-pub use sale::{Sale, SaleLine};
+pub use sale::{Sale, SaleLine, validate_sale_charges};
 pub use sale_deduction::{
     CompleteSaleResult, LocationAllocation, LocationStock, PartialStockResult, ResolvedShortfall,
     Shortfall, StockDeduction,

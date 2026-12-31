@@ -364,11 +364,12 @@ fn a_relative_cache_dir_is_refused_before_any_serving() {
         err.contains("is not absolute"),
         "the refusal must name the absolute-path rule, got: {err}"
     );
+    let cache = kasirmu_test_support::ScratchDir::new("kasirmu-cache");
     let ok = resolve_local_api_image_dir(Ok::<std::path::PathBuf, std::io::Error>(
-        std::path::PathBuf::from("/tmp/kasirmu-cache"),
+        cache.path().to_path_buf(),
     ))
     .expect("an absolute cache dir is accepted");
-    assert_eq!(ok, std::path::PathBuf::from("/tmp/kasirmu-cache/images"));
+    assert_eq!(ok, cache.path().join("images"));
 }
 
 #[tokio::test]
@@ -384,7 +385,7 @@ async fn no_running_server_contributes_no_extra_ports() {
 async fn a_running_loopback_server_contributes_its_bound_port() {
     let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
     let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-webhook-ports");
-    let mut handle = kasirmu_local_api::start(
+    let handle = kasirmu_local_api::start(
         state.db.clone(),
         std::path::PathBuf::from(":memory:"),
         image_dir.path().to_path_buf(),
@@ -567,7 +568,7 @@ fn configure_does_not_report_the_autostart_launcher_as_a_dead_daemon() {
         .manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
-    configure(&mut app).expect("configure spawns the webhook daemon and the launcher");
+    configure(&mut app);
 
     let registry = platform_startup::daemon_registry();
     // 30s, not 5: the launcher runs on its own thread and a full sweep

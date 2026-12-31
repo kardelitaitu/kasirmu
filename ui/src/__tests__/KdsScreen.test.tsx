@@ -209,6 +209,10 @@ function makeOrder(overrides: Partial<KdsOrder> = {}): KdsOrder {
 describe('KdsScreen', () => {
   beforeEach(() => {
     mockGetKdsQueue.mockResolvedValue([]);
+    // Non-empty line items replace a ticket's flat summary with the
+    // course-grouped lines; reset so one test's lines cannot leak into
+    // the next test's tickets and hide their summaries.
+    mockGetKdsOrderLines.mockResolvedValue([]);
     mockSpeak.mockClear();
     kdsZoneStore.reset(); // Reset zone state between tests
   });
@@ -1166,21 +1170,31 @@ describe('KdsScreen', () => {
       makeOrder({ id: 'o-2', status: 'ready', display_number: 102, items_summary: 'Fries' }),
     ]);
     renderScreen();
-    await waitFor(() => expect(screen.getByText('Burger')).toBeDefined());
-    expect(screen.getByText('Fries')).toBeDefined();
+    // Each ticket swaps its flat summary for a loading label while its
+    // line items fetch (KdsTicketCard), and filtering remounts the ready
+    // ticket into another masonry column, restarting that fetch — so the
+    // summary text is transiently absent and must never be queried
+    // synchronously after an await (that was the "Unable to find Fries"
+    // flake). Await both tickets; the explicit timeout gives the async
+    // assertions headroom past the 1s default on loaded CI runners,
+    // well inside the 20s per-test budget there.
+    await screen.findByText('Burger', {}, { timeout: 5000 });
+    await screen.findByText('Fries', {}, { timeout: 5000 });
 
     // Open the filter dropdown and pick "Prepared".
-    await userEvent.click(screen.getByTestId('kds-topbar-filter'));
-    await userEvent.click(screen.getByTestId('kds-filter-mode-prepared'));
+    await userEvent.click(await screen.findByTestId('kds-topbar-filter', {}, { timeout: 5000 }));
+    await userEvent.click(await screen.findByTestId('kds-filter-mode-prepared', {}, { timeout: 5000 }));
 
     // Only the ready order remains visible.
     await waitFor(() => {
       expect(screen.queryByText('Burger')).toBeNull();
       expect(screen.getByText('Fries')).toBeDefined();
-    });
+    }, { timeout: 5000 });
 
     // Open tab count reflects filtered orders count (1 order)
-    expect(screen.getByTestId('kds-tab-open').textContent).toContain('1');
+    await waitFor(() => {
+      expect(screen.getByTestId('kds-tab-open').textContent).toContain('1');
+    }, { timeout: 5000 });
   });
 
   it('filter button shows "All orders" label in the default state', async () => {
@@ -1231,25 +1245,35 @@ describe('KdsScreen', () => {
       makeOrder({ id: 'o-3', status: 'ready', display_number: 103, items_summary: 'Shake' }),
     ]);
     renderScreen();
-    await waitFor(() => expect(screen.getByText('Burger')).toBeDefined());
+    // Same transient-summary race as the prepared-filter test above:
+    // await every ticket, and keep summary queries inside waitFor.
+    await screen.findByText('Burger', {}, { timeout: 5000 });
+    await screen.findByText('Fries', {}, { timeout: 5000 });
+    await screen.findByText('Shake', {}, { timeout: 5000 });
 
     // Filter to prepared (ready) -> o-2 and o-3
-    await userEvent.click(screen.getByTestId('kds-topbar-filter'));
-    await userEvent.click(screen.getByTestId('kds-filter-mode-prepared'));
+    await userEvent.click(await screen.findByTestId('kds-topbar-filter', {}, { timeout: 5000 }));
+    await userEvent.click(await screen.findByTestId('kds-filter-mode-prepared', {}, { timeout: 5000 }));
 
     await waitFor(() => {
       expect(screen.queryByText('Burger')).toBeNull();
-    });
+      expect(screen.getByText('Fries')).toBeDefined();
+      expect(screen.getByText('Shake')).toBeDefined();
+    }, { timeout: 5000 });
 
     // Press '1' -> should select o-2 (the 1st visible filtered order, Fries)
     await userEvent.keyboard('1');
-    const friesCard = screen.getByText('Fries').closest('.kds-ticket');
-    expect(friesCard?.classList.contains('kds-ticket--selected')).toBe(true);
+    await waitFor(() => {
+      const friesCard = screen.getByText('Fries').closest('.kds-ticket');
+      expect(friesCard?.classList.contains('kds-ticket--selected')).toBe(true);
+    }, { timeout: 5000 });
 
     // Press '2' -> should select o-3 (the 2nd visible filtered order, Shake)
     await userEvent.keyboard('2');
-    const shakeCard = screen.getByText('Shake').closest('.kds-ticket');
-    expect(shakeCard?.classList.contains('kds-ticket--selected')).toBe(true);
+    await waitFor(() => {
+      const shakeCard = screen.getByText('Shake').closest('.kds-ticket');
+      expect(shakeCard?.classList.contains('kds-ticket--selected')).toBe(true);
+    }, { timeout: 5000 });
   });
 
   it('supports filtering on the Completed tab by order type (All / Dine in / Takeaway)', async () => {

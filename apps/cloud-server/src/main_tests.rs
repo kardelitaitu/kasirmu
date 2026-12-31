@@ -1307,6 +1307,10 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
     let webhook_payload = serde_json::json!({
         "id": "evt_lifecycle_test",
         "type": "customer.subscription.created",
+        // Subscription events must carry a plausible creation stamp:
+        // it is the lifecycle ordering key, and an unstamped event is
+        // refused rather than applied out of order.
+        "created": chrono::Utc::now().timestamp(),
         "data": { "object": {
             "id": "sub_lifecycle",
             "customer": "cus_lifecycle",
@@ -1566,7 +1570,7 @@ async fn request_id_middleware_generates_id_when_missing() {
         .expect("response must include x-request-id header")
         .to_str()
         .unwrap();
-    assert!(!req_id.is_empty());
+    assert_ne!(req_id, "");
 }
 
 #[tokio::test]
@@ -1647,17 +1651,24 @@ async fn serve_refuses_a_port_that_is_already_bound() {
     // RUST-07: a bind failure is a recoverable operational error that
     // propagates naming the port -- never a panic, and never a silent
     // exit that looks like a clean shutdown to the supervisor.
-    // Hold the wildcard address serve() binds: holding only 127.0.0.1
-    // would let the 0.0.0.0 bind succeed under SO_REUSEADDR and the
-    // server would simply run.
-    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap(); // skipcq: RS-S1002 -- test holds the wildcard bind serve() uses, on an ephemeral port
+    // Hold a loopback port and ask serve_on to bind that same loopback
+    // address: the refusal path is identical to production's, but the
+    // test never binds every interface. (Holding only 127.0.0.1 while
+    // serve() bound the wildcard would NOT refuse under SO_REUSEADDR —
+    // hence the explicit bind address seam.)
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     let mut config = test_config();
     config.port = port;
 
-    let err = serve(Router::new(), config)
-        .await
-        .expect_err("binding a held port must refuse");
+    let err = serve_on(
+        Router::new(),
+        config,
+        std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+        std::future::pending(),
+    )
+    .await
+    .expect_err("binding a held port must refuse");
     assert!(
         err.to_string()
             .contains(&format!("failed to bind port {port}")),
