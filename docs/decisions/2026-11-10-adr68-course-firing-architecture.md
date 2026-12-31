@@ -22,16 +22,16 @@ In full-service restaurant operations, courses (e.g. Starter, Main, Dessert) are
 Currently, the coursing lifecycle in `kasir.mu` exhibits an architectural asymmetry:
 
 1. **Course Assignment (`assignCourse` / `set_line_course_scoped`):**
-   - Stored in the cart model (`foundation/src/cart.rs:163`, `pub fn set_course`).
+   - Stored in the cart model (`foundation/src/cart.rs:195`, `pub fn set_course`).
    - Materialized at checkout and printed on kitchen chits.
 
 2. **Course Firing (`fireCourse` / `fireAllCourses`):**
-   - In the frontend (`ui/src/features/sales/usePosState.ts:247,260`), `fireCourse` mutates local React state only (`setLines`).
-   - At checkout, `publishFiredCourses` (`ui/src/features/sales/PaymentModal.tsx:827`) groups the fired
-     lines and calls the `publishCourseFiredScoped` wrapper (`:840`), which invokes
-     `publish_course_fired_scoped` at `crates/kasirmu-bridge/src/pos/cart.rs:520`. Its two Tauri
+   - In the frontend (`ui/src/features/sales/usePosState.ts:248,261`), `fireCourse` mutates local React state only (`setLines`).
+   - At checkout, `publishFiredCourses` (`ui/src/features/sales/PaymentModal.tsx:883`) groups the fired
+     lines and calls the `publishCourseFiredScoped` wrapper (`:896`), which invokes
+     `publish_course_fired_scoped` at `crates/kasirmu-bridge/src/pos/cart.rs:528`. Its two Tauri
      wrappers are `publish_course_fired_scoped` at
-     `apps/desktop-tauri/src/commands/pos.rs:154` and `apps/mobile-tauri/src/commands/pos.rs:388`.
+     `apps/desktop-tauri/src/commands/pos.rs:154` and `apps/mobile-tauri/src/commands/pos.rs:121`.
      *(Corrected 2026-12-08: the original sentence pointed at the filter line three above the call,
      and named a `kasirmu-lan` file that does not implement the command at all — that crate only
      subscribes to the resulting `order.course_fired` event, which its own module doc records.)*
