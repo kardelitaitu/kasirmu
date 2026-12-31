@@ -45,7 +45,12 @@ impl Quality {
 ///
 /// # Errors
 ///
-/// [`MediaError::InvalidImage`] if the input cannot be decoded.
+/// [`MediaError::InvalidImage`] if the input cannot be decoded, or
+/// [`MediaError::InvalidDimensions`] if it exceeds the default
+/// ingestion limits ([`crate::MediaLimits::default`]: input bytes,
+/// side length, pixel count) — refused from the header probe before
+/// any decode allocation. The WebP pass-through above decodes nothing,
+/// so no limit applies to it.
 pub fn compress(
     image_data: &[u8],
     target_format: ImageFormat,
@@ -57,8 +62,10 @@ pub fn compress(
         return Ok(image_data.to_vec());
     }
 
-    let img = image::load_from_memory(image_data)
-        .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
+    let img = crate::pipeline::decode_within_limits(
+        image_data,
+        &crate::pipeline::MediaLimits::default(),
+    )?;
 
     compress_img(&img, target_format, quality)
 }
