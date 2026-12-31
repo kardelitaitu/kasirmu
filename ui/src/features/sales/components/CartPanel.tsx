@@ -1676,7 +1676,7 @@ export function CartPanel({
               // promotions line by comparing this handler against the HOLD path,
               // and that comparison also leaves guestCount behind: the hold path
               // clears it (usePosHeldCarts.ts:355) and so does the after-sale reset
-              // (PosScreen.tsx:871), while this handler did not.
+              // (PosScreen.tsx:1035), while this handler did not.
               //
               // It is reachable and it is PERSISTED — the field renders for dine-in
               // and the hold path's deps show `guestCount` is read when saving. So
@@ -1687,10 +1687,11 @@ export function CartPanel({
               //
               // This handler cleared the lines, the table, the customer and the tab
               // id — but not the promotions, which are NOT cosmetic: they ride to
-              // checkout as `promotionIds` (PosScreen.tsx:2655, re-measured 2026-12-26;
-              // it was 2574 on 2026-10-27, 2501 on 2026-10-19 and 2210 when the note
-              // was first written) and pre-select in the promotions modal
-              // (`initiallySelectedIds`, PosScreen.tsx:2700).
+              // checkout as `promotionIds` (PosScreen.tsx:3633, re-measured 2026-12-31;
+              // it was 2655 on 2026-12-26, 2574 on 2026-10-27, 2501 on 2026-10-19
+              // and 2210 when the note was first written) and pre-select in the
+              // promotions modal
+              // (`initiallySelectedIds`, PosScreen.tsx:3699).
               // Starting a new tab after a discounted one therefore applied that
               // tab's discounts to the NEXT sale, with the cart empty and the banner
               // gone so nothing on screen invited a second look.

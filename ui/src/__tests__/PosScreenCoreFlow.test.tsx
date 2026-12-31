@@ -728,7 +728,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   it('does not open payment when balancing the remaining tab fails', async () => {
     const user = userEvent.setup();
     // Scan the lines while in store-pos (the barcode handler is
-    // `enabled: activeWorkspace !== 'restaurant-pos'`, PosScreen.tsx:734), then switch to
+    // `enabled: activeWorkspace !== 'restaurant-pos'`, PosScreen.tsx:710), then switch to
     // restaurant-pos — which is what the split modal and the dine-in tab rule require.
     wsState.activeWorkspace = 'store-pos';
 
@@ -931,7 +931,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   //    waits on Print/Skip (:2070-2072). Dismissing the receipt is a required step.
   it('re-reads the open bills when a paid tab fails to delete', async () => {
     // Scan in store-pos (the barcode handler is `activeWorkspace !== 'restaurant-pos'`,
-    // PosScreen.tsx:734), then switch — the two-step the split case uses (:734-743).
+    // PosScreen.tsx:710), then switch — the two-step the split case uses (:710-719).
     wsState.activeWorkspace = 'store-pos';
     wsState.scopeTypeKey = 'restaurant-pos';
 
@@ -1640,7 +1640,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     // the one this guard is about — and it mounts regardless of line content.
     await waitFor(() => expect(courseFiringCalls()).toBe(1));
     // ⚠️ THE DRAFT IS NEVER RESTORED IN THIS HARNESS, AND THAT IS THE POINT.
-    // `restore` returns unless `currencyReady` is true (PosScreen.tsx:344), and the
+    // `restore` returns unless `currencyReady` is true (PosScreen.tsx:350), and the
     // providers here do not resolve one — measured: `.pos-cart-empty-msg` is still on
     // screen at every point of this case. A cart line therefore CANNOT come from a seeded
     // draft, which is what nine rounds of this case assumed.
