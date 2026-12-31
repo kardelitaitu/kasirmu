@@ -49,10 +49,52 @@
   },
   "_targets": {
     "_note": "Goal targets by risk tier (owner ruling, 2026-12-25): Critical 90, Platform/API 85, Modules/support 80, foundation 97. Targets are the bar the foundation goal is judged against; floors below are the enforced ratchet (measured minus 2). A floor below target is honest, not a failure -- raising it toward target is the work.",
-    "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license", "kasirmu-cloud"],
-    "foundation_97": ["foundation"],
-    "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
-    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "modules-kitchen", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
+    "critical_90": [
+      "kasirmu-core",
+      "platform-sync",
+      "kasirmu-payment",
+      "qris-core",
+      "kasirmu-crypto",
+      "kasirmu-security",
+      "modules-sales",
+      "modules-inventory",
+      "modules-tax",
+      "modules-currency",
+      "kasirmu-license",
+      "kasirmu-cloud"
+    ],
+    "foundation_97": [
+      "foundation"
+    ],
+    "platform_api_85": [
+      "platform-core",
+      "platform-kernel",
+      "platform-startup",
+      "platform-instance-guard",
+      "kasirmu-api",
+      "kasirmu-bridge",
+      "kasirmu-local-api",
+      "kasirmu-lan",
+      "kasirmu-plugin",
+      "kasirmu-lua",
+      "kasirmu-hal"
+    ],
+    "modules_support_80": [
+      "modules-crm",
+      "modules-staff",
+      "modules-settings",
+      "modules-loyalty",
+      "modules-terminal",
+      "modules-reporting",
+      "modules-topology",
+      "modules-kitchen",
+      "kasirmu-notification",
+      "kasirmu-media",
+      "kasirmu-logging",
+      "kasirmu-cli",
+      "kasirmu-reporting",
+      "kasirmu-export"
+    ]
   },
   "_measured_2026_12_25": {
     "date": "2026-12-25",
@@ -61,7 +103,7 @@
     "measured_line_pct": {
       "kasirmu-payment": 78.95,
       "qris-core": 79.41,
-      "kasirmu-crypto": 93.70,
+      "kasirmu-crypto": 93.7,
       "modules-sales": 91.76,
       "modules-tax": 93.59,
       "modules-currency": 96.38,
@@ -395,9 +437,9 @@
     "not_raised": "21 crates already sit at or above measured-2 (foundation, kasirmu-api, kasirmu-bridge, kasirmu-crypto, kasirmu-export, kasirmu-logging, kasirmu-lua, kasirmu-media, kasirmu-notification, kasirmu-payment, kasirmu-plugin, modules-crm, modules-inventory, modules-loyalty, modules-reporting, modules-sales, modules-settings, modules-staff, modules-tax, modules-terminal, platform-kernel).",
     "direction": "every moved floor is a RAISE; none was lowered. Per _moving_a_floor a raise needs only the measurement."
   },
-    "_confirmed_pair_2026_12_27": "two sequential runs of cargo llvm-cov nextest --workspace --all-features on the /tmp/head156b snapshot (3c0ab99d3 plus the 807cb7213 phone-test repair), OZ_TEST_PG_URL=oz_cov_confirm156, CARGO_TARGET_DIR=cargo-target-headcov: 16,782 tests passed twice (17 skipped), denominator IDENTICAL at 142,735 lines / 746 files, covered 120,874 then 120,860 (the 14-line jitter is kasirmu-api alone), workspace 84.7 percent. The lower run set every floor.",
+  "_confirmed_pair_2026_12_27": "two sequential runs of cargo llvm-cov nextest --workspace --all-features on the /tmp/head156b snapshot (3c0ab99d3 plus the 807cb7213 phone-test repair), OZ_TEST_PG_URL=oz_cov_confirm156, CARGO_TARGET_DIR=cargo-target-headcov: 16,782 tests passed twice (17 skipped), denominator IDENTICAL at 142,735 lines / 746 files, covered 120,874 then 120,860 (the 14-line jitter is kasirmu-api alone), workspace 84.7 percent. The lower run set every floor.",
   "_ratchet_crates_2026_12_27_pair": "20 of 38 crate floors raised on that pair, rule = measured - 2.0 (never a target), all RAISES, none lowered. The four crates whose measured-2 sat BELOW their existing floor (foundation, kasirmu-crypto, kasirmu-notification, platform-startup) were left alone: lowering is a recorded act, not a side effect of a measurement.",
-"floors": {
+  "floors": {
     "foundation": 97.4,
     "kasirmu-core": 91.2,
     "modules-inventory": 96.4,
@@ -437,7 +479,7 @@
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
     "kasirmu-app": 89.3,
-    "kasirmu-mobile": 60.9
+    "kasirmu-mobile": 72.7
   },
   "_measured_kitchen_2026_12_30": {
     "date": "2026-12-30",
@@ -494,9 +536,18 @@
     "decision": "Recorded act per _moving_a_floor: raise kasirmu-payment and qris-core floors and floor kasirmu-lua for the first time, each at measured minus 2, rounded down. Targets unchanged (Critical 90 for payment/qris-core, Platform/API 85 for kasirmu-lua); all three measurements now sit above target, so the floors freeze that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator (full cargo llvm-cov clean stale-object guard, per-file denominators sanity-checked), per-crate --all-features dev profile, sequential, twice identical denominators in both runs.",
     "measured": {
-      "kasirmu-lua": { "line_pct": 93.10, "floor": "none -> 91.1 (new floor, Platform/API target 85)" },
-      "qris-core": { "line_pct": 93.08, "floor": "68.3 -> 91.0" },
-      "kasirmu-payment": { "line_pct": 94.63, "floor": "57.9 -> 92.6" }
+      "kasirmu-lua": {
+        "line_pct": 93.1,
+        "floor": "none -> 91.1 (new floor, Platform/API target 85)"
+      },
+      "qris-core": {
+        "line_pct": 93.08,
+        "floor": "68.3 -> 91.0"
+      },
+      "kasirmu-payment": {
+        "line_pct": 94.63,
+        "floor": "57.9 -> 92.6"
+      }
     },
     "repeatability": "Twice identical, phantom-clean, for all three crates.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
@@ -506,7 +557,10 @@
     "decision": "Recorded act per _moving_a_floor: raise kasirmu-plugin floor 60.4 -> 90.1 at measured minus 2, rounded down. Platform/API target stays 85; measurement now sits above target, so the floor freezes that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential.",
     "measured": {
-      "kasirmu-plugin": { "line_pct": 92.11, "floor": "60.4 -> 90.1" }
+      "kasirmu-plugin": {
+        "line_pct": 92.11,
+        "floor": "60.4 -> 90.1"
+      }
     },
     "repeatability": "Twice identical.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
@@ -516,10 +570,23 @@
     "decision": "Recorded act per _moving_a_floor: raise stale floors at measured minus 2, rounded down, and floor kasirmu-api and kasirmu-security for the first time (previously _not_floored as unmeasurable 2026-12-25). Targets unchanged: kasirmu-notification Modules/support 80, kasirmu-api Platform/API 85, kasirmu-security and platform-sync Critical 90; platform-sync 89.73 sits just under its 90 target, so its floor freezes just under target.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential. Platform-sync figure is the post-full-clean measurement already recorded in _measurement_protocol.stale_object_phantom (5784/6446 = 89.73, covered lines identical to the phantom run); _policy recorded it as owing ratcheting measured-minus-2.",
     "measured": {
-      "kasirmu-notification": { "line_pct": 96.66, "floor": "48.9 -> 94.6" },
-      "kasirmu-api": { "line_pct": 91.29, "floor": "none -> 89.2 (new floor, Platform/API target 85)" },
-      "kasirmu-security": { "line_pct": 91.67, "floor": "none -> 89.6 (new floor, Critical target 90)" },
-      "platform-sync": { "covered_total": "5784/6446", "line_pct": 89.73, "floor": "56.6 -> 87.7" }
+      "kasirmu-notification": {
+        "line_pct": 96.66,
+        "floor": "48.9 -> 94.6"
+      },
+      "kasirmu-api": {
+        "line_pct": 91.29,
+        "floor": "none -> 89.2 (new floor, Platform/API target 85)"
+      },
+      "kasirmu-security": {
+        "line_pct": 91.67,
+        "floor": "none -> 89.6 (new floor, Critical target 90)"
+      },
+      "platform-sync": {
+        "covered_total": "5784/6446",
+        "line_pct": 89.73,
+        "floor": "56.6 -> 87.7"
+      }
     },
     "modules_inventory_not_applied": "modules-inventory floor stays 76.0: the file records its per-crate diagnostic (92.12) is not evidence to raise, the canonical workspace run decides (_measured_2026_12_25.floors_not_lowered). No workspace measurement is recorded, so no ratchet is applied for it in this change.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
@@ -529,8 +596,14 @@
     "decision": "Recorded act per _moving_a_floor: floor kasirmu-export and kasirmu-cli for the first time at measured minus 2, rounded down. Modules/support target stays 80; both measurements sit above target, so the floors freeze that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential.",
     "measured": {
-      "kasirmu-export": { "line_pct": 91.17, "floor": "none -> 89.1 (new floor, Modules/support target 80)" },
-      "kasirmu-cli": { "line_pct": 86.57, "floor": "none -> 84.5 (new floor, Modules/support target 80)" }
+      "kasirmu-export": {
+        "line_pct": 91.17,
+        "floor": "none -> 89.1 (new floor, Modules/support target 80)"
+      },
+      "kasirmu-cli": {
+        "line_pct": 86.57,
+        "floor": "none -> 84.5 (new floor, Modules/support target 80)"
+      }
     },
     "held": "kasirmu-local-api and platform-kernel held unfloored pending headroom: thin margins, floor only once measurement sits comfortably above target. Stub modules get no floor.",
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
@@ -540,8 +613,14 @@
     "decision": "Recorded act per _moving_a_floor: floor kasirmu-local-api and platform-kernel for the first time at measured minus 2, rounded down. Both were held unfloored in _ratchet_export_cli_2026_12_26 pending headroom; measurements now sit comfortably above the Platform/API target 85, so the floors freeze that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential.",
     "measured": {
-      "kasirmu-local-api": { "line_pct": 90.76, "floor": "none -> 88.7 (new floor, Platform/API target 85)" },
-      "platform-kernel": { "line_pct": 95.80, "floor": "none -> 93.8 (new floor, Platform/API target 85)" }
+      "kasirmu-local-api": {
+        "line_pct": 90.76,
+        "floor": "none -> 88.7 (new floor, Platform/API target 85)"
+      },
+      "platform-kernel": {
+        "line_pct": 95.8,
+        "floor": "none -> 93.8 (new floor, Platform/API target 85)"
+      }
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
@@ -549,7 +628,7 @@
     "date": "2026-12-26",
     "decision": "Recorded act per _moving_a_floor: floor modules-crm, modules-loyalty, modules-reporting, modules-staff and modules-terminal for the first time at the proposed measured-minus-2 values. Modules/support target stays 80; all five floors sit above target, so they freeze that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figures supplied by the measuring lane.",
-  "floors": {
+    "floors": {
       "modules-crm": "none -> 92.7 (new floor, Modules/support target 80)",
       "modules-loyalty": "none -> 93.0 (new floor, Modules/support target 80)",
       "modules-reporting": "none -> 85.5 (new floor, Modules/support target 80)",
@@ -573,7 +652,10 @@
     "decision": "Recorded act per _moving_a_floor: floor kasirmu-license for the first time at measured minus 2, rounded down, and record it in the Critical tier. Critical target stays 90; measurement sits above target, so the floor freezes that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figure supplied by the measuring lane.",
     "measured": {
-      "kasirmu-license": { "line_pct": 94.98, "floor": "none -> 92.9 (new floor, Critical target 90)" }
+      "kasirmu-license": {
+        "line_pct": 94.98,
+        "floor": "none -> 92.9 (new floor, Critical target 90)"
+      }
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
@@ -631,7 +713,10 @@
     "decision": "Recorded act per _moving_a_floor: floor kasirmu-logging for the first time at measured minus 2, rounded down. Modules/support target stays 80; measurement sits above target, so the floor freezes that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figure supplied by the measuring lane.",
     "measured": {
-      "kasirmu-logging": { "line_pct": 92.90, "floor": "none -> 90.9 (new floor, Modules/support target 80)" }
+      "kasirmu-logging": {
+        "line_pct": 92.9,
+        "floor": "none -> 90.9 (new floor, Modules/support target 80)"
+      }
     },
     "caveat": "Per-crate method, graded in CI from a workspace nextest run. Feature unification can move denominators; the 2-point margin is the method-delta buffer. If a floor reds solely on method delta with covered lines unchanged, re-baseline as a recorded act per _moving_a_floor."
   },
@@ -640,7 +725,7 @@
     "method": "Canonical protocol in clean detached worktree at slice14 commit 7c8330178: full cargo llvm-cov clean, then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only, dev profile; report generated from profraw after suite finished.",
     "covered_total": "19175/23347",
     "line_pct": 82.13,
-    "regions_pct": 77.70,
+    "regions_pct": 77.7,
     "repeatability": "NOT twice identical and suite not green: 1982 passed, 11 failed, 1 ignored under extreme concurrent lane load (load avg ~64, 1441s). Failures can only depress covered lines, so floor from this run minus full 2-point margin is conservative; no second run claimed.",
     "floor": "77.3 -> 80.1 = measured 82.13 minus 2, rounded down. Target stays 85.",
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Re-measure twice-identical in a quiet window at next slice."
@@ -835,7 +920,7 @@
     "date": "2026-12-27",
     "method": "Canonical protocol in clean detached worktree at slice33 union tip 40eea6609 (five lane commits 3a69488cf edc/email/local-payment, cbd966ec9 audit/lan-peers/license, b8a36f6bb pos-cart/receipt-format/receivables, fc06d8eef fiscal/product-variants/qris and ef94235d2 regional/topology-semantics, based on f180296dc, cherry-picked onto 0.0.44 tip c6cdf0377 with no conflicts, plus integration fix 40eea6609 resolving wire endpoints in three branch-code fixtures after the foundation unknown-wire-endpoint gate landed upstream; no bridge files moved on the branch between lane base and union base), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s33-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (other lanes running throughout, suite times roughly 43 and 42 minutes), but isolated target/worktree prevents object-set contamination. The branch moved during measurement with no committed bridge files; the union was rebased onto 190e6428d before this ratchet with the bridge tree unchanged.",
     "covered_total": "24511/24584",
-    "line_pct": 99.70,
+    "line_pct": 99.7,
     "regions_pct": 97.68,
     "repeatability": "Both runs byte-identical: denominators 24584 lines, 36179 regions, 87 files; 24511 covered lines, 35340 covered regions, identical JSON sha256 76999d8ab1fac555ee2f3d983d1324a0b549f8afb8f396534d92f3d599ba43c9. Both suites green without --ignore-run-fail: 3116 passed, 0 failed, 1 ignored in each run. Slice33 added 40 bridge tests over the slice32 suite (3076 -> 3116); covered lines rose 24458 -> 24511 while the denominator fell 24594 -> 24584, so uncovered lines fell 136 -> 73. edc, local_payment, audit, lan_peers, pos/cart, receipt_format, receivables, fiscal, regional and topology/semantics reached zero uncovered lines; license fell 5 -> 1 (the verified-refresh call behind the embedded signing key, by design) and email 6 -> 1.",
     "floor": "97.4 -> 97.7 = measured 99.70 minus 2, rounded down. Margin above Platform/API target 85 is now 14.70 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice33 (edc/email/local-payment, audit/lan-peers/license, pos-cart/receipt-format/receivables, fiscal/product-variants/qris and regional/topology-semantics doors) reached.",
@@ -847,7 +932,7 @@
     "method": "Canonical protocol in clean detached worktree at slice34 union tip d92e672bc (five lane commits 929e3b5a3 diagnostics/health/refunds/tax, 1213588a7 terminals/topology, ed1772893 branding/data/restore/gift, 26e96ff70 inventory/kds/memo/pos and d92e672bc settings/stock/subscription/testing, based on e808ef168, cherry-picked onto 0.0.44 tip f3d8601d0 with no conflicts), isolated CARGO_TARGET_DIR=/tmp/kasirmu-s34-union-target: full cargo llvm-cov clean --workspace first (phantom guard), then cargo llvm-cov -p kasirmu-bridge --all-features --json --summary-only -- --test-threads=4, dev profile, no --ignore-run-fail; second run after clean --profraw-only. Not a quiet window (other lanes running; suite times 2447s and 2789s), isolated target/worktree prevents contamination. The branch moved during measurement including committed bridge diagnostics/topology/sync/license/workspaces changes; the union rebased cleanly onto 1fa5e768d before this ratchet and the 31 s34 tests re-verified green there, so the measured tree differs from the landed tree only by those upstream changes.",
     "covered_total": "24461/24506",
     "line_pct": 99.82,
-    "regions_pct": 97.80,
+    "regions_pct": 97.8,
     "repeatability": "Both runs byte-identical: denominators 24506 lines, 36251 regions, 88 files; 24461 covered lines, 35453 covered regions, identical JSON sha256 7b14fb5f3d54814069919fa37b0ffb785a2dcfec14e128f98ee3062ae30314bf. Both suites green without --ignore-run-fail: 3150 passed, 0 failed, 1 ignored in each run. Slice34 added 31 s34 tests; covered lines fell 24511 -> 24461 while the denominator fell 24584 -> 24506 (dead/unreachable arms removed and shared seams consolidated), so uncovered lines fell 73 -> 45. Branding, data, data/restore, gift_cards, inventory, kds, memo, pos, stock_transfers, subscription and testing reached zero uncovered lines.",
     "floor": "97.7 -> 97.8 = measured 99.82 minus 2, rounded down. Margin above Platform/API target 85 is now 14.82 points. Recorded act per _moving_a_floor: raising the floor to freeze the level slice34 (diagnostics/health/refunds/tax, terminals/topology, branding/data/restore/gift, inventory/kds/memo/pos and settings/stock/subscription/testing doors) reached.",
     "next_uncovered": "security.rs 13 (keyring wrappers, by design), updater_guard.rs 8 (new at lane base e808ef168), diagnostics.rs 3, topology/commands.rs 2, topology/revisions.rs 2, qris_auto.rs 2, then a 1-line cluster (auth, bundles, ctx, email, inventory_counts, license, locations, pos/preview, product_variants, purchasing, qris_listener, settings/core, setup, tax, void).",
@@ -910,7 +995,7 @@
       "branches": 80.9
     },
     "files_measured": 717,
-    "not_included_in_the_measurement": "The snapshot is HEAD 63ee704dd — it carries the gift-card citation repairs (c88eb0917) and the LAN peer guard repair (63ee704dd) but PREDATES the staff-login device suite (714071fad), so the measured figure is a floor for the tree that now carries it: the ratchet is conservative by construction.",
+    "not_included_in_the_measurement": "The snapshot is HEAD 63ee704dd \u2014 it carries the gift-card citation repairs (c88eb0917) and the LAN peer guard repair (63ee704dd) but PREDATES the staff-login device suite (714071fad), so the measured figure is a floor for the tree that now carries it: the ratchet is conservative by construction.",
     "caveat": "The functions/branches counters are v8-remapped and jitter by a unit or two between otherwise identical runs. A floor red inside that band means re-measure, not repair."
   },
   "_ratchet_modules_sales_2026_12_26": {
@@ -918,7 +1003,11 @@
     "decision": "Recorded act per _moving_a_floor: ratchet modules-sales floor 89.7 -> 92.9 at measured 94.98 minus 2, rounded down. Critical target 90 unchanged; measurement above target, so the floor freezes that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential, twice identical (284/299 both runs); figure supplied by the measuring lane (commit 2f92a4747 verified clean).",
     "measured": {
-      "modules-sales": { "covered_total": "284/299", "line_pct": 94.98, "floor": "89.7 -> 92.9 (Critical target 90)" }
+      "modules-sales": {
+        "covered_total": "284/299",
+        "line_pct": 94.98,
+        "floor": "89.7 -> 92.9 (Critical target 90)"
+      }
     },
     "caveat": "Per-crate method vs CI workspace grader; 2-point margin is method-delta buffer. Small denominator: a handful of lines moves the percentage materially, so a floor red on a small denominator change is re-measured canonically before any re-baseline, which stays a recorded act."
   },
@@ -927,11 +1016,36 @@
     "decision": "Recorded act per _moving_a_floor: first floors for five crates that had a tier target and no floor. Each is measured minus 2, rounded down. kasirmu-reporting 94.7 (Modules/support target 80), platform-instance-guard 86.4, kasirmu-lan 85.9, kasirmu-hal 88.2, platform-startup 93.9 (Platform/API target 85).",
     "method": "Canonical protocol per _measurement_protocol, run by the testing lane: per-crate 'cargo llvm-cov -p <crate> --all-features --json --summary-only', dev profile, sequential, isolated CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-cov-20261226 so other lanes' runs in the shared target could not mix profraw, 'cargo llvm-cov clean --profraw-only' before EACH run, OZ_TEST_PG_URL pointed at the local oz-pg-test-15432 container. Phantom guard run over every graded file: zero files whose counted lines exceed their physical line count.",
     "measured": {
-      "kasirmu-reporting": { "lines": "238/246", "line_pct": 96.75, "regions_pct": 88.74, "floor": "none -> 94.7" },
-      "platform-instance-guard": { "lines": "69/78", "line_pct": 88.46, "regions_pct": 90.10, "floor": "none -> 86.4" },
-      "kasirmu-lan": { "lines": "1293/1471", "line_pct": 87.90, "regions_pct": 86.54, "floor": "none -> 85.9" },
-      "kasirmu-hal": { "lines": "3193/3539", "line_pct": 90.22, "regions_pct": 88.28, "floor": "none -> 88.2" },
-      "platform-startup": { "lines": "1008/1051", "line_pct": 95.91, "regions_pct": 93.83, "floor": "none -> 93.9" }
+      "kasirmu-reporting": {
+        "lines": "238/246",
+        "line_pct": 96.75,
+        "regions_pct": 88.74,
+        "floor": "none -> 94.7"
+      },
+      "platform-instance-guard": {
+        "lines": "69/78",
+        "line_pct": 88.46,
+        "regions_pct": 90.1,
+        "floor": "none -> 86.4"
+      },
+      "kasirmu-lan": {
+        "lines": "1293/1471",
+        "line_pct": 87.9,
+        "regions_pct": 86.54,
+        "floor": "none -> 85.9"
+      },
+      "kasirmu-hal": {
+        "lines": "3193/3539",
+        "line_pct": 90.22,
+        "regions_pct": 88.28,
+        "floor": "none -> 88.2"
+      },
+      "platform-startup": {
+        "lines": "1008/1051",
+        "line_pct": 95.91,
+        "regions_pct": 93.83,
+        "floor": "none -> 93.9"
+      }
     },
     "repeatability": "Identical denominators and covered counts in both runs for all five (reporting 238/246, guard 69/78, lan 1293/1471, hal 3193/3539, startup 1008/1051). No phantom denominators. Two crates carry thin absolute margins by nature rather than by noise: platform-instance-guard is 78 lines, so one uncovered line is 1.28 points -- 2 uncovered lines fire its 86.4 floor, which is the intended behaviour for a crate whose whole job is a guard.",
     "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators, and the 2-point margin is the method-delta buffer. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
@@ -943,7 +1057,12 @@
     "environment": "Measured against a DEDICATED database (cloud_cov_20261226, dropped and recreated before each run), not the shared oz-pg-test-15432/postgres. The shared database refuses these migrations outright -- 'operator does not exist: boolean = integer' (SQLSTATE 42883) -- so 15 PG integration tests aborted there and no number was obtainable. The dedicated database is part of the method: a cloud measurement needs an empty database, and the fixture must be rebuilt for each run or idempotency rows leak between runs.",
     "repairs_required_first": "The pair could not go green until two Postgres webhook fixtures were fixed (c1f4916db): webhooks_tests.rs pg_integration_webhooks_read_write_postgres and pg_integration_webhooks_restricted_role_after_cutover built their state with an EMPTY Pro price allowlist and then asserted plan 'pro'. The allowlist is fail-closed, so both read 'unchanged' -- they had been red since the allowlist gate landed, under cargo test (threads) AND --test-threads=1, i.e. not a race.",
     "measured": {
-      "kasirmu-cloud": { "lines": "8773/11195", "line_pct": 78.37, "regions_pct": 75.95, "floor": "none -> 76.3" }
+      "kasirmu-cloud": {
+        "lines": "8773/11195",
+        "line_pct": 78.37,
+        "regions_pct": 75.95,
+        "floor": "none -> 76.3"
+      }
     },
     "largest_uncovered": "outbound_webhooks.rs 231/808 uncovered (71.4%), webhooks.rs 219/948 (76.9%), main.rs 193/531 (63.7%), sync_store/conflicts.rs 187/916 (79.6%), outbox.rs 175/330 (47.0%), quota_detector.rs 134/421 (68.2%), midtrans_ledger.rs 129/242 (46.7%), redis_backend.rs 107/124 (13.7%). The webhook pair alone is 450 lines -- and it is the surface that decides tenant plans.",
     "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators, and the 2-point margin is the method-delta buffer. A floor that reds solely on method delta with covered lines unchanged is re-baselined as a recorded act per _moving_a_floor."
@@ -953,10 +1072,30 @@
     "decision": "Recorded act per _moving_a_floor: raise the four below-target Critical-tier crates after their measurements landed at or above the 90 target, each to measured minus 2, rounded down. kasirmu-core 83.5 -> 88.3, modules-inventory 76.0 -> 90.5, platform-sync 87.7 -> 88.5, kasirmu-cloud 76.3 -> 88.1. All four meet the Critical target 90 in the per-crate measurement; each floor freezes the level 2 points below it.",
     "method": "Per-crate protocol per _measurement_protocol: dev profile, isolated CARGO_TARGET_DIR, 'cargo llvm-cov clean --profraw-only' before each of two runs, --json --summary-only, OZ_TEST_PG_URL pointed at the local oz-pg-test-15432 container and OZ_TEST_REDIS_URL at the disposable 127.0.0.1:16379 Redis. Cloud runs used a dedicated empty database recreated before each run (cloud_cov_p4_3 / cloud_cov_p4_4) because the shared database refuses these migrations with 'operator does not exist: boolean = integer' (SQLSTATE 42883).",
     "measured": {
-      "kasirmu-core": { "lines": "33008/36538", "line_pct": 90.34, "regions_pct": 84.86, "floor": "83.5 -> 88.3 (Critical target 90)" },
-      "modules-inventory": { "lines": "198/214", "line_pct": 92.52, "regions_pct": 87.93, "floor": "76.0 -> 90.5 (Critical target 90)" },
-      "platform-sync": { "lines": "6069/6705", "line_pct": 90.51, "regions_pct": 89.18, "floor": "87.7 -> 88.5 (Critical target 90)" },
-      "kasirmu-cloud": { "lines": "10314/11443", "line_pct": 90.13, "regions_pct": 86.46, "floor": "76.3 -> 88.1 (Critical target 90)" }
+      "kasirmu-core": {
+        "lines": "33008/36538",
+        "line_pct": 90.34,
+        "regions_pct": 84.86,
+        "floor": "83.5 -> 88.3 (Critical target 90)"
+      },
+      "modules-inventory": {
+        "lines": "198/214",
+        "line_pct": 92.52,
+        "regions_pct": 87.93,
+        "floor": "76.0 -> 90.5 (Critical target 90)"
+      },
+      "platform-sync": {
+        "lines": "6069/6705",
+        "line_pct": 90.51,
+        "regions_pct": 89.18,
+        "floor": "87.7 -> 88.5 (Critical target 90)"
+      },
+      "kasirmu-cloud": {
+        "lines": "10314/11443",
+        "line_pct": 90.13,
+        "regions_pct": 86.46,
+        "floor": "76.3 -> 88.1 (Critical target 90)"
+      }
     },
     "repeatability": "Both runs in each crate identical in covered and total lines (core 33008/36538, inventory 198/214, sync 6069/6705, cloud 10314/11443). Kasirmu-core measured at HEAD 698e10375 with the cache Redis tests included (+156 covered lines). Modules-inventory and platform-sync measured twice at 16:36-16:37 WIB. Cloud: tests in 5d12a28f5 and 638d512f4 (webhook failure arms, fallback verdict arms, drainer spawn entry points) took it from 10093/11443 = 88.20% to 10314/11443 = 90.13%; measured with the dedicated database recreated per run.",
     "caveat": "Per-crate method while the CI grader runs a workspace nextest pass; feature unification can move denominators and the 2-point margin is the method-delta buffer. Kasirmu-cloud's per-crate margin above target is 0.13 points (15 lines) before the floor's 2-point buffer: a denominator change in CI is re-measured before any re-baseline, which stays a recorded act per _moving_a_floor."
@@ -966,8 +1105,20 @@
     "decision": "Recorded act per _moving_a_floor: first floors for the two Tauri shells, kasirmu-app 13.2 and kasirmu-mobile 41.4, each measured minus 2, rounded down. Both shells were excluded from the coverage run until this change (see the CRATE_PREFIXES entries added 2026-12-26); they carry no tier target, so these floors freeze the level reached and fire on regression.",
     "method": "Per-crate protocol per _measurement_protocol: cargo llvm-cov -p <shell> --all-features --ignore-run-fail --json --summary-only, dev profile, sequential, isolated CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-shells-20261226, 'cargo llvm-cov clean --profraw-only' before each of two runs at 17:49-18:03 WIB, HEAD 69f9c41b4 -> f57517562 with no shell commits in the window. Mobile's dirty commands/hardware.rs and commands/sync.rs (mtime 04:47, another lane) were the tree state in both runs. Scope: every hand-written file under apps/<shell>-tauri/src/**, with the 15 manifest-generated command shims and *.generated.rs excluded in verify-coverage-floors.py (derived from scripts/shell-shims/manifest.json; they are drift-graded by verify-shell-shims.py). The grader's shell denominator is therefore 66 files / 7293 counted lines for desktop and 59 files / 8205 for mobile.",
     "measured": {
-      "kasirmu-app": { "lines": "1110/7293", "line_pct": 15.22, "regions": "1436/8271 = 17.36", "functions": "114/1346 = 8.47", "floor": "none -> 13.2 (new floor; no tier target)" },
-      "kasirmu-mobile": { "lines": "3563/8205", "line_pct": 43.42, "regions": "4823/11178 = 43.15", "functions": "421/1341 = 31.39", "floor": "none -> 41.4 (new floor; no tier target)" }
+      "kasirmu-app": {
+        "lines": "1110/7293",
+        "line_pct": 15.22,
+        "regions": "1436/8271 = 17.36",
+        "functions": "114/1346 = 8.47",
+        "floor": "none -> 13.2 (new floor; no tier target)"
+      },
+      "kasirmu-mobile": {
+        "lines": "3563/8205",
+        "line_pct": 43.42,
+        "regions": "4823/11178 = 43.15",
+        "functions": "421/1341 = 31.39",
+        "floor": "none -> 41.4 (new floor; no tier target)"
+      }
     },
     "repeatability": "Twice identical in each shell: desktop 1110/7293 both runs; mobile 3563/8205 both runs; same file sets and covered counts. Phantom guard: zero graded file denominators exceed physical file lines; no deleted shim listed.",
     "suite_caveat": "Suite NOT green at HEAD while measured (--ignore-run-fail): desktop 5 failing pin tests (3 registration_gate_tests: debt ceiling 93 vs 95 ungated registered commands, generated ledger missing security::get_key_rotation_info_scoped and security::rotate_encryption_key_scoped, three-way partition; 2 gate_audit command-census pins: desktop 12 of 71 and tablet 19 of 62 rows drifted) and mobile 1 failing pin test (picker_ticket session command no longer contains now_unix_secs() in commands/auth.rs). All are source-scanning pins unrelated to this change and present at HEAD; failures only depress covered lines, so the floors are conservative, but CI's coverage-floors job (cargo llvm-cov nextest --workspace --all-features, which aborts on any failing test) will stay red until the owning lanes fix them, as will the cargo-nextest shards.",
@@ -979,48 +1130,218 @@
     "decision": "Recorded act per _policy_ui: UI floors re-derived from a fresh pair of full runs (two consecutive 'cd ui && npm run test:coverage' at 17:37-17:41 WIB on HEAD becad4084 tree; other lanes' landings between the pair were bridge-only commits touching no ui/src file). Aggregate raises: lines 86.2 -> 87.3, statements 83.6 -> 84.6, functions 79.0 -> 82.8 (branches unchanged at 77.4). First per-area floors set for 34 areas: every directory under ui/src with >= 200 counted lines as its own area, plus grouped 'features/small' and 'shared/small' covering every remaining file under ui/src. Each area floor is the lower of the two runs minus 2 percentage points, rounded down to 0.1. Every counted line in the coverage include (36509) belongs to exactly one area.",
     "method": "Two full runs of 'cd ui && npm run test:coverage' (vitest v8, lcov+json-summary). Both pairs: 716 files, identical denominators lines 36509, statements 41714, functions 11058, branches 29409. Covered statements moved by 2 units and covered branches by 1 unit (KdsScreenFooter.tsx 21 vs 20 of 27) between the runs; denominators did not move. Per-area floors take the lower of the two runs so the pair's jitter can never make a floor stricter than a run that passed. Generated-wrapper contract test (ui/src/__tests__/generatedIpcContract.test.ts, 7dca36a04, 4 tests green) was included in both runs.",
     "measured_pct": {
-      "lines": 89.30,
+      "lines": 89.3,
       "statements": 86.66,
       "functions": 84.83,
-      "branches": 79.40
+      "branches": 79.4
     },
     "generated_wrapper_follow_up": "Closed: ui/src/__tests__/generatedIpcContract.test.ts (7dca36a04) invokes every generated Specta wrapper once through a mocked loggedInvoke and pins the IPC name. Functions rose 81.01 -> 84.83 (+3.82 points; the 350 previously uncalled wrappers are now called) and the api area lines are 91.22. The previous record's follow_up is satisfied; no generated file was excluded.",
     "grouping": "features/small = every features/<dir> directory with fewer than 200 counted lines plus features/index.ts (prefixes currency, design, gift-cards, kiosk, loyalty, marketplace, offline, pos, promotions, sync, features/index.ts; 1096 lines). shared/small = registries, test-utils, types and the loose files directly under ui/src (App.tsx, build-id.node.d.ts, build-id.node.ts, build-id.ts, main.mobile.tsx, main.tsx, test-utils.tsx, vite-env.d.ts; 247 lines). All other areas are single directories (32 of them).",
     "measured_areas_min_pct_lsfb": {
-      "api": [91.22, 89.98, 87.86, 69.84],
-      "app": [84.94, 84.43, 81.55, 78.66],
-      "components": [92.79, 90.62, 90.0, 85.86],
-      "contexts": [93.98, 91.23, 90.29, 78.83],
-      "features/analytics": [93.2, 90.27, 91.65, 81.08],
-      "features/audit": [96.41, 90.85, 91.07, 82.35],
-      "features/auth": [85.14, 83.71, 84.56, 78.33],
-      "features/categories": [88.84, 85.55, 79.25, 84.96],
-      "features/customers": [91.02, 86.06, 82.05, 81.17],
-      "features/inventory": [86.62, 83.59, 78.89, 76.65],
-      "features/kds": [85.07, 81.98, 78.37, 78.59],
-      "features/locations": [95.1, 92.88, 91.85, 87.14],
-      "features/memo": [92.68, 89.44, 95.24, 77.58],
-      "features/products": [87.41, 85.51, 90.48, 77.4],
-      "features/purchasing": [87.76, 82.63, 74.05, 73.05],
-      "features/reports": [88.47, 86.14, 81.94, 72.88],
-      "features/restaurant": [87.76, 85.92, 90.35, 77.98],
-      "features/retail": [81.51, 74.64, 67.55, 72.03],
-      "features/sales": [88.45, 86.03, 82.58, 78.91],
-      "features/settings": [87.29, 85.49, 81.69, 78.43],
-      "features/setup": [96.12, 93.75, 95.59, 90.72],
-      "features/shifts": [74.88, 69.29, 65.38, 64.14],
-      "features/staff": [91.16, 88.8, 88.46, 83.98],
-      "features/stock-transfers": [88.76, 84.86, 80.56, 82.89],
-      "features/tables": [80.85, 77.4, 71.21, 69.4],
-      "features/tax": [89.92, 87.97, 81.69, 84.73],
-      "features/terminals": [77.43, 73.1, 72.13, 68.67],
-      "features/warehouse": [64.22, 61.29, 52.87, 54.55],
-      "features/workspaces": [90.8, 85.95, 89.19, 79.91],
-      "hooks": [97.58, 95.01, 98.01, 83.92],
-      "i18n": [95.81, 93.21, 93.1, 85.41],
-      "utils": [95.83, 95.05, 96.3, 89.25],
-      "features/small": [90.42, 87.47, 81.99, 79.21],
-      "shared/small": [86.23, 86.69, 93.22, 76.13]
+      "api": [
+        91.22,
+        89.98,
+        87.86,
+        69.84
+      ],
+      "app": [
+        84.94,
+        84.43,
+        81.55,
+        78.66
+      ],
+      "components": [
+        92.79,
+        90.62,
+        90.0,
+        85.86
+      ],
+      "contexts": [
+        93.98,
+        91.23,
+        90.29,
+        78.83
+      ],
+      "features/analytics": [
+        93.2,
+        90.27,
+        91.65,
+        81.08
+      ],
+      "features/audit": [
+        96.41,
+        90.85,
+        91.07,
+        82.35
+      ],
+      "features/auth": [
+        85.14,
+        83.71,
+        84.56,
+        78.33
+      ],
+      "features/categories": [
+        88.84,
+        85.55,
+        79.25,
+        84.96
+      ],
+      "features/customers": [
+        91.02,
+        86.06,
+        82.05,
+        81.17
+      ],
+      "features/inventory": [
+        86.62,
+        83.59,
+        78.89,
+        76.65
+      ],
+      "features/kds": [
+        85.07,
+        81.98,
+        78.37,
+        78.59
+      ],
+      "features/locations": [
+        95.1,
+        92.88,
+        91.85,
+        87.14
+      ],
+      "features/memo": [
+        92.68,
+        89.44,
+        95.24,
+        77.58
+      ],
+      "features/products": [
+        87.41,
+        85.51,
+        90.48,
+        77.4
+      ],
+      "features/purchasing": [
+        87.76,
+        82.63,
+        74.05,
+        73.05
+      ],
+      "features/reports": [
+        88.47,
+        86.14,
+        81.94,
+        72.88
+      ],
+      "features/restaurant": [
+        87.76,
+        85.92,
+        90.35,
+        77.98
+      ],
+      "features/retail": [
+        81.51,
+        74.64,
+        67.55,
+        72.03
+      ],
+      "features/sales": [
+        88.45,
+        86.03,
+        82.58,
+        78.91
+      ],
+      "features/settings": [
+        87.29,
+        85.49,
+        81.69,
+        78.43
+      ],
+      "features/setup": [
+        96.12,
+        93.75,
+        95.59,
+        90.72
+      ],
+      "features/shifts": [
+        74.88,
+        69.29,
+        65.38,
+        64.14
+      ],
+      "features/staff": [
+        91.16,
+        88.8,
+        88.46,
+        83.98
+      ],
+      "features/stock-transfers": [
+        88.76,
+        84.86,
+        80.56,
+        82.89
+      ],
+      "features/tables": [
+        80.85,
+        77.4,
+        71.21,
+        69.4
+      ],
+      "features/tax": [
+        89.92,
+        87.97,
+        81.69,
+        84.73
+      ],
+      "features/terminals": [
+        77.43,
+        73.1,
+        72.13,
+        68.67
+      ],
+      "features/warehouse": [
+        64.22,
+        61.29,
+        52.87,
+        54.55
+      ],
+      "features/workspaces": [
+        90.8,
+        85.95,
+        89.19,
+        79.91
+      ],
+      "hooks": [
+        97.58,
+        95.01,
+        98.01,
+        83.92
+      ],
+      "i18n": [
+        95.81,
+        93.21,
+        93.1,
+        85.41
+      ],
+      "utils": [
+        95.83,
+        95.05,
+        96.3,
+        89.25
+      ],
+      "features/small": [
+        90.42,
+        87.47,
+        81.99,
+        79.21
+      ],
+      "shared/small": [
+        86.23,
+        86.69,
+        93.22,
+        76.13
+      ]
     },
     "caveat": "Per-area floors are graded by scripts/verify/verify-ui-coverage-floors.py (ui_area_floors) against the same coverage-summary.json CI already produces. Small areas make one uncovered line worth more (features/shifts is 211 lines in 2 files; features/stock-transfers 249 lines in 2 files), so a floor red only on a small-denominator move is re-measured before any re-baseline, which stays a recorded act. A new directory under ui/src joins the aggregate only until a prefix is added to ui_area_floors; declared areas may not overlap (loader refusal), and every declared area must match at least one report file."
   },
@@ -1029,7 +1350,7 @@
     "date": "2026-12-26",
     "decision": "Recorded per the Phase-0 acceptance of the coverage plan: the workspace baseline is measured fresh instead of inheriting the stale 2026-09-27 _measured block, and the verifier grades the workspace command the CI job runs.",
     "method": "git archive HEAD (847b991d3) -> /Volumes/External/kasirmu-p0-snapshot-847b991d31204002e387e23ee19abfd45e8cf666; ui/dist and ui/dist-mobile copied into the snapshot from the checkout (gitignored build assets required by tauri::generate_context!) and ui/node_modules symlinked; snapshot script /tmp/run_p0_snapshot.sh runs, per run n in 1..2: drop/create p0_snap_20261226_$n on 127.0.0.1:15432 via docker exec oz-pg-test-15432 psql -U postgres; OZ_TEST_PG_URL=postgres://postgres:postgres@127.0.0.1:15432/p0_snap_20261226_$n; OZ_TEST_REDIS_URL=redis://127.0.0.1:16379; CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-p0-snapshot; cargo llvm-cov clean --profraw-only; cargo llvm-cov nextest --workspace --all-features --ignore-run-fail --json --output-path /tmp/p0-snap-run$n.json; cargo-llvm-cov 1.98.1 toolchain, nextest 0.9.152, --all-features, dev profile.",
-    "workspace_snapshot": "847b991d31204002e387e23ee19abfd45e8cf666 (Rust pair; later commits landed on the branch while the run was in flight — see caveats)",
+    "workspace_snapshot": "847b991d31204002e387e23ee19abfd45e8cf666 (Rust pair; later commits landed on the branch while the run was in flight \u2014 see caveats)",
     "ui_snapshot": "67f5709eb (UI pair; git archive + git init/commit; one commit after the testing lane 63ee704dd pair; includes our c335598c4/e6d4ed478 and the listSalesScoped normalization tests 67f5709eb)",
     "runs": [
       {
@@ -1469,10 +1790,22 @@
       "branches": 82.51
     },
     "covered_total": {
-      "lines": [33836, 36565],
-      "statements": [37625, 41768],
-      "functions": [9822, 11069],
-      "branches": [24292, 29438]
+      "lines": [
+        33836,
+        36565
+      ],
+      "statements": [
+        37625,
+        41768
+      ],
+      "functions": [
+        9822,
+        11069
+      ],
+      "branches": [
+        24292,
+        29438
+      ]
     },
     "pair": {
       "run2_measured_pct": {
@@ -1482,10 +1815,22 @@
         "branches": 82.51
       },
       "run2_covered_total": {
-        "lines": [33836, 36565],
-        "statements": [37625, 41768],
-        "functions": [9822, 11069],
-        "branches": [24292, 29438]
+        "lines": [
+          33836,
+          36565
+        ],
+        "statements": [
+          37625,
+          41768
+        ],
+        "functions": [
+          9822,
+          11069
+        ],
+        "branches": [
+          24292,
+          29438
+        ]
       },
       "denominators_identical": true,
       "note": "Two consecutive full runs a minute apart on the same snapshot produced IDENTICAL denominators AND identical covered units for all four metrics this time (36565 / 41768 / 11069 / 29438, 33836 / 37625 / 9822 / 24292), not merely within the jitter band the older pairs showed."
@@ -1563,41 +1908,41 @@
   },
   "_ratchet_ui_2026_12_27": {
     "date": "2026-12-27",
-    "decision": "Recorded act per _policy_ui: floors re-derived from a fresh identical pair of full runs of HEAD b3ea2f9c4, measured 94.58 lines / 92.42 statements / 91.17 functions / 84.49 branches minus 2 points, rounded down. lines 92.2 -> 92.5, statements 90.0 -> 90.4, functions 88.7 -> 89.1, branches 82.1 -> 82.4. All four are RAISES; no floor was lowered. The 34 per-area floors are unchanged this round: every area clears its floor on this report (the narrowest gap is features/staff functions 88.04 against 86.4), and re-basing 34 areas is its own recorded act.",
-    "method": "git archive HEAD (b3ea2f9c4) extracted to /tmp/kasirmu-head-cov48, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (an export without .git stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. Then THREE sequential full runs on that one tree, no edits between them: npx vitest run --coverage --coverage.reporter=json into /tmp/cov48a, the identical command into /tmp/cov48b, and --coverage.reporter=json-summary --coverage.reporter=json into /tmp/cov48c. Each run: 934 files, 14735 passed | 3 skipped | 1 todo.",
-    "measured_pct": {"lines": 94.58, "statements": 92.42, "functions": 91.17, "branches": 84.49},
-    "covered_total": {"lines": [35023, 37029], "statements": [39090, 42294], "functions": [10249, 11241], "branches": [24849, 29408]},
+    "decision": "Recorded act per _policy_ui: UI floors re-derived from a fresh pair of full runs over an immutable snapshot of HEAD 89463a3. RAISES ONLY \u2014 lines 96.6 -> 96.8, statements 95.4 -> 95.7, functions 95.8 -> 96.0, branches 88.1 -> 88.3, and 29 of the 136 area metrics raised where measured-minus-2 had passed the old floor. No floor was lowered.",
+    "method": "Two consecutive runs of 'npx vitest run --coverage' in a git-archive copy of HEAD at /tmp/uipair181 (ui/node_modules symlinked to the checkout, its own git identity so the build-id footer suite passes; the live checkout was NOT used because other lanes rewrite ui/src between runs). Runs at 19:27:27 and 19:30:06, 158.0 s and 183.4 s, 1006 files / 16,569 tests each, zero failures.",
     "pair": {
-      "run2_measured_pct": {"statements": 92.42, "functions": 91.18, "branches": 84.49},
-      "denominators_identical": true,
-      "note": "The two json runs agreed on every denominator (42294 / 11241 / 29408) and on covered statements (39090) and functions (10249). Branches jittered by one unit between them (24848 vs 24847 = 0.0034 pt), the same order of noise the round-39 pair showed; the third run reported 24849 and reproduced 39090 statements."
+      "a": "lines 98.81 (36617/37055), statements 97.71 (41358/42325), functions 98.03 (11025/11246), branches 90.39 (26597/29424)",
+      "b": "lines 98.81 (36617/37055), statements 97.71 (41358/42325), functions 98.03 (11025/11246), branches 90.39 (26598/29424)",
+      "denominators": "identical in all four metrics; the only delta is ONE covered branch of 29,424, which does not move the reported percentage",
+      "area_jitter": "one area metric moved between runs: features/kds branches 92.70 -> 92.78, floor untouched at 90.7"
     },
-    "gate": "verify-ui-coverage-floors.py exit 0 on the cov48c report at these floors: aggregates 94.58/92.42/91.17/84.49 against 92.5/90.4/89.1/82.4, plus all 34 area floors."
+    "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
+    "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
   },
-    "_ratchet_ui_2026_12_27_round5": {
+  "_ratchet_ui_2026_12_27_round5": {
     "date": "2026-12-27",
     "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of HEAD 9f42e7e98: measured 95.28 lines / 93.23 statements / 92.12 functions / 85.15 branches, minus 2 points, rounded down. lines 92.5 -> 93.2, statements 90.4 -> 91.2, functions 89.1 -> 90.1, branches 82.4 -> 83.1. All four are RAISES; no floor was lowered. The 34 per-area floors were ALSO re-based on the same report, because round 48 deliberately left them at their older derivation and the unpaid gap had grown to as much as eleven points: every area whose measurement minus 2 cleared its floor by more than 0.05 was raised to that value, and areas already tighter were left alone. 28 of 34 areas moved; none was lowered.",
     "method": "git archive HEAD extracted to /tmp/kasirmu-head-cov68, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (an export without .git stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. Then TWO sequential full runs on that one tree, no edits between them, each with --coverage.reporter=json --coverage.reporter=json-summary: 938 test files, 14909 passed | 3 skipped | 1 todo, EXIT 0 both times. Aggregate covered/total identical in both runs (lines 35299/37047, statements 39451/42314, functions 10358/11244, branches 25049/29416), and every per-area percentage agreed to two decimals before any floor moved."
   },
-    "_ratchet_ui_2026_12_27_round6": {
+  "_ratchet_ui_2026_12_27_round6": {
     "date": "2026-12-27",
     "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of HEAD 7cd2adef6: measured (lower of the two runs) 95.98 lines / 94.01 statements / 93.81 functions / 85.72 branches, minus 2 points, rounded down. lines 93.2 -> 93.9, statements 91.2 -> 92.0, functions 90.1 -> 91.8, branches 83.1 -> 83.7. All four are RAISES; no floor was lowered. The 34 per-area floors were re-based on the same pair using the LOWER run per area, and raised only where measurement minus 2 cleared the existing floor by more than 0.05.",
     "method": "git archive HEAD extracted to /tmp/head78, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 944 test files, 15102 passed | 3 skipped | 1 todo, EXIT 0 both times. Denominators identical in both runs; covered counts differed by 4 lines / 5 statements / 2 functions / 2 branches, so every candidate used the LOWER of the two.",
     "driver": "Round 74-78 paid the IPC wrapper layer; before that pair the aggregate was 95.28/93.23/92.12/85.15, so ~0.7-1.7 points of measured gain had gone unpaid. This act closes it."
   },
-    "_ratchet_ui_2026_12_27_round7": {
+  "_ratchet_ui_2026_12_27_round7": {
     "date": "2026-12-27",
     "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of the /tmp/head113 snapshot: measured (lower of the two runs) 97.14 lines / 95.30 statements / 95.11 functions / 87.68 branches, minus 2 points, rounded down. lines 93.9 -> 95.1, statements 92.0 -> 93.3, functions 91.8 -> 93.1, branches 83.7 -> 85.6. All four are RAISES; no floor was lowered. The 34 per-area floors were re-based on the same pair using the LOWER run per area, and raised only where measurement minus 2 cleared the existing floor by more than 0.05.",
     "method": "git archive HEAD extracted to /tmp/head113, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 964 test files, 15634 passed | 3 skipped | 1 todo (15638), EXIT 0 both times. Denominators identical in both runs; covered counts were identical for lines, statements and functions and differed by one branch, so every candidate used the LOWER of the two.",
     "driver": "Rounds 80-112 added coverage across two dozen files (and the round-109 board already read 95.15 statements); the previous pair was measured at HEAD 7cd2adef6 on a 29416-branch denominator, so the gain had gone unpaid for thirty-odd rounds. This act closes it."
   },
-    "_ratchet_ui_2026_12_27_round8": {
+  "_ratchet_ui_2026_12_27_round8": {
     "date": "2026-12-27",
     "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of the /tmp/head128 snapshot: measured (lower of the two runs) 97.47 lines / 95.69 statements / 95.70 functions / 88.01 branches, minus 2 points, rounded down. Aggregate floors 95.1 -> 95.4 lines, 93.3 -> 93.6 statements, 93.1 -> 93.6 functions, 85.6 -> 86.0 branches. All four are RAISES; no floor was lowered. The 34 per-area floors were re-based on the same pair using the LOWER run per area, and raised only where measurement minus 2 cleared the existing floor by more than 0.05.",
     "method": "git archive HEAD extracted to /tmp/head128, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 976 test files, 15785 passed | 3 skipped | 1 todo (15789), EXIT 0 both times. Denominators identical in both runs; covered counts identical for lines, statements and functions and one branch apart (utils/logged-invoke.ts), so every candidate used the LOWER of the two.",
     "driver": "Rounds 113-127 added coverage in two dozen files (StaffCard, useCommandPalette, GeneralScreen, useFlashRows, Toast, useAuthConnection, topology apply/IO, impersonation, usePosShifts, MultiStoreDashboard, FeatureToggle, BundleManagement, KdsHeaderRight, CartLineItem, KdsProductPickerModal and more). The round-125 board already read 95.64 statements; this act pays it."
   },
-    "_ratchet_ui_2026_12_27_round9": {
+  "_ratchet_ui_2026_12_27_round9": {
     "date": "2026-12-27",
     "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of the /tmp/head151 snapshot: measured (lower of the two runs) 98.08 lines / 96.52 statements / 96.48 functions / 89.10 branches, minus 2 points, rounded down. Aggregate floors 95.4 -> 96.0 lines, 93.6 -> 94.5 statements, 93.6 -> 94.4 functions, 86.0 -> 87.0 branches. All four are RAISES; no floor was lowered. The 34 per-area floors were re-based on the same pair using the LOWER run per area, and raised only where measurement minus 2 cleared the existing floor by more than 0.05.",
     "method": "git archive HEAD extracted to /tmp/head151, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 985 test files, 16104 passed | 3 skipped | 1 todo (16108), EXIT 0 both times. Denominators identical in both runs; covered counts identical for lines, statements and functions and one branch apart (utils/logged-invoke.ts), so every candidate used the LOWER of the two.",
@@ -1609,7 +1954,7 @@
     "method": "git archive HEAD 354e0cc0b extracted to /tmp/head145, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 998 test files, 16322 passed | 3 skipped | 1 todo (16326), EXIT 0 both times. Denominators identical in both runs and covered counts identical except one branch, so every candidate used the LOWER of the two.",
     "driver": "Rounds 152-168 added coverage across the API misc doors, useKdsOffline, the analytics cache, useRestore, StatutoryNumberingCard, the topology rename/export/touch/apply/io layers, PriceOverrideModal, useRetailColumnPrefs, the register.tsx route layer and DataManagementScreen. The round-151 act registered 96.0/94.5/94.4/87.1 against a measured 98.08/96.52/96.48/89.10; this act pays the accumulated ratchet."
   },
-      "_ratchet_ui_2026_12_27_round11": {
+  "_ratchet_ui_2026_12_27_round11": {
     "date": "2026-12-27",
     "decision": "Recorded act per _policy_ui. Re-derived from a fresh identical PAIR of full runs of the /tmp/head155 snapshot: measured (lower of the two runs) 98.61 lines / 97.44 statements / 97.80 functions / 90.18 branches, minus 2 points, rounded down. Aggregate floors 96.4 -> 96.6 lines, 95.1 -> 95.4 statements, 95.4 -> 95.8 functions, 87.7 -> 88.1 branches. All four are RAISES; no floor was lowered. The 34 per-area floors were re-based on the same pair using the LOWER run per area, and raised only where measurement minus 2 cleared the existing floor by more than 0.05.",
     "method": "git archive HEAD extracted to /tmp/head155, re-inited as its own repo so ui/src/build-id.node.ts computes a real sha (a bare export stamps unknown and three footer suites fail), ui/node_modules symlinked to the checkout. TWO sequential full runs on that one tree, no edits between, each with --coverage.reporter=json --coverage.reporter=json-summary: 1006 test files, 16466 passed | 3 skipped | 1 todo (16470), EXIT 0 both times. Denominators identical in both runs; covered counts identical for lines, statements and functions and two branch units apart (TableManagementScreen.tsx, utils/logged-invoke.ts), so every candidate used the LOWER of the two.",
@@ -1644,20 +1989,8 @@
     },
     "files_measured": 717,
     "previous": "The round-151 record (/tmp/head151) measured 98.08/96.52/96.48/89.10 and set the aggregate floors this block supersedes."
-  },  "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
-  "_ratchet_ui_2026_12_27": {
-    "date": "2026-12-27",
-    "decision": "Recorded act per _policy_ui: UI floors re-derived from a fresh pair of full runs over an immutable snapshot of HEAD 89463a3. RAISES ONLY — lines 96.6 -> 96.8, statements 95.4 -> 95.7, functions 95.8 -> 96.0, branches 88.1 -> 88.3, and 29 of the 136 area metrics raised where measured-minus-2 had passed the old floor. No floor was lowered.",
-    "method": "Two consecutive runs of 'npx vitest run --coverage' in a git-archive copy of HEAD at /tmp/uipair181 (ui/node_modules symlinked to the checkout, its own git identity so the build-id footer suite passes; the live checkout was NOT used because other lanes rewrite ui/src between runs). Runs at 19:27:27 and 19:30:06, 158.0 s and 183.4 s, 1006 files / 16,569 tests each, zero failures.",
-    "pair": {
-      "a": "lines 98.81 (36617/37055), statements 97.71 (41358/42325), functions 98.03 (11025/11246), branches 90.39 (26597/29424)",
-      "b": "lines 98.81 (36617/37055), statements 97.71 (41358/42325), functions 98.03 (11025/11246), branches 90.39 (26598/29424)",
-      "denominators": "identical in all four metrics; the only delta is ONE covered branch of 29,424, which does not move the reported percentage",
-      "area_jitter": "one area metric moved between runs: features/kds branches 92.70 -> 92.78, floor untouched at 90.7"
-    },
-    "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
-    "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
   },
+  "_policy_ui": "Same ratchet rule as the Rust floors: each floor sits 2 percentage points BELOW the measured value, so it freezes the level reached and fires on a regression without demanding work nobody has funded. Raised only by re-measuring; lowering is a deliberate, recorded act.",
   "_ratchet_app_2026_12_30p": {
     "date": "2026-12-30",
     "decision": "Raise kasirmu-app 89.2 -> 89.3 (measured minus 2.0 from the LOWER run, truncated). A RAISE, recorded per _moving_a_floor.",
@@ -1770,7 +2103,7 @@
   },
   "_ratchet_ui_2026_12_27_pair2": {
     "date": "2026-12-27",
-    "decision": "Recorded act per _policy_ui: UI floors re-derived from a SECOND fresh pair of full runs, taken over an immutable snapshot of HEAD 3854bd947. RAISES ONLY — lines 96.8 -> 96.9, statements 95.7 -> 95.8, functions 96.0 -> 96.1, branches 88.3 -> 88.5, plus 8 of the 34 area metrics where measured-minus-2 had passed the old floor (analytics, inventory, kds, reports, retail, sales, tables, shared/small). No floor was lowered.",
+    "decision": "Recorded act per _policy_ui: UI floors re-derived from a SECOND fresh pair of full runs, taken over an immutable snapshot of HEAD 3854bd947. RAISES ONLY \u2014 lines 96.8 -> 96.9, statements 95.7 -> 95.8, functions 96.0 -> 96.1, branches 88.3 -> 88.5, plus 8 of the 34 area metrics where measured-minus-2 had passed the old floor (analytics, inventory, kds, reports, retail, sales, tables, shared/small). No floor was lowered.",
     "method": "Two consecutive runs of 'npx vitest run --coverage' inside a git-archive copy of HEAD at /tmp/uipair191 (ui/node_modules symlinked to the checkout; its own git identity so the build-id footer suite passes; the live checkout is NOT usable because other lanes rewrite ui/src between runs). Runs at 20:24:39 and 20:28:44, 234.49 s and 229.28 s, 1009 files / 16,596 passed | 3 skipped | 1 todo each, zero failures.",
     "pair": {
       "a": "lines 98.90 (36651/37055), statements 97.84 (41413/42325), functions 98.15 (11039/11246), branches 90.53 (26639/29424)",
@@ -1788,39 +2121,338 @@
     "branches": 89.7
   },
   "ui_area_floors": {
-    "api": { "prefixes": ["api"], "lines": 97.9, "statements": 97.8, "functions": 97.7, "branches": 88.7 },
-    "app": { "prefixes": ["app"], "lines": 97.3, "statements": 96.6, "functions": 95.0, "branches": 90.5 },
-    "components": { "prefixes": ["components"], "lines": 97.2, "statements": 96.3, "functions": 96.3, "branches": 92.0 },
-    "contexts": { "prefixes": ["contexts"], "lines": 96.8, "statements": 95.3, "functions": 94.5, "branches": 90.2 },
-    "features/analytics": { "prefixes": ["features/analytics"], "lines": 97.4, "statements": 95.6, "functions": 96.2, "branches": 87.3 },
-    "features/audit": { "prefixes": ["features/audit"], "lines": 97.2, "statements": 97.2, "functions": 98.0, "branches": 94.0 },
-    "features/auth": { "prefixes": ["features/auth"], "lines": 97.4, "statements": 96.6, "functions": 97.3, "branches": 90.2 },
-    "features/categories": { "prefixes": ["features/categories"], "lines": 96.7, "statements": 95.6, "functions": 98.0, "branches": 90.4 },
-    "features/customers": { "prefixes": ["features/customers"], "lines": 97.1, "statements": 95.5, "functions": 98.0, "branches": 90.8 },
-    "features/inventory": { "prefixes": ["features/inventory"], "lines": 97.2, "statements": 97.0, "functions": 98.0, "branches": 90.6 },
-    "features/kds": { "prefixes": ["features/kds"], "lines": 97.3, "statements": 96.5, "functions": 96.5, "branches": 91.3 },
-    "features/locations": { "prefixes": ["features/locations"], "lines": 97.4, "statements": 96.5, "functions": 96.6, "branches": 91.0 },
-    "features/memo": { "prefixes": ["features/memo"], "lines": 97.3, "statements": 96.7, "functions": 95.6, "branches": 94.9 },
-    "features/products": { "prefixes": ["features/products"], "lines": 98.0, "statements": 97.5, "functions": 98.0, "branches": 90.1 },
-    "features/purchasing": { "prefixes": ["features/purchasing"], "lines": 97.0, "statements": 95.9, "functions": 98.0, "branches": 89.4 },
-    "features/reports": { "prefixes": ["features/reports"], "lines": 97.3, "statements": 97.0, "functions": 96.7, "branches": 90.6 },
-    "features/restaurant": { "prefixes": ["features/restaurant"], "lines": 97.3, "statements": 96.4, "functions": 96.7, "branches": 91.2 },
-    "features/retail": { "prefixes": ["features/retail"], "lines": 95.8, "statements": 93.6, "functions": 92.4, "branches": 87.7 },
-    "features/sales": { "prefixes": ["features/sales"], "lines": 96.0, "statements": 94.7, "functions": 94.1, "branches": 88.1 },
-    "features/settings": { "prefixes": ["features/settings"], "lines": 97.1, "statements": 96.5, "functions": 96.7, "branches": 90.3 },
-    "features/setup": { "prefixes": ["features/setup"], "lines": 97.5, "statements": 97.1, "functions": 96.5, "branches": 92.0 },
-    "features/shifts": { "prefixes": ["features/shifts"], "lines": 96.1, "statements": 94.6, "functions": 98.0, "branches": 88.4 },
-    "features/staff": { "prefixes": ["features/staff"], "lines": 96.7, "statements": 96.4, "functions": 97.5, "branches": 94.7 },
-    "features/stock-transfers": { "prefixes": ["features/stock-transfers"], "lines": 98.0, "statements": 96.2, "functions": 98.0, "branches": 87.3 },
-    "features/tables": { "prefixes": ["features/tables"], "lines": 98.0, "statements": 96.5, "functions": 98.0, "branches": 81.9 },
-    "features/tax": { "prefixes": ["features/tax"], "lines": 98.0, "statements": 96.8, "functions": 98.0, "branches": 95.0 },
-    "features/terminals": { "prefixes": ["features/terminals"], "lines": 96.4, "statements": 94.2, "functions": 98.0, "branches": 80.5 },
-    "features/warehouse": { "prefixes": ["features/warehouse"], "lines": 95.4, "statements": 94.9, "functions": 94.8, "branches": 89.3 },
-    "features/workspaces": { "prefixes": ["features/workspaces"], "lines": 96.8, "statements": 95.7, "functions": 96.6, "branches": 89.0 },
-    "hooks": { "prefixes": ["hooks"], "lines": 97.5, "statements": 96.2, "functions": 97.4, "branches": 89.8 },
-    "i18n": { "prefixes": ["i18n"], "lines": 94.1, "statements": 91.7, "functions": 91.1, "branches": 83.9 },
-    "utils": { "prefixes": ["utils"], "lines": 95.4, "statements": 94.7, "functions": 96.7, "branches": 91.9 },
-    "features/small": { "prefixes": ["features/currency", "features/design", "features/gift-cards", "features/kiosk", "features/loyalty", "features/marketplace", "features/offline", "features/pos", "features/promotions", "features/sync", "features/index.ts"], "lines": 97.5, "statements": 96.9, "functions": 97.4, "branches": 90.1 },
-    "shared/small": { "prefixes": ["registries", "test-utils", "types", "App.tsx", "build-id.node.d.ts", "build-id.node.ts", "build-id.ts", "main.mobile.tsx", "main.tsx", "test-utils.tsx", "vite-env.d.ts"], "lines": 98.0, "statements": 98.0, "functions": 98.0, "branches": 95.2 }
+    "api": {
+      "prefixes": [
+        "api"
+      ],
+      "lines": 97.9,
+      "statements": 97.8,
+      "functions": 97.7,
+      "branches": 88.7
+    },
+    "app": {
+      "prefixes": [
+        "app"
+      ],
+      "lines": 97.3,
+      "statements": 96.6,
+      "functions": 95.0,
+      "branches": 90.5
+    },
+    "components": {
+      "prefixes": [
+        "components"
+      ],
+      "lines": 97.2,
+      "statements": 96.3,
+      "functions": 96.3,
+      "branches": 92.0
+    },
+    "contexts": {
+      "prefixes": [
+        "contexts"
+      ],
+      "lines": 96.8,
+      "statements": 95.3,
+      "functions": 94.5,
+      "branches": 90.2
+    },
+    "features/analytics": {
+      "prefixes": [
+        "features/analytics"
+      ],
+      "lines": 97.4,
+      "statements": 95.6,
+      "functions": 96.2,
+      "branches": 87.3
+    },
+    "features/audit": {
+      "prefixes": [
+        "features/audit"
+      ],
+      "lines": 97.2,
+      "statements": 97.2,
+      "functions": 98.0,
+      "branches": 94.0
+    },
+    "features/auth": {
+      "prefixes": [
+        "features/auth"
+      ],
+      "lines": 97.4,
+      "statements": 96.6,
+      "functions": 97.3,
+      "branches": 90.2
+    },
+    "features/categories": {
+      "prefixes": [
+        "features/categories"
+      ],
+      "lines": 96.7,
+      "statements": 95.6,
+      "functions": 98.0,
+      "branches": 90.4
+    },
+    "features/customers": {
+      "prefixes": [
+        "features/customers"
+      ],
+      "lines": 97.1,
+      "statements": 95.5,
+      "functions": 98.0,
+      "branches": 90.8
+    },
+    "features/inventory": {
+      "prefixes": [
+        "features/inventory"
+      ],
+      "lines": 97.2,
+      "statements": 97.0,
+      "functions": 98.0,
+      "branches": 90.6
+    },
+    "features/kds": {
+      "prefixes": [
+        "features/kds"
+      ],
+      "lines": 97.3,
+      "statements": 96.5,
+      "functions": 96.5,
+      "branches": 91.3
+    },
+    "features/locations": {
+      "prefixes": [
+        "features/locations"
+      ],
+      "lines": 97.4,
+      "statements": 96.5,
+      "functions": 96.6,
+      "branches": 91.0
+    },
+    "features/memo": {
+      "prefixes": [
+        "features/memo"
+      ],
+      "lines": 97.3,
+      "statements": 96.7,
+      "functions": 95.6,
+      "branches": 94.9
+    },
+    "features/products": {
+      "prefixes": [
+        "features/products"
+      ],
+      "lines": 98.0,
+      "statements": 97.5,
+      "functions": 98.0,
+      "branches": 90.1
+    },
+    "features/purchasing": {
+      "prefixes": [
+        "features/purchasing"
+      ],
+      "lines": 97.0,
+      "statements": 95.9,
+      "functions": 98.0,
+      "branches": 89.4
+    },
+    "features/reports": {
+      "prefixes": [
+        "features/reports"
+      ],
+      "lines": 97.3,
+      "statements": 97.0,
+      "functions": 96.7,
+      "branches": 90.6
+    },
+    "features/restaurant": {
+      "prefixes": [
+        "features/restaurant"
+      ],
+      "lines": 97.3,
+      "statements": 96.4,
+      "functions": 96.7,
+      "branches": 91.2
+    },
+    "features/retail": {
+      "prefixes": [
+        "features/retail"
+      ],
+      "lines": 95.8,
+      "statements": 93.6,
+      "functions": 92.4,
+      "branches": 87.7
+    },
+    "features/sales": {
+      "prefixes": [
+        "features/sales"
+      ],
+      "lines": 96.0,
+      "statements": 94.7,
+      "functions": 94.1,
+      "branches": 88.1
+    },
+    "features/settings": {
+      "prefixes": [
+        "features/settings"
+      ],
+      "lines": 97.1,
+      "statements": 96.5,
+      "functions": 96.7,
+      "branches": 90.3
+    },
+    "features/setup": {
+      "prefixes": [
+        "features/setup"
+      ],
+      "lines": 97.5,
+      "statements": 97.1,
+      "functions": 96.5,
+      "branches": 92.0
+    },
+    "features/shifts": {
+      "prefixes": [
+        "features/shifts"
+      ],
+      "lines": 96.1,
+      "statements": 94.6,
+      "functions": 98.0,
+      "branches": 88.4
+    },
+    "features/staff": {
+      "prefixes": [
+        "features/staff"
+      ],
+      "lines": 96.7,
+      "statements": 96.4,
+      "functions": 97.5,
+      "branches": 94.7
+    },
+    "features/stock-transfers": {
+      "prefixes": [
+        "features/stock-transfers"
+      ],
+      "lines": 98.0,
+      "statements": 96.2,
+      "functions": 98.0,
+      "branches": 87.3
+    },
+    "features/tables": {
+      "prefixes": [
+        "features/tables"
+      ],
+      "lines": 98.0,
+      "statements": 96.5,
+      "functions": 98.0,
+      "branches": 81.9
+    },
+    "features/tax": {
+      "prefixes": [
+        "features/tax"
+      ],
+      "lines": 98.0,
+      "statements": 96.8,
+      "functions": 98.0,
+      "branches": 95.0
+    },
+    "features/terminals": {
+      "prefixes": [
+        "features/terminals"
+      ],
+      "lines": 96.4,
+      "statements": 94.2,
+      "functions": 98.0,
+      "branches": 80.5
+    },
+    "features/warehouse": {
+      "prefixes": [
+        "features/warehouse"
+      ],
+      "lines": 95.4,
+      "statements": 94.9,
+      "functions": 94.8,
+      "branches": 89.3
+    },
+    "features/workspaces": {
+      "prefixes": [
+        "features/workspaces"
+      ],
+      "lines": 96.8,
+      "statements": 95.7,
+      "functions": 96.6,
+      "branches": 89.0
+    },
+    "hooks": {
+      "prefixes": [
+        "hooks"
+      ],
+      "lines": 97.5,
+      "statements": 96.2,
+      "functions": 97.4,
+      "branches": 89.8
+    },
+    "i18n": {
+      "prefixes": [
+        "i18n"
+      ],
+      "lines": 94.1,
+      "statements": 91.7,
+      "functions": 91.1,
+      "branches": 83.9
+    },
+    "utils": {
+      "prefixes": [
+        "utils"
+      ],
+      "lines": 95.4,
+      "statements": 94.7,
+      "functions": 96.7,
+      "branches": 91.9
+    },
+    "features/small": {
+      "prefixes": [
+        "features/currency",
+        "features/design",
+        "features/gift-cards",
+        "features/kiosk",
+        "features/loyalty",
+        "features/marketplace",
+        "features/offline",
+        "features/pos",
+        "features/promotions",
+        "features/sync",
+        "features/index.ts"
+      ],
+      "lines": 97.5,
+      "statements": 96.9,
+      "functions": 97.4,
+      "branches": 90.1
+    },
+    "shared/small": {
+      "prefixes": [
+        "registries",
+        "test-utils",
+        "types",
+        "App.tsx",
+        "build-id.node.d.ts",
+        "build-id.node.ts",
+        "build-id.ts",
+        "main.mobile.tsx",
+        "main.tsx",
+        "test-utils.tsx",
+        "vite-env.d.ts"
+      ],
+      "lines": 98.0,
+      "statements": 98.0,
+      "functions": 98.0,
+      "branches": 95.2
+    }
+  },
+  "_ratchet_mobile_2026_12_31": {
+    "date": "2026-12-31",
+    "decision": "kasirmu-mobile floor 60.9 -> 72.7. A raise only. Two identical lib runs on 0.0.44 both measured 7983/10496 = 76.058% (zero differing files over 85 files), but CI instruments EVERY target, and the all-targets run of the same crate reads 7974/10665 = 74.768% -- 169 more instrumented lines from the shell main.rs, almost all dark. The floor is measured(all targets) - 2.0 truncated, i.e. the CI-comparable figure rather than the friendliest one. The prior 60.9 was a workspace-era reading about 15 points under the measured value.",
+    "measured": "lib pair: 76.058% (7983/10496) twice, suite 1331 passed / 1 skipped in both runs. All targets (the CI shape): 74.768% (7974/10665), suite 1333 passed / 1 skipped. 85 lib files.",
+    "reports": "/Volumes/External/kasirmu-tmp/mob451a.json and mob451b.json (lib pair, git-archive snapshot of 4eeb19a59 under worktrees/snapm450b) and mob451all.json (all targets); each from a clean --profraw-only run.",
+    "what_this_does_not_say": "The tablet shell still has ~24% dark lines; this floor records what the suite already covers, it is not a target and not an approval of the remaining surface."
   }
 }
