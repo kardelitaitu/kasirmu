@@ -180,6 +180,46 @@ function pageWindow(args: ListJournalsArgs): { limit: number; offset: number } {
   return { limit, offset };
 }
 
+/** The journal a reversal may post against, or the bridge's refusal. */
+function reversibleJournal(journalId: unknown): LedgerJournalDetail {
+  const original = mockJournals.find((entry) => entry.id === journalId);
+  if (!original) {
+    throw new Error(
+      `ledger journal ${JSON.stringify(journalId)} does not exist`,
+    );
+  }
+  if (original.sourceType === 'reversal') {
+    throw new Error(
+      `ledger journal ${original.id} is a reversal and cannot be reversed again`,
+    );
+  }
+  return original;
+}
+
+/** The mirrored journal a reversal posts, lines flipped debit/credit. */
+function reversalJournal(
+  original: LedgerJournalDetail,
+  reversalId: string,
+  reason: unknown,
+): LedgerJournalDetail {
+  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+  const reasonSuffix = cleanReason === '' ? '' : `: ${cleanReason}`;
+  const lines: LedgerJournalLine[] = original.lines.map((line) => ({
+    ...line,
+    direction: line.direction === 'debit' ? 'credit' : 'debit',
+  }));
+  return {
+    id: reversalId,
+    tenantId: original.tenantId,
+    sourceType: 'reversal',
+    sourceId: original.id,
+    description: `Reversal of ${original.sourceType} ${original.sourceId}${reasonSuffix}`,
+    currency: original.currency,
+    postedAt: new Date().toISOString(),
+    lines,
+  };
+}
+
 export const ledgerHandlers: Record<string, MockHandler> = {
   // Ordered by code, like `list_accounts` (ORDER BY code, id).
   'list_ledger_accounts_scoped': () =>
@@ -332,38 +372,12 @@ export const ledgerHandlers: Record<string, MockHandler> = {
   // posting; an unknown journal and a reversal of a reversal are refused.
   'reverse_ledger_journal_scoped': (args) => {
     const { journalId, reason } = (args ?? {}) as ReverseJournalArgs;
-    const original = mockJournals.find((entry) => entry.id === journalId);
-    if (!original) {
-      throw new Error(
-        `ledger journal ${JSON.stringify(journalId)} does not exist`,
-      );
-    }
-    if (original.sourceType === 'reversal') {
-      throw new Error(
-        `ledger journal ${original.id} is a reversal and cannot be reversed again`,
-      );
-    }
+    const original = reversibleJournal(journalId);
     const reversalId = `reversal:${original.id}`;
     if (mockJournals.some((entry) => entry.id === reversalId)) {
       return false;
     }
-    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
-    const lines: LedgerJournalLine[] = original.lines.map((line) => ({
-      ...line,
-      direction: line.direction === 'debit' ? 'credit' : 'debit',
-    }));
-    mockJournals.push({
-      id: reversalId,
-      tenantId: original.tenantId,
-      sourceType: 'reversal',
-      sourceId: original.id,
-      description:
-        `Reversal of ${original.sourceType} ${original.sourceId}` +
-        (cleanReason === '' ? '' : `: ${cleanReason}`),
-      currency: original.currency,
-      postedAt: new Date().toISOString(),
-      lines,
-    });
+    mockJournals.push(reversalJournal(original, reversalId, reason));
     return true;
   },
 };
