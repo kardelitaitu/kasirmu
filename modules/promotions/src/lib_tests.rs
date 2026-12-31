@@ -239,3 +239,18 @@ fn error_display_formats_are_exact() {
         format!("database error: {}", rusqlite::Error::QueryReturnedNoRows)
     );
 }
+
+/// The stub owns no stores and reads no foreign namespace — the working
+/// engine lives in kasirmu-core — so it must claim no namespace grants,
+/// mirroring the reporting stub. The manifest's `read:sales` capability
+/// declares the future cart dependency; it is not a present-tense grant.
+/// Claiming `sales` here would pass the kernel's dependency check (sales
+/// is a declared dependency) while silently widening the namespace
+/// boundary for a module with no repository to justify it, so the empty
+/// set is pinned exactly and the migration that adds a repository must
+/// widen it deliberately.
+#[test]
+fn promotions_module_claims_no_namespace_grants() {
+    assert!(PromotionsModule::new().namespace_grants().is_empty());
+    assert!(PromotionsModule::default().namespace_grants().is_empty());
+}
