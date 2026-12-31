@@ -548,11 +548,10 @@ impl DriverRegistry {
     ) {
         let display = Arc::new(crate::drivers::serial_display::SerialCustomerDisplay::new(
             port_name.trim(),
-            if baud_rate == 0 {
-                crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD
-            } else {
-                baud_rate
-            },
+            configured_baud(
+                baud_rate,
+                crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD,
+            ),
             info,
         ));
         self.register_display(id, display).await;
@@ -573,11 +572,22 @@ impl DriverRegistry {
     ) {
         let drawer = Arc::new(crate::drivers::drawer::SerialCashDrawer::new(
             port_name.trim(),
-            if baud_rate == 0 { 9600 } else { baud_rate },
+            configured_baud(baud_rate, 9600),
             info,
         ));
         self.register_cash_drawer(id, drawer).await;
     }
+}
+
+/// The baud rate a serial registration actually drives: the configured
+/// rate, with zero meaning "unrecorded" and falling back to the device
+/// family's default. Pure because the registered driver sits behind a
+/// trait object with no baud accessor, so this decision is otherwise
+/// unobservable in a test — a display or cash drawer driven at 0 baud
+/// (or at the default instead of its configured rate) simply never
+/// answers, with nothing in the registry reporting why.
+fn configured_baud(baud_rate: u32, fallback: u32) -> u32 {
+    if baud_rate == 0 { fallback } else { baud_rate }
 }
 
 /// Sorted snapshot of a category's keys.
