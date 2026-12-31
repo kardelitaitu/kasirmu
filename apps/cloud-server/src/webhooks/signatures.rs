@@ -26,22 +26,29 @@ pub(super) fn verify_stripe_signature(
     secret: &str,
 ) -> bool {
     // Parse the signature header: t=...,v1=...
+    // During secret rotation Stripe keeps the old secret active
+    // alongside the new one and sends one `v1` per active secret;
+    // the delivery is genuine when ANY `v1` matches the configured
+    // secret. Keeping only the last `v1` refused every genuine
+    // delivery for whichever secret signed first, retries included.
     let mut timestamp = None;
-    let mut signature = None;
+    let mut signatures = Vec::new();
     for part in signature_header.split(',') {
         if let Some((key, value)) = part.split_once('=') {
             match key.trim() {
                 "t" => timestamp = Some(value.trim()),
-                "v1" => signature = Some(value.trim()),
+                "v1" => signatures.push(value.trim()),
                 _ => {}
             }
         }
     }
 
-    let (ts, sig) = match (timestamp, signature) {
-        (Some(t), Some(s)) => (t, s),
-        _ => return false,
+    let Some(ts) = timestamp else {
+        return false;
     };
+    if signatures.is_empty() {
+        return false;
+    }
 
     // CS-2 fix: reject stale timestamps (Stripe guidance: ±5 minutes) so a
     // captured valid payload+signature cannot be replayed indefinitely once
@@ -78,11 +85,11 @@ pub(super) fn verify_stripe_signature(
     // `verify_slice` instead of comparing hex strings with `==` (a
     // short-circuiting compare is a timing oracle on internet-facing
     // endpoints). Hex decoding also validates the signature format.
-    let provided = match hex::decode(sig) {
-        Ok(bytes) => bytes,
-        Err(_) => return false,
-    };
-    mac.verify_slice(&provided).is_ok()
+    // A malformed sibling `v1` is skipped, never a veto: it simply is
+    // not the signature our secret produced.
+    signatures.iter().any(|sig| {
+        hex::decode(sig).is_ok_and(|provided| mac.clone().verify_slice(&provided).is_ok())
+    })
 }
 
 /// Verify a Square webhook signature.

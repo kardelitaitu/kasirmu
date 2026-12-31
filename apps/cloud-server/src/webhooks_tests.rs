@@ -166,6 +166,62 @@ fn verify_stripe_signature_valid() {
 }
 
 #[test]
+fn verify_stripe_signature_accepts_any_v1_during_secret_rotation() {
+    // Rolling the endpoint secret: Stripe keeps the old secret active
+    // alongside the new one and sends one `v1` per active secret.
+    // Verification must accept when ANY `v1` matches the configured
+    // secret, in either order -- keeping only the last `v1` 401s every
+    // genuine delivery (paid sale never finalises, plan never moves)
+    // for whichever secret's signature is not last, and retries carry
+    // the same shape so they never recover inside the window.
+    let payload = b"{\"type\":\"payment_intent.succeeded\"}";
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let sign = |secret: &str| {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(payload);
+        hex::encode(mac.finalize().into_bytes())
+    };
+    let old_sig = sign("whsec_old_secret");
+    let new_sig = sign("whsec_new_secret");
+    for (header, secret) in [
+        (
+            format!("t={ts},v1={old_sig},v1={new_sig}"),
+            "whsec_old_secret",
+        ),
+        (
+            format!("t={ts},v1={old_sig},v1={new_sig}"),
+            "whsec_new_secret",
+        ),
+        (
+            format!("t={ts},v1={new_sig},v1={old_sig}"),
+            "whsec_old_secret",
+        ),
+        (
+            format!("t={ts},v1={new_sig},v1={old_sig}"),
+            "whsec_new_secret",
+        ),
+        // A malformed sibling must not veto the matching signature.
+        (format!("t={ts},v1=nothex,v1={old_sig}"), "whsec_old_secret"),
+    ] {
+        assert!(
+            verify_stripe_signature(payload, &header, secret),
+            "any matching v1 must verify: {header} with {secret}"
+        );
+    }
+    // Neither signature matching the configured secret still refuses.
+    let header = format!("t={ts},v1={old_sig},v1={new_sig}");
+    assert!(!verify_stripe_signature(
+        payload,
+        &header,
+        "whsec_third_secret"
+    ));
+}
+
+#[test]
 fn verify_stripe_signature_invalid() {
     let secret = "whsec_test_secret_key_12345";
     let payload = b"{\"type\":\"payment_intent.succeeded\"}";
