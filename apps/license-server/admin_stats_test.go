@@ -558,3 +558,37 @@ func TestFetchFxRateLiveAcceptsSaneRate(t *testing.T) {
 		t.Errorf("sane FX response refused: rate=%v live=%v, want 16543.21/live", rate, live)
 	}
 }
+
+// ── Trend window month keys ──────────────────────────────────────────
+
+// The 12-month trend window must end at the current UTC month (the month
+// the provider ledger buckets into), even when the server's local month
+// has already rolled over, and must stay 12 consecutive months even when
+// now is the 31st (AddDate from Mar 31 used to normalize February away,
+// duplicating March in the window).
+func TestTrendMonthKeysUTCBoundary(t *testing.T) {
+	wib := time.FixedZone("WIB", 7*60*60)
+	cases := []struct {
+		name string
+		now  time.Time
+		want string
+	}{
+		{
+			// 2027-01-01 03:00 WIB = 2026-12-31 20:00 UTC: the window
+			// still ends at 2026-12, matching the ledger buckets.
+			"wib new year, utc still december",
+			time.Date(2027, 1, 1, 3, 0, 0, 0, wib),
+			"2026-01,2026-02,2026-03,2026-04,2026-05,2026-06,2026-07,2026-08,2026-09,2026-10,2026-11,2026-12",
+		},
+		{
+			"march 31 keeps february",
+			time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC),
+			"2025-04,2025-05,2025-06,2025-07,2025-08,2025-09,2025-10,2025-11,2025-12,2026-01,2026-02,2026-03",
+		},
+	}
+	for _, tc := range cases {
+		if got := strings.Join(trendMonthKeys(tc.now), ","); got != tc.want {
+			t.Errorf("%s: trendMonthKeys(%v) = %q, want %q", tc.name, tc.now, got, tc.want)
+		}
+	}
+}
