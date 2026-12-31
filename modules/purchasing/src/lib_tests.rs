@@ -226,11 +226,30 @@ fn missing_dependency_is_rejected() {
 
 #[test]
 fn duplicate_registration_fails() {
+    use platform_kernel::{KernelError, ModuleStatus};
+
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(PurchasingModule::new()))
         .expect("first registration");
-    assert!(kernel.register(Box::new(PurchasingModule::new())).is_err());
+    // Exact variant, not just is_err: the refusal must name purchasing,
+    // and it must not replace or wedge the original registration.
+    let err = kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect_err("duplicate registration must be refused");
+    assert!(
+        matches!(err, KernelError::DuplicateModule("purchasing")),
+        "expected DuplicateModule(purchasing), got {err:?}"
+    );
+    kernel
+        .register(Box::new(StubModule("inventory")))
+        .expect("register inventory after refused duplicate");
+    kernel.start_all().expect("start after refused duplicate");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started),
+        "the original registration must survive a refused duplicate"
+    );
 }
 
 #[test]
@@ -621,4 +640,41 @@ fn default_construction_matches_new() {
     assert!(module.on_load().is_ok());
     assert!(module.on_start().is_ok());
     assert!(module.on_stop().is_ok());
+}
+
+/// The manifest is this stub's boot-time identity/capability source, and
+/// the partial pins above only cover id, dependencies, permissions, and
+/// capabilities. Mutation showed the rest could drift silently: a
+/// `database_namespace` claim (this stub owns no tables, so claiming any
+/// table prefix — let alone a foreign one like `sales_` — must be a
+/// deliberate promotion step, and kernel validation only checks the
+/// prefix format, not ownership), an unknown key, or a name/version/
+/// description edit that contradicts the README module table and the
+/// stub status. Pin the whole declared surface exactly so every such
+/// change is a reviewed edit to this test.
+#[test]
+fn manifest_declared_surface_is_exactly_the_stub_declaration() {
+    let manifest = include_str!("../manifest.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(manifest).expect("manifest.json must be valid JSON");
+    assert_eq!(
+        parsed,
+        serde_json::json!({
+            "id": "purchasing",
+            "name": "Purchasing",
+            "version": "0.1.0",
+            "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Stub: lifecycle only, domain logic not yet migrated.",
+            "author": "kasir.mu contributors",
+            "dependencies": ["inventory"],
+            "permissions": [
+                "purchasing:view",
+                "purchasing:order",
+                "purchasing:receive",
+                "purchasing:manage",
+            ],
+            "capabilities": ["read:inventory", "read:purchasing", "write:purchasing"],
+        }),
+        "manifest drifted from the declared stub surface; if this is a \
+         deliberate promotion step, update this pin in the same change"
+    );
 }
