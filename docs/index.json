@@ -2965,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 373,
+   "lines": 375,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings budget call cart cashier dev diskon entry error every fail file function kasirmu key load log lua mode must name never open pajak pos read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any apply because bindings budget call cart cashier dev diskon entry error every fail file function kasirmu key load log lua mode must name naming never pajak pos read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {

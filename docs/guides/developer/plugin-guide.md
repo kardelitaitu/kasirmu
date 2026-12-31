@@ -253,6 +253,8 @@ plugin's own environment):
 A plugin without the listed permission is skipped for that hook — it is
 never called, and no error is raised.
 
+`calc_line_tax` verdicts are consumed per SKU, so duplicate entries for one SKU must agree: if two cart lines with the same SKU return different `rate_bps` or `is_inclusive` values, tax computation refuses the sale with a validation error naming the SKU rather than silently taxing every same-SKU line at the first verdict. Identical duplicates — the normal duplicate-SKU cart shape — are accepted.
+
 > **Money & quantity values are Lua numbers (floats).** The runtime hands
 > `qty`, `unit_price_minor`, and `total_minor` to every hook as Lua numbers
 > (floats), not integers. Lua 5.4 executes `qty * unit_price_minor` in

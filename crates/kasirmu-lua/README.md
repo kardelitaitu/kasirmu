@@ -20,6 +20,8 @@ A plugin without the listed permission is not consulted for that hook at all —
 top-level function does not arm it (the legacy hooks are capability doors, gated by the
 plugin manager the same way as the `oz` bindings).
 
+`calc_line_tax` verdicts are consumed per SKU, so duplicate entries for one SKU must agree: if two cart lines with the same SKU return different `rate_bps` or `is_inclusive` values, tax computation refuses the sale with a validation error naming the SKU rather than silently taxing every same-SKU line at the first verdict. Identical duplicates — the normal duplicate-SKU cart shape — are accepted.
+
 Example scripts live in `<repo-root>/scripts/examples/` — at the **repository root**, not beside this
 crate (seven of them: `discount_bulk.lua`, `tax_overrides.lua`,
 `validate_order.lua`, `buy_x_get_y.lua`, `happy_hour.lua`, `loyalty_bonus.lua`, `min_order.lua`), plus a
