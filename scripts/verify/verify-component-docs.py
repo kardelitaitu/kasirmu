@@ -542,34 +542,7 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
-        # rung 8 -- strict argv: each documented flag stands alone and nothing
-        # else is accepted. Every flag used to be searched for anywhere in
-        # argv, so an unknown flag, a typo (--stric for --strict, silently
-        # grading non-strict), a positional, and companions all rode along:
-        # --bogus-flag and --stric exited 0 on a clean tree, --check --write
-        # checked and silently dropped the write, --self-test --bogus-flag
-        # ran the self-test. Each malformed shape must refuse rc 2 naming
-        # the offender before grading, mapping, writing or self-testing;
-        # rungs 1-7 are the positive controls for every accepted shape.
-        map_before = target.read_bytes()
-        known = {"--map", "--write", "--check", "--strict", "--self-test"}
-        for bad_argv in (("--bogus-flag",), ("--stric",), ("some-positional",),
-                         ("--self-test", "--bogus-flag"),
-                         ("--check", "--write"), ("--write", "--bogus-flag"),
-                         ("--strict", "--strict")):
-            rc, said = run(base, bad_argv)
-            unknown = [a for a in bad_argv if a not in known]
-            offender = unknown[0] if unknown else bad_argv[1]
-            if rc != 2 or "unrecognised argument" not in said or offender not in said \
-                    or "self-test: all cases passed" in said or "finding(s)" in said \
-                    or "clean -" in said or "is fresh" in said or "wrote " in said:
-                print(f"  x rung 8: argv {bad_argv!r} must refuse rc 2 naming "
-                      f"{offender!r} without grading (rc={rc} said={said[-300:]})",
-                      file=sys.stderr)
-                return 1
-        if target.read_bytes() != map_before:
-            print("  x rung 8: a refused --write companion must not rewrite the map",
-                  file=sys.stderr)
+        if not _ladder_rung_strict_argv(run, base, target):
             return 1
         shell += 1
     finally:
@@ -581,6 +554,40 @@ def _shell_ladder_body() -> int:
     return 0
 
 
+
+
+def _ladder_rung_strict_argv(run, base: Path, target: Path) -> bool:
+    """Rung 8: malformed argv shapes refuse rc 2 naming the offender."""
+    # rung 8 -- strict argv: each documented flag stands alone and nothing
+    # else is accepted. Every flag used to be searched for anywhere in
+    # argv, so an unknown flag, a typo (--stric for --strict, silently
+    # grading non-strict), a positional, and companions all rode along:
+    # --bogus-flag and --stric exited 0 on a clean tree, --check --write
+    # checked and silently dropped the write, --self-test --bogus-flag
+    # ran the self-test. Each malformed shape must refuse rc 2 naming
+    # the offender before grading, mapping, writing or self-testing;
+    # rungs 1-7 are the positive controls for every accepted shape.
+    map_before = target.read_bytes()
+    known = {"--map", "--write", "--check", "--strict", "--self-test"}
+    for bad_argv in (("--bogus-flag",), ("--stric",), ("some-positional",),
+                     ("--self-test", "--bogus-flag"),
+                     ("--check", "--write"), ("--write", "--bogus-flag"),
+                     ("--strict", "--strict")):
+        rc, said = run(base, bad_argv)
+        unknown = [a for a in bad_argv if a not in known]
+        offender = unknown[0] if unknown else bad_argv[1]
+        if rc != 2 or "unrecognised argument" not in said or offender not in said \
+                or "self-test: all cases passed" in said or "finding(s)" in said \
+                or "clean -" in said or "is fresh" in said or "wrote " in said:
+            print(f"  x rung 8: argv {bad_argv!r} must refuse rc 2 naming "
+                  f"{offender!r} without grading (rc={rc} said={said[-300:]})",
+                  file=sys.stderr)
+            return False
+    if target.read_bytes() != map_before:
+        print("  x rung 8: a refused --write companion must not rewrite the map",
+              file=sys.stderr)
+        return False
+    return True
 
 def _refuse_bad_argv(argv: list[str]) -> bool:
     """True when argv is not exactly one known flag (or empty): refuse rc 2
