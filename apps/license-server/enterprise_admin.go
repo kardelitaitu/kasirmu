@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -57,13 +58,64 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 		// ── Parse request body ─────────────────────────────────
 		var req GenerateCodeRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-			// Only a truly empty body means "all fields optional".
-			// Malformed or oversized JSON must not silently mint a
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil {
+			// Oversized/unreadable JSON must not silently mint a
 			// code the operator never described.
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
 			})
+		}
+		if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
+			// An empty body, {} or an explicit empty custom_code is
+			// the deliberate all-optional shape: mint a random code.
+			// A body carrying an instruction the struct cannot see
+			// must refuse instead of decoding to the zero value and
+			// minting anyway: a misspelled custom_code used to mint
+			// a random code instead of the agreed one, a null or
+			// whitespace-only email/prospect_name dropped the
+			// tracking attribution, an unknown field (e.g. days)
+			// was ignored while the operator believed the code
+			// constrained, and a null body minted a random code.
+			// Each code is a bearer credential for a 30-day
+			// Enterprise trial, so an unintended mint is a live
+			// entitlement. Presence is checked on the raw object
+			// because null and absent decode identically.
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			}
+			names := make([]string, 0, len(fields))
+			for name := range fields {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				switch name {
+				case "email", "prospect_name", "custom_code":
+				default:
+					return e.JSON(http.StatusBadRequest, map[string]any{
+						"error": "unknown field " + name + " in enterprise code body (use email, prospect_name or custom_code)",
+					})
+				}
+				if string(fields[name]) == "null" {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+				}
+			}
+			dec := json.NewDecoder(strings.NewReader(string(raw)))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			}
+			for _, field := range []struct{ name, value string }{
+				{"email", req.Email},
+				{"prospect_name", req.ProspectName},
+				{"custom_code", req.CustomCode},
+			} {
+				if field.value != "" && strings.TrimSpace(field.value) == "" {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": field.name + " must not be blank"})
+				}
+			}
 		}
 
 		// ── Generate or validate code ──────────────────────────
