@@ -814,3 +814,54 @@ fn active_count_boundary_null_unparseable_and_offset() {
         "at the short-lived key's expiry instant it no longer counts"
     );
 }
+
+#[test]
+fn verify_judges_stored_expiry_as_instant_not_text() {
+    // Twin of active_count_boundary_null_unparseable_and_offset:
+    // verify must judge the stored expiry as the instant it names,
+    // fail-closed. A garbage value sorting after `now` (zzz) must
+    // not verify Valid forever, an offset spelling already past
+    // must read Expired, and an offset spelling still future must
+    // stay Valid even though its text sorts before `now`.
+    let store = store();
+    let garbage = store.create(req()).unwrap();
+    let offset_past = store.create(req()).unwrap();
+    let offset_future = store.create(req()).unwrap();
+    {
+        let conn = store.lock();
+        for (id, value) in [
+            (&garbage.metadata.id, "zzz"),
+            // 18:00+07:00 is 11:00Z, before now (12:00Z).
+            (&offset_past.metadata.id, "2026-12-29T18:00:00+07:00"),
+            // 10:00-07:00 is 17:00Z, after now (12:00Z).
+            (&offset_future.metadata.id, "2026-12-29T10:00:00-07:00"),
+        ] {
+            conn.execute(
+                "UPDATE api_keys SET expires_at = ?1 WHERE id = ?2",
+                rusqlite::params![value, id],
+            )
+            .unwrap();
+        }
+    }
+    assert!(
+        matches!(
+            store.verify(&garbage.plaintext, now()).unwrap(),
+            VerifyOutcome::Expired(_)
+        ),
+        "unparseable stored expiry must not verify Valid"
+    );
+    assert!(
+        matches!(
+            store.verify(&offset_past.plaintext, now()).unwrap(),
+            VerifyOutcome::Expired(_)
+        ),
+        "offset expiry already past must read Expired"
+    );
+    assert!(
+        matches!(
+            store.verify(&offset_future.plaintext, now()).unwrap(),
+            VerifyOutcome::Valid(_)
+        ),
+        "offset expiry still future must stay Valid"
+    );
+}
