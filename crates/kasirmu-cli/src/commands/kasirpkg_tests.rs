@@ -3601,3 +3601,176 @@ fn kasirpkg_import_open_refuses_fifo_swapped_in_after_stat() {
     assert!(metadata.is_file(), "a regular file still opens");
     assert_eq!(metadata.len(), 13, "handle metadata describes the file");
 }
+
+/// CLI-IMPORT-DUPLICATE-IDENTITY-01: an export reads each arm from a table
+/// whose identity is unique, so a package carrying the same identity twice
+/// with conflicting content is hand-edited/corrupt. The upsert arms used to
+/// apply both rows in order -- last row silently won, the summary counted
+/// both as written, and (sales) the second conflicting sale was reported as
+/// merely "already present". Which row the operator meant is unknowable, so
+/// every arm must refuse the duplicate by name and roll the whole import
+/// back, exactly like a row that cannot be decoded.
+#[test]
+fn kasirpkg_import_refuses_duplicate_identities_within_the_package() {
+    let empty = || KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale = |total: i64| kasirmu_core::Sale {
+        id: "sale-dup".to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(total),
+        line_count: 0,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(total),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: Vec::new(),
+        subtotal: money(total),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+
+    let mut categories = empty();
+    categories.categories = vec![
+        serde_json::to_value(kasirmu_core::Category::new("cat-dup", "Drinks", "", "")).unwrap(),
+        serde_json::to_value(kasirmu_core::Category::new("cat-dup", "Food", "", "")).unwrap(),
+    ];
+    let mut products = empty();
+    products.products = vec![
+        serde_json::to_value(product_fixture("PRD-DUP", "Coffee", 1_000, None)).unwrap(),
+        serde_json::to_value(product_fixture("PRD-DUP", "Coffee", 9_999, None)).unwrap(),
+    ];
+    let mut customers = empty();
+    customers.customers = Some(vec![
+        serde_json::to_value(customer_fixture("cust-dup", "Alice", None)).unwrap(),
+        serde_json::to_value(customer_fixture("cust-dup", "Alicia", None)).unwrap(),
+    ]);
+    let mut users = empty();
+    users.users = Some(vec![
+        serde_json::to_value(user_fixture("user-dup", "alice", "Alice", "role-1")).unwrap(),
+        serde_json::to_value(user_fixture("user-dup", "alicia", "Alicia", "role-1")).unwrap(),
+    ]);
+    let mut sales = empty();
+    sales.sales = Some(vec![
+        serde_json::to_value(sale(100)).unwrap(),
+        serde_json::to_value(sale(200)).unwrap(),
+    ]);
+    let mut settings = empty();
+    settings.settings = Some(vec![
+        serde_json::json!({ "key": keys::STORE_NAME, "value": "First Store" }),
+        serde_json::json!({ "key": keys::STORE_NAME, "value": "Second Store" }),
+    ]);
+
+    // Secondary unique identities: same category name / product id /
+    // username under a different primary identity used to die unnamed on
+    // the schema unique index; they refuse by name like the primaries.
+    let mut category_names = empty();
+    category_names.categories = vec![
+        serde_json::to_value(kasirmu_core::Category::new("cat-a", "Drinks", "", "")).unwrap(),
+        serde_json::to_value(kasirmu_core::Category::new("cat-b", "Drinks", "", "")).unwrap(),
+    ];
+    let mut product_ids = empty();
+    let mut twin = product_fixture("PRD-OTHER", "Tea", 500, None);
+    twin.id = "id-PRD-DUP".to_owned();
+    product_ids.products = vec![
+        serde_json::to_value(product_fixture("PRD-DUP", "Coffee", 1_000, None)).unwrap(),
+        serde_json::to_value(twin).unwrap(),
+    ];
+    let mut usernames = empty();
+    usernames.users = Some(vec![
+        serde_json::to_value(user_fixture("user-a", "alice", "Alice", "role-1")).unwrap(),
+        serde_json::to_value(user_fixture("user-b", "alice", "Alicia", "role-1")).unwrap(),
+    ]);
+
+    for (arm, identity, payload, probe) in [
+        (
+            "categories",
+            "cat-dup",
+            categories,
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-dup'",
+        ),
+        (
+            "products",
+            "PRD-DUP",
+            products,
+            "SELECT COUNT(*) FROM products WHERE sku = 'PRD-DUP'",
+        ),
+        (
+            "customers",
+            "cust-dup",
+            customers,
+            "SELECT COUNT(*) FROM customers WHERE id = 'cust-dup'",
+        ),
+        (
+            "users",
+            "user-dup",
+            users,
+            "SELECT COUNT(*) FROM users WHERE id = 'user-dup'",
+        ),
+        (
+            "sales",
+            "sale-dup",
+            sales,
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-dup'",
+        ),
+        ("settings", keys::STORE_NAME, settings, ""),
+        (
+            "categories",
+            "Drinks",
+            category_names,
+            "SELECT COUNT(*) FROM categories WHERE name = 'Drinks'",
+        ),
+        (
+            "products",
+            "id-PRD-DUP",
+            product_ids,
+            "SELECT COUNT(*) FROM products WHERE id = 'id-PRD-DUP'",
+        ),
+        (
+            "users",
+            "alice",
+            usernames,
+            "SELECT COUNT(*) FROM users WHERE username = 'alice'",
+        ),
+    ] {
+        let conn = import_target_db();
+        let (path, _dir) = package_for(&payload);
+        let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+            .expect_err("a duplicate identity inside the package must refuse the import");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains(arm) && message.contains(identity) && message.contains("duplicate"),
+            "{arm}: the refusal must name the arm, the identity and the duplication: got {message}"
+        );
+        if probe.is_empty() {
+            assert_eq!(
+                setting_bytes(&conn, keys::STORE_NAME),
+                None,
+                "{arm}: the refused import must write nothing"
+            );
+        } else {
+            let rows: i64 = conn.query_row(probe, [], |r| r.get(0)).unwrap();
+            assert_eq!(rows, 0, "{arm}: the refused import must write nothing");
+        }
+    }
+}
