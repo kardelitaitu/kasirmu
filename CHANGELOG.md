@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Tablet refund doors answer from the session store**: process/lookup/list refund now run through the bridge against the session's store database with the live-holder gate, instead of the global identity database with a plain role check — a sale made on the tablet is no longer "not found" at refund time.
+- **Tablet void answers from the session store**: void now runs through the bridge session-store door with the live-holder gate, instead of voiding against the global identity database, where a same-id sale would have restored the wrong store's stock.
 - **Failed API-key audit compensation is reported, not claimed done**: when key creation fails closed on an audit failure and the compensating revoke itself fails (or the key is already gone), the error says so — naming the key id, which may still be live and must be revoked manually — instead of asserting the key was revoked.
 - **Secret-debug gate covers `card_number`**: `check-secret-debug.py` gains the (`card`, `number`) pair with self-tests (`card_number` flags, `card_number_id` exempt via the `_id` suffix), no gate exemption, matching the gift-card Debug redaction.
 - **Stripe subscription events refuse undated or extreme timestamps**: a subscription-lifecycle event with no `created`, a non-positive `created`, or one more than 300 s in the future answers `400` before tenant resolution instead of bypassing/freezing the per-tenant plan watermark; old redeliveries and payment events are unaffected.
