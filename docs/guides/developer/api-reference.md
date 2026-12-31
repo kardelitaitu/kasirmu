@@ -685,7 +685,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 
 ### `commands::product_variants` (5)
 
-Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write.
+Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write. On create and update, `price_minor` and `currency` must be provided together: exactly one present refuses `Invalid` ("price_minor and currency must be provided together") before any write — on update before the variant lookup, so no other patch field applies either; both absent means no price override on create and price unchanged on update.
 
 - **`create_product_variant_scoped`** [D+T] — Create a product variant (scoped).
 - **`delete_product_variant_scoped`** [D+T] — Scoped variant of `delete_product_variant` (ADR #7).
@@ -758,7 +758,7 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7, and both require 
 
 ### `commands::qris_listener` (3)
 
-- **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android. Enabled means an exact, case-sensitive package component in the `enabled_notification_listeners` setting (`package/class` entries): a lookalike package, another app whose class name carries this package string, or a malformed entry without a class part never reads as enabled, so QRIS auto-confirm is never armed on a listener that cannot fire.
+- **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android. Enabled means an exact, case-sensitive package **and** class component in the `enabled_notification_listeners` setting (`package/class` entries, class spelled `.QrisNotificationListenerService` or fully qualified): a lookalike package, another app whose class name carries this package string, an entry under this package naming any other class (e.g. a stale component left by a class rename), or a malformed entry without a class part never reads as enabled, so QRIS auto-confirm is never armed on a listener that cannot fire.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 

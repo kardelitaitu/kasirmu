@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -4198,7 +4198,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted apply apps back blank closed corrupt desktop device empty enrolment ephemeral handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
+   "keywords": "accepted apply apps back closed corrupt desktop device empty enrolment ephemeral error handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
    "audited": "2026-12-26"
   },
   {

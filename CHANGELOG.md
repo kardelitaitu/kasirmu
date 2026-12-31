@@ -52,6 +52,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Mobile variant price refuses half a price**: `price_minor` and `currency` must be sent together on mobile variant create/update; exactly one present refuses instead of silently dropping the price, and on update the refusal lands before the lookup so no other field applies. Both absent remains no price override.
+- **Mobile refuses a malformed stored LAN server address**: a stored `lan_client.server_addr` that can never dial (missing/zero/overflow port, scheme/path/userinfo, interior whitespace/control, unbracketed IPv6) sits the pass out and error-logs once per streak on its own flag, instead of retrying forever behind a pairing that looks set; re-enter or clear the address.
+- **QRIS listener enabled check requires the listener class**: the Android enabled-listeners entry must name this package **and** `.QrisNotificationListenerService` (relative or fully qualified); a stale/other class under our package no longer reads as enabled and arms dead QRIS auto-confirm.
+
 - **Desktop local-API ports cannot collide with the terminal channel or LAN**: saving loopback port 9180 or the configured LAN port (reserved even while LAN is disabled) refuses before anything persists, and webhook destinations on 9180 are refused as own-listener ports.
 - **Mobile device binding is scope-gated on both stores**: `set_device_binding_scoped` validates identities, then requires scope-aware `terminals:edit` for the session store and the bound store before reading the named terminal, matching the desktop/bridge door.
 - **Gift-card numbers stay out of new ledger notes and Debug output**: issue/top-up notes carry the amount only (legacy stored notes are not scrubbed), and `GiftCardTransaction` Debug redacts `notes` whole, including through nested wrappers.
