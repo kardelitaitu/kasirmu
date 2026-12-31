@@ -12,8 +12,7 @@
 // here (app_handle.path() is tauri-only); it is NOT the ctx media_cache_dir
 // (settings.rs module-doc rationale).
 
-#[allow(unused_imports)] // sibling branding_tests.rs depends on it
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use tauri::Manager;
 use tauri::State;

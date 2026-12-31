@@ -31,11 +31,6 @@ use serde_json::Value;
 use crate::error::AppError;
 use crate::state::AppState;
 
-#[allow(unused_imports)] // sibling kds_tests.rs depends on it
-use crate::commands::topology::TOPOLOGY_RUNTIME_SETTING_KEY;
-#[allow(unused_imports)] // sibling kds_tests.rs depends on it
-use kasirmu_core::db::Store;
-
 use kasirmu_bridge::ctx::{BridgeCtx, EventSink};
 use kasirmu_bridge::kds::get_kds_order_lines_scoped as bridge_kds_lines;
 pub use kasirmu_bridge::kds::{

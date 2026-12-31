@@ -10,8 +10,6 @@
 // the six write commands keep their TABLES_* gates in the bridge fn.
 
 use kasirmu_core::Table;
-#[allow(unused_imports)] // sibling tables_tests.rs depends on it
-use kasirmu_core::db::Store;
 use tauri::State;
 
 use crate::commands::authz::require_permission_for_session;

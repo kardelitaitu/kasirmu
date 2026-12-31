@@ -4,7 +4,14 @@
 //! wire contract: an unknown feature key must fail closed (AppError::Invalid)
 //! and a known key's verdict must echo that key in feature.
 
+use super::test_adapters::{
+    load_capabilities, load_feature_verdict, load_over_quota_report, per_location_over_quota_rows,
+    push_dim_row,
+};
 use super::*;
+use kasirmu_core::db::Store;
+use kasirmu_core::downgrade::{OverQuotaMarker, OverQuotaSeverity, QuotaDimension};
+use kasirmu_core::subscription::SubscriptionTier;
 
 use crate::commands::testing as seeding;
 use crate::commands::testing::{assert_verdict_fail_closed, seeded_row_reaches_a_paid_tier};
