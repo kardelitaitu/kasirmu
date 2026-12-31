@@ -130,10 +130,56 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
     // `date(created_at) = date('now')` clauses, which is the UTC day even for a
     // +07:00 store, so the header and the body of one sheet could describe two
     // different days.
-    let hourly = store.export_sales_by_hour()?;
-    let breakdown = store.export_eod_breakdown()?;
-    let voids = store.export_eod_voids()?;
-    let collections = store.export_eod_receivable_collections()?;
+    let mut hourly = store.export_sales_by_hour()?;
+    let mut breakdown = store.export_eod_breakdown()?;
+    let mut voids = store.export_eod_voids()?;
+    let mut collections = store.export_eod_receivable_collections()?;
+
+    // Currency identity is case/trim-insensitive everywhere else in the
+    // system (`Currency::from_str` normalises to uppercase; sync compares
+    // via trim + ASCII-uppercase), so a stored `usd` row is the same money
+    // as a `USD` row. Normalise every row's code before any fold or filter
+    // keys on it, or one currency spelled two ways reads as a
+    // mixed-currency day: the headline keeps only the largest spelling
+    // and void/collection lines in other spellings are filtered off the
+    // sheet. The hourly body folds to one row per (hour, currency) for
+    // the same reason, with checked sums like every other fold here.
+    let normalise = |code: &mut String| *code = code.trim().to_ascii_uppercase();
+    for row in &mut breakdown {
+        normalise(&mut row.currency);
+    }
+    for row in &mut voids {
+        normalise(&mut row.currency);
+    }
+    for row in &mut collections {
+        normalise(&mut row.currency);
+    }
+    let mut folded_hourly: Vec<SalesByHourRow> = Vec::new();
+    for mut row in hourly {
+        normalise(&mut row.currency);
+        match folded_hourly
+            .iter_mut()
+            .find(|h| h.hour == row.hour && h.currency == row.currency)
+        {
+            Some(existing) => {
+                existing.total_minor = existing
+                    .total_minor
+                    .checked_add(row.total_minor)
+                    .ok_or(EodError::TotalOverflow)?;
+                existing.sale_count = existing
+                    .sale_count
+                    .checked_add(row.sale_count)
+                    .ok_or(EodError::TotalOverflow)?;
+            }
+            None => folded_hourly.push(row),
+        }
+    }
+    folded_hourly.sort_by(|a, b| {
+        a.hour
+            .cmp(&b.hour)
+            .then_with(|| a.currency.cmp(&b.currency))
+    });
+    hourly = folded_hourly;
 
     // EOD-MIXED-CURRENCY-SUM-01: the breakdown rows are one per (method,
     // currency), so the day's currencies are visible here. Fold them into one
