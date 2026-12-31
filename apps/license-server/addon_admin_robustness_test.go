@@ -160,3 +160,93 @@ func TestAddLicenseAddon_RefusesDeadKeys(t *testing.T) {
 		})
 	}
 }
+
+// Strict-field refusals: license_key and addon_id are both required,
+// but a body carrying an instruction the decoder cannot see used to
+// mutate anyway: an unknown extra field (e.g. duration_months) was
+// ignored while the operator believed it constrained the add-on, a
+// case-variant key matched only by encoding/json's case-insensitive
+// fallback, null fields decoded to "" and refused only by accident of
+// the required check without naming the null, wrong-typed fields
+// refused as generic invalid JSON, a null body decoded to the zero
+// request, and a second trailing JSON object was never read. Such
+// bodies must refuse 400, name the field, and write nothing on both
+// the add and remove paths. Mirrors the admin set-region /
+// grant-subscription field refusals. Trimming and lower-casing of
+// addon_id stay legitimate (pinned by the case-insensitivity tests in
+// addon_admin_test.go); only the body shape is strict.
+func TestAddonAdmin_UnknownOrNullFieldRefusesInsteadOfMutating(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	cases := []struct {
+		method string
+		seed   string
+		body   string // %q is the seeded license key
+		want   string
+	}{
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":"advanced_analytics","duration_months":12}`, "duration_months"},
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":"advanced_analytics","addonId":"priority_support"}`, "addonId"},
+		{http.MethodPost, "[]", `{"License_Key":%q,"addon_id":"advanced_analytics"}`, "License_Key"},
+		{http.MethodPost, "[]", `{"license_key":%q,"Addon_Id":"advanced_analytics"}`, "Addon_Id"},
+		{http.MethodPost, "[]", `{"license_key":null,"addon_id":"advanced_analytics"}`, "license_key must not be null"},
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":null}`, "addon_id must not be null"},
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":123}`, "addon_id must be a string"},
+		{http.MethodPost, "[]", `{"license_key":true,"addon_id":"advanced_analytics"}`, "license_key must be a string"},
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":"advanced_analytics"} {"addon_id":"priority_support"}`, "invalid JSON body"},
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":"advanced_analytics"} garbage`, "invalid JSON body"},
+		{http.MethodPost, "[]", `null`, "invalid JSON body"},
+		{http.MethodPost, "[]", ``, "invalid JSON body"},
+		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":"advanced_analytics","duration_months":12}`, "duration_months"},
+		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"Addon_Id":"advanced_analytics"}`, "Addon_Id"},
+		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":null}`, "addon_id must not be null"},
+		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":123}`, "addon_id must be a string"},
+		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":"advanced_analytics"} {"addon_id":"priority_support"}`, "invalid JSON body"},
+		{http.MethodDelete, `["advanced_analytics"]`, `null`, "invalid JSON body"},
+	}
+	for i, tc := range cases {
+		// Fresh key per case so a wrongly-applied mutation is
+		// visible and cannot mask later cases.
+		key := fmt.Sprintf("OZ-ADDON-STRICT-%02d", i)
+		seedLicenseKeyWithAddons(t, app, key, "plus", tc.seed)
+		body := tc.body
+		if strings.Contains(body, "%q") {
+			body = fmt.Sprintf(body, key)
+		}
+		rec := doJSON(mux, tc.method, "/api/v1/admin/license-addons",
+			"Bearer secret-admin-key", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s body %s: got %d, want 400 (%s)", tc.method, body, rec.Code, rec.Body.String())
+		} else if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s body %s: refusal %s does not name %q", tc.method, body, rec.Body.String(), tc.want)
+		}
+		after, err := app.FindFirstRecordByData("license_keys", "key", key)
+		if err != nil {
+			t.Fatalf("re-find key %s: %v", key, err)
+		}
+		addons := parseAddonsFromRecord(after)
+		wantLen := 0
+		if tc.method == http.MethodDelete {
+			wantLen = 1
+		}
+		if len(addons) != wantLen {
+			t.Errorf("%s body %s: addons = %v, want %d entries (nothing written on refusal)", tc.method, body, addons, wantLen)
+		}
+	}
+
+	// The exact valid spelling still adds and removes.
+	seedLicenseKeyWithAddons(t, app, "OZ-ADDON-STRICT-OK", "plus", "[]")
+	rec := doJSON(mux, http.MethodPost, "/api/v1/admin/license-addons",
+		"Bearer secret-admin-key",
+		`{"license_key":"OZ-ADDON-STRICT-OK","addon_id":"advanced_analytics"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid add body: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(mux, http.MethodDelete, "/api/v1/admin/license-addons",
+		"Bearer secret-admin-key",
+		`{"license_key":"OZ-ADDON-STRICT-OK","addon_id":"advanced_analytics"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid remove body: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+}

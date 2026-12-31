@@ -4,9 +4,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,6 +43,62 @@ const (
 	addonsColumnMax = 1024 // must match the license_keys.addons field Max
 )
 
+// decodeAddonAdminRequest strictly decodes an add/remove add-on body.
+// license_key and addon_id are both required, but a body carrying an
+// instruction the struct cannot see must refuse instead of mutating
+// anyway: an unknown extra field (e.g. duration_months) used to be
+// ignored while the operator believed it constrained the add-on, a
+// case-variant key matched only by encoding/json's case-insensitive
+// fallback, null fields decoded to "" and refused only by accident of
+// the required check without naming the null, wrong-typed fields
+// refused as generic invalid JSON, a null body decoded to the zero
+// request, and a second trailing JSON object was never read.
+// Presence is checked on the raw object because null and absent
+// decode identically into the struct, and unmarshalling the whole
+// body also refuses trailing data. Mirrors the admin set-region /
+// grant-subscription field refusals. Returns a non-empty errMsg
+// naming the offending field when the body must refuse 400.
+func decodeAddonAdminRequest(e *core.RequestEvent) (licenseKey, addonID, errMsg string) {
+	if e.Request.Body == nil {
+		return "", "", "invalid JSON body"
+	}
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		return "", "", "invalid JSON body"
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return "", "", "invalid JSON body"
+	}
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "license_key", "addon_id":
+		default:
+			return "", "", "unknown field " + name + " in license-addons body (use license_key or addon_id)"
+		}
+		if string(fields[name]) == "null" {
+			return "", "", name + " must not be null"
+		}
+		var value string
+		if err := json.Unmarshal(fields[name], &value); err != nil {
+			return "", "", name + " must be a string"
+		}
+	}
+	var req AddonPurchaseRequest
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return "", "", "invalid JSON body"
+	}
+	return req.LicenseKey, req.AddonID, ""
+}
+
 // handleAddLicenseAddon returns an HTTP handler for adding an addon to a
 // license key (admin-only). This is called after a successful Paddle
 // addon purchase webhook.
@@ -56,13 +114,14 @@ func handleAddLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		// ── Parse request ─────────────────────────────────────
-		var req AddonPurchaseRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		licenseKey, addonID, errMsg := decodeAddonAdminRequest(e)
+		if errMsg != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": errMsg})
 		}
-		req.LicenseKey = strings.TrimSpace(req.LicenseKey)
-		req.AddonID = strings.TrimSpace(strings.ToLower(req.AddonID))
+		req := AddonPurchaseRequest{
+			LicenseKey: strings.TrimSpace(licenseKey),
+			AddonID:    strings.TrimSpace(strings.ToLower(addonID)),
+		}
 
 		if req.LicenseKey == "" || req.AddonID == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{
@@ -189,13 +248,14 @@ func handleRemoveLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		// ── Parse request ─────────────────────────────────────
-		var req AddonRemoveRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		licenseKey, addonID, errMsg := decodeAddonAdminRequest(e)
+		if errMsg != "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": errMsg})
 		}
-		req.LicenseKey = strings.TrimSpace(req.LicenseKey)
-		req.AddonID = strings.TrimSpace(strings.ToLower(req.AddonID))
+		req := AddonRemoveRequest{
+			LicenseKey: strings.TrimSpace(licenseKey),
+			AddonID:    strings.TrimSpace(strings.ToLower(addonID)),
+		}
 
 		if req.LicenseKey == "" || req.AddonID == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{
