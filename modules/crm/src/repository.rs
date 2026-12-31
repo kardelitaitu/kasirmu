@@ -51,25 +51,46 @@ impl<'a> CrmRepository<'a> {
     /// tombstone as retired. Returning the scrubbed row here would let a
     /// caller re-attach activity to an identity that was erased.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
-        let rows = self.ns.own().query(
+        let rows = self.ns.own().query_try(
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
              FROM customers WHERE id = ?1 AND erased_at IS NULL",
             rusqlite::params![id],
-            |row| {
+            |row| -> Result<Customer, CrmError> {
                 let email_str: Option<String> = row.get(2)?;
                 let email = email_str.and_then(|e| Email::new(e).ok());
 
                 let phone_str: Option<String> = row.get(3)?;
                 let phone = phone_str.and_then(|p| Phone::new(p).ok());
 
+                // `currency` labels `total_spent_minor`, so a stored code
+                // that does not parse must not project verbatim beside
+                // the balance: a blank or garbage label re-denominates
+                // the spend for every reader. Refuse by field name, the
+                // classification the create door gives the same value;
+                // an unambiguous legacy spelling (lowercase, padded)
+                // canonicalises exactly as create canonicalises it.
+                let customer_id: String = row.get(0)?;
+                let stored_currency: String = row.get(6)?;
+                let currency = match stored_currency.trim().parse::<foundation::Currency>() {
+                    Ok(parsed) => parsed.to_string(),
+                    Err(_) => {
+                        return Err(CrmError::validation(
+                            "currency",
+                            format!(
+                                "customer {customer_id} carries invalid stored currency code {stored_currency:?}"
+                            ),
+                        ));
+                    }
+                };
+
                 Ok(Customer {
-                    id: row.get(0)?,
+                    id: customer_id,
                     name: row.get(1)?,
                     email,
                     phone,
                     loyalty_points: row.get::<_, i64>(4)?.max(0),
                     total_spent_minor: row.get::<_, i64>(5)?.max(0),
-                    currency: row.get(6)?,
+                    currency,
                     notes: row.get(7)?,
                     created_at: row.get(8)?,
                     updated_at: row.get(9)?,

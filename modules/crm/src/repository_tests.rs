@@ -1014,3 +1014,49 @@ fn create_reusing_erased_id_refuses_as_validation_not_db() {
         "Live Person"
     );
 }
+
+/// `currency` labels `total_spent_minor`, so a stored code that does not
+/// parse must not project verbatim beside the balance: a blank or garbage
+/// label re-denominates the spend (wrong exponent, wrong unit) for every
+/// reader, the same silent-money class the create door refuses and the
+/// tax module's exact-projection refusals close on the read side. A
+/// stored lowercase code is unambiguous legacy spelling and canonicalises,
+/// exactly as the create door canonicalises it on the way in.
+#[test]
+fn get_customer_refuses_stored_garbage_currency_and_canonicalises_case() {
+    let conn = fresh();
+    for (id, currency) in [
+        ("cust-cur-blank", ""),
+        ("cust-cur-garbage", "US1"),
+        ("cust-cur-long", "USDD"),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![id, currency],
+        )
+        .unwrap();
+    }
+    for (id, currency) in [("cust-cur-lower", "idr"), ("cust-cur-padded", " usd ")] {
+        conn.execute(
+            "INSERT INTO customers (id, name, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![id, currency],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-cur-blank", "cust-cur-garbage", "cust-cur-long"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "currency"),
+            "expected Validation on currency for {id}, got {err:?}"
+        );
+    }
+    let lower = repo.get_customer("cust-cur-lower").unwrap().unwrap();
+    assert_eq!(lower.currency, "IDR");
+    assert_eq!(lower.total_spent_minor, 12345);
+    let padded = repo.get_customer("cust-cur-padded").unwrap().unwrap();
+    assert_eq!(padded.currency, "USD");
+}
