@@ -881,3 +881,43 @@ fn duplicate_identity_replay_is_refused_and_balance_unchanged() {
     assert_eq!(card.current_balance_minor, 50_000);
     assert_eq!(card.initial_balance_minor, 50_000);
 }
+
+// ── Invariant: credential namespace is not the row-id namespace ────────
+//
+// The account lookup keys on customer_id and the gift-card lookup on
+// card_number (the bearer credential). A WHERE widened to also match the
+// row id -- the shape the core gift-card door uses -- would resolve a
+// balance to whoever presents an internal id (ids leak into logs,
+// receipts and sync payloads; the card number is the secret), and when
+// one holder's id equals another holder's credential it would project
+// whichever row the scan hits first: one holder's points/minor units
+// spendable by another. No earlier probe ever equalled a stored id, so
+// that mutant survived. Seed the collision directly: the first row's id
+// is the second holder's credential, and only the credential match may
+// resolve.
+#[test]
+fn row_id_never_resolves_another_holders_balance() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-a", "A");
+    seed_customer(&conn, "cust-b", "B");
+    // Account A's row id is customer B's id; B's own account holds 222.
+    seed_loyalty_account(&conn, "cust-b", "cust-a", 111, 1111);
+    seed_loyalty_account(&conn, "acct-b", "cust-b", 222, 2222);
+    // Card A's row id is card B's number; B's card holds 22_200.
+    seed_gift_card(&conn, "GC-B", "GC-A", 11_100, "IDR");
+    seed_gift_card(&conn, "gc-b", "GC-B", 22_200, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+
+    let acct = repo.get_account_by_customer("cust-b").unwrap().unwrap();
+    assert_eq!(acct.id, "acct-b", "customer_id match, never the id match");
+    assert_eq!(acct.points, 222);
+    assert_eq!(acct.lifetime_points, 2222);
+
+    let card = repo.get_gift_card_by_number("GC-B").unwrap().unwrap();
+    assert_eq!(card.id, "gc-b", "card_number match, never the id match");
+    assert_eq!(card.current_balance_minor, 22_200);
+
+    // A bare row id with no credential twin resolves nothing at all.
+    assert!(repo.get_account_by_customer("acct-b").unwrap().is_none());
+    assert!(repo.get_gift_card_by_number("gc-b").unwrap().is_none());
+}
