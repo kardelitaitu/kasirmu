@@ -2101,3 +2101,53 @@ fn archive_with_uncreatable_entry_components_is_rejected() {
         .expect("255-byte component and reserved lookalikes must stay legal");
     assert_eq!(archive.len(), 4);
 }
+
+/// A pre-existing FIFO at an entry's target path must refuse, not
+/// block: `write_contained` refused symlinks at the target but then
+/// wrote with plain `fs::write`, whose open waits for a reader, so
+/// one planted FIFO in the destination hung extraction forever --
+/// the write-side twin of the archive/sidecar FIFO refusals. A
+/// directory at the target likewise refuses by name instead of
+/// surfacing as a bare io error from the write.
+#[cfg(unix)]
+#[test]
+fn extract_to_refuses_preexisting_fifo_at_entry_target() {
+    let manifest = br#"{"id": "fifoed", "name": "Fifoed", "version": "1.0.0"}"#;
+    let dest = kasirmu_test_support::tempdir();
+    let status = std::process::Command::new("mkfifo")
+        .arg(dest.path().join("evil.lua"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("evil.lua", b"-- payload")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "fifoed.kasirpkg").unwrap();
+    let err = archive
+        .extract_to(dest.path())
+        .expect_err("extract onto a pre-existing FIFO must refuse, not hang");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "expected Archive refusal, got {err:?}"
+    );
+}
+
+/// Extracting over an existing regular file replaces it exactly:
+/// a shorter entry must not leave the tail of the previous longer
+/// file behind (the write opens without `truncate` so the handle
+/// can be checked regular first, then truncates explicitly).
+#[test]
+fn extract_to_over_existing_longer_file_truncates_exactly() {
+    let manifest = br#"{"id": "over", "name": "Over", "version": "1.0.0"}"#;
+    let dest = kasirmu_test_support::tempdir();
+    std::fs::write(
+        dest.path().join("main.lua"),
+        b"-- a much longer previous script",
+    )
+    .unwrap();
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("main.lua", b"-- new")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "over.kasirpkg").unwrap();
+    archive.extract_to(dest.path()).unwrap();
+    assert_eq!(
+        std::fs::read(dest.path().join("main.lua")).unwrap(),
+        b"-- new"
+    );
+}
