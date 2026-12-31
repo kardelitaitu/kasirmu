@@ -778,6 +778,32 @@ describe('buildReprintReceipt prints what the sale actually recorded', () => {
     expect(args.reprintStamp).toBe('*** REPRINT ***');
   });
 
+  it('stamps a fully refunded sale as refunded and prints no tender', () => {
+    // A refund does not change the sale status: it stays 'completed' with its
+    // recorded cash tender, so the reprint used to read as a normal paid
+    // receipt even after every unit came back and the money was returned --
+    // the same reversed-payment paper the voided stamp exists to prevent.
+    const args = buildReprintReceipt(
+      makeSaleDetail({ refundedQtyByLine: { 'sline-1': 1 } }),
+      { ...labels, refundedStamp: 'REFUNDED' },
+    );
+    expect(args.reprintStamp).toBe('*** REPRINT *** \u2014 REFUNDED');
+    expect(args.payments).toEqual([]);
+    expect(args.tendersUnavailableNote).toBeUndefined();
+  });
+
+  it('stamps a partially refunded sale but keeps its recorded tender', () => {
+    // Part of the sale still stands and was paid for, so the tender row is
+    // still true; the stamp is what stops the copy reading as the net amount
+    // the customer ultimately paid.
+    const detail = makeSaleDetail({ refundedQtyByLine: { 'sline-1': 1 } });
+    detail.lines = [{ ...detail.lines[0]!, qty: 2 }];
+    const args = buildReprintReceipt(detail, { ...labels, refundedStamp: 'REFUNDED' });
+    expect(args.reprintStamp).toBe('*** REPRINT *** \u2014 REFUNDED');
+    expect(args.payments).toHaveLength(1);
+    expect(args.payments?.[0]?.method).toBe('cash');
+  });
+
   it('degrades a legacy line with no prices to zero in the sale currency, and a detail with no subtotal to its total', () => {
     // Legacy rows predate columns the wire now always sends. The reprint must
     // print zeros in the SALE currency, never NaN and never a second currency.

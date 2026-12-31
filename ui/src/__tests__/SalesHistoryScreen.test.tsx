@@ -1528,6 +1528,27 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
     expect(args.tendersUnavailableNote).toBeUndefined();
   });
 
+  it('reprint of a fully refunded sale stamps Refunded and prints no tender', async () => {
+    // The sale status stays 'completed' after a refund, so without the
+    // refunded stamp the copy read as a normal paid receipt for money that
+    // was handed back. The detail itself carries refundedQtyByLine, so the
+    // stamp does not depend on the separate refunds read having answered.
+    const detail = { ...sampleDetail, refundedQtyByLine: { 'line-1': 2 } };
+    mockPrintSalesReceipt.mockResolvedValue({ printed: true });
+    mockListRefunds.mockResolvedValue([]);
+    await openFirstSaleDetail(detail);
+
+    fireEvent.click(screen.getByRole('button', { name: /reprint/i }));
+
+    await waitFor(() => expect(mockPrintSalesReceipt).toHaveBeenCalled());
+    const args = mockPrintSalesReceipt.mock.calls[0]![1] as {
+      payments: unknown[];
+      reprintStamp?: string;
+    };
+    expect(args.payments).toEqual([]);
+    expect(args.reprintStamp).toBe('REPRINT \u2014 Refunded');
+  });
+
   it('does not offer a refund once every unit has been refunded', async () => {
     // REFUND-ACTION-ALWAYS-OFFERED-01: the action was gated only on the refund read
     // having answered, so a sale refunded in full still offered "Refund" and the

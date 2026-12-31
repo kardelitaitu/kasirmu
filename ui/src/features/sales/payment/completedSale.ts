@@ -30,6 +30,7 @@ import { courseLabel, type CartLine, type Money } from '@/types/domain';
 import type { LineItemDto, PaymentDto, PrintSalesReceiptArgs, SaleDetail } from '@/api/sales';
 import type { ActiveMarketProfile } from '@/api/regional';
 import { bareTableNumber } from '../utils/tableLabel';
+import { isFullyRefunded } from '../fullyRefunded';
 
 /**
  * The date line the printer prints VERBATIM, computed as the store's trading day.
@@ -618,6 +619,13 @@ export interface ReprintReceiptLabels {
    *  recorded tender, so without this the copy reads as proof of a payment
    *  the void reversed. Omitted for a completed sale. */
   statusStamp?: string;
+  /** Localized refunded label (`refund-status-refunded`), appended to the
+   *  reprint stamp when the detail records any refunded quantity. A refund
+   *  does not change the sale status -- it stays completed with its recorded
+   *  tender -- so without this a fully refunded sale reprints as a normal
+   *  paid receipt for money that was handed back. The builder decides from
+   *  `detail.refundedQtyByLine`; the caller only supplies the word. */
+  refundedStamp?: string;
 }
 
 /**
@@ -665,6 +673,25 @@ export function buildReprintReceipt(
   // unrecorded.
   const notCompleted = detail.status !== 'completed';
   const statusStamp = labels.statusStamp?.trim();
+  // A refund leaves the status 'completed' and the recorded tender intact,
+  // so the status arm above never fires for it. The detail carries the
+  // refunded quantity per line: any of it stamps the copy, and when every
+  // unit came back the tender row is suppressed for the same reason as a
+  // void -- it would assert a payment that was fully reversed. A partial
+  // refund keeps the tender (part of the sale still stands and was paid)
+  // and relies on the stamp to stop the copy reading as the net paid.
+  // `isFullyRefunded` is the same definition the refund action gates on, so
+  // paper and screen cannot disagree about "fully".
+  const refundedEntries = Object.entries(detail.refundedQtyByLine ?? {}).filter(
+    ([, qty]) => qty > 0,
+  );
+  const fullyRefunded =
+    refundedEntries.length > 0 &&
+    isFullyRefunded(detail.lines, [
+      { lines: refundedEntries.map(([sale_line_id, qty]) => ({ sale_line_id, qty })) },
+    ]);
+  const refundedStamp =
+    refundedEntries.length > 0 ? labels.refundedStamp?.trim() : undefined;
   return {
     date: detail.createdAt,
     // Phase 4: print the frozen hierarchy code, never the sale UUID.
@@ -698,7 +725,7 @@ export function buildReprintReceipt(
       ? { serviceCharge: { minorUnits: detail.serviceChargeMinor!, currency: detail.total.currency } }
       : {}),
     total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
-    payments: tendersUnprovable || notCompleted
+    payments: tendersUnprovable || notCompleted || fullyRefunded
       ? []
       : [
           {
@@ -709,8 +736,12 @@ export function buildReprintReceipt(
               : null,
           },
         ],
-    reprintStamp: statusStamp ? `${labels.reprintStamp} \u2014 ${statusStamp}` : labels.reprintStamp,
-    ...(tendersUnprovable && !notCompleted ? { tendersUnavailableNote: labels.tendersUnavailableNote } : {}),
+    reprintStamp: [labels.reprintStamp, statusStamp, refundedStamp]
+      .filter(Boolean)
+      .join(' \u2014 '),
+    ...(tendersUnprovable && !notCompleted && !fullyRefunded
+      ? { tendersUnavailableNote: labels.tendersUnavailableNote }
+      : {}),
     fakturPajak: detail.fakturPajak?.formatted ?? null,
     statutoryNumber: detail.statutoryNumber ?? null,
     isInvoice: Boolean(detail.statutoryNumber),

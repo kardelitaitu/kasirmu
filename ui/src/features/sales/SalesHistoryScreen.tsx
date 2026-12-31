@@ -728,6 +728,10 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
         ...(detail.status !== 'completed'
           ? { statusStamp: requiredLocalized(l10n, statusFluentId(detail.status)) }
           : {}),
+        // A refunded sale still reads 'completed', so it needs its own stamp
+        // word; buildReprintReceipt decides from the detail's refunded
+        // quantities whether it applies (and whether the tender row goes).
+        refundedStamp: requiredLocalized(l10n, 'refund-status-refunded'),
       }));
       addToast({
         message: requiredLocalized(l10n, 'sales-history-reprint-success'),
