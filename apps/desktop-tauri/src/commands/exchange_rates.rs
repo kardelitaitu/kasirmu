@@ -30,8 +30,7 @@ use modules_currency::commands::{CreateExchangeRateArgs, ExchangeRateDto};
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// Shared validation for exchange-rate creation (CUR-05), used by both
-/// the legacy and scoped command paths so the two cannot drift.
+/// Validation for exchange-rate creation (CUR-05) on the scoped path.
 ///
 /// The rules live in `kasirmu_bridge::currency::validate_create_rate_args`; this
 /// adapter exists so both the shell and its tests keep seeing `AppError`.
@@ -40,34 +39,15 @@ fn validate_create_rate_args(args: &CreateExchangeRateArgs) -> Result<(), AppErr
     kasirmu_bridge::currency::validate_create_rate_args(args).map_err(AppError::from)
 }
 
-#[tauri::command]
-/// Create a global exchange rate.
-///
-/// Legacy compatibility command: it operates on the global catalog database,
-/// which carries no store or location context, so effective_date defaults to
-/// the UTC business date (Utc::now()). That is the deliberate, documented
-/// contract for the global path - see ADR #48 (Decision 3). Location-scoped
-/// callers must use create_exchange_rate_scoped, which resolves the business
-/// date in the store's IANA zone instead. Do not fix this to a timezone: with
-/// no store in scope there is no location whose zone could apply.
-pub async fn create_exchange_rate(
-    args: CreateExchangeRateArgs,
-    state: State<'_, AppState>,
-) -> Result<ExchangeRateDto, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::currency::create_exchange_rate(&ctx, &args)
-        .await
-        .map_err(Into::into)
-}
-
 // ── Scoped variants (CUR-03) ─────────────────────────────────────────
 //
-// The legacy commands above operate on the global database and are kept
-// only as compatibility wrappers for single-store deployments. Scoped
-// variants resolve the store from the session token and enforce
-// `SETTINGS_READ` / `SETTINGS_EDIT` on the backend, so multi-store
-// deployments cannot mutate another store's currency configuration.
-// The gates now run inside the bridge, in the same order as before.
+// The unscoped global-database door that used to sit above was never
+// registered (no session, no permission) and was deleted 2026-12-31;
+// the defined-vs-registered pin in registration_gate_tests.rs keeps it
+// deleted. Scoped variants resolve the store from the session token
+// and enforce `SETTINGS_READ` / `SETTINGS_EDIT` on the backend, so
+// multi-store deployments cannot mutate another store's currency
+// configuration. The gates run inside the bridge.
 
 /// List exchange rates in the store resolved from a session token. ADR #7.
 ///
@@ -106,8 +86,7 @@ pub async fn list_latest_exchange_rates_scoped(
 /// Create an exchange rate in the store resolved from a session token. ADR #7.
 ///
 /// CUR-03: resolves the store from the session and enforces
-/// `SETTINGS_EDIT` on the backend. CUR-05 validation is shared with the
-/// legacy path.
+/// `SETTINGS_EDIT` on the backend, after CUR-05 validation.
 #[tauri::command]
 #[specta::specta]
 pub async fn create_exchange_rate_scoped(
