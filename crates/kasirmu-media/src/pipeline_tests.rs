@@ -694,3 +694,51 @@ fn transform_surfaces_original_variant_encode_failure() {
         "encode failure must surface, got {result:?}"
     );
 }
+
+#[test]
+fn byte_entry_points_enforce_default_ingestion_limits() {
+    // Mutation survivors: one byte-level entry passing
+    // max_input_bytes = u64::MAX, and another passing
+    // max_pixels = u64::MAX, both passed — only max_side was pinned
+    // at the byte entries. The decode door promises every public
+    // entry applies MediaLimits::default() whole, so each entry must
+    // refuse oversized garbage on size before decode, and a header
+    // claiming 8192x8192 (side at the cap, 67.1M pixels over the 40M
+    // cap) from the probe alone.
+    let oversized = vec![0u8; 20 * 1024 * 1024 + 1];
+    // PNG signature + IHDR (8192x8192, 8-bit RGB, correct CRCs) with
+    // empty IDAT/IEND stubs: dimensions are probe-readable, but no
+    // pixel data follows, so only the limits check can refuse it as
+    // InvalidDimensions rather than a decode error.
+    let header_only: [u8; 57] = [
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0,
+        0x20, 0, 0, 0, 0x20, 0, 8, 2, 0, 0, 0, 0xFD, 0xC8, 0x5D, 0x0E, 0, 0, 0, 0, b'I', b'D',
+        b'A', b'T', 0x35, 0xAF, 0x06, 0x1E, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60,
+        0x82,
+    ];
+    for input in [&oversized[..], &header_only[..]] {
+        let result = crate::compress::compress(input, ImageFormat::Jpeg, Quality::Medium);
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "compress must refuse {} input bytes on limits",
+            input.len()
+        );
+        let result = crate::thumbnail::generate_thumbnail(input, ImageDimensions::new(64, 64));
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "thumbnail must refuse {} input bytes on limits",
+            input.len()
+        );
+        let result = crate::crop::auto_crop(input, CropMode::TrimBorders, None);
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "crop must refuse {} input bytes on limits",
+            input.len()
+        );
+    }
+
+    // The one documented exemption: WebP compress is a byte-level
+    // pass-through that decodes nothing, so no limit applies to it.
+    let out = crate::compress::compress(&oversized, ImageFormat::WebP, Quality::Low).unwrap();
+    assert_eq!(out, oversized);
+}
