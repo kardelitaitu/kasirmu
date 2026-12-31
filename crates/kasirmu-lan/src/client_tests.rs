@@ -685,6 +685,143 @@ async fn oversized_noise_uplink_is_dropped_without_disconnecting() {
         .await;
 }
 
+/// Boundary twin of the oversized drop: an uplink of exactly the
+/// Noise plaintext cap (`NOISE_MAX_FRAME - 16`) is deliverable and
+/// must be sent, not dropped with the oversized lines. Mutation pin
+/// (2026-12-31): `>` -> `>=` on the client Noise uplink cap survived
+/// the suite before the exact cap was asserted end to end.
+#[tokio::test]
+async fn noise_uplink_exactly_at_the_plaintext_cap_is_delivered() {
+    let cap = crate::noise::NOISE_MAX_FRAME - 16;
+    // A JSON object (identity-claim-free, so the peer dispatches it)
+    // padded to exactly the cap.
+    // Only kds./table./crdt.-prefixed lines dispatch to the uplink
+    // handler, so the padding rides a kds. line.
+    let overhead = r#"{"type":"kds.pad","pad":""}"#.len();
+    let at_cap = format!(
+        r#"{{"type":"kds.pad","pad":"{}"}}"#,
+        "x".repeat(cap - overhead)
+    );
+    assert_eq!(at_cap.len(), cap);
+
+    let bind_addr = "127.0.0.1:19190".to_string();
+    let (uplink_tx, mut uplink_rx) = tokio::sync::mpsc::channel(10);
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec![],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    let psk = "secret-at-cap";
+    let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.to_string()))
+        .with_discovery(serde_json::to_string(&discover).unwrap())
+        .with_uplink_handler(Arc::new(move |msg| {
+            let _ = uplink_tx.try_send(msg);
+        }))
+        .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true);
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let config = LanClientConfig {
+        server_addr: bind_addr,
+        psk: Some(psk.to_string()),
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-at-cap".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (client_handle, mut event_rx) = start_lan_client(config);
+    let first = timeout(Duration::from_secs(8), event_rx.recv())
+        .await
+        .expect("timed out waiting for discovery")
+        .expect("channel error");
+    assert!(matches!(first, LanEvent::Discovery(_)), "got {first:?}");
+
+    client_handle.send(at_cap.clone()).expect("queue at-cap");
+    let received = timeout(Duration::from_secs(8), uplink_rx.recv())
+        .await
+        .expect("uplink exactly at the Noise cap never arrived")
+        .expect("uplink channel closed");
+    assert_eq!(received, at_cap);
+    client_handle.stop();
+}
+
+/// Only a connection that proved itself (discovery answered) earns a
+/// backoff reset, and it must actually get one: after repeated
+/// established sessions drop, the redial delay stays at the initial
+/// 200ms instead of doubling per drop. Mutation pin (2026-12-31):
+/// inverting the established check survived the suite. Margins are
+/// wide (asserted under 900ms against a 200ms reset delay; the
+/// mutant's fourth redial waits 1600ms).
+#[tokio::test]
+async fn established_sessions_reset_the_reconnect_backoff() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-backoff".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, _event_rx) = start_lan_client(config);
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec![],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    let response = format!("{}\n", serde_json::to_string(&discover).unwrap());
+
+    let mut last_drop: Option<std::time::Instant> = None;
+    let mut redial_delays = Vec::new();
+    for _ in 0..5 {
+        let (stream, _) = timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("client never redialled")
+            .unwrap();
+        if let Some(dropped) = last_drop {
+            redial_delays.push(dropped.elapsed());
+        }
+        let mut reader = tokio::io::BufReader::new(stream);
+        let mut line = String::new();
+        timeout(Duration::from_secs(3), reader.read_line(&mut line))
+            .await
+            .expect("discover line timed out")
+            .unwrap();
+        reader
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+        // Let the client read the discovery answer (that is what
+        // marks the session established) before dropping it.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(reader);
+        last_drop = Some(std::time::Instant::now());
+    }
+    handle.stop();
+    assert_eq!(redial_delays.len(), 4, "four redials measured");
+    assert!(
+        redial_delays[3] < Duration::from_millis(900),
+        "fourth redial after established sessions took {:?}; \
+         backoff was not reset (delays: {redial_delays:?})",
+        redial_delays[3]
+    );
+}
+
 #[tokio::test]
 async fn oversized_plain_uplink_is_dropped_without_disconnecting() {
     // The appended newline counts against the bounded reader's cap,
