@@ -341,9 +341,10 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                         // batch and its outcome decides the
                                         // announcement.
                                         let store = kasirmu_core::db::Store::new(&db);
-                                        let outcome = run_crdt_delta(belongs, || {
-                                            store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
-                                        });
+                                        let (outcome, landed) =
+                                            run_crdt_delta_counting(belongs, || {
+                                                store.apply_crdt_delta_batch(&delta.batch)
+                                            });
                                         match &outcome {
                                             CrdtDeltaOutcome::Applied => {}
                                             CrdtDeltaOutcome::SkippedForeignTenant => {
@@ -358,7 +359,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                                 );
                                             }
                                         }
-                                        announce = outcome.should_announce();
+                                        announce = landed;
                                     }
                                     Err(e) => {
                                         tracing::warn!(
@@ -644,6 +645,30 @@ async fn next_lan_event(
             Err(RecvError::Closed) => return None,
         }
     }
+}
+
+/// Run one received CRDT batch and judge whether it may be
+/// announced as received. `apply_crdt_delta_batch` counts rows
+/// actually inserted: a replay (INSERT OR IGNORE) and an empty
+/// batch both insert 0, so discarding that count -- the old
+/// `.map(|_| ())` -- announced a replication that landed nothing
+/// new, on the normal reconnect/retry shape. Only a batch that
+/// belonged, applied, and inserted at least one row announces;
+/// the outcome still rides back for the caller's logging. The
+/// desktop arm carries the same verdict as an AlreadyHeld
+/// outcome; mobile's outcome type lives in `lan_crdt`, so the
+/// count is judged here instead of widening that type.
+fn run_crdt_delta_counting<E>(
+    belongs_to_store: bool,
+    apply: impl FnOnce() -> Result<usize, E>,
+) -> (CrdtDeltaOutcome<E>, bool) {
+    let mut inserted = None;
+    let outcome = run_crdt_delta(belongs_to_store, || {
+        inserted = Some(apply()?);
+        Ok(())
+    });
+    let landed = outcome.should_announce() && inserted.is_some_and(|rows| rows > 0);
+    (outcome, landed)
 }
 
 #[cfg(test)]

@@ -180,3 +180,38 @@ async fn reading_lan_config_never_holds_the_db_lock_while_waiting_for_terminal_i
     // and the pass sits out, exactly as an unreadable config does.
     assert!(read.await.is_none());
 }
+
+/// A replayed or empty CRDT batch inserts nothing and must not be
+/// announced as received: `apply_crdt_delta_batch` counts rows
+/// actually inserted (0 on a replay under INSERT OR IGNORE, 0 for
+/// an empty batch), and the receive arm used to discard that count
+/// (`.map(|_| ())`), so a peer re-sending a batch this store
+/// already held -- the normal reconnect/retry shape -- announced
+/// `sync:crdt-delta-received` again, and an empty batch announced a
+/// replication that carried nothing. The desktop arm fixed the
+/// same flaw with an AlreadyHeld outcome; mobile's outcome type
+/// lives in `lan_crdt`, so the inserted count is judged here.
+#[test]
+fn a_replayed_or_empty_crdt_batch_is_not_announced_as_received() {
+    let (outcome, announce) = run_crdt_delta_counting::<String>(true, || Ok(2));
+    assert!(matches!(outcome, CrdtDeltaOutcome::Applied));
+    assert!(announce, "a batch that inserted rows landed: announce");
+
+    let (outcome, announce) = run_crdt_delta_counting::<String>(true, || Ok(0));
+    assert!(matches!(outcome, CrdtDeltaOutcome::Applied));
+    assert!(
+        !announce,
+        "a replay or empty batch inserted nothing: no announcement"
+    );
+
+    let (outcome, announce) = run_crdt_delta_counting::<String>(false, || {
+        panic!("a foreign tenant's batch must never be applied")
+    });
+    assert!(matches!(outcome, CrdtDeltaOutcome::SkippedForeignTenant));
+    assert!(!announce);
+
+    let (outcome, announce) =
+        run_crdt_delta_counting::<String>(true, || Err("write failed".to_string()));
+    assert!(matches!(outcome, CrdtDeltaOutcome::ApplyFailed(_)));
+    assert!(!announce);
+}
