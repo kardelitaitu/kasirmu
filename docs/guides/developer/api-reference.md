@@ -502,11 +502,13 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 - **`list_pending_lan_peers_scoped`** [D] — List LAN peers pending pin approval, expired entries pruned (settings:edit).
 - **`reject_lan_peer_scoped`** [D] — Reject one pending LAN peer, dropping its enrolment entry (settings:edit).
 
-### `commands::ledger` (8)
+### `commands::ledger` (11)
 
 General ledger for the session store, both shells. Reads require
 `settings:read`, edits `settings:edit`; the store is resolved from the
-session token (ADR #7) and the tenant is the store's `default` tenant.
+session token (ADR #7) and the tenant is the store's `default` tenant for
+accounts, mappings, statements and the journal list; journal detail and
+reversal resolve by journal id within the session store.
 Accounts, mappings and statements are in the store's configured default
 currency (IDR when unset; an empty configured currency refuses `Invalid`).
 There is no local-API/HTTP surface for these commands. Posting is opt-in
@@ -524,6 +526,9 @@ then fail-closed, rolling the settlement back).
 - **`get_ledger_trial_balance_scoped`** [D+T] — Debit and credit totals per account, all posted journals, minor units. Requires `settings:read`.
 - **`get_ledger_income_statement_scoped`** [D+T] — Income statement for an inclusive `YYYY-MM-DD` period, interpreted as UTC days; an end before the start refuses `Invalid`. Requires `settings:read`.
 - **`get_ledger_balance_sheet_scoped`** [D+T] — Balance sheet as of the end of an inclusive `YYYY-MM-DD` date (UTC). Requires `settings:read`.
+- **`list_ledger_journals_scoped`** [D+T] — List committed journal headers for the store currency, oldest first (`posted_at`, then id); `limit` defaults to 50 and is clamped to 1–200, `offset` defaults to 0. Requires `settings:read`.
+- **`get_ledger_journal_scoped`** [D+T] — Load one committed journal with its lines (account code/name, debit/credit, minor units) in posting order; an unknown id returns `null`. Requires `settings:read`.
+- **`reverse_ledger_journal_scoped`** [D+T] — Post the mirrored reversal journal for one journal (original untouched; optional `reason` trimmed and appended to the reversal description). Returns `false` when already reversed, so a retry is idempotent; reversing a reversal or an unknown id refuses `Invalid`. Requires `settings:edit`.
 
 ### `commands::legal_entities` (4)
 

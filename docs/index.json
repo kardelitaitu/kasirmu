@@ -2847,7 +2847,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1130,
+   "lines": 1135,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2878,7 +2878,7 @@
     "commands::kdsdevice (6)",
     "commands::kdsrouting (3)",
     "commands::lanpeers (3)",
-    "commands::ledger (8)",
+    "commands::ledger (11)",
     "commands::legalentities (4)",
     "commands::license (12)",
     "commands::localapi (10)",
