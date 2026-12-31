@@ -549,3 +549,72 @@ async fn delete_removes_the_variant_and_each_write_door_refuses_a_reader() {
     ));
     let _ = permissions::PRODUCTS_READ;
 }
+
+#[tokio::test]
+async fn half_a_price_is_refused_instead_of_silently_dropped() {
+    // The bridge twin refuses exactly one of price_minor/currency
+    // (`variant_price`): silently dropping half a price creates (or
+    // keeps) a variant priced differently from what the caller sent,
+    // with no signal to correct it. The tablet doors must refuse the
+    // same way, and an update patch carrying half a price must apply
+    // none of its other fields either.
+    let (state, _temp_dir) = variant_state();
+    let app = variant_app(state);
+    let t = VA_TOKEN.to_string();
+
+    let mut amount_only = create_args("TEA-L");
+    amount_only.currency = None;
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), amount_only, app.state()).await,
+        Err(AppError::Invalid(message))
+            if message.contains("price_minor and currency must be provided together")
+    ));
+
+    let mut currency_only = create_args("TEA-L");
+    currency_only.price_minor = None;
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), currency_only, app.state()).await,
+        Err(AppError::Invalid(message))
+            if message.contains("price_minor and currency must be provided together")
+    ));
+
+    let listed = list_product_variants_scoped(t.clone(), PARENT_SKU.into(), app.state())
+        .await
+        .expect("list variants");
+    assert!(listed.is_empty(), "a refused create stored a variant");
+
+    create_product_variant_scoped(t.clone(), create_args("TEA-L"), app.state())
+        .await
+        .expect("create variant");
+
+    let mut patch = update_args("TEA-L");
+    patch.name = Some("Renamed".into());
+    patch.price_minor = Some(9_999);
+    assert!(matches!(
+        update_product_variant_scoped(t.clone(), patch, app.state()).await,
+        Err(AppError::Invalid(message))
+            if message.contains("price_minor and currency must be provided together")
+    ));
+
+    let mut patch = update_args("TEA-L");
+    patch.currency = Some("USD".into());
+    assert!(matches!(
+        update_product_variant_scoped(t.clone(), patch, app.state()).await,
+        Err(AppError::Invalid(message))
+            if message.contains("price_minor and currency must be provided together")
+    ));
+
+    let after = get_product_variant_scoped(t, "TEA-L".into(), app.state())
+        .await
+        .expect("reread")
+        .expect("variant present");
+    assert_eq!(after.name, "Large", "a refused patch renamed the variant");
+    assert_eq!(
+        after
+            .price
+            .as_ref()
+            .map(|m| (m.minor_units, m.currency.as_str())),
+        Some((6_500, "IDR")),
+        "a refused patch repriced the variant"
+    );
+}
