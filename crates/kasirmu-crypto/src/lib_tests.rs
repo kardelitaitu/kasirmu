@@ -3401,3 +3401,40 @@ fn merged_corrupted_envelope_version_tail_matches_window_bar() {
         assert_eq!(decrypt_smtp_at_rest(&lookalike).unwrap(), lookalike);
     }
 }
+
+/// Mutation survivor: `is_current_envelope` judged by key-id alone.
+/// The relabelled-kid case cannot kill that mutant (the kid itself
+/// mismatches), and the tampered-payload case never asked the predicate.
+/// A row carrying the CURRENT kid over a payload that does not open
+/// under the current key — bit-rot, or a foreign payload transplanted
+/// under a copied current header — must not report current: a resumable
+/// sweep trusting the label would tally it AlreadyCurrent and skip it,
+/// instead of surfacing it Unreadable before the outgoing key retires.
+#[test]
+fn current_kid_over_unopenable_payload_is_not_current_or_skippable() {
+    let sealed = encrypt_sync_api_key("rotation-secret").unwrap();
+    assert!(is_current_envelope(AtRestFamily::SyncApiKey, &sealed));
+
+    // Flip one payload character; the header (and current kid) is intact.
+    let mut bytes = sealed.clone().into_bytes();
+    let last = bytes.len() - 1;
+    bytes[last] = if bytes[last] == b'A' { b'B' } else { b'A' };
+    let tampered = String::from_utf8(bytes).unwrap();
+    assert_eq!(
+        survey_envelope(&tampered),
+        EnvelopeSurvey::V2 {
+            key_id: current_key_id(AtRestFamily::SyncApiKey)
+        },
+        "the tampered row still carries the current kid"
+    );
+    assert!(
+        !is_current_envelope(AtRestFamily::SyncApiKey, &tampered),
+        "the tag, not the label, decides currency"
+    );
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::SyncApiKey, &tampered).unwrap(),
+        RewrapOutcome::Unreadable,
+        "a sweep must surface the row, never skip it as already current"
+    );
+    assert_eq!(rewrap(AtRestFamily::SyncApiKey, &tampered).unwrap(), None);
+}
