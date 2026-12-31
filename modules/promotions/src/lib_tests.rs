@@ -300,3 +300,86 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     );
     assert!(manifest.database_namespace.is_empty());
 }
+
+/// The error source chain is part of the contract callers walk when a
+/// discount refusal reaches the operator log, mirroring the purchasing
+/// stub: `Db` must keep the *original* rusqlite error as its source (the
+/// pins above assert a source exists and pin the rendered text, but never
+/// downcast the source itself, so a source-chain divergence would destroy
+/// the diagnostic a failed promotion lookup needs while staying green),
+/// and the leaf variants must claim no source. Validation text must also
+/// be carried verbatim from owned and borrowed inputs alike: rule-engine
+/// callers build messages with `format!` (owned) and pass static text
+/// through `Cow` (borrowed), and neither may be truncated, reworded, or
+/// rejected by a narrowed constructor signature when the engine migrates
+/// into this crate.
+#[test]
+fn error_source_chain_and_owned_validation_text() {
+    use std::error::Error as _;
+
+    let db: PromotionsError = rusqlite::Error::QueryReturnedNoRows.into();
+    let source = db
+        .source()
+        .expect("Db must keep the wrapped rusqlite error as its source");
+    assert!(
+        matches!(
+            source.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::QueryReturnedNoRows)
+        ),
+        "Db source must be the original rusqlite error, got {source:?}"
+    );
+    assert!(
+        PromotionsError::validation("discount_bps", "must be between 0 and 10000")
+            .source()
+            .is_none(),
+        "Validation is a leaf error and must claim no source"
+    );
+    assert!(
+        PromotionsError::NotFound {
+            entity: "promotion",
+            id: "promo-42".to_string(),
+        }
+        .source()
+        .is_none(),
+        "NotFound is a leaf error and must claim no source"
+    );
+
+    let owned = PromotionsError::validation(
+        "discount_bps",
+        format!("exceeds maximum for {}", "promo-42"),
+    );
+    assert!(
+        matches!(
+            owned,
+            PromotionsError::Validation {
+                field: "discount_bps",
+                ref message
+            } if message == "exceeds maximum for promo-42"
+        ),
+        "owned validation text must be carried verbatim"
+    );
+    let borrowed = PromotionsError::validation(
+        "discount_bps",
+        std::borrow::Cow::Borrowed("must be between 0 and 10000"),
+    );
+    assert!(
+        matches!(
+            borrowed,
+            PromotionsError::Validation { ref message, .. }
+                if message == "must be between 0 and 10000"
+        ),
+        "borrowed validation text must be carried verbatim"
+    );
+    let cow_owned = PromotionsError::validation(
+        "discount_bps",
+        std::borrow::Cow::Owned("must be between 0 and 10000".to_string()),
+    );
+    assert!(
+        matches!(
+            cow_owned,
+            PromotionsError::Validation { ref message, .. }
+                if message == "must be between 0 and 10000"
+        ),
+        "owned Cow validation text must be carried verbatim"
+    );
+}
