@@ -183,7 +183,16 @@ func marketPriceTiers() (map[string]map[string]float64, map[string]error) {
 				bad = fmt.Errorf("PRICE_TIERS_%s entry %q has a non-numeric amount — expected tier=amount pairs", cur, strings.TrimSpace(pair))
 				break
 			}
-			prices[strings.TrimSpace(parts[0])] = amt
+			// A duplicate tier is two prices for one tier: last-wins
+			// reported whichever came second with no error anywhere.
+			// Refuse like the provider maps (duplicate price id /
+			// gross_amount) — skipped and reported, never guessed.
+			tier := strings.TrimSpace(parts[0])
+			if _, dup := prices[tier]; dup {
+				bad = fmt.Errorf("PRICE_TIERS_%s has duplicate tier %q — one tier maps to exactly one price", cur, tier)
+				break
+			}
+			prices[tier] = amt
 		}
 		if bad != nil {
 			errs[cur] = bad
