@@ -745,6 +745,10 @@ fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested) -> bool
 /// epoch, and a garbled `released_at` cleared the holder's lease.
 /// No producer mints a non-RFC-3339 stamp, so refusing whole loses
 /// no legitimate transition; the lease is left to its TTL.
+/// Likewise a present `held_cart_id`, matched verbatim downstream
+/// (UI conflict key, cart-keyed release), must name a tab:
+/// blank/padded/control refuses whole instead of squatting
+/// uncheckably, mirroring the desktop uplink arm.
 fn apply_judged_table_lease_event(
     tracker: &mut kasirmu_lan::TableLeaseTracker,
     event: &kasirmu_lan::TableSyncEvent,
@@ -752,7 +756,12 @@ fn apply_judged_table_lease_event(
 ) -> Option<TableLeaseAnnouncement> {
     let garbled = match event {
         kasirmu_lan::TableSyncEvent::LockAcquired(lock)
-            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none() =>
+            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none()
+                || foundation::identity::validate_optional_identity_exact(
+                    "cart",
+                    lock.held_cart_id.as_deref(),
+                )
+                .is_err() =>
         {
             Some((&lock.table_id, &lock.terminal_id, &lock.acquired_at))
         }
@@ -768,7 +777,7 @@ fn apply_judged_table_lease_event(
             table_id = %table_id,
             terminal = %terminal_id,
             stamp = %stamp,
-            "refusing a replicated table lease frame with an unparseable stamp"
+            "refusing a replicated table lease frame with a garbled stamp or held cart id"
         );
         return None;
     }

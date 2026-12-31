@@ -328,3 +328,66 @@ fn garbled_table_lease_stamps_are_refused_whole() {
     ));
     assert!(tracker.active_leases(NOW_MS + 3_000).is_empty());
 }
+
+/// Mobile twin of the desktop held-cart gate: `held_cart_id` is
+/// matched verbatim downstream (UI conflict key, cart-keyed release
+/// resolution in `lan_table_lease`), and both claim doors validate
+/// tab_id as an identity, so no producer mints a blank, padded, or
+/// control-bearing spelling. Yet the judged receive arm gated only
+/// the stamp: a garbled cart id installed a lease blocking the
+/// table in the replica while its warning sat under a key no tab
+/// checks and a cart-keyed holder release could never match it,
+/// lingering to TTL. Refuse whole; absent (legacy) and
+/// producer-shaped cart ids still acquire, and a garbled renewal
+/// leaves the live lease's real cart key untouched.
+#[test]
+fn garbled_held_cart_id_acquire_is_refused_whole() {
+    const NOW_MS: u64 = 1_800_000_000_000;
+    let acquire = |cart: Option<&str>, acquired_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+            table_id: "tbl-7".to_string(),
+            terminal_id: "term-b".to_string(),
+            terminal_label: None,
+            held_cart_id: cart.map(str::to_string),
+            lease_ttl_ms: 300_000,
+            acquired_at: acquired_at.to_string(),
+        })
+    };
+    for cart in ["", "   ", " cart-9", "cart-9 ", "cart\u{7}9"] {
+        let mut tracker = kasirmu_lan::TableLeaseTracker::new();
+        assert_eq!(
+            apply_judged_table_lease_event(
+                &mut tracker,
+                &acquire(Some(cart), "2026-12-30T03:00:00.000Z"),
+                NOW_MS
+            ),
+            None,
+            "garbled held_cart_id {cart:?} must announce nothing"
+        );
+        assert!(
+            tracker.active_leases(NOW_MS).is_empty(),
+            "garbled held_cart_id {cart:?} must install nothing"
+        );
+    }
+    let mut tracker = kasirmu_lan::TableLeaseTracker::new();
+    assert!(matches!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &acquire(Some("cart-9"), "2026-12-30T03:00:00.000Z"),
+            NOW_MS
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &acquire(Some(" cart-10"), "2026-12-30T03:01:00.000Z"),
+            NOW_MS + 1_000
+        ),
+        None,
+        "a garbled-cart renewal must announce nothing"
+    );
+    let leases = tracker.active_leases(NOW_MS + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+}
