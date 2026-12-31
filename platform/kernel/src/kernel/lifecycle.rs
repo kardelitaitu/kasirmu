@@ -13,7 +13,7 @@ use crate::context::KernelContext;
 use crate::error::KernelError;
 use crate::event_bus::EventBus;
 use foundation::contracts::{Module, Service};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tracing::{debug, error, info};
 
 /// The module system kernel.
@@ -591,11 +591,23 @@ impl Kernel {
     /// duplicate dependency outright — but a module registered through
     /// [`register`](Self::register) never passed a manifest, so its edges
     /// are read as the set they mean.
+    ///
+    /// The order is deterministic: among the modules whose dependencies
+    /// are all satisfied, the smallest id resolves first, so load/start
+    /// order does not vary with `HashMap` iteration. Errors are likewise
+    /// deterministic — a missing dependency names the first module in id
+    /// order, and a circular-dependency error lists the unresolved ids
+    /// sorted.
     pub(crate) fn resolve_dependencies(&self) -> Result<Vec<&'static str>, KernelError> {
         let module_ids: HashSet<&str> = self.modules.keys().copied().collect();
         if module_ids.is_empty() {
             return Ok(Vec::new());
         }
+        // Every walk below goes in id order: the maps are `HashMap`s, so
+        // iterating them directly made the resolved order — and which
+        // missing dependency an error names — vary between instances.
+        let mut sorted_ids: Vec<&'static str> = self.modules.keys().copied().collect();
+        sorted_ids.sort_unstable();
 
         // Build the dependency graph: module → [its DISTINCT direct
         // dependencies].
@@ -611,10 +623,11 @@ impl Kernel {
         // relationship is a set: naming the edge twice does not create two
         // obligations, so the edge is counted once here.
         //
-        // Sorting is not required for correctness; it keeps the resolved
-        // order reproducible for a fixed module set.
         let mut graph: HashMap<&'static str, Vec<&'static str>> = HashMap::new();
-        for (&id, module) in &self.modules {
+        for &id in &sorted_ids {
+            let Some(module) = self.modules.get(id) else {
+                continue;
+            };
             let mut deps = collect_dependencies(module.as_ref());
             // Validate that all declared deps are registered.
             for &dep in &deps {
@@ -634,8 +647,10 @@ impl Kernel {
             in_degree.insert(id, graph.get(id).map_or(0, |d| d.len()));
         }
 
-        // Start with modules that have 0 dependencies.
-        let mut queue: VecDeque<&str> = module_ids
+        // Start with modules that have 0 dependencies. The ready set is
+        // ordered, so the smallest ready id always resolves next — a
+        // module unlocked mid-sort joins by id, not by discovery order.
+        let mut ready: BTreeSet<&'static str> = sorted_ids
             .iter()
             .filter(|id| *in_degree.get(*id).unwrap_or(&0) == 0)
             .copied()
@@ -643,25 +658,28 @@ impl Kernel {
 
         let mut sorted: Vec<&'static str> = Vec::new();
 
-        while let Some(id) = queue.pop_front() {
+        while let Some(id) = ready.pop_first() {
             sorted.push(id);
 
             // Find every module that depends on `id` and decrement its
             // in_degree.
-            for (&candidate, deps) in &graph {
+            for &candidate in &sorted_ids {
+                let Some(deps) = graph.get(candidate) else {
+                    continue;
+                };
                 if deps.contains(&id)
                     && let Some(deg) = in_degree.get_mut(candidate)
                 {
                     *deg = deg.saturating_sub(1);
                     if *deg == 0 {
-                        queue.push_back(candidate);
+                        ready.insert(candidate);
                     }
                 }
             }
         }
 
         if sorted.len() < module_ids.len() {
-            let unresolved: Vec<String> = module_ids
+            let unresolved: Vec<String> = sorted_ids
                 .iter()
                 .filter(|id| !sorted.contains(id))
                 .map(|s| (*s).to_string())

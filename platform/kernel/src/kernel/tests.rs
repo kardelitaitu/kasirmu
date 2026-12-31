@@ -1902,3 +1902,67 @@ fn late_service_waits_for_the_next_cycle() {
         "and is stopped with that cycle"
     );
 }
+
+/// Dependency resolution must be deterministic: among the modules whose
+/// dependencies are all satisfied, the smallest id goes first. The graph
+/// is keyed by `HashMap`, so seeding Kahn's queue from map iteration made
+/// the load/start order of independent modules vary between kernel
+/// instances (and a `pop_back` mutant survived the whole suite: no test
+/// pinned any order among ready modules). A module unlocked mid-sort
+/// joins the ready set by id, ahead of a larger id that was ready earlier.
+#[test]
+fn resolve_dependencies_orders_ready_modules_by_id() {
+    let mut kernel = Kernel::new();
+    // Registration order is deliberately scrambled.
+    for id in ["delta", "alpha", "charlie", "bravo"] {
+        kernel.register(Box::new(TestModule::new(id))).unwrap();
+    }
+    assert_eq!(
+        kernel.resolve_dependencies().unwrap(),
+        vec!["alpha", "bravo", "charlie", "delta"],
+        "independent modules resolve in id order, not map order"
+    );
+
+    // "aardvark" depends on "bravo": ready set starts {bravo, yankee},
+    // bravo goes first and unlocks aardvark, which then precedes yankee.
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(DepModule::new("yankee", &[])))
+        .unwrap();
+    kernel
+        .register(Box::new(DepModule::new("aardvark", &["bravo"])))
+        .unwrap();
+    kernel
+        .register(Box::new(DepModule::new("bravo", &[])))
+        .unwrap();
+    assert_eq!(
+        kernel.resolve_dependencies().unwrap(),
+        vec!["bravo", "aardvark", "yankee"],
+        "a newly unlocked module joins the ready set by id"
+    );
+}
+
+/// With several missing dependencies, the error names the first module
+/// in id order — the same determinism `verify_namespace_grants` and
+/// `verify_all` already guarantee — not whichever module map iteration
+/// happens to visit first.
+#[test]
+fn resolve_dependencies_names_first_missing_dependency_in_id_order() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(DepModule::new("zebra", &["ghost-z"])))
+        .unwrap();
+    kernel
+        .register(Box::new(DepModule::new("alpha", &["ghost-a"])))
+        .unwrap();
+    let err = kernel
+        .resolve_dependencies()
+        .expect_err("missing dependencies must refuse");
+    match err {
+        KernelError::MissingDependency { module, dep } => {
+            assert_eq!(module, "alpha");
+            assert_eq!(dep, "ghost-a");
+        }
+        other => panic!("expected MissingDependency, got {other:?}"),
+    }
+}
