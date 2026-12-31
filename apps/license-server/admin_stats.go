@@ -188,6 +188,15 @@ func marketPriceTiers() (map[string]map[string]float64, map[string]error) {
 			// Refuse like the provider maps (duplicate price id /
 			// gross_amount) — skipped and reported, never guessed.
 			tier := strings.TrimSpace(parts[0])
+			// An unknown or case-variant tier ("Pro", "prro") would be
+			// stored under a key no subscription tier_key ever matches:
+			// the market looked configured while every sub silently
+			// fell back to the USD estimate. Refuse like the provider
+			// maps (knownTierKey) — skipped and reported, never guessed.
+			if !knownTierKey(tier) {
+				bad = fmt.Errorf("PRICE_TIERS_%s entry %q has unknown tier %q — tiers: free/plus/pro/premium/enterprise", cur, strings.TrimSpace(pair), tier)
+				break
+			}
 			if _, dup := prices[tier]; dup {
 				bad = fmt.Errorf("PRICE_TIERS_%s has duplicate tier %q — one tier maps to exactly one price", cur, tier)
 				break
