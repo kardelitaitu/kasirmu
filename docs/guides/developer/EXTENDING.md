@@ -563,7 +563,15 @@ handler's terminal-identity check is its gate).
   quantity when no location rows exist, and is `null` when untracked.
   Products page by plain last-sku cursor too. Other list endpoints still
   return flat arrays; the `PaginatedResponse` component is forward-declared,
-  not wired.
+  not wired. Each known query parameter may be sent at most once on
+  `GET /api/v1/sales`, `GET /api/v1/refunds`
+  (`since`/`until`/`status`/`limit`/`after`), `GET /api/v1/inventory/stock`
+  (`limit`/`after`/`location_id`), and `GET /api/v1/reports/daily`
+  (`from`/`to`): a repeat — even with the same value — answers 400
+  `query parameter "<key>" must be sent at most once` rather than narrowing
+  to one value, so `?status=completed&status=voided` never silently drops a
+  status (use the comma form). Unknown parameters stay ignored, repeated or
+  not.
 - **Integration error taxonomy** (flat `{"error": ...}` bodies, §6
   above): 403 `insufficient_scope` with `required` naming the missing
   keys (empty `required` on admin-only/unmapped writes); 401
@@ -574,8 +582,8 @@ handler's terminal-identity check is its gate).
   `missing_token`; 422 at mint: `conflicting_scope_fields`,
   `empty_permissions`, `unknown_preset`, `unknown_permission` (with
   `rejected` naming the refused keys); 400 for bad list/report
-  parameters (a `status` filter on `/refunds`, missing or >366-day
-  daily range, non-integer `limit`).
+  parameters (a `status` filter on `/refunds`, a repeated known query
+  parameter, missing or >366-day daily range, non-integer `limit`).
 - **CORS** is an allowlist (`OZ_CORS_ORIGINS`; defaults to the website +
   Tauri origins). Empty ⇒ deny all cross-origin; `"*"` ⇒ dev opt-in.
 - **Security headers** on every response: `nosniff`, `X-Frame-Options: DENY`,
