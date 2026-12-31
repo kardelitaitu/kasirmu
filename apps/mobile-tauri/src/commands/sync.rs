@@ -26,11 +26,7 @@
 
 use tauri::{State, command};
 
-#[allow(unused_imports)] // sibling sync_tests.rs depends on it
-use kasirmu_core::settings::Settings;
 use kasirmu_core::sync_client::{self, PullResult, SyncAttemptResult};
-#[allow(unused_imports)] // sibling sync_tests.rs depends on it
-use rusqlite::Connection;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -43,19 +39,30 @@ pub use kasirmu_bridge::sync::{
     UpdateSyncSettingsArgs,
 };
 
-/// Persist sync settings atomically; the body is the bridge's.
-/// Retained as a named adapter: the offline suite seeds sync config
-/// through it.
-pub fn update_sync_settings_data(
-    conn: &rusqlite::Connection,
-    args: &UpdateSyncSettingsArgs,
-) -> Result<(), AppError> {
-    Ok(kasirmu_bridge::sync::update_sync_settings_data(conn, args)?)
-}
-
 #[cfg(test)]
 mod test_seams {
     use super::*;
+
+    // Test-only imports the sibling sync_tests.rs reaches through
+    // `use super::*`; kept behind cfg(test) with the adapters
+    // instead of the production shell count.
+    pub(super) use kasirmu_core::settings::Settings;
+    pub(super) use rusqlite::Connection;
+
+    /// Persist sync settings atomically; the body is the bridge's.
+    /// Test-only named adapter: the offline suite seeds sync config
+    /// through it, and the sibling suite pins its refusals. No
+    /// production door calls it (the scoped command delegates
+    /// straight to the bridge), so it lives behind cfg(test) --
+    /// re-exported below so `crate::commands::sync::
+    /// update_sync_settings_data` keeps resolving for the offline
+    /// suite.
+    pub(crate) fn update_sync_settings_data(
+        conn: &rusqlite::Connection,
+        args: &UpdateSyncSettingsArgs,
+    ) -> Result<(), AppError> {
+        Ok(kasirmu_bridge::sync::update_sync_settings_data(conn, args)?)
+    }
 
     /// Test-seam adapter: the body is the bridge's.
     pub(super) fn validate_pull_consent(args: &SyncPullArgs) -> Result<(), AppError> {
@@ -77,6 +84,8 @@ mod test_seams {
         )?)
     }
 }
+#[cfg(test)]
+pub(crate) use test_seams::update_sync_settings_data;
 #[cfg(test)]
 use test_seams::*;
 

@@ -32,13 +32,6 @@ use std::collections::HashMap;
 
 use tauri::{State, command};
 
-#[allow(unused_imports)] // sibling settings_tests.rs depends on it
-use kasirmu_core::settings::IngestPolicy;
-#[allow(unused_imports)] // sibling settings_tests.rs depends on it
-use kasirmu_core::{Settings, Store};
-#[allow(unused_imports)] // sibling settings_tests.rs depends on it
-use serde::Serialize;
-
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -57,6 +50,13 @@ pub use kasirmu_bridge::settings::{
 #[cfg(test)]
 mod test_seams {
     use super::*;
+
+    // Test-only imports the sibling settings_tests.rs reaches
+    // through `use super::*`; kept behind cfg(test) with the
+    // adapters instead of the production shell count.
+    pub(super) use kasirmu_core::settings::IngestPolicy;
+    pub(super) use kasirmu_core::{Settings, Store};
+    pub(super) use serde::Serialize;
 
     // ── Test-seam adapters ──────────────────────────────────────────
     // The sibling suite exercises these funnels directly; the bodies are
