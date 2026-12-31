@@ -3,7 +3,13 @@ import { act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { renderInAct } from '@/test-utils/renderInAct';
 import { withFluent } from '@/i18n/test-utils';
 import { GeneralLedgerScreen } from '@/features/settings/screens/GeneralLedgerScreen';
-import type { LedgerAccount, LedgerMapping, TrialBalanceRow } from '@/api/ledger';
+import type {
+  LedgerAccount,
+  LedgerBalanceSheet,
+  LedgerIncomeStatement,
+  LedgerMapping,
+  TrialBalanceRow,
+} from '@/api/ledger';
 import salesFtl from '@/locales/sales.ftl?raw';
 import settingsFtl from '@/locales/settings.ftl?raw';
 
@@ -85,6 +91,33 @@ function trialRow(over: Partial<TrialBalanceRow>): TrialBalanceRow {
 }
 
 // skipcq: JS-0067 -- ES module scope, not the global scope
+function incomeStatement(over: Partial<LedgerIncomeStatement>): LedgerIncomeStatement {
+  return {
+    rows: [],
+    totalRevenueMinor: 0,
+    totalCostOfGoodsSoldMinor: 0,
+    totalExpenseMinor: 0,
+    netIncomeMinor: 0,
+    currency: 'IDR',
+    ...over,
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function balanceSheet(over: Partial<LedgerBalanceSheet>): LedgerBalanceSheet {
+  return {
+    rows: [],
+    totalAssetsMinor: 0,
+    totalLiabilitiesMinor: 0,
+    totalEquityMinor: 0,
+    currentNetIncomeMinor: 0,
+    totalLiabilitiesAndEquityMinor: 0,
+    currency: 'IDR',
+    ...over,
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function renderScreen() {
   return renderInAct(withFluent(<GeneralLedgerScreen />, salesFtl, settingsFtl));
 }
@@ -95,6 +128,8 @@ beforeEach(() => {
   api.listAccounts.mockResolvedValue([]);
   api.listMappings.mockResolvedValue([]);
   api.trialBalance.mockResolvedValue([]);
+  api.incomeStatement.mockResolvedValue(incomeStatement({}));
+  api.balanceSheet.mockResolvedValue(balanceSheet({}));
   api.seedChart.mockResolvedValue(16);
   api.upsertMapping.mockResolvedValue(mapping({}));
   api.setMappingActive.mockResolvedValue(true);
@@ -349,5 +384,86 @@ describe('GeneralLedgerScreen — mapping toggle', () => {
     await renderScreen();
     fireEvent.click(await screen.findByRole('button', { name: /disable/i }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
+  });
+});
+
+describe('GeneralLedgerScreen — financial statements', () => {
+  it('renders income and balance rows with totals, and reloads on every date change', async () => {
+    api.incomeStatement.mockResolvedValue(
+      incomeStatement({
+        rows: [
+          {
+            accountId: 'acct-revenue',
+            accountCode: '4000',
+            accountName: 'Sales revenue',
+            accountType: 'revenue',
+            currency: 'IDR',
+            balanceMinor: 500000,
+          },
+          {
+            accountId: 'acct-rent',
+            accountCode: '6100',
+            accountName: 'Rent expense',
+            accountType: 'expense',
+            currency: 'IDR',
+            balanceMinor: 125000,
+          },
+        ],
+        totalRevenueMinor: 500000,
+        totalExpenseMinor: 125000,
+        netIncomeMinor: 375000,
+      }),
+    );
+    api.balanceSheet.mockResolvedValue(
+      balanceSheet({
+        rows: [
+          {
+            accountId: 'acct-cash',
+            accountCode: '1000',
+            accountName: 'Cash drawer',
+            accountType: 'asset',
+            currency: 'IDR',
+            balanceMinor: 375000,
+          },
+        ],
+        totalAssetsMinor: 375000,
+        currentNetIncomeMinor: 375000,
+        totalLiabilitiesAndEquityMinor: 375000,
+      }),
+    );
+    await renderScreen();
+    // Both statement tables render their rows (not the empty states), the
+    // balance row carries its class label, and the books-balance verdict shows.
+    expect(await screen.findByText('Rent expense')).toBeInTheDocument();
+    expect(screen.getByText('Cash drawer')).toBeInTheDocument();
+    expect(screen.getByText('Asset')).toBeInTheDocument();
+    expect(screen.getByText('Net income')).toBeInTheDocument();
+    expect(screen.getByText(/the books balance/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no revenue or expense postings/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no asset, liability, or equity postings/i)).not.toBeInTheDocument();
+    expect(api.incomeStatement).toHaveBeenCalledWith(TOKEN, expect.any(String), expect.any(String));
+    expect(api.balanceSheet).toHaveBeenCalledWith(TOKEN, expect.any(String));
+
+    // Each date field reloads the statements with the new value.
+    fireEvent.change(screen.getByLabelText('Period start'), { target: { value: '2026-01-01' } });
+    await waitFor(() =>
+      expect(api.incomeStatement).toHaveBeenCalledWith(TOKEN, '2026-01-01', expect.any(String)),
+    );
+    fireEvent.change(screen.getByLabelText('Period end'), { target: { value: '2026-01-31' } });
+    await waitFor(() =>
+      expect(api.incomeStatement).toHaveBeenCalledWith(TOKEN, '2026-01-01', '2026-01-31'),
+    );
+    fireEvent.change(screen.getByLabelText('Balance sheet as of'), {
+      target: { value: '2026-02-15' },
+    });
+    await waitFor(() => expect(api.balanceSheet).toHaveBeenCalledWith(TOKEN, '2026-02-15'));
+  });
+
+  it('a failed statements load surfaces an alert and keeps the empty states', async () => {
+    api.incomeStatement.mockRejectedValue(new Error('statements down'));
+    await renderScreen();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.getByText(/no revenue or expense postings/i)).toBeInTheDocument();
+    expect(screen.getByText(/no asset, liability, or equity postings/i)).toBeInTheDocument();
   });
 });
