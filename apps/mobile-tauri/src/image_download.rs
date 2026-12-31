@@ -888,6 +888,16 @@ impl ImageDownloadManager {
     /// image it already held. The cycle-end eviction (after the
     /// present scan refreshed referenced recency) enforces the
     /// budget without protection.
+    ///
+    /// Returns whether the scan proved the whole cache. A partial
+    /// scan -- a mid-scan entry error, or a hash-named file whose
+    /// metadata/mtime cannot be read -- applies nothing and
+    /// returns `false` so the next cycle retries: seeding the
+    /// readable subset as if it were the whole cache left the
+    /// unscanned files uncounted and unevictable for the life of
+    /// the process, and ran seed-time eviction on a partial set.
+    /// Only entries proven foreign (non-hash names, non-regular
+    /// files) or proven absent may be skipped in a complete scan.
     fn seed_lru(
         &mut self,
         cache_dir: &std::path::Path,
@@ -908,7 +918,22 @@ impl ImageDownloadManager {
             }
         };
         let mut files: Vec<(u128, String, u64)> = Vec::new();
-        for entry in entries.flatten() {
+        let mut complete = true;
+        for entry in entries {
+            // `flatten()` dropped mid-scan entry errors silently:
+            // the scan then seeded whatever it happened to see and
+            // still reported complete.
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "image download: LRU seed scan failed mid-scan, retrying next cycle"
+                    );
+                    complete = false;
+                    continue;
+                }
+            };
             let path = entry.path();
             // A crash between the temp write and the rename leaves
             // `.{hash}.dl-tmp` behind, and nothing else ever retired
@@ -944,25 +969,55 @@ impl ImageDownloadManager {
             // refuses links via `file_type`; judge the entry itself.
             let meta = match std::fs::symlink_metadata(&path) {
                 Ok(m) if m.is_file() => m,
-                _ => continue,
+                // Proven foreign (symlink, directory, FIFO): not a
+                // cached image, and the present scan owns retiring
+                // a squatter on a referenced name.
+                Ok(_) => continue,
+                // Vanished between listing and stat: proven absent.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        hash = %name,
+                        error = %e,
+                        "image download: LRU seed entry unreadable, retrying next cycle"
+                    );
+                    complete = false;
+                    continue;
+                }
             };
-            // Skip rather than fabricate an mtime. `.unwrap_or(0)` stamped an
-            // unreadable mtime as 1970 -- the OLDEST possible -- so the sort just
-            // below put the file at the front of the LRU and `evict()` discarded it
-            // first. For an entry that was very likely just downloaded, that throws
-            // the download away over a metadata read. It was also the odd one out in
-            // this loop: both failures above `continue`, so the file is skipped when
-            // its NAME or its METADATA cannot be read -- only a failed mtime
-            // fabricated a value. Skipping keeps the LRU ignorant of the file rather
-            // than ranking it last.
+            // Never fabricate an mtime. `.unwrap_or(0)` stamped an
+            // unreadable mtime as 1970 -- the OLDEST possible -- so
+            // the sort just below put the file at the front of the
+            // LRU and `evict()` discarded it first. For an entry
+            // that was very likely just downloaded, that throws the
+            // download away over a metadata read. But skipping it in
+            // a scan that still marks seeded is the opposite error:
+            // its bytes stay outside the LRU, never evicted, for
+            // the life of the process. An unreadable mtime makes
+            // the scan partial instead -- rank nothing, retry next
+            // cycle.
             // A readable pre-epoch mtime proves the file oldest,
-            // not unreadable: clamp to 0 and count it, or its
-            // bytes stay outside the LRU, never evicted.
+            // not unreadable: clamp to 0 and count it.
             let mtime = match meta.modified() {
                 Ok(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()),
-                Err(_) => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        hash = %name,
+                        error = %e,
+                        "image download: LRU seed mtime unreadable, retrying next cycle"
+                    );
+                    complete = false;
+                    continue;
+                }
             };
             files.push((mtime, name, meta.len()));
+        }
+        if !complete {
+            // Apply nothing from a partial scan: no touches, no
+            // seed-time eviction on a subset. Crash-leftover temps
+            // retired above stay retired -- proven by name grammar
+            // alone, independent of scan completeness.
+            return false;
         }
         // Oldest first (least-recently-used at the front).
         files.sort_by_key(|(mtime, _, _)| *mtime);

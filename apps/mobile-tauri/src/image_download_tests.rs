@@ -1647,3 +1647,82 @@ fn cycle_inputs_distinguish_a_failed_read_from_an_unconfigured_tablet() {
         .expect("an empty catalog that was actually read is not a failure");
     assert!(empty.is_empty());
 }
+
+/// A partial seed scan must not mark the LRU seeded.
+///
+/// The top-level `read_dir` failure already retries, but failures
+/// *inside* the scan were flattened: `entries.flatten()` dropped
+/// mid-scan entry errors, and a hash-named file whose metadata (or
+/// mtime) could not be read was skipped with `continue` -- then
+/// `seed_lru` still returned `true`. One transient storage error
+/// therefore seeded an incomplete LRU for the life of the process:
+/// the unscanned files were never counted against the budget and
+/// never evicted, while seed-time eviction ran on the partial set
+/// as if it were the whole cache. Partial proof is not proof (the
+/// present scan's rule): apply nothing, warn, and retry next cycle.
+/// Only entries proven foreign (non-hash names, non-regular files)
+/// or proven absent may be skipped in a scan that marks seeded.
+#[cfg(unix)]
+#[test]
+fn seed_lru_partial_scan_is_retried_not_seeded() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp =
+        crate::state::test_scratch_root().join(format!("oz-imgpartial-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    let older = img_dir.join("aaaaaaaaaaaaaaaa.webp");
+    let newer = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&older, vec![0u8; 80]).unwrap();
+    std::fs::write(&newer, vec![0u8; 80]).unwrap();
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&older, base);
+    set_mtime(&newer, base + std::time::Duration::from_secs(60));
+
+    // Read without execute: `read_dir` still lists the names, but
+    // every per-entry metadata read fails -- a partial scan, not an
+    // empty cache and not a failed top-level scan.
+    std::fs::set_permissions(&img_dir, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let fixture_partial = std::fs::read_dir(&img_dir).is_ok()
+        && std::fs::symlink_metadata(&older).is_err()
+        && std::fs::symlink_metadata(&newer).is_err();
+
+    // Budget cannot hold both files: a scan that wrongly seeded (or
+    // evicted) on partial proof is visible either way.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(100);
+    let seeded = mgr.seed_lru(&tmp, &std::collections::HashSet::new());
+
+    // Restore before asserting so cleanup works either way.
+    let _ = std::fs::set_permissions(&img_dir, std::fs::Permissions::from_mode(0o755));
+    assert!(
+        fixture_partial,
+        "fixture: names must list while metadata reads fail"
+    );
+    assert!(
+        !seeded,
+        "a partial seed scan must be retried next cycle, not marked seeded"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        0,
+        "nothing from a partial scan may enter the LRU"
+    );
+    assert!(
+        older.exists() && newer.exists(),
+        "seed-time eviction must not run on a partial set"
+    );
+
+    // The retry, once the scan can actually run, seeds the whole
+    // cache and enforces the budget against the older file.
+    assert!(
+        mgr.seed_lru(&tmp, &std::collections::HashSet::new()),
+        "a complete seed scan marks the LRU seeded"
+    );
+    assert_eq!(mgr.lru.len(), 1, "a 100-byte budget keeps one of 160 bytes");
+    assert!(!older.exists(), "the older file is the eviction victim");
+    assert!(newer.exists(), "the newer file survives the retried seed");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
