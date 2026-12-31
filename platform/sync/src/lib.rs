@@ -1294,7 +1294,58 @@ impl SyncEngine {
             // the same page; a dead-lettered item is quarantined and counts
             // as applied (the page may advance past it).
             let mut page_all_applied = true;
+            // SYNC-APPLY-IGNORES-ITEM-TENANT-01 (engine lane): the same
+            // refusal both daemons apply. The pull is scoped to the
+            // tenant this install is licensed for, so a row claiming a
+            // DIFFERENT tenant is a server-side scoping bug or a
+            // tampered page; the applier resolves products by bare SKU
+            // and writes with the LOCAL tenant, so a foreign
+            // `stock.adjusted` would move another tenant's stock in
+            // this catalog. Quarantined on the first attempt with the
+            // mismatch named (retrying cannot change what the row
+            // claims) and the page anchor still advances past it.
+            // `None` is an install with no known tenant — nothing to
+            // compare against, exactly as on the daemon lanes.
+            let expected_tenant = crate::daemon::daemon_tick::expected_tenant_for_pull(store);
             for remote_item in &pull_result.items {
+                if let Some(expected) = expected_tenant.as_deref()
+                    && remote_item.tenant_id != expected
+                {
+                    let error = format!(
+                        "tenant mismatch: the pull is scoped to {expected:?} but this item claims {:?}",
+                        remote_item.tenant_id
+                    );
+                    match store.record_remote_failure(
+                        &remote_item.id,
+                        &remote_item.action,
+                        &remote_item.payload,
+                        &error,
+                        1,
+                    ) {
+                        Ok(_) => {
+                            tracing::error!(
+                                item_id = %remote_item.id,
+                                action = %remote_item.action,
+                                claimed_tenant = %remote_item.tenant_id,
+                                expected_tenant = %expected,
+                                "sync engine: refused a remote item from another tenant; quarantined, page anchor advancing"
+                            );
+                        }
+                        Err(e) => {
+                            // The quarantine itself could not be
+                            // recorded (DB locked/full): retain the
+                            // anchor so the page re-pulls instead of
+                            // advancing past an unrecorded refusal.
+                            page_all_applied = false;
+                            tracing::error!(
+                                item_id = %remote_item.id,
+                                error = %e,
+                                "sync engine: could not record a tenant-mismatched remote item; retaining pull anchor"
+                            );
+                        }
+                    }
+                    continue;
+                }
                 match queue.apply_remote_atomic(store, remote_item) {
                     Ok(applied) => {
                         if !applied

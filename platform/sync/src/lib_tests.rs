@@ -3209,3 +3209,98 @@ fn import_snapshot_refuses_out_of_bounds_stamps_and_normalizes_offsets() {
     assert_eq!(created, "2026-01-01T00:00:00.000Z");
     assert_eq!(updated, "2026-01-02T00:00:00.000Z");
 }
+
+/// SYNC-APPLY-IGNORES-ITEM-TENANT-01, engine lane: the PG and HTTP
+/// daemons quarantine a pulled row claiming another tenant before the
+/// applier can resolve it by bare SKU under the local tenant. The
+/// embedder engine applied whatever a page carried, so a tampered or
+/// mis-scoped page moved this catalog's stock. The foreign row must
+/// dead-letter on the first attempt, its same-tenant sibling must
+/// still apply, and the page anchor must advance past both.
+#[tokio::test]
+async fn engine_refuses_a_pulled_item_from_another_tenant() {
+    use crate::transport::{PullResponse, PushOutcome, PushResponse};
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    async fn handle_push(Json(items): Json<Vec<serde_json::Value>>) -> Json<PushResponse> {
+        Json(PushResponse {
+            results: vec![PushOutcome::Accepted; items.len()],
+        })
+    }
+    async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
+        let mut foreign = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":10}"#,
+        );
+        foreign.id = "remote-engine-foreign-1".into();
+        foreign.created_at = "2026-01-03T00:00:00.000Z".into();
+        foreign.tenant_id = "tenant-b".into();
+        let mut own = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":5}"#,
+        );
+        own.id = "remote-engine-own-1".into();
+        own.created_at = "2026-01-03T00:00:01.000Z".into();
+        own.tenant_id = "tenant-a".into();
+        Json(PullResponse {
+            items: vec![foreign, own],
+            next_cursor: None,
+        })
+    }
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .route("/api/health", get(|| async { axum::http::StatusCode::OK }))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let db = migrations::fresh_db();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-a").unwrap();
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url: format!("http://localhost:{port}"),
+        api_key: None,
+    });
+
+    let result = engine.run_sync_cycle(&store).await.unwrap();
+    assert_eq!(result.pulled, 2);
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        55,
+        "only the same-tenant delta may move this catalog's stock"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("remote-engine-foreign-1")
+            .unwrap(),
+        "the foreign row is quarantined on the first attempt, not retried"
+    );
+    assert!(
+        !store
+            .is_remote_failure_dead_lettered("remote-engine-own-1")
+            .unwrap(),
+        "the same-tenant sibling applied cleanly"
+    );
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-03T00:00:01.000Z"),
+        "the anchor advances past the quarantined row"
+    );
+}
