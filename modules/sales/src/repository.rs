@@ -349,6 +349,46 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
+        // Tax allocation: a present per-rate breakdown is the audit
+        // trail for the line tax, so its rows must allocate that tax
+        // exactly -- the producer stamps one non-negative `tax_minor`
+        // row per rate and sets `tax_amount` to their sum. Persisting
+        // a breakdown that sums elsewhere (or is malformed, or hides
+        // a negative compensating row) stores per-rate reporting
+        // that contradicts the header tax. `None` stays the legacy
+        // no-breakdown shape and is not judged here.
+        for line in &sale.lines {
+            let Some(breakdown) = &line.tax_breakdown_json else {
+                continue;
+            };
+            let refuse = |reason: String| {
+                SalesError::validation(
+                    "tax_breakdown_json",
+                    format!("line {} tax breakdown {reason}", line.id),
+                )
+            };
+            let rows: Vec<serde_json::Value> = serde_json::from_str(breakdown)
+                .map_err(|e| refuse(format!("is not a JSON array: {e}")))?;
+            let mut allocated: i128 = 0;
+            for row in &rows {
+                let tax_minor = row
+                    .get("tax_minor")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| refuse("has a row without an integer tax_minor".into()))?;
+                if tax_minor < 0 {
+                    return Err(refuse(format!(
+                        "has a negative tax_minor row ({tax_minor})"
+                    )));
+                }
+                allocated += i128::from(tax_minor);
+            }
+            if allocated != i128::from(line.tax_amount.minor_units) {
+                return Err(refuse(format!(
+                    "allocates {allocated} but the line tax is {}",
+                    line.tax_amount.minor_units
+                )));
+            }
+        }
         let line_tax = sale
             .lines
             .iter()
