@@ -396,26 +396,29 @@ fn sale_journal_with_adjustments_posts_cost_and_tax_pairs() {
         .map(|line| line.amount_minor)
         .sum();
     assert_eq!((debits, credits), (1_700, 1_700));
-    assert!(journal
-        .lines
-        .iter()
-        .any(|line| line.account_id == "sales" && line.amount_minor == 1_000));
-    assert!(journal
-        .lines
-        .iter()
-        .any(|line| line.account_id == "tax" && line.amount_minor == 100));
-    assert!(journal
-        .lines
-        .iter()
-        .any(|line| line.account_id == "cogs"
-            && line.direction == EntryDirection::Debit
-            && line.amount_minor == 600));
-    assert!(journal
-        .lines
-        .iter()
-        .any(|line| line.account_id == "inventory"
-            && line.direction == EntryDirection::Credit
-            && line.amount_minor == 600));
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "sales" && line.amount_minor == 1_000)
+    );
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "tax" && line.amount_minor == 100)
+    );
+    assert!(journal.lines.iter().any(|line| line.account_id == "cogs"
+        && line.direction == EntryDirection::Debit
+        && line.amount_minor == 600));
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "inventory"
+                && line.direction == EntryDirection::Credit
+                && line.amount_minor == 600)
+    );
 }
 
 #[test]
@@ -441,9 +444,14 @@ fn refund_journal_with_cost_returns_goods_to_inventory() {
     )
     .unwrap();
     assert_eq!(journal.validate(), Ok(()));
-    assert!(journal.lines.iter().any(|line| line.account_id == "inventory"
-        && line.direction == EntryDirection::Debit
-        && line.amount_minor == 300));
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "inventory"
+                && line.direction == EntryDirection::Debit
+                && line.amount_minor == 300)
+    );
     assert!(journal.lines.iter().any(|line| line.account_id == "cogs"
         && line.direction == EntryDirection::Credit
         && line.amount_minor == 300));

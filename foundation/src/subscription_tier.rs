@@ -1,6 +1,9 @@
 //! Subscription tiers: quotas, capabilities and feature entitlements.
 //!
-//! Split out of `subscription.rs` on 2026-09-28. `SubscriptionTier` is the one
+//! Split out of `subscription.rs` on 2026-09-28; moved to `foundation`
+//! on 2026-12-31 (core-ceiling extraction) — pure quota/capability
+//! answers over the workspace-type consts, no database or core types.
+//! `kasirmu_core::subscription::tier` re-exports this module. `SubscriptionTier` is the one
 //! type every entitlement question funnels through — quota limits, workspace-type
 //! admission, and the feature flags the shells read — so it is kept with its
 //! `impl` block rather than beside the row type that carries a tenant current
@@ -222,7 +225,7 @@ impl SubscriptionTier {
     /// deliberately no unlimited tier: every active endpoint is a delivery
     /// obligation the desktop retries for days. This is the tier answer
     /// only — lifecycle and fail-closed handling live in
-    /// [`Entitlements::max_webhook_endpoints`](crate::entitlements::Entitlements::max_webhook_endpoints).
+    /// `Entitlements::max_webhook_endpoints` in kasirmu-core.
     pub fn max_webhook_endpoints(&self) -> Option<i64> {
         match self {
             Self::Free | Self::OneTime | Self::Plus => Some(0),
@@ -237,7 +240,7 @@ impl SubscriptionTier {
     /// ruled dynamic QRIS available on Free on 2026-09-29, matching the
     /// published pricing matrix. This is the tier answer only — lifecycle and
     /// fail-closed handling live in
-    /// [`Entitlements::supports_qris`](crate::entitlements::Entitlements::supports_qris),
+    /// `Entitlements::supports_qris` in kasirmu-core,
     /// so an unreadable or expired subscription still does not grant it.
     pub fn supports_qris(&self) -> bool {
         true

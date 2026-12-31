@@ -1,5 +1,5 @@
 use super::*;
-use crate::subscription::SubscriptionTier;
+use crate::subscription_tier::SubscriptionTier;
 
 fn counts(
     locations: i64,

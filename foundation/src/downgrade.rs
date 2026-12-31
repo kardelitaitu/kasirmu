@@ -1,4 +1,8 @@
 //! Downgrade assessment — which existing resources exceed a (lower)
+//!
+//! Lives in `foundation` since 2026-12-31 (core-ceiling extraction);
+//! pure assessment over a tier and counts. `kasirmu_core::downgrade`
+//! re-exports this module.
 //! subscription tier's quotas.
 //!
 //! When a tenant's plan is downgraded, or a paid tier lapses to Free,
@@ -39,7 +43,7 @@
 
 use serde::Serialize;
 
-use crate::subscription::SubscriptionTier;
+use crate::subscription_tier::SubscriptionTier;
 
 /// A quota-governed resource category assessable at the tenant (global)
 /// level.
