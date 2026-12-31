@@ -546,3 +546,33 @@ fn a_signature_with_trailing_newline_still_verifies() {
     verify_plugin_signature(&pem, &digest, &format!("{sig}\n"))
         .expect("newline-terminated signature file must verify");
 }
+
+/// A signature entry that is a dangling symlink is a present but
+/// unreadable signature, not an absent one: dev mode waives only
+/// absence, so reading the broken link as "no signature" loaded the
+/// plugin unsigned past a signature the author did ship.
+#[cfg(unix)]
+#[test]
+fn dev_mode_does_not_waive_a_dangling_symlink_signature() {
+    let dir = kasirmu_test_support::tempdir();
+    plugin_with_sig(dir.path(), None);
+    std::os::unix::fs::symlink(
+        dir.path().join("no-such-signature"),
+        dir.path().join(SIGNATURE_FILE_NAME),
+    )
+    .unwrap();
+    let err = verify_plugin(
+        dir.path(),
+        "p",
+        "1.0.0",
+        &perms(&["cart:read"]),
+        &disk_scripts(dir.path()),
+        None,
+        SigningPolicy::AllowUnsignedDevMode,
+    )
+    .expect_err("a dangling signature symlink must refuse even in dev mode");
+    assert!(
+        matches!(err, PluginError::Signature(_)),
+        "expected Signature refusal, got {err:?}"
+    );
+}

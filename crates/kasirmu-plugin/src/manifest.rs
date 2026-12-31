@@ -49,6 +49,25 @@ pub(crate) fn read_sidecar_bounded(path: &Path, what: &str) -> Result<String, Pl
         .map_err(|e| PluginError::Manifest(format!("{what} {path:?} is not valid UTF-8: {e}")))
 }
 
+/// Whether a directory entry exists at `path`, judged on the entry
+/// itself rather than its target.
+///
+/// `Path::exists` follows symlinks, so a dangling symlink reads as
+/// absent. For plugin trust material that distinction is the whole
+/// decision: a broken `plugin.toml` / grants / signature link is a
+/// broken install that must refuse loudly, while a genuinely absent
+/// entry is the legitimate no-plugin / no-grants / unsigned state
+/// each caller handles. Only `NotFound` means absent; any other
+/// metadata failure is an error the caller must surface, never a
+/// silent "not there".
+pub(crate) fn path_entry_present(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Open `path` read-only without ever blocking in `open`.
 ///
 /// On Unix a plain `File::open` of a FIFO waits for a writer, so a

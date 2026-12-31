@@ -429,3 +429,25 @@ fn unknown_extra_top_level_field_is_rejected() {
         "expected Manifest refusal, got {err:?}"
     );
 }
+
+/// A grants entry that is a dangling symlink is a broken approval
+/// store, not an absent one: reading it as "no grants recorded"
+/// refuses every declared plugin with a misleading not-granted
+/// diagnosis instead of naming the unreadable file the operator
+/// must fix.
+#[cfg(unix)]
+#[test]
+fn dangling_symlink_grants_file_is_an_error_not_empty_grants() {
+    let dir = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(
+        dir.path().join("no-such-grants.json"),
+        dir.path().join(GRANTS_FILE_NAME),
+    )
+    .unwrap();
+    let err =
+        load(dir.path()).expect_err("a dangling grants symlink must refuse, not read as empty");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}

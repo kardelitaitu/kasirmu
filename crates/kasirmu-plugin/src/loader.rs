@@ -8,7 +8,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::error::PluginError;
-use crate::manifest::{PluginManifest, open_without_blocking};
+use crate::manifest::{PluginManifest, open_without_blocking, path_entry_present};
 use crate::package::sanitise_entry_name;
 
 /// Maximum allowable script file size (1 MiB) to guard against runaway allocations.
@@ -269,7 +269,11 @@ fn read_script_once(canonical: &Path, script: &str) -> Result<Vec<u8>, PluginErr
 pub fn load_plugins(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> {
     let mut registry = PluginRegistry::new();
 
-    if !plugins_dir.exists() {
+    // Absent root is a healthy no-plugin install; a dangling-symlink
+    // root is a broken install and must not read as absent (see
+    // `path_entry_present`). A present-but-unreadable root errors
+    // from `read_dir` below.
+    if !path_entry_present(plugins_dir)? {
         return Ok(registry);
     }
 
@@ -281,7 +285,10 @@ pub fn load_plugins(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> {
         }
 
         let manifest_path = path.join("plugin.toml");
-        if !manifest_path.exists() {
+        // A dangling manifest symlink is a broken plugin, not a
+        // directory without a manifest: attempt the load so it
+        // refuses loudly instead of silently dropping the plugin.
+        if !path_entry_present(&manifest_path)? {
             continue;
         }
 
