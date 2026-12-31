@@ -53,6 +53,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   inventory `price_minor`, and customers `total_spent_minor` each carry an
   adjacent selectable `currency` column, since rows are per-currency and
   the minor amount alone mixes denominations.
+- Custom-report date ranges refuse inverted bounds: on the date-filtered datasets (`sales`, `customers`, `shifts`), when both bounds are present and individually valid, `start_date` after `end_date` refuses `Validation` on `start_date` before any query runs, instead of returning an empty report that reads as "no rows in range". Equal bounds are a single-day report and a one-sided bound is open-ended; `inventory`, `staff`, and `tax_rates` have no date filter and ignore the bounds. An empty column selection still returns an empty report without reaching date validation.
 - Bundle CSV sections carry every money field their rows hold, appended
   after the established columns: revenue sections include COGS, gross
   profit/margin, refunds and net revenue (so a refund-heavy period does

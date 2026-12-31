@@ -798,7 +798,7 @@ compiled cold-boot market profile.
 
 ### `commands::reports` (25)
 
-- **`build_custom_report_scoped`** [D+T] — Build a custom report for the session's store. Datasets: `sales`, `inventory`, `customers`, `staff`, `tax_rates`, `shifts`; an unknown dataset or column refuses by name rather than being dropped. The money-bearing datasets (`sales.total_minor`, `inventory.price_minor`, `customers.total_spent_minor`) each offer a selectable `currency` column beside the amount it denominates.
+- **`build_custom_report_scoped`** [D+T] — Build a custom report for the session's store. Datasets: `sales`, `inventory`, `customers`, `staff`, `tax_rates`, `shifts`; an unknown dataset or column refuses by name rather than being dropped. The money-bearing datasets (`sales.total_minor`, `inventory.price_minor`, `customers.total_spent_minor`) each offer a selectable `currency` column beside the amount it denominates. On the date-filtered datasets (`sales`, `customers`, `shifts`), both bounds present with `start_date` after `end_date` refuses `Validation` on `start_date` before querying (equal bounds are a single day; `inventory`/`staff`/`tax_rates` ignore bounds).
 - **`get_basket_size_scoped`** [D+T] — Get average basket size for the session's store.
 - **`get_basket_size_trend_scoped`** [D+T] — Get per-day basket size (mean line count) for the session's store.
 - **`get_category_breakdown_scoped`** [D+T] — Get category breakdown for the session's store.

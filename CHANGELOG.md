@@ -54,6 +54,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Arrange inspector steps tapped before a redraw both count**: rapid width/height (or shape) taps in arrange mode now build on the previous tap's size instead of the pre-tap row, so two quick width steps move a table two steps instead of silently losing one.
 
+- **WhatsApp send-response bodies cap at 64 KiB**: template and text sends stream the provider response under a 65,536-byte cap instead of buffering it whole; an over-cap 2xx is an `Api` error (never an accepted send), an over-cap 429 still classifies `RateLimited` from its headers, and other over-cap errors report only the HTTP status.
+
+- **Custom reports refuse an inverted date range**: on the date-filtered datasets (`sales`, `customers`, `shifts`), `start_date` after `end_date` refuses `Validation` on `start_date` before querying instead of returning an empty report that reads as "no rows in range"; equal bounds stay a single-day report.
+
+- **Truncated JPEGs refuse at the media decode door**: a JPEG missing its EOI marker (or carrying trailing non-whitespace payload) refuses `InvalidImage` in the pipeline, crop, thumbnail, and JPEG/PNG compress doors instead of being grey-filled and re-encoded; trailing whitespace stays accepted and the WebP pass-through is unchanged.
+
 - **Promotion preview refuses a control-bearing SKU**: the lines-based preview answers `Invalid` (`sku must not contain control characters`) instead of panicking; a padded real SKU previews under its trimmed identity.
 
 - **Settings mirror refuses case variants of typed keys**: `CREDIT.MAX_LIMIT` and its kin refuse `Validation` naming the canonical spelling on both mirror doors, instead of landing as a distinct row that silently never takes effect.
