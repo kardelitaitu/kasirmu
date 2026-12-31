@@ -343,9 +343,22 @@ pub fn default_keyring() -> Result<Box<dyn Keyring>, SecurityError> {
 /// **This is NOT secure.** Use [`default_keyring`] in production.
 /// The in-memory store is intended for development and testing where
 /// the platform keyring is unavailable (e.g. CI, WASM, embedded).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InMemoryKeyring {
     secrets: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+/// Hand-written, not derived: the map holds live secret material, and a
+/// derived `Debug` printed every stored value into any log line, panic
+/// message or `dbg!` that formatted the keyring — the same defect class
+/// `InstallKeyResolution` documents. The lock is not taken, so formatting
+/// can neither block on a holder nor fail on a poisoned mutex.
+impl std::fmt::Debug for InMemoryKeyring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryKeyring")
+            .field("secrets", &"<redacted>")
+            .finish()
+    }
 }
 
 impl InMemoryKeyring {
@@ -406,8 +419,16 @@ impl Keyring for InMemoryKeyring {
             .lock()
             .map_err(|e| SecurityError::KeyUnavailable(format!("lock poisoned: {e}")))?;
 
-        // Archive existing key as prev (clone to release borrow before mutating)
-        if let Some(existing) = map.get(name).cloned() {
+        // Archive existing key as prev (clone to release borrow before
+        // mutating). A blank current value is a legacy unconfigured
+        // entry: archiving it would clobber a real `-prev` archive
+        // with a value that reads back as absent — the trait default
+        // filters it for the same reason.
+        if let Some(existing) = map
+            .get(name)
+            .filter(|existing| !existing.trim().is_empty())
+            .cloned()
+        {
             map.insert(format!("{name}-prev"), existing);
         }
 
@@ -426,7 +447,11 @@ impl Keyring for InMemoryKeyring {
             .secrets
             .lock()
             .map_err(|e| SecurityError::KeyUnavailable(format!("lock poisoned: {e}")))?;
-        Ok(map.get(&format!("{name}-created-at")).cloned())
+        // Blank-as-absent, matching the trait default's route through
+        // `get_secret`: a legacy blank companion is unconfigured.
+        Ok(blank_secret_as_absent(
+            map.get(&format!("{name}-created-at")).cloned(),
+        ))
     }
 
     /// Explicitly NOT durable, and stated rather than left to the trait default.

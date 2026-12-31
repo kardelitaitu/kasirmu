@@ -106,7 +106,7 @@ The selected language is remembered on the device when storage is available. If 
 
 ## LAN terminal approval
 
-- Approving or rejecting a pending terminal happens one decision at a time: repeated taps, or tapping another terminal's **Approve**/**Reject** while a decision is still processing, do not start a second decision. Once the first decision finishes — including after a failure — the next terminal can be decided deliberately.
+- On the desktop app, approving or rejecting a pending terminal happens one decision at a time: repeated taps, or tapping another terminal's **Approve**/**Reject** while a decision is still processing, do not start a second decision. Once the first decision finishes — including after a failure — the next terminal can be decided deliberately.
 - If the pending list is re-read after a failed decision and another terminal is settled while that re-read is still in flight, the older list does not bring the settled terminal back, and a failure of that older re-read is not reported over the newer list.
 
 ---

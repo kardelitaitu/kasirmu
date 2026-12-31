@@ -9,13 +9,15 @@ use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    Account, EntryDirection, Journal, JournalLine, LedgerError, RefundJournalParams,
-    SaleJournalParams, SaleTender, payable_payment_journal, payout_journal,
-    receivable_payment_journal, refund_journal, sale_journal, validate_account,
+    Account, EntryDirection, Journal, JournalCost, JournalLine, JournalTax, LedgerError,
+    RefundJournalParams, SaleJournalParams, SaleTender, payable_payment_journal, payout_journal,
+    receivable_payment_journal, refund_journal, refund_journal_with_cost, sale_journal,
+    sale_journal_with_adjustments, validate_account,
 };
 use crate::ledger_mapping::{LedgerMappingError, LedgerMappingKey, resolve_ledger_account_mapping};
 
 pub use crate::ledger_history::*;
+pub use crate::ledger_journals::*;
 pub use crate::ledger_reports::*;
 
 /// Outcome of attempting to post a source journal.
@@ -162,6 +164,12 @@ pub enum LedgerStoreError {
         account_id: String,
         /// Candidate parent that reaches the account.
         parent_id: String,
+    },
+    /// A reversal journal was itself asked to be reversed.
+    #[error("ledger journal {journal_id} is a reversal and cannot be reversed again")]
+    ReversalOfReversal {
+        /// Reversal journal identifier.
+        journal_id: String,
     },
     /// A financial report total exceeded the representable minor-unit range.
     #[error("ledger {report} total {field} overflow")]
@@ -530,6 +538,25 @@ pub fn post_sale_journal_from_payments_in_tx(
     revenue_account_id: &str,
     tender_accounts: &BTreeMap<String, String>,
 ) -> Result<PostStatus, LedgerStoreError> {
+    post_sale_journal_from_payments_with_adjustments_in_tx(
+        tx,
+        sale_id,
+        revenue_account_id,
+        tender_accounts,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_sale_journal_from_payments_with_adjustments_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    revenue_account_id: &str,
+    tender_accounts: &BTreeMap<String, String>,
+    cost: Option<&JournalCost>,
+    tax: Option<&JournalTax>,
+) -> Result<PostStatus, LedgerStoreError> {
     let (tenant_id, sale_total_minor, sale_currency): (String, i64, String) = tx.query_row(
         "SELECT tenant_id, total_minor, currency FROM sales WHERE id = ?1",
         [sale_id],
@@ -564,18 +591,171 @@ pub fn post_sale_journal_from_payments_in_tx(
         }
         tenders
     };
-    post_sale_journal_in_tx(
-        tx,
-        SaleJournalParams {
-            tenant_id: &tenant_id,
-            sale_id,
-            currency: &sale_currency,
-            sale_total_minor,
-            tenders: &tenders,
-            revenue_account_id,
-            tender_accounts,
-        },
-    )
+    let journal = sale_journal_with_adjustments(
+        &tenant_id,
+        sale_id,
+        &sale_currency,
+        sale_total_minor,
+        &tenders,
+        revenue_account_id,
+        tender_accounts,
+        cost,
+        tax,
+    )?;
+    post_journal_in_tx(tx, &journal)
+}
+
+/// Resolve an optional mapping, treating a missing or mismatched one as unconfigured.
+fn optional_mapping(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    currency: &str,
+    key: &LedgerMappingKey,
+) -> Result<Option<String>, LedgerStoreError> {
+    match resolve_ledger_account_mapping(tx, tenant_id, currency, key) {
+        Ok(account_id) => Ok(Some(account_id)),
+        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
+            Ok(None)
+        }
+        Err(error) => Err(LedgerStoreError::Mapping(error)),
+    }
+}
+
+/// Build the missing-mapping error for one half of a required mapping pair.
+fn missing_pair_mapping(tenant_id: &str, currency: &str, purpose: &str) -> LedgerStoreError {
+    LedgerStoreError::Mapping(LedgerMappingError::Missing {
+        tenant_id: tenant_id.to_owned(),
+        currency: currency.to_owned(),
+        purpose: purpose.to_owned(),
+        method: String::new(),
+    })
+}
+
+/// Sum the recorded cost of one sale through the same snapshot-then-product
+/// fallback the revenue report uses.
+fn sale_cost_of_goods_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+) -> Result<i64, LedgerStoreError> {
+    let cost_minor: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty), 0)
+         FROM sale_lines sl
+         JOIN sales s ON s.id = sl.sale_id
+         LEFT JOIN products p ON p.id = COALESCE(
+             (SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl.sku AND p4.tenant_id = s.tenant_id),
+             (SELECT MIN(p4.id) FROM products p4 WHERE p4.sku = sl.sku))
+         WHERE sl.sale_id = ?1",
+        [sale_id],
+        |row| row.get(0),
+    )?;
+    Ok(cost_minor)
+}
+
+/// Sum the recorded cost of the units one refund returned to stock.
+fn refund_cost_of_goods_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    refund_id: &str,
+) -> Result<i64, LedgerStoreError> {
+    let cost_minor: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * rl.qty), 0)
+         FROM refund_lines rl
+         JOIN refunds rf ON rf.id = rl.refund_id
+         LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
+         LEFT JOIN products p ON p.id = COALESCE(
+             (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl.sku AND p5.tenant_id = rf.tenant_id),
+             (SELECT MIN(p5.id) FROM products p5 WHERE p5.sku = sl.sku))
+         WHERE rl.refund_id = ?1",
+        [refund_id],
+        |row| row.get(0),
+    )?;
+    Ok(cost_minor)
+}
+
+/// Resolve the optional cost pair for a sale.
+///
+/// A store that has configured neither cogs nor inventory posts no cost lines,
+/// exactly as before. A half-configured pair is refused rather than posting
+/// inventory movement against an unstated expense account.
+fn sale_journal_cost_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Option<JournalCost>, LedgerStoreError> {
+    let cogs_account_id = optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Cogs)?;
+    let inventory_account_id =
+        optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Inventory)?;
+    match (cogs_account_id, inventory_account_id) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(missing_pair_mapping(tenant_id, currency, "cogs")),
+        (Some(_), None) => Err(missing_pair_mapping(tenant_id, currency, "inventory")),
+        (Some(cogs_account_id), Some(inventory_account_id)) => {
+            let cost_minor = sale_cost_of_goods_in_tx(tx, sale_id)?;
+            if cost_minor <= 0 {
+                return Ok(None);
+            }
+            Ok(Some(JournalCost {
+                cost_minor,
+                cogs_account_id,
+                inventory_account_id,
+            }))
+        }
+    }
+}
+
+/// Resolve the optional cost pair for a refund.
+fn refund_journal_cost_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    refund_id: &str,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Option<JournalCost>, LedgerStoreError> {
+    let cogs_account_id = optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Cogs)?;
+    let inventory_account_id =
+        optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Inventory)?;
+    match (cogs_account_id, inventory_account_id) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(missing_pair_mapping(tenant_id, currency, "cogs")),
+        (Some(_), None) => Err(missing_pair_mapping(tenant_id, currency, "inventory")),
+        (Some(cogs_account_id), Some(inventory_account_id)) => {
+            let cost_minor = refund_cost_of_goods_in_tx(tx, refund_id)?;
+            if cost_minor <= 0 {
+                return Ok(None);
+            }
+            Ok(Some(JournalCost {
+                cost_minor,
+                cogs_account_id,
+                inventory_account_id,
+            }))
+        }
+    }
+}
+
+/// Resolve the optional tax pair for a sale.
+///
+/// Tax is split out only when the sale recorded tax AND a tax mapping is
+/// active; a store with tax but no tax mapping keeps the gross-revenue journal
+/// it posted before, so enabling cost/tax accounting never silently rewrites an
+/// existing bookstore's revenue.
+fn sale_journal_tax_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    sale_id: &str,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<Option<JournalTax>, LedgerStoreError> {
+    let tax_minor: i64 = tx.query_row(
+        "SELECT tax_total_minor FROM sales WHERE id = ?1",
+        [sale_id],
+        |row| row.get(0),
+    )?;
+    if tax_minor <= 0 {
+        return Ok(None);
+    }
+    let tax_account_id = optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::TaxPayable)?;
+    Ok(tax_account_id.map(|tax_account_id| JournalTax {
+        tax_minor,
+        tax_account_id,
+    }))
 }
 
 /// Resolve persisted account mappings and post a sale journal in a caller-owned transaction.
@@ -614,7 +794,65 @@ pub fn post_sale_journal_from_mappings_in_tx(
         )?;
         tender_accounts.insert(method.trim().to_ascii_lowercase(), account_id);
     }
-    post_sale_journal_from_payments_in_tx(tx, sale_id, &revenue_account_id, &tender_accounts)
+    let cost = sale_journal_cost_in_tx(tx, sale_id, &tenant_id, &currency)?;
+    let tax = sale_journal_tax_in_tx(tx, sale_id, &tenant_id, &currency)?;
+    post_sale_journal_from_payments_with_adjustments_in_tx(
+        tx,
+        sale_id,
+        &revenue_account_id,
+        &tender_accounts,
+        cost.as_ref(),
+        tax.as_ref(),
+    )
+}
+
+/// Resolve persisted refund mappings and post the refund journal in a
+/// caller-owned transaction.
+///
+/// The returns account and every tender method resolve from persisted
+/// mappings, and the recorded cost of the returned units is reversed out of
+/// inventory when the cost pair is configured. Missing or inactive mappings
+/// fail before any journal row is written, so the caller can roll the refund
+/// and its stock restoration back together.
+///
+/// # Errors
+///
+/// A mapping error when a required mapping is missing or inactive, an invalid
+/// journal, or a persistence error.
+pub fn post_refund_journal_from_mappings_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    refund_id: &str,
+    sale_id: &str,
+    currency: &str,
+    refund_total_minor: i64,
+    tenders: &[SaleTender],
+) -> Result<PostStatus, LedgerStoreError> {
+    let returns_account_id =
+        resolve_ledger_account_mapping(tx, tenant_id, currency, &LedgerMappingKey::Returns)?;
+    let mut tender_accounts = BTreeMap::new();
+    for tender in tenders {
+        let account_id = resolve_ledger_account_mapping(
+            tx,
+            tenant_id,
+            currency,
+            &LedgerMappingKey::Tender(tender.method.clone()),
+        )?;
+        tender_accounts.insert(tender.method.trim().to_ascii_lowercase(), account_id);
+    }
+    let cost = refund_journal_cost_in_tx(tx, refund_id, tenant_id, currency)?;
+    let journal = refund_journal_with_cost(
+        tenant_id,
+        refund_id,
+        sale_id,
+        currency,
+        refund_total_minor,
+        tenders,
+        &returns_account_id,
+        &tender_accounts,
+        cost.as_ref(),
+    )?;
+    post_journal_in_tx(tx, &journal)
 }
 
 /// Post a sale journal when the tenant has configured ledger revenue.

@@ -500,3 +500,246 @@ fn warehouse_negative_stock_metadata_refuses_on_every_tier() {
         );
     }
 }
+
+// ── Semantic ownership registry verdicts ───────────────────────
+// Manual-mutant survivor (2026-12-31, Agent #3): inverting the
+// registry EXISTS verdict in `validate_semantic_ownership_in`
+// passed this crate's whole suite — the only pins lived behind the
+// bridge wrapper. The module owns the gate now, so the verdicts are
+// pinned here: unknown in every registry refuses, present in ANY
+// registry passes, and no registries at all fails closed.
+
+fn ownership_graph(profile_id: &str) -> (Vec<Value>, Vec<Value>) {
+    let mut branch = serde_json::json!({
+        "id": "branch", "type": "branch-location", "name": "branch",
+        "x": 0.0, "y": 0.0,
+    });
+    branch["store_profile_id"] = Value::String(profile_id.into());
+    let nodes = vec![
+        branch,
+        serde_json::json!({"id": "ws-1", "type": "workspace", "name": "ws-1", "x": 0.0, "y": 0.0}),
+    ];
+    let wires = vec![serde_json::json!({
+        "id": "wire-1", "from_node_id": "branch", "to_node_id": "ws-1",
+        "direction": "one-way", "from_port_id": "location-out",
+        "to_port_id": "location-in", "relationship_type": "location",
+    })];
+    (nodes, wires)
+}
+
+#[test]
+fn semantic_ownership_registry_verdicts_are_exact() {
+    let global = conn();
+    let store_db = conn();
+    let (nodes, wires) = ownership_graph("branch-1");
+
+    // Unknown in every registry: refuse, naming the profile.
+    let err = validate_semantic_ownership_in(&[&global, &store_db], &nodes, &wires).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, ref message, .. }
+                if code == "unknown-branch-location" && message.contains("branch-1")
+        ),
+        "{err:?}"
+    );
+    // No registries at all fails closed the same way, never Ok.
+    let err = validate_semantic_ownership_in(&[], &nodes, &wires).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, .. }
+                if code == "unknown-branch-location"
+        ),
+        "{err:?}"
+    );
+
+    // Present only in the SECOND registry passes (ADR #7: scoped
+    // branch profiles live in the session store database).
+    store_db
+        .execute(
+            "INSERT INTO locations (id, name) VALUES ('branch-1', 'Branch One')",
+            [],
+        )
+        .unwrap();
+    validate_semantic_ownership_in(&[&global, &store_db], &nodes, &wires).unwrap();
+    // …while the global registry alone still refuses it.
+    assert!(validate_semantic_ownership(&global, &nodes, &wires).is_err());
+    validate_semantic_ownership(&store_db, &nodes, &wires).unwrap();
+}
+
+#[test]
+fn stale_expected_revision_conflicts_in_both_directions() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): weakening the
+    // save guard to `expected > current` passed the suite, so a
+    // STALE writer (expected behind current) could silently
+    // overwrite a newer envelope — the lost-update the IMMEDIATE
+    // transaction exists to prevent. Both directions must refuse
+    // with `topology-revision-conflict` and write nothing.
+    let conn = conn();
+    let key = topology_setting_key(Some("main")).unwrap();
+    let node =
+        |id: &str| serde_json::json!({"id": id, "type": "store", "name": id, "x": 0.0, "y": 0.0});
+    let save = |expected: u64, id: &str| {
+        save_topology_json_at_key_with_revision(
+            &conn,
+            vec![node(id)],
+            vec![],
+            &key,
+            &[],
+            Some(expected),
+            None,
+            None,
+            None,
+        )
+    };
+    assert_eq!(save(0, "store-1").unwrap(), 1);
+    let stored = kasirmu_core::Settings::get(&conn, &key).unwrap();
+
+    for stale in [0u64, 2] {
+        let err = save(stale, "store-2").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation { ref code, .. }
+                    if code == "topology-revision-conflict"
+            ),
+            "expected {stale}: {err:?}"
+        );
+        assert_eq!(
+            kasirmu_core::Settings::get(&conn, &key).unwrap(),
+            stored,
+            "a conflicted save must not move the envelope"
+        );
+        assert_eq!(current_topology_revision(&conn, &key).unwrap(), 1);
+    }
+    // The matching expectation still saves and bumps exactly once.
+    assert_eq!(save(1, "store-2").unwrap(), 2);
+}
+
+#[test]
+fn topology_structure_refuses_duplicate_wires_and_unknown_ports() {
+    // Manual-mutant survivors (2026-12-31, Agent #3): deleting the
+    // duplicate-wire check, or checking only `from_port` for
+    // Unknown, both passed the suite. A duplicated wire id makes
+    // runtime-plan routing ambiguous; an unknown port on either
+    // end is a corrupt diagram that must refuse at the gate.
+    let nodes = vec![structure_node("n1"), structure_node("n2")];
+
+    let dup = vec![
+        structure_wire("w1", "n1", "n2"),
+        structure_wire("w1", "n2", "n1"),
+    ];
+    let err = validate_topology_structure(&nodes, &dup).unwrap_err();
+    assert!(
+        matches!(err, TopologyError::Internal(ref m) if m.contains("duplicate wire id: w1")),
+        "{err:?}"
+    );
+
+    for (from_port, to_port) in [
+        (Some(PortName::Unknown), None),
+        (None, Some(PortName::Unknown)),
+        (Some(PortName::Right), Some(PortName::Unknown)),
+    ] {
+        let mut wire = structure_wire("w1", "n1", "n2");
+        wire.from_port = from_port;
+        wire.to_port = to_port;
+        let err = validate_topology_structure(&nodes, &[wire]).unwrap_err();
+        assert!(
+            matches!(err, TopologyError::Internal(ref m) if m.contains("unknown port")),
+            "{err:?}"
+        );
+    }
+
+    // Known ports on both ends still pass.
+    let mut wire = structure_wire("w1", "n1", "n2");
+    wire.from_port = Some(PortName::Right);
+    wire.to_port = Some(PortName::Left);
+    validate_topology_structure(&nodes, &[wire]).unwrap();
+}
+
+#[tokio::test]
+async fn compensate_deletes_only_rows_matching_the_creation_payload() {
+    // AGENT3-1638-TOPOLOGY-RECOVERY-COMPENSATION-01: the recovery journal
+    // is persisted before workspace CRUD, so a crash before the journal
+    // is cleared can replay compensation for a creation that merely
+    // collided with a pre-existing workspace. That row must survive;
+    // only a row still matching what the creation would have inserted
+    // may be deleted.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-compensate-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        // Pre-existing workspace the duplicate creation collided with:
+        // same id/type/store, different payload.
+        db.execute(
+            "INSERT INTO workspace_instances \
+             (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
+             VALUES ('ws-pre-existing', 'store-pos', 'default', 'Original Till', 'keep me', '#123456', 'retail', 'active', \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+        // Row exactly as the Apply CRUD insert would have written it for
+        // the creation below (name trimmed, absent description stored as
+        // empty, absent purpose stored as 'general', status 'active').
+        db.execute(
+            "INSERT INTO workspace_instances \
+             (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
+             VALUES ('ws-created', 'store-pos', 'default', 'Created Till', '', NULL, 'general', 'active', \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    }
+    let creations = vec![
+        CreateInstanceRequest {
+            id: "ws-pre-existing".into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            name: "Duplicate Till".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        },
+        CreateInstanceRequest {
+            id: "ws-created".into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            name: "  Created Till  ".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        },
+    ];
+    compensate_workspace_diff(&manager, "default", &creations, &[])
+        .await
+        .unwrap();
+    let names: Vec<(String, String)> = {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name FROM workspace_instances \
+                 WHERE id IN ('ws-pre-existing', 'ws-created') ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        names,
+        vec![("ws-pre-existing".to_string(), "Original Till".to_string())],
+        "pre-existing mismatched workspace must survive compensation while the matching created row is deleted"
+    );
+}

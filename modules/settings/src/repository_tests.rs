@@ -709,6 +709,49 @@ fn set_stamps_terminal_id_trimmed_of_ascii_whitespace() {
         Some(""),
         "a control-whitespace-only identity stamps as unpaired"
     );
+
+    // Mutation (2026-12-31): dropping VT/FF (char 11/12) from the
+    // TRIM charset survived — the fixtures above pad with tab,
+    // newline, carriage return, and space only. Rust's trim (the
+    // canonical reader) treats VT/FF as whitespace too, so an
+    // identity padded with them still names the same terminal.
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'sync_terminal_id'",
+        rusqlite::params!["\u{b}\u{c}term-a\u{c}\u{b}"],
+    )
+    .unwrap();
+    repo.set("store.region", "Jawa Timur").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.region'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some("term-a"),
+        "VT/FF padding must not reach the origin stamp"
+    );
+
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'sync_terminal_id'",
+        rusqlite::params!["\u{b}\u{c}"],
+    )
+    .unwrap();
+    repo.set("store.country", "ID").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.country'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "a VT/FF-only identity stamps as unpaired"
+    );
 }
 
 /// Mutation (2026-12-31): broadening the degrade arm to any storage
@@ -823,6 +866,95 @@ fn set_refuses_when_the_write_matches_no_row() {
     );
 
     conn.execute_batch("DROP TRIGGER ignore_writes").unwrap();
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
+
+/// Mutation (2026-12-31): broadening the degrade match to any message
+/// containing "column", and dropping the "no such column" disjunct,
+/// both survived — the fixtures only produced the real INSERT-shaped
+/// missing-column wording and a refusal naming neither phrase. The
+/// two phrases are the contract this door shares with the canonical
+/// funnel: a refusal that merely mentions a column must surface
+/// (never land unstamped), and the SELECT-shaped missing-column
+/// wording degrades like the INSERT-shaped one. A trigger stands in
+/// for the storage layer reporting each shape.
+#[test]
+fn set_degrade_arm_matches_only_the_missing_column_phrases() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_stamped BEFORE INSERT ON settings \
+         WHEN NEW.origin_created_at IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'column policy refusal'); END;",
+    )
+    .unwrap();
+    let err = repo
+        .set("store.name", "Toko")
+        .expect_err("a refusal merely mentioning a column must surface, not degrade");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0, "the refused write must not land unstamped");
+
+    conn.execute_batch(
+        "DROP TRIGGER refuse_stamped; \
+         CREATE TRIGGER refuse_stamped BEFORE INSERT ON settings \
+         WHEN NEW.origin_created_at IS NOT NULL \
+         BEGIN SELECT RAISE(ABORT, 'no such column: origin_created_at'); END;",
+    )
+    .unwrap();
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+    let origin: Option<String> = conn
+        .query_row(
+            "SELECT origin_created_at FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(origin, None, "the degraded write lands unstamped");
+}
+
+/// Mutation (2026-12-31): ignoring the degrade fallback's error
+/// (`unwrap_or(0)`) survived — every fallback fixture succeeded, and
+/// the dropped-table fixture never reaches the fallback. On a
+/// pre-stamp shape whose fallback write is itself refused, the
+/// storage error must surface as itself, not be reclassified as the
+/// zero-row validation refusal, which would send an operator hunting
+/// a malformed key for what is a storage failure.
+#[test]
+fn set_degrade_fallback_surfaces_its_own_storage_failure() {
+    let conn = fresh();
+    conn.execute_batch(
+        "ALTER TABLE settings DROP COLUMN origin_created_at; \
+         ALTER TABLE settings DROP COLUMN origin_terminal_id; \
+         CREATE TRIGGER refuse_writes BEFORE INSERT ON settings \
+         BEGIN SELECT RAISE(ABORT, 'writes refused'); END;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .set("store.name", "Toko")
+        .expect_err("a refused fallback write must surface");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+    assert!(
+        repo.get("store.name").unwrap().is_none(),
+        "nothing may land behind the refusal"
+    );
+
+    conn.execute_batch("DROP TRIGGER refuse_writes").unwrap();
     repo.set("store.name", "Toko").unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
 }

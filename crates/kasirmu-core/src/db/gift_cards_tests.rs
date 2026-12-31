@@ -157,8 +157,14 @@ fn top_up_on_an_expired_card_is_refused() {
         currency: "IDR".into(),
         issued_to: None,
         created_by: "staff-1".into(),
-        expiry_date: Some("2020-01-01T00:00:00.000Z".into()),
+        expiry_date: Some("2099-01-01T00:00:00.000Z".into()),
     })
+    .unwrap();
+    // The issue door refuses a past expiry, so backdate it directly.
+    conn.execute(
+        "UPDATE gift_cards SET expiry_date = '2020-01-01T00:00:00.000Z' WHERE card_number = 'GC-EXPIRED'",
+        [],
+    )
     .unwrap();
 
     let err = s.top_up_gift_card("GC-EXPIRED", 1000, None).unwrap_err();

@@ -20,9 +20,6 @@
 
 use tauri::State;
 
-#[allow(unused_imports)] // sibling receipt_format_tests.rs depends on it
-use kasirmu_core::db::Store;
-
 use kasirmu_core::db::receipt_formats::EffectiveReceiptFormat;
 
 use crate::error::AppError;

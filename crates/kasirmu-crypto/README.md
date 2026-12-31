@@ -18,8 +18,13 @@ Corrupted envelope headers refuse too: a value keeping the 16-hex
 key-id and payload shape behind a corrupted brand/version segment
 (`kasirmu.vx.…`, merged or extra separators) classifies `Malformed`
 and fails closed — never demoted to legacy plaintext, never sealed
-over by a rotation sweep. Only values with no envelope shape pass
-through.
+over by a rotation sweep. The merged form (brand/version separator
+itself gone) is judged by the same bar as the window form: a `v`
+tail of at most four characters behind a stem of at least three,
+digits or not (`…v`, `…vx`, `…v2x`, `…v100`); past that bar
+(`…v1000`, or a stem under three) the same shape stays a legacy
+lookalike and passes through. Only values with no envelope shape
+pass through.
 
 Key derivation is the interesting part, because old rows must still decrypt after
 a key scheme changes.

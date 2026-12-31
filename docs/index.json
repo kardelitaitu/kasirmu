@@ -1112,7 +1112,7 @@
    "path": "docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
    "class": "claims",
    "title": "ADR #34: Topology Editor as the Business Logic Builder",
-   "lines": 676,
+   "lines": 678,
    "headings": [
     "ADR #34: Topology Editor as the Business Logic Builder",
     "Context",
@@ -1150,7 +1150,7 @@
     "Slice 2 — live validation badges",
     "Related decisions"
    ],
-   "keywords": "amplop backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge envelope error every exact existing explicit fails fan feed fields gate generic gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname outlet pengguna persisted pos remain requires room routing schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
+   "keywords": "amplop backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed compensation contains cycle data default diagram duplicate edge envelope error every exact existing explicit fails fan feed gate gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname outlet pengguna persisted pos remain requires room routing row schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -2847,7 +2847,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1130,
+   "lines": 1133,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2878,7 +2878,7 @@
     "commands::kdsdevice (6)",
     "commands::kdsrouting (3)",
     "commands::lanpeers (3)",
-    "commands::ledger (8)",
+    "commands::ledger (11)",
     "commands::legalentities (4)",
     "commands::license (12)",
     "commands::localapi (10)",
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -4198,7 +4198,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted apply apps back blank closed corrupt desktop device empty enrolment ephemeral handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
+   "keywords": "accepted apply apps back closed corrupt desktop device empty enrolment ephemeral error handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
    "audited": "2026-12-26"
   },
   {
@@ -4271,7 +4271,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1989,
+   "lines": 1992,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -16441,7 +16441,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20829,
+   "lines": 20885,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -18500,7 +18500,7 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 1670,
+   "lines": 1680,
    "headings": [
     "Engineering Journal - part 15",
     "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
@@ -18725,7 +18725,8 @@
     "Coding Agent #3 — 2026-12-31 13:23 WIB run (verification only, stop rule)",
     "Coding Agent #3 — 2026-12-31 13:38 WIB run (verification only, stop rule)",
     "2026-12-31 — Coding Agent #1 rotation 13:16 WIB: size/identity gates unblocked, parked queue drained",
-    "2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)"
+    "2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)",
+    "2026-12-31 — Registration floors 522 -> 525 / 436 -> 439 and gate census ledger 8 -> 11 (journal doors, PR #191 merge)"
    ],
    "keywords": "amplop bridge cabang clean jeda killed kuota langganan lanjutkan licence lisensi lokasi next opname outlet pajak pembayaran printing quota refund residual resume retur row scoped sinkronisasi specta stok test toko v1 v2"
   },

@@ -98,7 +98,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
    *
    * That inequality is also exactly why the server tolerance is ONE minor unit
    * rather than an equality -- see
-   * crates/kasirmu-core/src/db/refunds.rs:283-294, which names this client
+   * crates/kasirmu-core/src/db/refunds.rs:605-616, which names this client
    * and explains the margin. The previous unit-price-then-multiply form
    * overshot by up to qty-1 units and needed the whole tolerance to absorb it;
    * this form needs none, so the margin is now belt-and-braces.
@@ -188,7 +188,7 @@ export default function RefundModal({ open, sale, onClose, onRefunded }: RefundM
   // bounds a refund only by the CUMULATIVE refundable balance --
   //   SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1
   //   if already_refunded + refund.total > sale_total { Err }
-  // (crates/kasirmu-core/src/db/refunds.rs:119-142) -- so refunding part of a sale accepts
+  // (crates/kasirmu-core/src/db/refunds.rs:366-385) -- so refunding part of a sale accepts
   // BOTH writes as long as the total stays under the sale total. Refund 7000 of a 35000
   // sale twice and 14000 <= 35000 passes: the customer is refunded twice, and the modal
   // closes on the FIRST success so the second is invisible. A ref, not the state, for the

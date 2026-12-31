@@ -4,6 +4,7 @@
 //! what app_setup calls at boot, and the startup recovery in particular had
 //! never run under a test.
 
+use super::test_adapters::{recover_pending_topology_apply, topology_setting_key};
 use super::*;
 
 use crate::state::AppState;

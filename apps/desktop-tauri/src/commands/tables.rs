@@ -12,8 +12,6 @@
 // its lease tracker in), leaving this file as the tauri shim layer only.
 
 use kasirmu_core::Table;
-#[allow(unused_imports)] // sibling tables_tests.rs depends on it
-use kasirmu_core::db::Store;
 use tauri::State;
 
 use crate::error::AppError;

@@ -16,9 +16,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -174,7 +176,55 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		}
 		var req tenantUpdateRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// Either field may be omitted, and an explicit "" reads as
+		// omitted. A body carrying an instruction the struct cannot
+		// see must refuse instead of editing anyway: a misspelled
+		// "emial" used to apply the phone half while the rename
+		// silently never happened, an unknown field (e.g. status)
+		// was ignored while the operator believed it set, null
+		// email/phone decoded to "" and read as omitted while the
+		// other half applied, and a whitespace-only phone silently
+		// cleared the stored number ("" means omitted, "   " meant
+		// erase). Presence is checked on the raw object because
+		// null and absent decode identically into the struct, and
+		// unmarshalling the whole body also refuses a second
+		// trailing JSON object. Mirrors the admin
+		// grant-subscription field refusals below.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "email", "phone":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in update-tenant body (use email or phone)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+			var value string
+			if err := json.Unmarshal(fields[name], &value); err != nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
+			}
+			if value != "" && strings.TrimSpace(value) == "" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be blank"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		if req.Email == "" && req.Phone == "" {
@@ -351,31 +401,9 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		if e.Request.Body == nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "JSON body required"})
 		}
-		var req regionUpdateRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-
-		// Validate against the closed set up front so an unknown region is bad
-		// input (400), not a schema failure surfacing as a 500. The set is
-		// closed by ADR #59 §Q2: an unvalidated string must never silently open
-		// a second spelling of one region, which would be a routing bug that
-		// looks like a data bug.
-		target := strings.ToLower(strings.TrimSpace(req.Region))
-		if !isKnownRegion(target) {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "unknown region — must be one of " + strings.Join(knownRegions(), ", "),
-			})
-		}
-		if strings.TrimSpace(req.Reason) == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
-		}
-		if len([]rune(req.Reason)) > 1024 {
-			// tenant_region_events.reason is Max:1024; a longer reason
-			// would fail the audit Save (best-effort) while the move
-			// still lands — an unaudited residency change.
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+		req, target, handled, err := parseRegionUpdateRequest(e)
+		if handled {
+			return err
 		}
 
 		// Serialize on the per-tenant lock the tenant-facing
@@ -443,6 +471,96 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 			"from":   from,
 		})
 	}
+}
+
+// parseRegionUpdateRequest decodes and validates the set-region
+// body and canonicalises the target region, mirroring
+// parseTierOverrideRequest: a body carrying an instruction the
+// struct cannot see refuses instead of moving anyway. The caller
+// has already refused a nil body. When handled is true the
+// refusal response has already been written.
+func parseRegionUpdateRequest(e *core.RequestEvent) (req regionUpdateRequest, target string, handled bool, err error) {
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	// Region and reason are both required, so a body carrying
+	// an instruction the struct cannot see must refuse instead
+	// of moving anyway: an unknown field (e.g. residency) was
+	// ignored while the operator believed it constrained the
+	// move, a case-variant "Region" key matched only by
+	// encoding/json's case-insensitive fallback, and null
+	// region/reason decoded to "" and refused only by accident
+	// of the downstream checks. Presence is checked on the raw
+	// object because null and absent decode identically into
+	// the struct, and unmarshalling the whole body also
+	// refuses a second trailing JSON object. Mirrors the admin
+	// update-tenant / grant-subscription field refusals in
+	// this file.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if handled, err := validateRegionUpdateFields(e, fields); handled {
+		return req, "", true, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+
+	// Validate against the closed set up front so an unknown region is bad
+	// input (400), not a schema failure surfacing as a 500. The set is
+	// closed by ADR #59 §Q2: an unvalidated string must never silently open
+	// a second spelling of one region, which would be a routing bug that
+	// looks like a data bug.
+	target = strings.ToLower(strings.TrimSpace(req.Region))
+	if !isKnownRegion(target) {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "unknown region — must be one of " + strings.Join(knownRegions(), ", "),
+		})
+	}
+	if strings.TrimSpace(req.Reason) == "" {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
+	}
+	if len([]rune(req.Reason)) > 1024 {
+		// tenant_region_events.reason is Max:1024; a longer reason
+		// would fail the audit Save (best-effort) while the move
+		// still lands — an unaudited residency change.
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+	}
+	return req, target, false, nil
+}
+
+// validateRegionUpdateFields refuses unknown, null or non-string
+// fields in the set-region body, in sorted name order so the
+// refusal names a deterministic field. When handled is true the
+// refusal response has already been written.
+func validateRegionUpdateFields(e *core.RequestEvent, fields map[string]json.RawMessage) (handled bool, err error) {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "region", "reason":
+		default:
+			return true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "unknown field " + name + " in set-region body (use region or reason)",
+			})
+		}
+		if string(fields[name]) == "null" {
+			return true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+		}
+		var value string
+		if err := json.Unmarshal(fields[name], &value); err != nil {
+			return true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
+		}
+	}
+	return false, nil
 }
 
 // knownRegions returns the closed residency set, in presentation order.
@@ -579,8 +697,58 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		}
 		var req grantSubscriptionRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			// Oversized/unreadable/empty body must not grant the
+			// 12-month default term.
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// tier_key and reason are required and exactly one of
+		// months/expires_at constrains the term, with months
+		// omitted defaulting to 12. A body carrying an
+		// instruction the struct cannot see must refuse instead
+		// of granting anyway: a misspelled "month":6 used to
+		// grant the 12-month default, an unknown field (e.g.
+		// days) was ignored while the operator believed the
+		// grant constrained, null months/expires_at decoded to
+		// the zero value and granted the default term, and an
+		// explicit months:0 or empty expires_at did the same.
+		// Presence is checked on the raw object because null
+		// and absent decode identically into the struct, and
+		// unmarshalling the whole body also refuses a second
+		// trailing JSON object. Mirrors the admin tier-override
+		// / renew field refusals.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "tier_key", "months", "expires_at", "reason":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in grant-subscription body (use tier_key, months, expires_at or reason)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		if _, present := fields["months"]; present && req.Months == 0 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "months must be positive"})
+		}
+		if _, present := fields["expires_at"]; present && req.ExpiresAt == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be YYYY-MM-DD"})
 		}
 		if strings.TrimSpace(req.Reason) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})

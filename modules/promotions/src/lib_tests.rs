@@ -213,3 +213,49 @@ fn seeded_lifecycle_sequence_never_fails_or_mutates_identity() {
         );
     }
 }
+
+/// Display is the operator-facing contract of this error type, mirroring
+/// the identical `Db`/`NotFound`/`Validation` shape in the giftcards
+/// module: a swapped field/message or entity/id rendering would survive
+/// the substring assertions above (both halves are still present, just
+/// transposed, so a refusal could read as though the message were the
+/// field), so pin the whole rendering of every variant.
+#[test]
+fn error_display_formats_are_exact() {
+    assert_eq!(
+        PromotionsError::validation("discount_bps", "must be between 0 and 10000").to_string(),
+        "validation error on discount_bps: must be between 0 and 10000"
+    );
+    assert_eq!(
+        PromotionsError::NotFound {
+            entity: "promotion",
+            id: "promo-42".into(),
+        }
+        .to_string(),
+        "not found: promotion promo-42"
+    );
+    assert_eq!(
+        PromotionsError::from(rusqlite::Error::QueryReturnedNoRows).to_string(),
+        format!("database error: {}", rusqlite::Error::QueryReturnedNoRows)
+    );
+}
+
+/// The stub owns no stores and reads no foreign namespace — the working
+/// engine lives in kasirmu-core — so it must claim no namespace grants,
+/// mirroring the reporting stub. The manifest's `read:sales` capability
+/// declares the future cart dependency; it is not a present-tense grant.
+/// Claiming `sales` here would pass the kernel's dependency check (sales
+/// is a declared dependency) while silently widening the namespace
+/// boundary for a module with no repository to justify it, so the empty
+/// set is pinned exactly and the migration that adds a repository must
+/// widen it deliberately.
+#[test]
+fn promotions_module_claims_no_namespace_grants() {
+    assert!(PromotionsModule::new().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<PromotionsModule>();
+    assert!(PromotionsModule.namespace_grants().is_empty());
+}

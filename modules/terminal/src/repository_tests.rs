@@ -641,7 +641,11 @@ fn get_terminal_refuses_mistyped_stored_columns() {
          INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, metadata)
          VALUES ('t-blob-metadata', 'POS', 'dev-blob-meta', 'shared-secret', 1, x'7b7d');
          INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, created_at)
-         VALUES ('t-blob-created', 'POS', 'dev-blob-created', 'shared-secret', 1, x'32303236');",
+         VALUES ('t-blob-created', 'POS', 'dev-blob-created', 'shared-secret', 1, x'32303236');
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, last_seen_at)
+         VALUES ('t-blob-last-seen', 'POS', 'dev-blob-last-seen', 'shared-secret', 1, x'32303236');
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, updated_at)
+         VALUES ('t-blob-updated', 'POS', 'dev-blob-updated', 'shared-secret', 1, x'32303236');",
     )
     .unwrap();
     let repo = TerminalRepository::new(&conn);
@@ -653,6 +657,12 @@ fn get_terminal_refuses_mistyped_stored_columns() {
         ("t-blob-secret", "terminal_secret"),
         ("t-blob-metadata", "metadata"),
         ("t-blob-created", "created_at"),
+        // The heartbeat and updated projections refuse the same way:
+        // swallowing a mistyped heartbeat as absent would present a
+        // garbled last-seen as "never seen", and defaulting a mistyped
+        // updated_at would present an empty stamp as the row's age.
+        ("t-blob-last-seen", "last_seen_at"),
+        ("t-blob-updated", "updated_at"),
     ] {
         let err = repo.get_terminal(id).unwrap_err();
         assert!(

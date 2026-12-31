@@ -5,6 +5,10 @@
 //! and one mounted test consume their results in positions the From seam
 //! cannot reach. Nothing on the desktop had ever called them clause by clause.
 
+use super::test_adapters::{
+    audit_topology_apply, list_topology_revision_summaries, normalize_topology_change_note,
+    set_topology_revision_pinned,
+};
 use super::*;
 
 use kasirmu_core::migrations;

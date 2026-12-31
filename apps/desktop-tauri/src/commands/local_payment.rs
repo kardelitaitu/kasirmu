@@ -37,11 +37,7 @@
 // its original order (session gate then the ADR #47 location-resource gate)
 // inside the bridge fn.
 
-#[allow(unused_imports)] // sibling local_payment_tests.rs depends on it
-use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::db::payment_methods::EffectivePaymentRail;
-#[allow(unused_imports)] // sibling local_payment_tests.rs depends on it
-use kasirmu_core::{Store, permissions};
 use tauri::State;
 
 use crate::error::AppError;

@@ -401,3 +401,32 @@ fn currency_parameter_with_overlong_code_is_refused() {
         );
     }
 }
+
+#[test]
+fn whitespace_only_template_parameters_are_refused() {
+    // A whitespace-only text parameter renders as a blank placeholder
+    // at Meta, like the empty parameter already refused; the same
+    // holds for a currency parameter's fallback text.
+    let err = validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::text("   ")],
+        Some("id"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+
+    let param = TemplateParameter {
+        param_type: "currency".into(),
+        text: Some("  ".into()),
+        currency_code: Some("IDR".into()),
+        amount_1000: Some(50_000_000),
+    };
+    let err = validate_template_request("order_confirmed", &[param], Some("id")).unwrap_err();
+    assert!(
+        matches!(err, NotificationError::InvalidRequest(_)),
+        "{err:?}"
+    );
+}

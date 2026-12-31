@@ -35,11 +35,6 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
-// Retained for the sibling test module, which reaches it through
-// `use super::*`; the command bodies no longer name it.
-#[allow(unused_imports)]
-use kasirmu_core::Store;
-
 pub use kasirmu_bridge::regional::SetRegionalConfig;
 
 /// Read the effective regional configuration for one location of the

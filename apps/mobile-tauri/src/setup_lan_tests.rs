@@ -151,12 +151,14 @@ async fn reading_lan_config_never_holds_the_db_lock_while_waiting_for_terminal_i
     // db acquisition, then poll the read once: it must park on the
     // terminal id WITHOUT holding db.
     let terminal_guard = terminal_id.lock().await;
-    let (mut psk_logged, mut config_logged, mut identity_logged) = (false, false, false);
+    let (mut psk_logged, mut config_logged, mut malformed_logged, mut identity_logged) =
+        (false, false, false, false);
     let mut read = Box::pin(read_lan_config(
         &db,
         &terminal_id,
         &mut psk_logged,
         &mut config_logged,
+        &mut malformed_logged,
         &mut identity_logged,
     ));
     let waker = std::task::Waker::noop();

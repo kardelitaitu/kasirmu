@@ -15,6 +15,7 @@
 
 use super::*;
 use kasirmu_bridge::setup::FirstRunStateDto;
+use kasirmu_core::Store;
 use tauri::Manager as _;
 
 // ── Wire contract with the UI ───────────────────────────────────────

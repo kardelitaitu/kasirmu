@@ -312,3 +312,35 @@ fn over_wide_source_refused_before_decode() {
     let result = compress(&buf, ImageFormat::Jpeg, Quality::Medium);
     assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
 }
+
+#[test]
+fn jpeg_quality_presets_order_output_size_strictly() {
+    // Mutation survivors: clamping the encoder quality with min(80)
+    // or max(80) passed, because only Low < High size was pinned and
+    // the exact preset factors were asserted on the enum, not on the
+    // encoder call. On a noisy source every preset must produce a
+    // strictly larger file than the one below it.
+    let img = RgbImage::from_fn(256, 256, |x, y| {
+        image::Rgb([
+            ((x * 37 + y * 17) % 256) as u8,
+            ((x * 11 + y * 53) % 256) as u8,
+            (x ^ y) as u8,
+        ])
+    });
+    let mut src = Vec::new();
+    img.write_to(&mut Cursor::new(&mut src), image::ImageFormat::Png)
+        .unwrap();
+
+    let low = compress(&src, ImageFormat::Jpeg, Quality::Low).unwrap();
+    let medium = compress(&src, ImageFormat::Jpeg, Quality::Medium).unwrap();
+    let high = compress(&src, ImageFormat::Jpeg, Quality::High).unwrap();
+    assert!(
+        low.len() < medium.len() && medium.len() < high.len(),
+        "low={} medium={} high={}",
+        low.len(),
+        medium.len(),
+        high.len()
+    );
+    assert_ne!(low, medium);
+    assert_ne!(medium, high);
+}

@@ -1,9 +1,10 @@
 //! The workspace doors, driven through a real mock app.
 //!
 //! workspaces.rs keeps eighteen #[tauri::command] shims over
-//! kasirmu_bridge::workspaces, two deliberately dead legacy symbols that
-//! refuse, and a remediation_target adapter the module doc says this file
-//! calls directly. Every one of them sat at 0 / 231 lines in the pair-256
+//! kasirmu_bridge::workspaces, plus cfg(test) seams this file calls
+//! directly: a remediation_target adapter and the two legacy unscoped
+//! assignment symbols, which refuse by design and have no production
+//! caller. Every one of them sat at 0 / 231 lines in the pair-256
 //! report: the bridge suite owns the behaviour, but nothing entered the shell.
 //!
 //! Invariants pinned here:
@@ -15,8 +16,12 @@
 //!   create is refused by quota, not by a hidden check,
 //! * the legacy unscoped symbols refuse by design (they are not registered).
 
+use super::test_seams::{
+    get_user_workspace_instances, remediation_target, set_user_workspace_instances,
+};
 use super::*;
 use chrono::Utc;
+use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use kasirmu_core::session::SessionContext;
 use kasirmu_test_support::tempdir;

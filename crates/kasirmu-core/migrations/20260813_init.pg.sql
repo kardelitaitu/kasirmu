@@ -417,6 +417,15 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'ledger_account_mappings_new', 'ledger_account_mappings');
     END IF;
 
+    -- 'ledger_account_mappings_new' -> 'ledger_account_mappings'   (20261232_ledger_cogs_mappings.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'ledger_account_mappings_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'ledger_account_mappings')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'ledger_account_mappings_new', 'ledger_account_mappings');
+    END IF;
+
     -- 'user_location_access'.'store_id' -> 'location_id'   (20260906_rename_store_to_location.sql)
     IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'user_location_access'
@@ -4035,7 +4044,7 @@ CREATE TABLE IF NOT EXISTS "ledger_account_mappings" (
     id            TEXT PRIMARY KEY,
     tenant_id     TEXT NOT NULL,
     currency      TEXT NOT NULL CHECK (length(trim(currency)) > 0),
-    purpose       TEXT NOT NULL CHECK (purpose IN ('revenue', 'returns', 'tender', 'expense', 'cash', 'receivable', 'payable')),
+    purpose       TEXT NOT NULL CHECK (purpose IN ('revenue', 'returns', 'tender', 'expense', 'cash', 'receivable', 'payable', 'cogs', 'inventory', 'tax')),
     method        TEXT NOT NULL DEFAULT '',
     account_id    TEXT NOT NULL REFERENCES ledger_accounts(id),
     active        BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
@@ -4043,7 +4052,7 @@ CREATE TABLE IF NOT EXISTS "ledger_account_mappings" (
     updated_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     CHECK (
         (purpose = 'tender' AND length(trim(method)) > 0)
-        OR (purpose IN ('revenue', 'returns', 'expense', 'cash', 'receivable', 'payable') AND method = '')
+        OR (purpose IN ('revenue', 'returns', 'expense', 'cash', 'receivable', 'payable', 'cogs', 'inventory', 'tax') AND method = '')
     ),
     UNIQUE (tenant_id, currency, purpose, method)
 );

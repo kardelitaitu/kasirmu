@@ -619,3 +619,38 @@ fn a_release_beyond_the_skew_tolerance_is_still_refused() {
     );
     assert!(tracker.get_lease("tbl-late", now).is_some());
 }
+
+/// The skew tolerance is inclusive at its edge: a release stamped
+/// exactly `RELEASE_STAMP_SKEW_MS` before the acquisition predates it
+/// by the tolerance, not by more than the tolerance, so it still
+/// clears; one millisecond further and the replay guard refuses.
+/// Mutation pin (2026-12-31): `<` -> `<=` in `release_predates_lease`
+/// survived the suite before this boundary was asserted.
+#[test]
+fn a_release_exactly_at_the_skew_tolerance_still_clears() {
+    let now = 1_000_000u64;
+    for (released_at, clears) in [
+        ("2026-12-30T03:00:03.000Z", true),
+        ("2026-12-30T03:00:02.999Z", false),
+    ] {
+        let mut tracker = TableLeaseTracker::new();
+        let mut lock = table_lock("tbl-skew-edge", "term-a");
+        lock.acquired_at = "2026-12-30T03:00:05.000Z".into();
+        tracker.try_acquire(lock, now).unwrap();
+        let release = TableLockReleased {
+            table_id: "tbl-skew-edge".into(),
+            terminal_id: "term-a".into(),
+            released_at: released_at.into(),
+        };
+        assert_eq!(
+            tracker.release(&release),
+            clears,
+            "release at {released_at} against a 03:00:05.000 acquisition"
+        );
+        assert_eq!(
+            tracker.get_lease("tbl-skew-edge", now).is_none(),
+            clears,
+            "lease presence after release at {released_at}"
+        );
+    }
+}

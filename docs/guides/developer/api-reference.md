@@ -363,7 +363,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`freeze_gift_card_scoped`** [D+T] — Freeze a gift card (scoped).
 - **`get_gift_card_balance_scoped`** [D+T] — Get the current balance of a gift card (scoped).
 - **`get_gift_card_scoped`** [D+T] — Get a gift card by its card number or internal ID (scoped).
-- **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session). The recorded ledger note carries the amount only, never the card number.
+- **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session). The recorded ledger note carries the amount only, never the card number. Issue refuses a blank `created_by` and a present expiry that is not an exact RFC 3339 timestamp or has already passed, so no unredeemable card is minted.
 - **`list_gift_cards_scoped`** [D+T] — List all gift cards with optional filtering by status (scoped).
 - **`redeem_gift_card_scoped`** [D+T] — Redeem (spend) a gift card balance against a sale (scoped). The re-derived due cap never exceeds the sale ceiling: a negative already-tendered sum counts as nothing tendered, never as headroom above the ceiling, and a non-positive redemption amount refuses on `amount_minor` before the replay/due checks.
 - **`top_up_gift_card_scoped`** [D+T] — Add value (top up) to an existing gift card (scoped). The recorded ledger note carries the amount only, never the card number.
@@ -502,7 +502,7 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 - **`list_pending_lan_peers_scoped`** [D] — List LAN peers pending pin approval, expired entries pruned (settings:edit).
 - **`reject_lan_peer_scoped`** [D] — Reject one pending LAN peer, dropping its enrolment entry (settings:edit).
 
-### `commands::ledger` (8)
+### `commands::ledger` (11)
 
 General ledger for the session store, both shells. Reads require
 `settings:read`, edits `settings:edit`; the store is resolved from the
@@ -524,6 +524,9 @@ then fail-closed, rolling the settlement back).
 - **`get_ledger_trial_balance_scoped`** [D+T] — Debit and credit totals per account, all posted journals, minor units. Requires `settings:read`.
 - **`get_ledger_income_statement_scoped`** [D+T] — Income statement for an inclusive `YYYY-MM-DD` period, interpreted as UTC days; an end before the start refuses `Invalid`. Requires `settings:read`.
 - **`get_ledger_balance_sheet_scoped`** [D+T] — Balance sheet as of the end of an inclusive `YYYY-MM-DD` date (UTC). Requires `settings:read`.
+- **`list_ledger_journals_scoped`** [D+T] — List committed journals for the store currency, newest first; `limit` defaults to 50 and is clamped to 1–200, `offset` skips rows. Requires `settings:read`.
+- **`get_ledger_journal_scoped`** [D+T] — Load one committed journal with its account codes for display; returns `null` when no such journal exists. Requires `settings:read`.
+- **`reverse_ledger_journal_scoped`** [D+T] — Post the reversal journal for one journal, with an optional operator `reason`; returns `false` when the reversal was already posted, so a retried click is idempotent. Requires `settings:edit`.
 
 ### `commands::legal_entities` (4)
 
@@ -685,7 +688,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 
 ### `commands::product_variants` (5)
 
-Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write.
+Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write. On create and update, `price_minor` and `currency` must be provided together: exactly one present refuses `Invalid` ("price_minor and currency must be provided together") before any write — on update before the variant lookup, so no other patch field applies either; both absent means no price override on create and price unchanged on update.
 
 - **`create_product_variant_scoped`** [D+T] — Create a product variant (scoped).
 - **`delete_product_variant_scoped`** [D+T] — Scoped variant of `delete_product_variant` (ADR #7).
@@ -758,7 +761,7 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7, and both require 
 
 ### `commands::qris_listener` (3)
 
-- **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android. Enabled means an exact, case-sensitive package component in the `enabled_notification_listeners` setting (`package/class` entries): a lookalike package, another app whose class name carries this package string, or a malformed entry without a class part never reads as enabled, so QRIS auto-confirm is never armed on a listener that cannot fire.
+- **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android. Enabled means an exact, case-sensitive package **and** class component in the `enabled_notification_listeners` setting (`package/class` entries, class spelled `.QrisNotificationListenerService` or fully qualified): a lookalike package, another app whose class name carries this package string, an entry under this package naming any other class (e.g. a stale component left by a class rename), or a malformed entry without a class part never reads as enabled, so QRIS auto-confirm is never armed on a listener that cannot fire.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 

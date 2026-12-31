@@ -1131,3 +1131,65 @@ fn json_file_output_is_unflattened_without_span_or_target() {
         "the target must not appear in JSON file output: {output}"
     );
 }
+
+// ── Mutation pins (2026-12-31, Coding Agent #3 slice B) ─────────────
+// The same batch found both file subscribers' `with_env_filter`
+// wiring unasserted: dropping the filter from either survived,
+// because every shape test used an `info` filter with an `info`
+// event. The filter is what keeps `RUST_LOG=warn` tills from
+// writing info lines (and lets `debug` through when asked), so
+// both subscribers must apply the level they are handed.
+#[test]
+fn file_subscribers_apply_the_env_filter_level() {
+    fn capture<S>(subscriber: S, shared: &SharedWriter) -> String
+    where
+        S: tracing::Subscriber + Send + Sync,
+    {
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!("debug marker");
+            tracing::info!("info marker");
+            tracing::warn!("warn marker");
+        });
+        String::from_utf8_lossy(&shared.0.lock().unwrap().clone()).into_owned()
+    }
+
+    for json in [false, true] {
+        let shared = SharedWriter::default();
+        let output = if json {
+            capture(
+                crate::json_file_subscriber(EnvFilter::new("warn"), shared.clone()),
+                &shared,
+            )
+        } else {
+            capture(
+                crate::text_file_subscriber(EnvFilter::new("warn"), shared.clone()),
+                &shared,
+            )
+        };
+        assert!(
+            output.contains("warn marker"),
+            "json={json}: warn must pass a warn filter: {output}"
+        );
+        assert!(
+            !output.contains("info marker") && !output.contains("debug marker"),
+            "json={json}: info/debug must not pass a warn filter: {output}"
+        );
+
+        let shared = SharedWriter::default();
+        let output = if json {
+            capture(
+                crate::json_file_subscriber(EnvFilter::new("debug"), shared.clone()),
+                &shared,
+            )
+        } else {
+            capture(
+                crate::text_file_subscriber(EnvFilter::new("debug"), shared.clone()),
+                &shared,
+            )
+        };
+        assert!(
+            output.contains("debug marker"),
+            "json={json}: debug must pass a debug filter: {output}"
+        );
+    }
+}

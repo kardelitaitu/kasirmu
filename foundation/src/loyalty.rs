@@ -356,7 +356,7 @@ impl std::fmt::Debug for IssueGiftCardInput {
 }
 
 /// Filter options for listing gift cards.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[derive(Clone, Default, Serialize, Deserialize, specta::Type)]
 pub struct GiftCardFilter {
     /// Optional search term.
     pub search: Option<String>,
@@ -366,6 +366,21 @@ pub struct GiftCardFilter {
     pub issued_to: Option<String>,
     /// Optional min_balance filter.
     pub min_balance: Option<i64>,
+}
+
+impl std::fmt::Debug for GiftCardFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Manual, as `GiftCard`: `search` is matched against
+        // `card_number` too, so it can carry the full bearer
+        // credential verbatim and must not print. Presence stays
+        // visible; the remaining fields are not secret.
+        f.debug_struct("GiftCardFilter")
+            .field("search", &self.search.as_ref().map(|_| "<redacted>"))
+            .field("status", &self.status)
+            .field("issued_to", &self.issued_to)
+            .field("min_balance", &self.min_balance)
+            .finish()
+    }
 }
 
 /// Result returned from a gift card redemption operation.

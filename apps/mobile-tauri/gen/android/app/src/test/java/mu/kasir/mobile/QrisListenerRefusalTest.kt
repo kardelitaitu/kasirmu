@@ -79,6 +79,13 @@ class QrisListenerRefusalTest {
             "com.mu.kasir.mobile/com.evil.Listener",
             "com.evil/mu.kasir.mobile.QrisNotificationListenerService",
             "mu.kasir.mobile",
+            // Our package, but not our listener class: a stale entry
+            // left by a class rename, or another component, must not
+            // read as the QRIS listener being enabled.
+            "mu.kasir.mobile/com.evil.Listener",
+            "mu.kasir.mobile/.OldQrisListenerService",
+            "mu.kasir.mobile/mu.kasir.mobile.OtherService",
+            "mu.kasir.mobile/.QrisNotificationListenerServiceEvil",
             "mu.kasir.mobile/",
             "/.QrisNotificationListenerService",
             "MU.KASIR.MOBILE/.QrisNotificationListenerService"

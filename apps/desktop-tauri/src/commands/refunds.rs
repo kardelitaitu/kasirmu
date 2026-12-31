@@ -10,11 +10,6 @@
 
 use tauri::State;
 
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::db::Store;
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::{Money, RefundLine};
-
 use kasirmu_core::{Refund, Sale};
 
 use crate::error::AppError;
@@ -42,20 +37,26 @@ pub async fn process_refund_scoped(
         .map_err(Into::into)
 }
 
-/// Process an already-authorized refund against a store-scoped database.
-/// Scoped commands authorize the session against the global identity DB
-/// before opening the store connection, then call this business path.
-#[allow(dead_code)]
-fn run_process_refund_unchecked(
-    db: &rusqlite::Connection,
-    sale_id: &str,
-    reason: &str,
-    note: Option<&str>,
-    user_id: &str,
-    lines: &[RefundLineArg],
-) -> Result<ProcessRefundResult, AppError> {
-    kasirmu_bridge::refunds::process_refund_unchecked(db, sale_id, reason, note, user_id, lines)
-        .map_err(AppError::from)
+// Test-seam adapter: refunds_tests.rs is its only caller, so it lives in
+// a cfg(test) module instead of the production shell count (a lone
+// cfg(test) fn still counts); production doors reach the bridge directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+
+    /// Process an already-authorized refund against a store-scoped
+    /// database, on the `AppError` signature the sibling tests assert.
+    pub(super) fn run_process_refund_unchecked(
+        db: &rusqlite::Connection,
+        sale_id: &str,
+        reason: &str,
+        note: Option<&str>,
+        user_id: &str,
+        lines: &[RefundLineArg],
+    ) -> Result<ProcessRefundResult, AppError> {
+        kasirmu_bridge::refunds::process_refund_unchecked(db, sale_id, reason, note, user_id, lines)
+            .map_err(AppError::from)
+    }
 }
 
 /// Look up a sale by receipt barcode from the store resolved from a session token.

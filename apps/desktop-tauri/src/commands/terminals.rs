@@ -8,18 +8,13 @@
 //!
 //! Wave F: every command body lives in `kasirmu_bridge::terminals`. What remains here
 //! is the tauri-facing half — the `#[tauri::command]` shims (names, attributes,
-//! params and return types unchanged), the DTO re-exports, and the one `run_*`
-//! adapter that `terminals_tests.rs` still calls directly.
+//! params and return types unchanged) and the DTO re-exports.
 
 use tauri::State;
 
-// `Store` and `Terminal` are no longer referenced once the bodies moved, but
-// `terminals_tests.rs` reaches for them through `use super::*`.
-#[allow(unused_imports)] // sibling terminals_tests.rs depends on them
-use kasirmu_core::{Store, Terminal, TerminalFeatureOverride, TerminalProfile};
-
 use crate::error::AppError;
 use crate::state::AppState;
+use kasirmu_core::TerminalFeatureOverride;
 
 pub use kasirmu_bridge::terminals::{
     DEVICE_BINDING_KEYRING_NAME, DeviceBindingDto, RegisterTerminalArgs, RegisterTerminalResult,

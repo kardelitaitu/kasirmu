@@ -101,6 +101,10 @@ pub(crate) fn configure<R: tauri::Runtime>(
         // it sits the pass out like an unconfigured pairing, but
         // must not look like one in the log.
         let mut unreadable_config_logged = false;
+        // Same log-once discipline for a malformed stored address:
+        // it sits the pass out like an unconfigured pairing, but a
+        // pairing that can never dial must not look like one.
+        let mut malformed_config_logged = false;
         // Same log-once discipline for an unavailable Noise identity:
         // the loader runs on every config recheck, so a corrupt sealed
         // row must not error-log every 15 s for the life of the process.
@@ -124,6 +128,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 &lan_terminal_id,
                 &mut unreadable_psk_logged,
                 &mut unreadable_config_logged,
+                &mut malformed_config_logged,
                 &mut noise_identity_unavailable_logged,
             )
             .await;
@@ -149,6 +154,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                 &lan_terminal_id,
                                 &mut unreadable_psk_logged,
                                 &mut unreadable_config_logged,
+                                &mut malformed_config_logged,
                                 &mut noise_identity_unavailable_logged,
                             )
                             .await;
@@ -492,6 +498,7 @@ async fn read_lan_config(
     terminal_id: &std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
     unreadable_psk_logged: &mut bool,
     unreadable_config_logged: &mut bool,
+    malformed_config_logged: &mut bool,
     noise_identity_unavailable_logged: &mut bool,
 ) -> Option<kasirmu_lan::LanClientConfig> {
     // Snapshot the terminal id BEFORE locking db, and release it
@@ -516,13 +523,22 @@ async fn read_lan_config(
     let addr_read = crate::lan_dial::server_addr_from_read(
         kasirmu_core::Settings::get(&db, "lan_client.server_addr"),
         *unreadable_config_logged,
+        *malformed_config_logged,
     );
     *unreadable_config_logged = addr_read.unreadable_logged;
+    *malformed_config_logged = addr_read.malformed_logged;
     if addr_read.log_unreadable {
         tracing::error!(
             "lan_client: the stored LAN server address could not be read -- \
              sitting this pass out. This is a settings/database failure, \
              not an unconfigured pairing."
+        );
+    }
+    if addr_read.log_malformed {
+        tracing::error!(
+            "lan_client: the stored LAN server address is not a dialable \
+             host:port -- sitting this pass out. Re-enter or clear \
+             lan_client.server_addr."
         );
     }
     let server_addr = addr_read.server_addr;

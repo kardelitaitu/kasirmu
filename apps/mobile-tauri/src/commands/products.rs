@@ -300,8 +300,8 @@ pub async fn adjust_stock_scoped(
 ///
 /// Why the deferral is survivable for now: the catalog is entitlement-capped
 /// upstream — `SubscriptionTier::max_products()` returns `Some(10_000)` for
-/// Premium (`crates/kasirmu-core/src/subscription/tier.rs:152`), and `None` for
-/// Enterprise (`:153`), i.e. **unlimited**. So 10k is the realistic ceiling on
+/// Premium (`foundation/src/subscription_tier.rs:155`), and `None` for
+/// Enterprise (`:156`), i.e. **unlimited**. So 10k is the realistic ceiling on
 /// Premium and this deferral is honest there; on Enterprise the read is
 /// genuinely unbounded and adopting the sibling above is the fix that matters.
 #[command]

@@ -12,30 +12,16 @@
 //! UI's error path renders gates open.
 //!
 //! Wave E (E4): every command body moved to `kasirmu_bridge::subscription` and
-//! this file is the tauri shim layer. The private `load_*` / `push_dim_row`
-//! helpers below stay as `AppError` adapters because the mounted test file
-//! exercises the production path and matches on `AppError` variants.
+//! this file is the tauri shim layer. The `load_*` / `push_dim_row` helpers
+//! below stay as `#[cfg(test)]` `AppError` adapters because the mounted test
+//! file exercises the production path and matches on `AppError` variants.
 
 use tauri::State;
 
-use kasirmu_core::availability::FeatureVerdict;
-use kasirmu_core::downgrade::OverQuotaReport;
-#[cfg(test)]
-use kasirmu_core::downgrade::{OverQuotaMarker, QuotaDimension};
-#[cfg(test)]
-use kasirmu_core::subscription::SubscriptionTier;
-#[cfg(test)]
-use platform_core::StoreDatabaseManager;
-
 use crate::error::AppError;
 use crate::state::AppState;
-
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::db::Store;
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::downgrade::OverQuotaSeverity;
-#[allow(unused_imports)] // sibling *_tests.rs depends on it
-use kasirmu_core::permissions;
+use kasirmu_core::availability::FeatureVerdict;
+use kasirmu_core::downgrade::OverQuotaReport;
 
 pub use kasirmu_bridge::subscription::SubscriptionCapabilitiesDto;
 
@@ -132,6 +118,10 @@ pub async fn get_over_quota_report_scoped(
 mod test_adapters {
     use super::*;
 
+    use kasirmu_core::downgrade::{OverQuotaMarker, QuotaDimension};
+    use kasirmu_core::subscription::SubscriptionTier;
+    use platform_core::StoreDatabaseManager;
+
     // ── AppError adapters over the moved production bodies ──────────────
 
     /// Test-only adapter over [`kasirmu_bridge::subscription::load_capabilities`]
@@ -211,12 +201,6 @@ mod test_adapters {
         );
     }
 }
-
-#[cfg(test)]
-use test_adapters::{
-    load_capabilities, load_feature_verdict, load_over_quota_report, per_location_over_quota_rows,
-    push_dim_row,
-};
 
 #[cfg(test)]
 #[path = "subscription_tests.rs"]

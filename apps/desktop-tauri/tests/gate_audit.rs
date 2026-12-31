@@ -261,8 +261,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // balance, income statement, balance sheet) and three SETTINGS_EDIT
     // writes (seed chart, upsert mapping, set mapping active). The shell
     // shim gates nothing; the tablet row stays (0, &[]) -- its census has
-    // no bridge root.
-    ("ledger", 8, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // no bridge root. 8 -> 11 (2026-12-31, PR #191 main merge): ae5de1a1c
+    // added the journal doors in the same bridge module -- list/get
+    // journal on SETTINGS_READ, reverse journal on SETTINGS_EDIT; the key
+    // set is unchanged.
+    ("ledger", 11, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // LAN peer pin enrolment doors gate on settings:edit in the bridge.
     ("lan_peers", 3, &["SETTINGS_EDIT"]),

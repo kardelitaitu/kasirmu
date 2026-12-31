@@ -123,8 +123,5 @@ mod test_adapters {
 }
 
 #[cfg(test)]
-use test_adapters::run_list_categories;
-
-#[cfg(test)]
 #[path = "categories_tests.rs"]
 mod tests;

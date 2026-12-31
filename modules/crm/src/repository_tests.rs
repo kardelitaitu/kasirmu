@@ -797,3 +797,64 @@ fn create_one_sided_stamp_mirrors_supplied_instant() {
     assert_eq!(loaded.created_at, "2999-01-01T20:04:05.000Z");
     assert_eq!(loaded.updated_at, loaded.created_at);
 }
+
+/// A supplied stamp must canonicalise inside the stamp space every other
+/// door writes: fixed-width four-digit UTC years and seconds 00-59. An
+/// offset that pushes the UTC instant into year 10000 (or before year
+/// 0000) stores an expanded-year spelling that sorts before every
+/// digit-year stamp and that `parse_from_rfc3339` itself refuses on
+/// re-supply; a leap second stores `:60`, which downstream readers such
+/// as JS `Date` reject outright. Both refuse by field name; the exact
+/// boundary instants still plant.
+#[test]
+fn create_refuses_stamps_canonicalising_outside_canonical_space() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for (id, created, updated, field) in [
+        (
+            "cust-stamp-year-over",
+            "9999-12-31T23:00:00-02:00",
+            "",
+            "created_at",
+        ),
+        (
+            "cust-stamp-year-under",
+            "",
+            "0000-01-01T00:30:00+01:00",
+            "updated_at",
+        ),
+        (
+            "cust-stamp-leap-second",
+            "2025-06-30T23:59:60Z",
+            "",
+            "created_at",
+        ),
+    ] {
+        let mut c = make_customer(id, "OutOfSpaceStamp");
+        c.created_at = created.into();
+        c.updated_at = updated.into();
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &c).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+        drop(tx);
+        assert!(repo.get_customer(id).unwrap().is_none());
+    }
+
+    for (id, stamp) in [
+        ("cust-stamp-year-min", "0000-01-01T00:00:00.000Z"),
+        ("cust-stamp-year-max", "9999-12-31T23:59:59.999Z"),
+    ] {
+        let mut c = make_customer(id, "BoundaryStamp");
+        c.created_at = stamp.into();
+        c.updated_at = stamp.into();
+        let tx = conn.unchecked_transaction().unwrap();
+        repo.create_customer_tx(&tx, &c).unwrap();
+        tx.commit().unwrap();
+        let loaded = repo.get_customer(id).unwrap().unwrap();
+        assert_eq!(loaded.created_at, stamp);
+        assert_eq!(loaded.updated_at, stamp);
+    }
+}

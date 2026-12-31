@@ -1002,3 +1002,20 @@ async fn register_resilient_terminal_installs_the_circuit_breaker() {
         "fail-fast must not consult the inner terminal"
     );
 }
+
+#[test]
+fn configured_baud_falls_back_only_when_unrecorded() {
+    // Zero is the unrecorded sentinel from saved profiles: drive the
+    // family default, never 0 baud (the port open would fail and the
+    // drawer/display would silently never answer).
+    assert_eq!(configured_baud(0, 9600), 9600);
+    assert_eq!(
+        configured_baud(0, crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD),
+        crate::drivers::serial_display::DISPLAY_DEFAULT_BAUD
+    );
+    // A configured rate is driven as configured, even when it differs
+    // from the family default in either direction.
+    assert_eq!(configured_baud(19200, 9600), 19200);
+    assert_eq!(configured_baud(4800, 9600), 4800);
+    assert_eq!(configured_baud(9600, 9600), 9600);
+}

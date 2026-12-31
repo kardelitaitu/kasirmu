@@ -1013,18 +1013,18 @@ async fn memo_active_read_requires_auth() {
 /// MSL-35: the memo sync write is tenant-scoped, and its guard is a
 /// sibling of `require_admin_write` that enforces only HALF of it.
 ///
-/// `require_admin_write` (routes/tokens.rs:153) applies two defences: the
+/// `require_admin_write` (routes/tokens.rs:203) applies two defences: the
 /// admin key (when configured) AND a terminal-scope denial. `require_tenant_write`
-/// (routes/memos.rs:41) is documented as mirroring it "but tenant-scoped instead
+/// (routes/memos.rs:57) is documented as mirroring it "but tenant-scoped instead
 /// of global", yet it checks `terminal_id.is_none() && !admin_key_authorised(...)`
 /// — so a token that carries a `terminal_id` SKIPS the admin-key check entirely.
 ///
 /// The guard's own comment claims the exemption applies "only when the
 /// deployment chose to allow terminal credentials at all" — the code never
 /// consults `AppState::allow_terminal_credentials`, which the sibling that MINTS
-/// terminal tokens does check (routes/tokens.rs:198).
+/// terminal tokens does check (routes/tokens.rs:262).
 ///
-/// On the desktop local API that flag is FALSE (kasirmu-local-api/src/lib.rs:515)
+/// On the desktop local API that flag is FALSE (kasirmu-local-api/src/lib.rs:954)
 /// and the memo routes are mounted there anyway (via `router_with_openapi`), so
 /// this pins the rule the surface means to enforce: a terminal-scoped token must
 /// not write tenant-wide memo state on a deployment that disabled device

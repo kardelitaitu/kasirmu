@@ -7,7 +7,7 @@ import { loginAs, openRestaurantCart, openRestaurantSidebarRow } from './helpers
 // is gated TWICE, and both gates are the reason nothing had reached it:
 //
 //   the line must ALREADY carry modifiers   `(line.modifiers?.length ?? 0) > 0` (`:328`)
-//   the host must supply `onEditModifiers`   wired by `PosScreen.tsx:1760`
+//   the host must supply `onEditModifiers`   wired by `PosScreen.tsx:3404`
 //
 // So it is not reachable on a plain line. The route is round 210-212's, reused rather than
 // re-derived: author a modifier group on a menu item, then sell that item so the customizer

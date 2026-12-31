@@ -144,7 +144,7 @@ describe('RefundModal', () => {
   // The backend does NOT refuse this. `process_refund` bounds a refund only by the
   // CUMULATIVE refundable balance:
   //   SELECT COALESCE(SUM(total_minor), 0) FROM refunds WHERE sale_id = ?1 ...
-  //   if already_refunded + refund.total > sale_total { Err }   -- refunds.rs:119-142
+  //   if already_refunded + refund.total > sale_total { Err }   -- refunds.rs:366-385
   // So refunding 7000 of a 35000 sale accepts BOTH writes: 14000 <= 35000. The customer
   // is refunded twice and the modal closes on the FIRST success, so the second is
   // invisible. This is the MONEY arm of the class -- unlike the refused-replay screens

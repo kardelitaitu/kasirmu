@@ -62,7 +62,7 @@ load-bearing — see §What was NOT extracted.
 `apps/desktop-tauri/src/commands/*.rs` stays in place with its name, attribute set and
 signature. Its body becomes three moves: obtain a `BridgeCtx`, call the bridge, map the
 error with `.map_err(Into::into)`. The context is built by `AppState::bridge_ctx()`
-(`apps/desktop-tauri/src/commands/authz.rs:186`), which borrows `AppState` for the
+(`apps/desktop-tauri/src/commands/authz.rs:194`), which borrows `AppState` for the
 lifetime of the call.
 
 The IPC surface is unchanged **by design, and it was measured that way throughout**:
@@ -101,22 +101,22 @@ move would have shipped:
 **3. Two error types, one conversion seam.** Bridge code returns `BridgeError`
 (`crates/kasirmu-bridge/src/error.rs:15`); desktop code returns `AppError`. The single seam is
 `impl From<BridgeError> for AppError` at
-`apps/desktop-tauri/src/commands/authz.rs:227-258`. It maps variant-for-variant and
+`apps/desktop-tauri/src/commands/authz.rs:229-260`. It maps variant-for-variant and
 critically **preserves `Core`**: `BridgeError::Core { sub_kind, message } => Self::Core { … }`
-(`authz.rs:236`). Tests that match on `AppError::Core` with a message substring therefore
+(`authz.rs:238`). Tests that match on `AppError::Core` with a message substring therefore
 still pass through the two-hop path
 `CoreError → BridgeError::Core` (`error.rs:62-69`) `→ AppError::Core`, because the
 message is carried unchanged.
 
 **Stated honestly:** a new `BridgeError` variant **requires an explicit mapper arm**.
 `BridgeError` is `#[non_exhaustive]` (`error.rs:14`), so a cross-crate `match` *must*
-carry a wildcard arm (`authz.rs:230-233` records exactly that), and that arm —
-`authz.rs:255`, `other => Self::Internal(other.to_string())` — **silently degrades an
+carry a wildcard arm (`authz.rs:232-235` records exactly that), and that arm —
+`authz.rs:257`, `other => Self::Internal(other.to_string())` — **silently degrades an
 unmapped variant to `AppError::Internal`**. The compiler will not catch the omission: the
 wire shape turns a typed error into an internal one and the build stays green.
 `BridgeError::TopologyValidation` (`error.rs:45-56`) was added for the topology group for
 this reason — the structured failure (code / node_id / wire_id / port_id) had to survive
-the hop field-for-field (`authz.rs:242-254`), and it would have been flattened otherwise.
+the hop field-for-field (`authz.rs:244-256`), and it would have been flattened otherwise.
 
 **4. The parity iron rule.** As the campaign stated it: extracted code is
 **byte-identical** on SQL text, permission gate **kind and order**, lock acquisition order

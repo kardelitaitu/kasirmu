@@ -685,6 +685,42 @@ fn symlink_to_regular_file_in_plugins_root_still_skips() {
     assert!(registry.is_empty());
 }
 
+/// The fingerprint hashes the permission SET, canonicalised: the
+/// manager tests each permission independently, so reordering or
+/// duplicating a declaration cannot change the granted bindings and
+/// must not read as a changed plugin set (mutation pin: removing
+/// the dedup in `hash_plugin_set` passed the whole suite).
+#[test]
+fn fingerprint_ignores_permission_order_and_duplicates() {
+    let dir = kasirmu_test_support::tempdir();
+    let plugin_dir = dir.path().join("canonical");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(plugin_dir.join("main.lua"), "-- unchanged bytes").unwrap();
+    let manifest = |perms: &str| {
+        format!(
+            "[plugin]\nname = \"canonical\"\nversion = \"1.0.0\"\n\n\
+             [capabilities]\nscripts = [\"main.lua\"]\n\n\
+             [permissions]\nrequired_permissions = [{perms}]\n"
+        )
+    };
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        manifest("\"cart:read\", \"cart:write\""),
+    )
+    .unwrap();
+    let first = hash_plugin_set(&load_plugins(dir.path()).unwrap());
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        manifest("\"cart:write\", \"cart:read\", \"cart:write\""),
+    )
+    .unwrap();
+    let second = hash_plugin_set(&load_plugins(dir.path()).unwrap());
+    assert_eq!(
+        first, second,
+        "a reordered/duplicated permission declaration is the same granted set"
+    );
+}
+
 #[test]
 fn plugin_with_traversal_script_path_is_skipped_not_loaded() {
     // A manifest declaring a script outside its own directory fails

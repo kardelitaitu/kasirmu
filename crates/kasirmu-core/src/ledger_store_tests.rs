@@ -1683,3 +1683,178 @@ fn reports_ignore_persisted_cross_currency_account_lines() {
         1
     );
 }
+
+fn mapped_connection() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../migrations/20261230_general_ledger.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!(
+        "../migrations/20261230_ledger_account_mappings.sql"
+    ))
+    .unwrap();
+    conn.execute_batch(include_str!(
+        "../migrations/20261231_ledger_payout_mappings.sql"
+    ))
+    .unwrap();
+    conn.execute_batch(include_str!(
+        "../migrations/20261231_ledger_settlement_mappings.sql"
+    ))
+    .unwrap();
+    conn.execute_batch(include_str!(
+        "../migrations/20261232_ledger_cogs_mappings.sql"
+    ))
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES
+            ('cash', 'tenant-1', '1000', 'Cash', 'asset', 'IDR'),
+            ('sales', 'tenant-1', '4000', 'Sales', 'revenue', 'IDR'),
+            ('cogs', 'tenant-1', '5000', 'COGS', 'cost_of_goods_sold', 'IDR'),
+            ('inventory', 'tenant-1', '1200', 'Inventory', 'asset', 'IDR'),
+            ('tax', 'tenant-1', '2100', 'Tax Payable', 'liability', 'IDR'),
+            ('returns', 'tenant-1', '4900', 'Returns', 'revenue', 'IDR')",
+    )
+    .unwrap();
+    conn
+}
+
+fn sale_cost_schema() -> &'static str {
+    "CREATE TABLE sales (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, total_minor INTEGER NOT NULL, tax_total_minor INTEGER NOT NULL DEFAULT 0, currency TEXT NOT NULL);
+     CREATE TABLE payments (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, method TEXT NOT NULL, amount_minor INTEGER NOT NULL, currency TEXT NOT NULL);
+     CREATE TABLE sale_lines (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, sku TEXT NOT NULL, qty INTEGER NOT NULL, cost_minor INTEGER);
+     CREATE TABLE products (id TEXT PRIMARY KEY, sku TEXT NOT NULL, tenant_id TEXT NOT NULL, cost_minor INTEGER);"
+}
+
+#[test]
+fn mapped_sale_posts_cost_and_tax_pairs_when_configured() {
+    let conn = mapped_connection();
+    conn.execute_batch(sale_cost_schema()).unwrap();
+    conn.execute_batch(
+        "INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id) VALUES
+            ('m1', 'tenant-1', 'IDR', 'revenue', '', 'sales'),
+            ('m2', 'tenant-1', 'IDR', 'tender', 'cash', 'cash'),
+            ('m3', 'tenant-1', 'IDR', 'cogs', '', 'cogs'),
+            ('m4', 'tenant-1', 'IDR', 'inventory', '', 'inventory'),
+            ('m5', 'tenant-1', 'IDR', 'tax', '', 'tax');
+         INSERT INTO sales (id, tenant_id, total_minor, tax_total_minor, currency)
+            VALUES ('sale-cost', 'tenant-1', 1100, 100, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency)
+            VALUES ('p1', 'sale-cost', 'cash', 1100, 'IDR');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, cost_minor) VALUES ('sl1', 'sale-cost', 'SKU-1', 2, 300);
+         INSERT INTO products (id, sku, tenant_id, cost_minor) VALUES ('prod1', 'SKU-1', 'tenant-1', 250);",
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let status = post_sale_journal_from_mappings_in_tx(&tx, "sale-cost").unwrap();
+    tx.commit().unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    let debit: i64 = conn
+        .query_row(
+            "SELECT SUM(amount_minor) FROM ledger_lines WHERE direction = 'debit'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let credit: i64 = conn
+        .query_row(
+            "SELECT SUM(amount_minor) FROM ledger_lines WHERE direction = 'credit'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!((debit, credit), (1_700, 1_700));
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE account_id IN ('cogs', 'inventory', 'tax')",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        3
+    );
+}
+
+#[test]
+fn mapped_sale_refuses_half_configured_cost_pair() {
+    let conn = mapped_connection();
+    conn.execute_batch(sale_cost_schema()).unwrap();
+    conn.execute_batch(
+        "INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id) VALUES
+            ('m1', 'tenant-1', 'IDR', 'revenue', '', 'sales'),
+            ('m2', 'tenant-1', 'IDR', 'tender', 'cash', 'cash'),
+            ('m3', 'tenant-1', 'IDR', 'cogs', '', 'cogs');
+         INSERT INTO sales (id, tenant_id, total_minor, tax_total_minor, currency)
+            VALUES ('sale-half', 'tenant-1', 1100, 0, 'IDR');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency)
+            VALUES ('p1', 'sale-half', 'cash', 1100, 'IDR');",
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let error = post_sale_journal_from_mappings_in_tx(&tx, "sale-half").unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::Mapping(crate::ledger_mapping::LedgerMappingError::Missing { purpose, .. })
+            if purpose == "inventory"
+    ));
+    drop(tx);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn mapped_refund_returns_goods_to_inventory() {
+    let conn = mapped_connection();
+    conn.execute_batch(
+        "CREATE TABLE refunds (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, currency TEXT NOT NULL);
+         CREATE TABLE refund_lines (id TEXT PRIMARY KEY, refund_id TEXT NOT NULL, sale_line_id TEXT, qty INTEGER NOT NULL);
+         CREATE TABLE sale_lines (id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, sku TEXT NOT NULL, qty INTEGER NOT NULL, cost_minor INTEGER);
+         CREATE TABLE products (id TEXT PRIMARY KEY, sku TEXT NOT NULL, tenant_id TEXT NOT NULL, cost_minor INTEGER);
+         INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id) VALUES
+            ('m1', 'tenant-1', 'IDR', 'returns', '', 'returns'),
+            ('m2', 'tenant-1', 'IDR', 'tender', 'cash', 'cash'),
+            ('m3', 'tenant-1', 'IDR', 'cogs', '', 'cogs'),
+            ('m4', 'tenant-1', 'IDR', 'inventory', '', 'inventory');
+         INSERT INTO refunds (id, tenant_id, currency) VALUES ('refund-1', 'tenant-1', 'IDR');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, cost_minor) VALUES ('sl1', 'sale-1', 'SKU-1', 2, 300);
+         INSERT INTO products (id, sku, tenant_id, cost_minor) VALUES ('prod1', 'SKU-1', 'tenant-1', 250);
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, qty) VALUES ('rl1', 'refund-1', 'sl1', 1);",
+    )
+    .unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let status = post_refund_journal_from_mappings_in_tx(
+        &tx,
+        "tenant-1",
+        "refund-1",
+        "sale-1",
+        "IDR",
+        1_000,
+        &[SaleTender {
+            method: "cash".into(),
+            amount_minor: 1_000,
+        }],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(status, PostStatus::Posted);
+    assert_eq!(
+        conn.query_row(
+            "SELECT amount_minor FROM ledger_lines WHERE account_id = 'inventory' AND direction = 'debit'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        300
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT amount_minor FROM ledger_lines WHERE account_id = 'cogs' AND direction = 'credit'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        300
+    );
+}

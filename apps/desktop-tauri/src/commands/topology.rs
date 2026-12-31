@@ -37,11 +37,6 @@ pub use model::{
     NodeType, PortName, TopologyData, TopologyNodePayload, TopologyWirePayload, WireDirection,
 };
 
-// Shared settings key consumed by sibling command modules (pos, kds); the
-// model module stays private, only the constant is re-exported so the
-// "oz-pos/topology-runtime" string has exactly one definition.
-pub(crate) use model::TOPOLOGY_RUNTIME_SETTING_KEY;
-
 // Tauri's #[command] macro generates hidden `__cmd__*` wrapper macros in the
 // defining module; the root must re-export them so lib.rs's
 // generate_handler![commands::topology::load_topology] can resolve the

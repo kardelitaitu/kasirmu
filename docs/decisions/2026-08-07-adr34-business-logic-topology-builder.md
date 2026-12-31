@@ -591,6 +591,8 @@ failure contexts instead of claiming success. Session scope, permissions,
 subscription entitlement, referential integrity, and immutable `type_key`
 archive-plus-recreate behavior are checked before mutation.
 
+> **Current behaviour (2026-12-31):** compensation deletes only creation-matching workspace rows — a row that no longer matches the creation payload under Apply-insert normalisation (a pre-existing row a replayed journal merely collided with, or a renamed/archived row) is left intact; snapshot restore for updates/archives is unchanged. See `modules/topology/README.md` §Apply compensation.
+
 ### UI contract
 
 Connection mode derives guidance from semantic port definitions. Valid

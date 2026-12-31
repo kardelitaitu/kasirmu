@@ -469,19 +469,18 @@ impl ApiKeyStore {
         if revoked_at.is_some() {
             return Ok(VerifyOutcome::Revoked(identity));
         }
-        if let Some(expires_at) = expires_at {
-            // Stored timestamps share the schema format, so the
-            // string compare is the chronological compare. Expiry
-            // is exclusive: at expires_at the key is dead.
-            if deadline_verdict(
-                fmt_ts(now).as_str(),
-                expires_at.as_str(),
-                Boundary::Exclusive,
-            )
-            .is_expired()
-            {
-                return Ok(VerifyOutcome::Expired(identity));
-            }
+        // Judge the stored expiry as the instant it names, the
+        // same seam active_count uses: a text compare counted a
+        // garbage value sorting after `now` (say `zzz`) as live
+        // forever and misjudged offset spellings both ways.
+        // Unparseable fails closed as Expired; expiry is
+        // exclusive, so at expires_at the key is dead.
+        if !foundation::timestamp::stored_deadline_live(
+            expires_at.as_deref(),
+            now,
+            Boundary::Exclusive,
+        ) {
+            return Ok(VerifyOutcome::Expired(identity));
         }
         let permissions = parse_permissions(&permissions)?;
         validate_permissions(&permissions).map_err(|_| ApiKeyError::CorruptPermissions)?;

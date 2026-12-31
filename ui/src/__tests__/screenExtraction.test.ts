@@ -1939,7 +1939,7 @@ const SCREENS: ScreenEntry[] = [
     //
     // Deliberately ONE entry for the pair: they are two halves of the same
     // affordance (the sheet, and the bar that opens it), both mounted together by
-    // PosScreen.tsx:1075-1090, and each names the other through additionalTsx the
+    // PosScreen.tsx:3623-3642, and each names the other through additionalTsx the
     // way the receipts/payments siblings do.
     name: 'RestaurantCartSheet',
     tsx: 'restaurant/components/RestaurantCartSheet.tsx',

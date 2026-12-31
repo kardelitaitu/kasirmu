@@ -13,7 +13,7 @@
  * ── The parity rule ────────────────────────────────────────────────────
  * The values below are TRANSCRIBED from Rust, which is the source of truth:
  *   crates/kasirmu-core/src/subscription.rs  (SubscriptionTier max_ / supports_ accessors)
- *   crates/kasirmu-core/src/downgrade.rs     (QuotaDimension::limit_for)
+ *   foundation/src/downgrade.rs     (QuotaDimension::limit_for)
  * The mock has no Rust to call, so they must be copied — and a copy drifts.
  * `ui/src/__tests__/mockTierParity.test.ts` re-reads the Rust source and fails
  * the build when a transcribed row stops matching. Change the Rust, and that

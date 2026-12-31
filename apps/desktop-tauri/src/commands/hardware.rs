@@ -9,8 +9,9 @@
 //! events ride the bridge's injected `EventSink` and the scanner poll task
 //! is spawned inside the bridge; the DTOs moved with the bodies and are
 //! re-exported so `use super::*` in `hardware_tests.rs` still resolves
-//! them. `prefer_first` stays as a local adapter — the sibling test module
-//! calls it directly.
+//! them. `prefer_first` and `run_print_receipt_inner` stay only as
+//! `#[cfg(test)]` local adapters — the sibling test module calls them
+//! directly.
 
 use tauri::State;
 
@@ -70,21 +71,6 @@ pub async fn print_sales_receipt_scoped(
         .map_err(Into::into)
 }
 
-/// Async inner: format and print receipt (no DB reference — all config
-/// already loaded). Retained as a shim adapter under the keep-every-`run_*`
-/// rule; the body lives in `kasirmu_bridge::hardware::run_print_receipt_inner`.
-pub async fn run_print_receipt_inner(
-    args: PrintSalesReceiptArgs,
-    config: kasirmu_hal::drivers::receipt::ReceiptConfig,
-    store_info: kasirmu_hal::drivers::receipt::StoreInfo,
-    state: State<'_, AppState>,
-) -> Result<PrintSalesReceiptResult, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::hardware::run_print_receipt_inner(&ctx, args, config, store_info)
-        .await
-        .map_err(Into::into)
-}
-
 /// Open cash drawer (scoped — requires valid session).
 #[tauri::command]
 #[specta::specta]
@@ -113,12 +99,34 @@ pub async fn print_receipt_scoped(
         .map_err(Into::into)
 }
 
-/// Shim adapter retained for the sibling test module, which reaches
-/// `prefer_first` through its glob import of this module; the command body
-/// calls the bridge's copy.
-#[allow(dead_code)] // sibling hardware_tests.rs depends on it
-fn prefer_first(scanners: Vec<ScannerInfo>, preferred: &str) -> Vec<ScannerInfo> {
-    kasirmu_bridge::hardware::prefer_first(scanners, preferred)
+// Test-seam adapters: hardware_tests.rs is their only caller, so they
+// live in a cfg(test) module instead of the production shell count (a
+// lone cfg(test) fn still counts); production doors reach the bridge
+// directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+
+    /// Async inner: format and print receipt (no DB reference — all
+    /// config already loaded), on the shell signature the sibling tests
+    /// assert.
+    pub(super) async fn run_print_receipt_inner(
+        args: PrintSalesReceiptArgs,
+        config: kasirmu_hal::drivers::receipt::ReceiptConfig,
+        store_info: kasirmu_hal::drivers::receipt::StoreInfo,
+        state: State<'_, AppState>,
+    ) -> Result<PrintSalesReceiptResult, AppError> {
+        let ctx = state.bridge_ctx();
+        kasirmu_bridge::hardware::run_print_receipt_inner(&ctx, args, config, store_info)
+            .await
+            .map_err(Into::into)
+    }
+
+    /// Preference-order scanners, on the signature the sibling tests
+    /// assert; the command body calls the bridge's copy.
+    pub(super) fn prefer_first(scanners: Vec<ScannerInfo>, preferred: &str) -> Vec<ScannerInfo> {
+        kasirmu_bridge::hardware::prefer_first(scanners, preferred)
+    }
 }
 
 /// List all registered barcode scanners (scoped), preference-ordered.

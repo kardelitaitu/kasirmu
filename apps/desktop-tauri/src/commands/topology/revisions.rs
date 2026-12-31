@@ -40,65 +40,65 @@
 //! the two listing-limit constants are not exported because they are not
 //! referenced outside the bridge module.
 
-use rusqlite::Connection;
-
-use crate::error::AppError;
-
 pub use kasirmu_bridge::topology::revisions::*;
 
-// Four adapters below. The moved fns answer to the same names through the
-// glob above, but three desktop command bodies and one mounted test consume
-// their results in positions where the From<BridgeError> seam cannot apply
-// (a tail expression, or a matches! over the error value), so the desktop
-// keeps an AppError-typed item of its own here. An explicitly declared item
-// shadows a glob-imported one, which is what makes this legal rather than
-// ambiguous. Visibility is unchanged from before the move.
+// Four test-only adapters below, in a cfg(test) module: the sibling
+// revisions_tests.rs is their only caller (the command bodies delegate to
+// the bridge directly), so they stay out of the production shell count
+// instead of riding #[allow(dead_code)]. The moved fns answer to the same
+// names through the glob above; the explicit import in the test module
+// shadows the glob, which is what makes this legal rather than ambiguous.
 
-/// Adapter over ['kasirmu_bridge::topology::revisions::normalize_topology_change_note'].
-#[allow(dead_code)]
-pub(crate) fn normalize_topology_change_note(raw: Option<&str>) -> Result<String, AppError> {
-    kasirmu_bridge::topology::revisions::normalize_topology_change_note(raw).map_err(Into::into)
-}
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
+    use crate::error::AppError;
+    use rusqlite::Connection;
 
-/// Adapter over ['kasirmu_bridge::topology::revisions::list_topology_revision_summaries'].
-#[allow(dead_code)]
-pub(crate) fn list_topology_revision_summaries(
-    conn: &Connection,
-    branch_id: &str,
-    limit: u32,
-) -> Result<Vec<TopologyRevisionSummary>, AppError> {
-    kasirmu_bridge::topology::revisions::list_topology_revision_summaries(conn, branch_id, limit)
+    /// Adapter over ['kasirmu_bridge::topology::revisions::normalize_topology_change_note'].
+    pub(super) fn normalize_topology_change_note(raw: Option<&str>) -> Result<String, AppError> {
+        kasirmu_bridge::topology::revisions::normalize_topology_change_note(raw).map_err(Into::into)
+    }
+
+    /// Adapter over ['kasirmu_bridge::topology::revisions::list_topology_revision_summaries'].
+    pub(super) fn list_topology_revision_summaries(
+        conn: &Connection,
+        branch_id: &str,
+        limit: u32,
+    ) -> Result<Vec<TopologyRevisionSummary>, AppError> {
+        kasirmu_bridge::topology::revisions::list_topology_revision_summaries(
+            conn, branch_id, limit,
+        )
         .map_err(Into::into)
-}
+    }
 
-/// Adapter over ['kasirmu_bridge::topology::revisions::set_topology_revision_pinned'].
-#[allow(dead_code)]
-pub(crate) fn set_topology_revision_pinned(
-    conn: &Connection,
-    branch_id: &str,
-    revision: i64,
-    pinned: bool,
-) -> Result<TopologyRevisionPinResult, AppError> {
-    kasirmu_bridge::topology::revisions::set_topology_revision_pinned(
-        conn, branch_id, revision, pinned,
-    )
-    .map_err(Into::into)
-}
+    /// Adapter over ['kasirmu_bridge::topology::revisions::set_topology_revision_pinned'].
+    pub(super) fn set_topology_revision_pinned(
+        conn: &Connection,
+        branch_id: &str,
+        revision: i64,
+        pinned: bool,
+    ) -> Result<TopologyRevisionPinResult, AppError> {
+        kasirmu_bridge::topology::revisions::set_topology_revision_pinned(
+            conn, branch_id, revision, pinned,
+        )
+        .map_err(Into::into)
+    }
 
-/// Adapter over ['kasirmu_bridge::topology::revisions::audit_topology_apply'].
-#[allow(dead_code)]
-pub(crate) fn audit_topology_apply(
-    store_conn: &Connection,
-    branch_id: &str,
-    revision: u64,
-    node_count: usize,
-    wire_count: usize,
-    ctx: &TopologyRevisionContext<'_>,
-) -> Result<(), AppError> {
-    kasirmu_bridge::topology::revisions::audit_topology_apply(
-        store_conn, branch_id, revision, node_count, wire_count, ctx,
-    )
-    .map_err(Into::into)
+    /// Adapter over ['kasirmu_bridge::topology::revisions::audit_topology_apply'].
+    pub(super) fn audit_topology_apply(
+        store_conn: &Connection,
+        branch_id: &str,
+        revision: u64,
+        node_count: usize,
+        wire_count: usize,
+        ctx: &TopologyRevisionContext<'_>,
+    ) -> Result<(), AppError> {
+        kasirmu_bridge::topology::revisions::audit_topology_apply(
+            store_conn, branch_id, revision, node_count, wire_count, ctx,
+        )
+        .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]

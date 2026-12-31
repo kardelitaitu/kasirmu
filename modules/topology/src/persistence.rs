@@ -557,9 +557,34 @@ pub async fn compensate_workspace_diff(
         .map_err(|e| TopologyError::Internal(format!("store db lock for rollback: {e}")))?;
     let tx = db.unchecked_transaction()?;
     for creation in creations {
+        // Delete only a row that still matches what this creation would
+        // have inserted (the Apply CRUD insert's normalisation: name
+        // trimmed, absent description stored empty, absent purpose
+        // stored 'general', status 'active'). The recovery journal is
+        // persisted BEFORE workspace CRUD, so a crash before the journal
+        // is cleared can replay compensation for a creation that merely
+        // collided with a pre-existing workspace; deleting that row by
+        // id alone would destroy a workspace this Apply never created.
+        // A mismatched row is left intact. Residual: a pre-existing row
+        // coincidentally identical in every compared field is still
+        // deleted, and a created row mutated after the Apply (renamed,
+        // archived) is left behind rather than deleted -- both need a
+        // journal-recorded creation receipt to close fully, and leaving
+        // an orphan is the safe side of that trade.
         tx.execute(
-            "DELETE FROM workspace_instances WHERE id = ?1",
-            rusqlite::params![creation.id],
+            "DELETE FROM workspace_instances
+             WHERE id = ?1 AND type_key = ?2 AND location_id = ?3
+               AND name = ?4 AND description = ?5 AND colour IS ?6
+               AND purpose_key = ?7 AND status = 'active'",
+            rusqlite::params![
+                creation.id,
+                creation.type_key,
+                creation.store_id,
+                creation.name.trim(),
+                creation.description.as_deref().unwrap_or(""),
+                creation.colour.as_deref(),
+                creation.purpose_key.as_deref().unwrap_or("general"),
+            ],
         )?;
     }
     for snapshot in snapshots {

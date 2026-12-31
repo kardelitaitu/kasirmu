@@ -78,6 +78,87 @@ fn code(out: &Output) -> i32 {
     out.status.code().expect("kasir exits normally")
 }
 
+/// Damage a page SQLite actually reads, wherever the schema has put it.
+///
+/// The old fixture flipped 64 bytes at a fixed offset (`2 * 4096 + 100`)
+/// on the assumption that they were live payload. Schema growth moved
+/// that offset into the unallocated region of an interior index page
+/// (one cell, thousands of unused bytes), which `integrity_check`
+/// rightly ignores — so `db check` and `backup --verify` both passed
+/// over the "damage" and the pins failed on a healthy CLI. A fixed
+/// offset will drift again; a located one cannot.
+///
+/// This walks the `schema_migrations` autoindex b-tree (one entry per
+/// applied migration, no foreign keys, untouched by the backup key
+/// strip) to its fullest leaf and flips that leaf's cell-pointer
+/// array: every pointer then lands outside the page, which the
+/// integrity scan must report. The WAL is checkpointed first so the
+/// flipped bytes are the ones a reader sees, not a shadowed copy.
+fn damage_a_live_index_page(db_path: &Path) {
+    let (rootpage, page_size) = {
+        let conn = rusqlite::Connection::open(db_path).expect("open scratch store");
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint the WAL into the main file");
+        let rootpage: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master \
+                 WHERE name = 'sqlite_autoindex_schema_migrations_1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a migrated store carries the schema_migrations autoindex");
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .expect("read page size");
+        (rootpage, page_size)
+    };
+    let page_size = usize::try_from(page_size).expect("page size fits usize");
+    let mut bytes = std::fs::read(db_path).unwrap();
+    let header = |page: usize| (page - 1) * page_size + if page == 1 { 100 } else { 0 };
+    let u16_at = |bytes: &[u8], at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let u32_at = |bytes: &[u8], at: usize| {
+        u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+
+    // Interior index pages (0x02) point at child pages from the header's
+    // rightmost pointer and from each cell's first four bytes; leaf
+    // index pages (0x0a) carry an 8-byte header then the cell-pointer
+    // array this fixture damages.
+    let mut stack = vec![usize::try_from(rootpage).expect("rootpage fits usize")];
+    let mut fullest_leaf: Option<(u16, usize)> = None;
+    while let Some(page) = stack.pop() {
+        let at = header(page);
+        let cells = u16_at(&bytes, at + 3);
+        match bytes[at] {
+            0x0a => {
+                if fullest_leaf.is_none_or(|(fullest, _)| cells > fullest) {
+                    fullest_leaf = Some((cells, page));
+                }
+            }
+            0x02 => {
+                stack.push(u32_at(&bytes, at + 8) as usize);
+                for cell in 0..usize::from(cells) {
+                    let pointer = usize::from(u16_at(&bytes, at + 12 + 2 * cell));
+                    let child = (page - 1) * page_size + pointer;
+                    stack.push(u32_at(&bytes, child) as usize);
+                }
+            }
+            other => panic!("autoindex page {page} has unexpected b-tree type {other:#04x}"),
+        }
+    }
+    let (cells, leaf) = fullest_leaf.expect("the autoindex has a leaf page");
+    assert!(
+        cells >= 32,
+        "the fullest autoindex leaf holds {cells} cells; 32 are needed for a \
+         64-byte cell-pointer array to damage"
+    );
+    let start = header(leaf) + 8;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(db_path, bytes).unwrap();
+}
+
 #[test]
 fn help_lists_every_subcommand() {
     let out = run_in(Path::new("."), &["--help"]);
@@ -431,7 +512,7 @@ fn completion_script_survives_a_closed_stdout() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("spawn kasir completions");
-    drop(child.stdout.take());
+    drop(child.stdout.take()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let status = child.wait().expect("wait for kasir completions");
     assert!(
         status.success(),
@@ -596,7 +677,7 @@ fn credential_deltas_text_confirm_deletes_ledger_only_and_then_reports_zero() {
         4,
         "no settings row is ever deleted by this command"
     );
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let again = store.run(&["credential-deltas", "--confirm"]);
     assert_eq!(code(&again), 0, "stderr: {}", stderr(&again));
@@ -1134,7 +1215,7 @@ fn stock_variance_json_rows_carry_the_frozen_key_set_and_signed_difference() {
              ('item-under', 'loc-main', 1, '2025-01-01T00:00:00.000Z');",
     )
     .expect("seed divergent pairs");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&["stock-variance", "--format", "json"]);
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -1206,7 +1287,7 @@ fn migrate_check_is_zero_when_current_and_one_when_pending() {
         .unwrap();
     conn.execute("DELETE FROM schema_migrations WHERE id = ?1", [&removed])
         .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let pending = store.run(&["migrate", "--check", "--format", "json"]);
     assert_eq!(code(&pending), 1, "stderr: {}", stderr(&pending));
@@ -1253,7 +1334,7 @@ fn db_status_applied_never_exceeds_the_registry_total() {
         ["9999_from_a_newer_build"],
     )
     .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let check = store.run(&["migrate", "--check", "--format", "json"]);
     assert_eq!(code(&check), 0, "stderr: {}", stderr(&check));
@@ -1273,6 +1354,42 @@ fn db_status_applied_never_exceeds_the_registry_total() {
         "db status and migrate --check must agree on applied"
     );
     assert_eq!(migrations["total"], check["total"]);
+}
+
+/// Mutation survivor: `db status` applied is registry-minus-pending. Every
+/// other status fixture is fully migrated (pending 0), where a
+/// `total + pending` mutant reads identically. Drop two ledger rows so
+/// pending is non-zero and the arithmetic is observable; status and
+/// `migrate --check` must still agree.
+#[test]
+fn db_status_applied_is_total_minus_pending_when_migrations_are_pending() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE id IN (SELECT id FROM schema_migrations LIMIT 2)",
+        [],
+    )
+    .unwrap();
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    let check = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&check), 1, "stderr: {}", stderr(&check));
+    let check: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check["pending"].as_array().unwrap().len(), 2);
+
+    let out = store.run(&["db", "status", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let migrations = &value["migrations"];
+    assert_eq!(migrations["pending"], 2);
+    assert_eq!(
+        migrations["applied"].as_i64().unwrap() + 2,
+        migrations["total"].as_i64().unwrap(),
+        "applied + pending must equal the registry total: {migrations}"
+    );
+    assert_eq!(migrations["applied"], check["applied"]);
 }
 
 #[test]
@@ -1302,7 +1419,7 @@ fn db_check_reports_foreign_key_violations() {
          VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
     )
     .expect("plant orphan sale line");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&["db", "check", "--format", "json"]);
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
@@ -1323,16 +1440,11 @@ fn db_check_reports_a_damaged_page_instead_of_dying() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);
 
-    // Corrupt the payload of page 2 (offset 2 * 4096 + 100). Diagnostics now
-    // open read-only, so the tree walk reaches the damage and reports it;
-    // before that, setting WAL on the WritABLE open failed first and `db
-    // check` printed a bare runtime error with no findings.
-    let mut bytes = std::fs::read(store.db_path()).unwrap();
-    let start = 2 * 4096 + 100;
-    for byte in &mut bytes[start..start + 64] {
-        *byte ^= 0xFF;
-    }
-    std::fs::write(store.db_path(), bytes).unwrap();
+    // Damage a live index page. Diagnostics open read-only, so the tree
+    // walk reaches the damage and reports it; before that, setting WAL
+    // on the writable open failed first and `db check` printed a bare
+    // runtime error with no findings.
+    damage_a_live_index_page(store.db_path());
 
     let out = store.run(&["db", "check", "--format", "json"]);
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
@@ -1368,6 +1480,14 @@ fn db_vacuum_is_a_dry_run_until_confirmed() {
     let value: serde_json::Value = serde_json::from_slice(&confirmed.stdout).unwrap();
     assert_eq!(value["confirmed"], true);
     assert!(value["size_after_bytes"].as_i64().unwrap() > 0);
+    // Mutation survivor: reclaimed is before-minus-after, never their sum.
+    let before_bytes = value["size_before_bytes"].as_i64().unwrap();
+    let after_bytes = value["size_after_bytes"].as_i64().unwrap();
+    assert_eq!(
+        value["reclaimed_bytes"].as_i64().unwrap(),
+        before_bytes - after_bytes,
+        "reclaimed must be size_before - size_after: {value}"
+    );
 }
 
 #[test]
@@ -1438,7 +1558,7 @@ fn db_check_text_format_lists_findings_and_exits_one() {
          VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
     )
     .expect("plant orphan sale line");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&["db", "check"]);
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
@@ -1614,7 +1734,7 @@ fn sale_list_pages_and_notes_truncation() {
         )
         .unwrap();
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
     assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
@@ -1675,7 +1795,7 @@ fn sale_list_exactly_full_page_is_not_reported_truncated() {
         )
         .unwrap();
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
     assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
@@ -1710,7 +1830,7 @@ fn sale_list_reports_truncation_at_the_maximum_page() {
         .unwrap();
     }
     tx.commit().unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let page = store.run(&["sale", "list", "--limit", "1000", "--format", "json"]);
     assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
@@ -1918,6 +2038,45 @@ fn seeded_admin(store: &Store) -> serde_json::Value {
         .clone()
 }
 
+/// Mutation survivor: the user lane's truncation probe is `rows > limit`.
+/// Product and sale exact-fit pages were pinned, the user twin was not, so
+/// a `>=` mutant reported an exactly-full user page as truncated.
+#[test]
+fn user_list_exactly_full_page_is_not_reported_truncated() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    // init-db seeds exactly one user: --limit 1 is an exact fit.
+    let exact = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
+    assert_eq!(code(&exact), 0, "stderr: {}", stderr(&exact));
+    let rows: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert!(
+        !stderr(&exact).contains("truncated"),
+        "exactly --limit users exist, so nothing is truncated: {}",
+        stderr(&exact)
+    );
+
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) \
+         SELECT 'user-second', 'second', pin_hash, 'Second', role_id FROM users LIMIT 1",
+        [],
+    )
+    .unwrap();
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    let cut = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
+    assert_eq!(code(&cut), 0, "stderr: {}", stderr(&cut));
+    let rows: serde_json::Value = serde_json::from_slice(&cut.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert!(
+        stderr(&cut).contains("truncated to 1 row(s); pass --offset 1 to continue"),
+        "a cut user page must say so: {}",
+        stderr(&cut)
+    );
+}
+
 #[test]
 fn user_update_keeps_omitted_fields_and_can_deactivate() {
     let store = Store::new();
@@ -2046,7 +2205,7 @@ fn settings_set_get_and_list_redact_credentials() {
         [],
     )
     .expect("plant credential row");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let list = store.run(&["settings", "list", "--format", "json"]);
     assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
@@ -2163,6 +2322,29 @@ fn audit_list_filters_window_actor_action_and_outcome() {
     let rows: serde_json::Value = serde_json::from_slice(&failure.stdout).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["id"], "aud-4");
+
+    // Mutation survivor: the probe fetches limit + 1 rows, so a cut page
+    // notes the truncation and an exact-fit page does not. Dropping the
+    // +1 kept every row assertion green while the note never fired.
+    let cut = store.run(&["audit", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&cut), 0, "stderr: {}", stderr(&cut));
+    let rows: serde_json::Value = serde_json::from_slice(&cut.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(
+        stderr(&cut).contains("truncated to 2 row(s); pass --offset 2 to continue"),
+        "a cut audit page must say so: {}",
+        stderr(&cut)
+    );
+
+    let exact = store.run(&["audit", "list", "--limit", "4", "--format", "json"]);
+    assert_eq!(code(&exact), 0, "stderr: {}", stderr(&exact));
+    let rows: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+    assert!(
+        !stderr(&exact).contains("truncated"),
+        "an exact-fit audit page is not cut: {}",
+        stderr(&exact)
+    );
 
     let page = store.run(&[
         "audit", "list", "--limit", "2", "--offset", "2", "--format", "json",
@@ -2351,7 +2533,7 @@ fn customer_default_text_list_and_get_render_rows_and_absent_contacts() {
         rusqlite::params![one],
     )
     .expect("plant spend");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let get = store.run(&["customer", "get", &one]);
     assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
@@ -2440,7 +2622,7 @@ fn user_default_text_list_get_create_and_update_render_without_credentials() {
             |row| row.get(0),
         )
         .expect("admin hash");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let created = store.run(&["user", "create", "bob", &pin_hash, "Bob", &role_id]);
     assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
     assert_eq!(stdout(&created).trim(), "Created user: Bob (bob)");
@@ -2477,7 +2659,7 @@ fn export_csv_output_without_window_reports_the_rows_written() {
                  strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
     )
     .expect("seed today's sale");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let report = store.root().join("today.csv");
     let out = store.run(&[
@@ -2592,7 +2774,7 @@ fn report_margin_text_table_renders_rows_and_raw_currency_fallback() {
                  9999, 9999, 'USD', 0, 1);",
     )
     .expect("seed margin sales");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&[
         "report",
@@ -2765,13 +2947,8 @@ fn restore_of_an_older_candidate_reports_the_migrations_applied() {
 fn backup_verify_over_a_damaged_store_keeps_no_output() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);
-    // Same damaged-page shape as the db-check pin: payload of page 2.
-    let mut bytes = std::fs::read(store.db_path()).unwrap();
-    let start = 2 * 4096 + 100;
-    for byte in &mut bytes[start..start + 64] {
-        *byte ^= 0xFF;
-    }
-    std::fs::write(store.db_path(), bytes).unwrap();
+    // Same damaged-page shape as the db-check pin.
+    damage_a_live_index_page(store.db_path());
 
     let output = store.root().join("should-not-exist.db");
     let out = store.run(&["backup", "--output", output.to_str().unwrap(), "--verify"]);

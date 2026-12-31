@@ -460,6 +460,9 @@ fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
     for ok in [
         real.replacen("$v=19$", "$", 1),
         real.replacen("$m=19456,", "$", 1),
+        // Mutation survivor: v=16 (0x10) is a version the verifier
+        // computes, so creation must accept it; only v=19 was exercised.
+        real.replacen("$v=19$", "$v=16$", 1),
     ] {
         validate_phc_pin_hash(&ok).unwrap_or_else(|e| panic!("'{ok}' still verifies: {e}"));
     }
@@ -476,6 +479,87 @@ fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
 /// `restore_refuses_a_candidate_missing_the_core_settings_table` below);
 /// the success-path fixtures build real snapshots instead of asking that
 /// gate to weaken for them.
+/// Damage a page SQLite actually reads, wherever the schema has put it.
+///
+/// The old fixture flipped 64 bytes at a fixed offset (`2 * 4096 + 100`)
+/// on the assumption that they were live payload. Schema growth moved
+/// that offset into the unallocated region of an interior index page
+/// (one cell, thousands of unused bytes), which `integrity_check`
+/// rightly ignores — so `db check` and `backup --verify` both passed
+/// over the "damage" and the pins failed on a healthy CLI. A fixed
+/// offset will drift again; a located one cannot.
+///
+/// This walks the `schema_migrations` autoindex b-tree (one entry per
+/// applied migration, no foreign keys, untouched by the backup key
+/// strip) to its fullest leaf and flips that leaf's cell-pointer
+/// array: every pointer then lands outside the page, which the
+/// integrity scan must report. The WAL is checkpointed first so the
+/// flipped bytes are the ones a reader sees, not a shadowed copy.
+fn damage_a_live_index_page(db_path: &std::path::Path) {
+    let (rootpage, page_size) = {
+        let conn = rusqlite::Connection::open(db_path).expect("open scratch store");
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint the WAL into the main file");
+        let rootpage: i64 = conn
+            .query_row(
+                "SELECT rootpage FROM sqlite_master \
+                 WHERE name = 'sqlite_autoindex_schema_migrations_1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("a migrated store carries the schema_migrations autoindex");
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .expect("read page size");
+        (rootpage, page_size)
+    };
+    let page_size = usize::try_from(page_size).expect("page size fits usize");
+    let mut bytes = std::fs::read(db_path).unwrap();
+    let header = |page: usize| (page - 1) * page_size + if page == 1 { 100 } else { 0 };
+    let u16_at = |bytes: &[u8], at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let u32_at = |bytes: &[u8], at: usize| {
+        u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+
+    // Interior index pages (0x02) point at child pages from the header's
+    // rightmost pointer and from each cell's first four bytes; leaf
+    // index pages (0x0a) carry an 8-byte header then the cell-pointer
+    // array this fixture damages.
+    let mut stack = vec![usize::try_from(rootpage).expect("rootpage fits usize")];
+    let mut fullest_leaf: Option<(u16, usize)> = None;
+    while let Some(page) = stack.pop() {
+        let at = header(page);
+        let cells = u16_at(&bytes, at + 3);
+        match bytes[at] {
+            0x0a => {
+                if fullest_leaf.is_none_or(|(fullest, _)| cells > fullest) {
+                    fullest_leaf = Some((cells, page));
+                }
+            }
+            0x02 => {
+                stack.push(u32_at(&bytes, at + 8) as usize);
+                for cell in 0..usize::from(cells) {
+                    let pointer = usize::from(u16_at(&bytes, at + 12 + 2 * cell));
+                    let child = (page - 1) * page_size + pointer;
+                    stack.push(u32_at(&bytes, child) as usize);
+                }
+            }
+            other => panic!("autoindex page {page} has unexpected b-tree type {other:#04x}"),
+        }
+    }
+    let (cells, leaf) = fullest_leaf.expect("the autoindex has a leaf page");
+    assert!(
+        cells >= 32,
+        "the fullest autoindex leaf holds {cells} cells; 32 are needed for a \
+         64-byte cell-pointer array to damage"
+    );
+    let start = header(leaf) + 8;
+    for byte in &mut bytes[start..start + 64] {
+        *byte ^= 0xFF;
+    }
+    std::fs::write(db_path, bytes).unwrap();
+}
+
 fn write_store_snapshot(path: &std::path::Path, marker: &str) {
     let mut conn = Connection::open(path).unwrap();
     kasirmu_core::migrations::run(&mut conn).unwrap();
@@ -803,14 +887,9 @@ fn verify_backup_snapshot_reports_a_damaged_snapshot_and_a_missing_one() {
         "healthy snapshot has no findings: {healthy:?}"
     );
 
-    // Same damaged-page shape as the black-box damaged-store pin: payload
-    // of page 2, past the header, so the file still opens as SQLite.
-    let mut bytes = std::fs::read(&snapshot).unwrap();
-    let start = 2 * 4096 + 100;
-    for byte in &mut bytes[start..start + 64] {
-        *byte ^= 0xFF;
-    }
-    std::fs::write(&snapshot, bytes).unwrap();
+    // Same damaged-page shape as the black-box damaged-store pin, so
+    // the file still opens as SQLite and the scan reaches the damage.
+    damage_a_live_index_page(&snapshot);
     let findings = super::verify_backup_snapshot(snapshot.to_str().unwrap())
         .expect("a damaged snapshot still reopens for inspection");
     // The integrity scan itself errors on this damage shape, so the

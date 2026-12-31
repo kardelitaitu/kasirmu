@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use foundation::time_verdict::{Boundary, deadline_verdict};
 
 use crate::error::CoreError;
-// The workspace-type consts are used by `subscription::tier` alone; the row type
-// and the lifecycle/quota code below need none of them.
 
 /// Maximum clock skew tolerance before detecting tampering (30 seconds).
 ///
@@ -83,7 +81,10 @@ impl InstanceStatus {
 
 // ── Subscription Tier ────────────────────────────────────────────────
 
-pub mod tier;
+/// Tier definitions live in `foundation` since 2026-12-31
+/// (core-ceiling extraction); re-exported so
+/// `kasirmu_core::subscription::tier::…` paths are unchanged.
+pub use foundation::subscription_tier as tier;
 pub use tier::SubscriptionTier;
 
 // ── Subscription Row ──────────────────────────────────────────────────

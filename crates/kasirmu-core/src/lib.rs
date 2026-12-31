@@ -136,7 +136,10 @@ pub mod customer;
 /// SQLite data access layer — one module per domain aggregate.
 pub mod db;
 /// Downgrade assessment — which existing resources exceed a lower tier's quotas.
-pub mod downgrade;
+///
+/// Lives in `foundation` since 2026-12-31 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::downgrade::…` call sites are unchanged.
+pub use foundation::downgrade;
 /// Domain error types.
 pub mod error;
 /// Domain event types for cross-crate communication.
@@ -299,6 +302,7 @@ pub use foundation::ledger;
 pub use foundation::memo;
 /// Posted account history and running statements.
 pub mod ledger_history;
+pub mod ledger_journals;
 /// Tenant and currency scoped account mappings for ledger posting.
 pub mod ledger_mapping;
 /// Financial statements derived from posted journals.

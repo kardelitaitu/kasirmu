@@ -18,9 +18,10 @@
  *
  * Split by concern, in this file so the screen-extraction class walk sees
  * every class name it renders: `useGeneralLedger` owns the reads (chart,
- * mappings, trial balance and the dated financial statements), the mutation
- * runner and the banners; each card below owns one table (and, for the
- * mappings card, its form state). The screen itself only composes them.
+ * mappings, trial balance, journals and the dated financial statements),
+ * the mutation runner and the banners; each card below owns one table (and,
+ * for the mappings card, its form state). The screen itself only composes
+ * them.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
@@ -30,15 +31,21 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import {
   getLedgerBalanceSheetScoped,
   getLedgerIncomeStatementScoped,
+  getLedgerJournalScoped,
   getLedgerTrialBalanceScoped,
   listLedgerAccountsScoped,
+  listLedgerJournalsScoped,
   listLedgerMappingsScoped,
+  reverseLedgerJournalScoped,
   seedLedgerChartScoped,
   setLedgerMappingActiveScoped,
   upsertLedgerMappingScoped,
   type LedgerAccount,
   type LedgerBalanceSheet,
   type LedgerIncomeStatement,
+  type LedgerJournal,
+  type LedgerJournalDetail,
+  type LedgerJournalLine,
   type LedgerMapping,
   type TrialBalanceRow,
 } from '@/api/ledger';
@@ -48,7 +55,18 @@ import { asArray } from '@/utils/ipc-payload';
 import './GeneralLedgerScreen.css';
 
 /** Purposes a mapping may carry; tender additionally needs a method. */
-const PURPOSES = ['revenue', 'returns', 'tender', 'expense', 'cash', 'receivable', 'payable'] as const;
+const PURPOSES = [
+  'revenue',
+  'returns',
+  'tender',
+  'expense',
+  'cash',
+  'receivable',
+  'payable',
+  'cogs',
+  'inventory',
+  'tax',
+] as const;
 type Purpose = (typeof PURPOSES)[number];
 
 /** Literal keys (not composed) so the bundle-parity gate can see each one. */
@@ -60,6 +78,9 @@ const PURPOSE_LABEL: Record<Purpose, string> = {
   cash: 'settings-ledger-purpose-cash',
   receivable: 'settings-ledger-purpose-receivable',
   payable: 'settings-ledger-purpose-payable',
+  cogs: 'settings-ledger-purpose-cogs',
+  inventory: 'settings-ledger-purpose-inventory',
+  tax: 'settings-ledger-purpose-tax',
 };
 
 const ACCOUNT_TYPE_LABEL: Record<string, string> = {
@@ -87,6 +108,49 @@ function money(minor: number, currency: string): string {
 }
 
 /**
+ * A journal detail read, normalised: the shared IPC mock answers unknown
+ * commands with `undefined`, so a non-object answer (or one without its
+ * lines) is "no journal inspected", never a crash.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function journalDetailOrNull(
+  detail: LedgerJournalDetail | null | undefined,
+): LedgerJournalDetail | null {
+  return detail && Array.isArray(detail.lines) ? detail : null;
+}
+
+/**
+ * Post the reversal for the inspected journal, report whether it posted
+ * or was already reversed, then re-read the journal so the screen shows
+ * its post-reversal state and clear the reason. Runs inside the hook's
+ * `run`, which owns the session refusal, banners and reload.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function reverseSelectedJournal(args: {
+  sessionToken: string;
+  selectedJournal: LedgerJournalDetail | null;
+  reverseReason: string;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  setNotice: (notice: string) => void;
+  setSelectedJournal: (detail: LedgerJournalDetail | null) => void;
+  setReverseReason: (reason: string) => void;
+}): Promise<void> {
+  if (!args.selectedJournal) return;
+  const posted = await reverseLedgerJournalScoped(args.sessionToken, {
+    journalId: args.selectedJournal.id,
+    reason: args.reverseReason.trim() || null,
+  });
+  args.setNotice(
+    args.l10n.getString(
+      posted ? 'settings-ledger-reversed' : 'settings-ledger-already-reversed',
+    ),
+  );
+  const detail = await getLedgerJournalScoped(args.sessionToken, args.selectedJournal.id);
+  args.setSelectedJournal(journalDetailOrNull(detail));
+  args.setReverseReason('');
+}
+
+/**
  * Ledger reads and mutations for the screen.
  *
  * Every mutation goes through `run`: it refuses without a session (with the
@@ -106,6 +170,9 @@ function useGeneralLedger() {
   const [trialBalance, setTrialBalance] = useState<TrialBalanceRow[]>([]);
   const [incomeStatement, setIncomeStatement] = useState<LedgerIncomeStatement | null>(null);
   const [balanceSheet, setBalanceSheet] = useState<LedgerBalanceSheet | null>(null);
+  const [journals, setJournals] = useState<LedgerJournal[]>([]);
+  const [selectedJournal, setSelectedJournal] = useState<LedgerJournalDetail | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
   const today = todayIso();
   const [startDate, setStartDate] = useState(`${today.slice(0, 8)}01`);
   const [endDate, setEndDate] = useState(today);
@@ -117,14 +184,16 @@ function useGeneralLedger() {
 
   const load = useCallback(
     async (token: string) => {
-      const [nextAccounts, nextMappings, nextTrialBalance] = await Promise.all([
+      const [nextAccounts, nextMappings, nextTrialBalance, nextJournals] = await Promise.all([
         listLedgerAccountsScoped(token),
         listLedgerMappingsScoped(token),
         getLedgerTrialBalanceScoped(token),
+        listLedgerJournalsScoped(token, { limit: 25 }),
       ]);
       setAccounts(asArray<LedgerAccount>(nextAccounts));
       setMappings(asArray<LedgerMapping>(nextMappings));
       setTrialBalance(asArray<TrialBalanceRow>(nextTrialBalance));
+      setJournals(asArray<LedgerJournal>(nextJournals));
     },
     [],
   );
@@ -135,7 +204,7 @@ function useGeneralLedger() {
       return;
     }
     let cancelled = false;
-    void (async () => {
+    (async () => {
       try {
         await load(sessionToken);
       } catch (err) {
@@ -143,7 +212,13 @@ function useGeneralLedger() {
       } finally {
         if (!cancelled) setLoading(false);
       }
-    })();
+    })().catch((err) => {
+      // The inner catch already surfaces a load failure in the error
+      // banner and the finally clears loading, so this outer arm can
+      // only fire if that reporting itself throws. Record it rather
+      // than swallowing it silently.
+      console.error('GeneralLedgerScreen initial ledger load reporting failed', err);
+    });
     return () => {
       cancelled = true;
     };
@@ -165,7 +240,7 @@ function useGeneralLedger() {
 
   useEffect(() => {
     if (!sessionToken) return;
-    void loadStatements(sessionToken, startDate, endDate, asOfDate).catch((err) => {
+    loadStatements(sessionToken, startDate, endDate, asOfDate).catch((err) => {
       setError(l10nErrorMessage(err, l10n));
     });
   }, [sessionToken, loadStatements, startDate, endDate, asOfDate, l10n]);
@@ -229,6 +304,31 @@ function useGeneralLedger() {
       });
     });
 
+  const onInspectJournal = async (journalId: string) => {
+    if (!sessionToken) return;
+    setError(null);
+    try {
+      const detail = await getLedgerJournalScoped(sessionToken, journalId);
+      setSelectedJournal(journalDetailOrNull(detail));
+      setReverseReason('');
+    } catch (err) {
+      setError(l10nErrorMessage(err, l10n));
+    }
+  };
+
+  const onReverseJournal = () =>
+    run(() =>
+      reverseSelectedJournal({
+        sessionToken: sessionToken ?? '',
+        selectedJournal,
+        reverseReason,
+        l10n,
+        setNotice,
+        setSelectedJournal,
+        setReverseReason,
+      }),
+    );
+
   return {
     accounts,
     mappings,
@@ -252,6 +352,12 @@ function useGeneralLedger() {
     onSeed,
     onSaveMapping,
     onToggleMapping,
+    journals,
+    selectedJournal,
+    reverseReason,
+    setReverseReason,
+    onInspectJournal,
+    onReverseJournal,
   };
 }
 
@@ -778,6 +884,291 @@ function BalanceSheetSection({ statement }: BalanceSheetSectionProps) {
   );
 }
 
+interface JournalRowProps {
+  journal: LedgerJournal;
+  onInspect: (journalId: string) => Promise<void>;
+}
+
+/** One posted journal, with its inspect action. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalRow({ journal, onInspect }: JournalRowProps) {
+  const { l10n } = useLocalization();
+  return (
+    <tr>
+      <td className="general-ledger-code">{journal.postedAt}</td>
+      <td>{journal.sourceType} · {journal.sourceId}</td>
+      <td>{journal.description}</td>
+      <td>
+        <button
+          type="button"
+          className="btn btn--ghost"
+          onClick={() => {
+            onInspect(journal.id).catch(() => {});
+          }}
+          aria-label={l10n.getString('settings-ledger-inspect-journal', {
+            id: journal.id,
+          })}
+        >
+          <Localized id="settings-ledger-inspect">Inspect</Localized>
+        </button>
+      </td>
+    </tr>
+  );
+}
+
+/** Column headings for the posted-journals table. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalsTableHeader() {
+  return (
+    <thead>
+      <tr>
+        <th scope="col"><Localized id="settings-ledger-col-date">Posted</Localized></th>
+        <th scope="col"><Localized id="settings-ledger-col-source">Source</Localized></th>
+        <th scope="col"><Localized id="settings-ledger-col-description">Description</Localized></th>
+        <th scope="col"><Localized id="settings-ledger-col-actions">Actions</Localized></th>
+      </tr>
+    </thead>
+  );
+}
+
+interface JournalsTableProps {
+  journals: LedgerJournal[];
+  onInspect: (journalId: string) => Promise<void>;
+}
+
+/** The recent posted journals, newest first as the read returns them. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalsTable({ journals, onInspect }: JournalsTableProps) {
+  return (
+    <table className="general-ledger-table">
+      <JournalsTableHeader />
+      <tbody>
+        {journals.map((journal) => (
+          <JournalRow key={journal.id} journal={journal} onInspect={onInspect} />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+interface KeyedJournalLine {
+  line: LedgerJournalLine;
+  key: string;
+}
+
+/**
+ * Lines carry no id of their own, so a line's stable identity is its
+ * account, side, amount and currency. Identical lines (two equal charges
+ * to one account) are disambiguated by occurrence, never by array index,
+ * so reordering distinct lines keeps each row's identity.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function keyedJournalLines(lines: LedgerJournalLine[]): KeyedJournalLine[] {
+  const seen = new Map<string, number>();
+  return lines.map((line) => {
+    const base = `${line.accountId}:${line.direction}:${line.amountMinor}:${line.currency}`;
+    const occurrence = seen.get(base) ?? 0;
+    seen.set(base, occurrence + 1);
+    return { line, key: occurrence === 0 ? base : `${base}#${occurrence + 1}` };
+  });
+}
+
+interface JournalLineRowProps {
+  line: LedgerJournalLine;
+}
+
+/** One journal line: account, side and amount. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalLineRow({ line }: JournalLineRowProps) {
+  return (
+    <tr>
+      <td className="general-ledger-code">{line.accountCode}</td>
+      <td>{line.accountName}</td>
+      <td>
+        {line.direction === 'debit' ? (
+          <Localized id="settings-ledger-debit">Debit</Localized>
+        ) : (
+          <Localized id="settings-ledger-credit">Credit</Localized>
+        )}
+      </td>
+      <td className="general-ledger-amount">{money(line.amountMinor, line.currency)}</td>
+    </tr>
+  );
+}
+
+/** Column headings for the journal-lines table. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalLinesTableHeader() {
+  return (
+    <thead>
+      <tr>
+        <th scope="col"><Localized id="settings-ledger-col-code">Code</Localized></th>
+        <th scope="col"><Localized id="settings-ledger-col-name">Name</Localized></th>
+        <th scope="col"><Localized id="settings-ledger-col-direction">Side</Localized></th>
+        <th scope="col"><Localized id="settings-ledger-col-amount">Amount</Localized></th>
+      </tr>
+    </thead>
+  );
+}
+
+interface JournalLinesTableProps {
+  lines: LedgerJournalLine[];
+}
+
+/** The inspected journal's lines in posting order. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalLinesTable({ lines }: JournalLinesTableProps) {
+  return (
+    <table className="general-ledger-table">
+      <JournalLinesTableHeader />
+      <tbody>
+        {keyedJournalLines(lines).map(({ line, key }) => (
+          <JournalLineRow key={key} line={line} />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+interface ReversalControlsProps {
+  reverseReason: string;
+  busy: boolean;
+  canAct: boolean;
+  onReverse: () => Promise<void>;
+  onReverseReasonChange: (value: string) => void;
+}
+
+/** The optional reason field and the post-reversal action. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReversalControls({
+  reverseReason,
+  busy,
+  canAct,
+  onReverse,
+  onReverseReasonChange,
+}: ReversalControlsProps) {
+  const { l10n } = useLocalization();
+  return (
+    <div className="general-ledger-form">
+      <label className="general-ledger-field">
+        <span><Localized id="settings-ledger-reverse-reason">Reason (optional)</Localized></span>
+        <input
+          type="text"
+          value={reverseReason}
+          onChange={(event) => onReverseReasonChange(event.target.value)}
+          aria-label={l10n.getString('settings-ledger-reverse-reason')}
+        />
+      </label>
+      <button
+        type="button"
+        className="btn btn--secondary"
+        onClick={() => {
+          onReverse().catch(() => {});
+        }}
+        disabled={busy || !canAct}
+      >
+        <Localized id="settings-ledger-reverse">Post reversal</Localized>
+      </button>
+    </div>
+  );
+}
+
+interface SelectedJournalDetailProps {
+  journal: LedgerJournalDetail;
+  reverseReason: string;
+  busy: boolean;
+  canAct: boolean;
+  onReverse: () => Promise<void>;
+  onReverseReasonChange: (value: string) => void;
+}
+
+/**
+ * The inspected journal: its lines, plus the reversal controls unless it
+ * is itself a reversal (a reversal is corrected by inspecting the
+ * original, not by reversing the reversal from here).
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SelectedJournalDetail({
+  journal,
+  reverseReason,
+  busy,
+  canAct,
+  onReverse,
+  onReverseReasonChange,
+}: SelectedJournalDetailProps) {
+  return (
+    <div className="general-ledger-journal">
+      <h3 className="general-ledger-subtitle">
+        <Localized id="settings-ledger-journal-lines-title">Journal lines</Localized>
+      </h3>
+      <p className="general-ledger-hint">{journal.id}</p>
+      <JournalLinesTable lines={journal.lines} />
+      {journal.sourceType !== 'reversal' && (
+        <ReversalControls
+          reverseReason={reverseReason}
+          busy={busy}
+          canAct={canAct}
+          onReverse={onReverse}
+          onReverseReasonChange={onReverseReasonChange}
+        />
+      )}
+    </div>
+  );
+}
+
+interface JournalsCardProps {
+  journals: LedgerJournal[];
+  selectedJournal: LedgerJournalDetail | null;
+  reverseReason: string;
+  busy: boolean;
+  canAct: boolean;
+  onInspect: (journalId: string) => Promise<void>;
+  onReverse: () => Promise<void>;
+  onReverseReasonChange: (value: string) => void;
+}
+
+/** Posted journals: inspect one journal's lines, or post its reversal. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function JournalsCard({
+  journals,
+  selectedJournal,
+  reverseReason,
+  busy,
+  canAct,
+  onInspect,
+  onReverse,
+  onReverseReasonChange,
+}: JournalsCardProps) {
+  return (
+    <Card shadow="sm" header={<h2><Localized id="settings-ledger-journals-title">Journals</Localized></h2>}>
+      <p className="general-ledger-hint">
+        <Localized id="settings-ledger-journals-hint">
+          Journals are immutable. A correction posts a mirrored reversal journal and
+          leaves the original readable.
+        </Localized>
+      </p>
+      {journals.length === 0 ? (
+        <p className="general-ledger-hint">
+          <Localized id="settings-ledger-journals-empty">No journals posted yet.</Localized>
+        </p>
+      ) : (
+        <JournalsTable journals={journals} onInspect={onInspect} />
+      )}
+
+      {selectedJournal && (
+        <SelectedJournalDetail
+          journal={selectedJournal}
+          reverseReason={reverseReason}
+          busy={busy}
+          canAct={canAct}
+          onReverse={onReverse}
+          onReverseReasonChange={onReverseReasonChange}
+        />
+      )}
+    </Card>
+  );
+}
+
 interface FinancialStatementsCardProps {
   incomeStatement: LedgerIncomeStatement | null;
   balanceSheet: LedgerBalanceSheet | null;
@@ -866,6 +1257,16 @@ export function GeneralLedgerScreen() {
         trialBalance={ledger.trialBalance}
         totals={ledger.totals}
         currency={ledger.currency}
+      />
+      <JournalsCard
+        journals={ledger.journals}
+        selectedJournal={ledger.selectedJournal}
+        reverseReason={ledger.reverseReason}
+        busy={ledger.busy}
+        canAct={ledger.canAct}
+        onInspect={ledger.onInspectJournal}
+        onReverse={ledger.onReverseJournal}
+        onReverseReasonChange={ledger.setReverseReason}
       />
       <FinancialStatementsCard
         incomeStatement={ledger.incomeStatement}

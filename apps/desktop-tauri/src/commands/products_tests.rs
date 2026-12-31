@@ -16,6 +16,10 @@
 //! * the fire-and-forget search signal answers \`Ok\` even for an unknown SKU
 //!   (ADR #37 D3: a tracking failure must never fail an add-to-cart).
 
+use super::test_adapters::{
+    run_get_product_track_serial_batch, run_list_products, run_lookup_by_barcode,
+    run_lookup_product_by_sku,
+};
 use super::*;
 use kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
 use kasirmu_core::migrations;

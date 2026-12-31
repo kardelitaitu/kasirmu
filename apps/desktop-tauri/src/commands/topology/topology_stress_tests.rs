@@ -5,6 +5,7 @@
 //! resolves the root's flat namespace; `use super::topology_tests::*`
 //! shares the module's test helpers (fresh_conn, semantic_node, ...).
 
+use super::persistence::test_adapters::save_topology_data;
 use super::topology_tests::*;
 use super::*;
 // ── NaN / Infinity coordinate sanitisation ────────────────────

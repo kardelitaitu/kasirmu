@@ -314,7 +314,10 @@ pub fn requested_role_grants(grants_json: &str) -> Vec<String> {
 /// the assignment row first, `users.role_id` as the legacy fallback (see
 /// [`effective_role_id`]). Read LIVE: a trashed role grants nothing, so
 /// its holder is an unresolvable caller here — including the Owner
-/// exemption, which is a role grant like any other.
+/// exemption, which is a role grant like any other. A dead HOLDER
+/// (inactive, or trashed-but-active) likewise holds nothing: the core
+/// gate denies such a holder, and the ceiling must not hand its
+/// grants back to a caller that forgot the gate.
 fn effective_caller_role(
     store: &Store<'_>,
     caller_user_id: &str,
@@ -322,6 +325,9 @@ fn effective_caller_role(
     let Some(user) = store.get_user(caller_user_id)? else {
         return Ok(None);
     };
+    if !store.user_is_live(caller_user_id)? {
+        return Ok(None);
+    }
     let role_id = effective_role_id(store, &user)?;
     Ok(store.get_live_role(&role_id)?)
 }
@@ -406,11 +412,14 @@ pub fn enforce_role_assignment_policy(
     // assignment. The unreadable check below keeps this function
     // fail-closed even for a future caller that forgets the gate.
     let caller_role = match store.get_user(caller_user_id)? {
-        Some(caller) => {
+        // A dead holder (inactive or trashed) holds no grants here
+        // either: every grant-bearing assignment then takes the
+        // `staff:manage_roles` arm, whose gate denies the holder.
+        Some(caller) if store.user_is_live(caller_user_id)? => {
             let role_id = effective_role_id(store, &caller)?;
             store.get_live_role(&role_id)?
         }
-        None => None,
+        _ => None,
     };
     let caller_role = caller_role.as_ref();
 
@@ -590,6 +599,14 @@ pub fn caller_staff_reach(
     store: &Store<'_>,
     caller_user_id: &str,
 ) -> Result<Option<Assignment>, StaffPolicyError> {
+    // A dead holder (inactive, or trashed-but-active) has no reach
+    // at all — not the unrestricted org-global reach its role id
+    // would otherwise confer, and not its assignment's restricted
+    // reach either. An unknown caller keeps the verdict path below,
+    // whose fault arm a missing assignment table must still reach.
+    if store.get_user(caller_user_id)?.is_some() && !store.user_is_live(caller_user_id)? {
+        return Err(staff_scope_refusal());
+    }
     if is_org_global_caller(store, caller_user_id)? {
         return Ok(None);
     }

@@ -10,7 +10,12 @@ import type {
   LedgerAccountDto_Serialize,
   LedgerBalanceSheetDto,
   LedgerIncomeStatementDto,
+  LedgerJournalDetailDto,
+  LedgerJournalDto,
+  LedgerJournalLineDto,
   LedgerMappingDto,
+  ListLedgerJournalsArgs_Deserialize,
+  ReverseLedgerJournalArgs_Deserialize,
   TrialBalanceDto,
   UpsertLedgerMappingArgs_Deserialize,
   SetLedgerMappingActiveArgs_Deserialize,
@@ -30,6 +35,16 @@ export type { LedgerBalanceSheetDto as LedgerBalanceSheet };
 export type UpsertLedgerMappingArgs = UpsertLedgerMappingArgs_Deserialize;
 /** Arguments for enabling or disabling one mapping. */
 export type SetLedgerMappingActiveArgs = SetLedgerMappingActiveArgs_Deserialize;
+/** One committed journal header. */
+export type { LedgerJournalDto as LedgerJournal };
+/** One committed journal with its account-resolved lines. */
+export type { LedgerJournalDetailDto as LedgerJournalDetail };
+/** One journal line. */
+export type { LedgerJournalLineDto as LedgerJournalLine };
+/** Pagination for the recent-journal list. */
+export type ListLedgerJournalsArgs = ListLedgerJournalsArgs_Deserialize;
+/** The journal to reverse and the optional operator reason. */
+export type ReverseLedgerJournalArgs = ReverseLedgerJournalArgs_Deserialize;
 
 /** List the store's chart of accounts. */
 export const listLedgerAccountsScoped = (sessionToken: string): Promise<LedgerAccount[]> =>
@@ -73,3 +88,24 @@ export const getLedgerBalanceSheetScoped = (
   asOfDate: string,
 ): Promise<LedgerBalanceSheetDto> =>
   commands.getLedgerBalanceSheetScoped(asOfDate, sessionToken);
+
+
+/** List committed journals for the store currency. */
+export const listLedgerJournalsScoped = (
+  sessionToken: string,
+  args: ListLedgerJournalsArgs = {},
+): Promise<LedgerJournalDto[]> => commands.listLedgerJournalsScoped(args, sessionToken);
+
+/** Load one committed journal with its account codes. */
+export const getLedgerJournalScoped = (
+  sessionToken: string,
+  journalId: string,
+): Promise<LedgerJournalDetailDto | null> =>
+  commands.getLedgerJournalScoped(journalId, sessionToken);
+
+/** Post the reversal journal for one journal; false when already reversed. */
+export const reverseLedgerJournalScoped = (
+  sessionToken: string,
+  args: ReverseLedgerJournalArgs,
+): Promise<boolean> => commands.reverseLedgerJournalScoped(args, sessionToken);
+

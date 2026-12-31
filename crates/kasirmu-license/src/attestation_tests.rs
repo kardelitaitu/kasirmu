@@ -47,6 +47,11 @@ fn nonce_bounds_and_charset_mirror_the_server() {
     assert!(validate_nonce(&"a".repeat(ATTEST_NONCE_MAX)));
     assert!(!validate_nonce("abcdefghijklmno"));
     assert!(!validate_nonce(&"a".repeat(ATTEST_NONCE_MAX + 1)));
+    // The full server charset: '-' and '_' are in, '.' is not — a
+    // client that refused '_' or accepted '.' would disagree with
+    // the server about which nonces are well-formed.
+    assert!(validate_nonce("abcd-EFGH_123456"));
+    assert!(!validate_nonce("abcd.EFGH1234567"));
     assert!(!validate_nonce("abcdefghijklmno!"));
     assert!(!validate_nonce("abcdefghijklmn op"));
     assert!(!validate_nonce(""));

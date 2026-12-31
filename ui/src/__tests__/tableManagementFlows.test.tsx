@@ -1812,5 +1812,66 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     expect(await screen.findByTestId('tables-seat-guests-btn')).toBeDefined();
     expect(document.body.textContent).not.toContain('Could not read this reservation');
   });
+
+  it('renames a section only once per double tap, and releases after a refusal', async () => {
+    // The rename Save button has no busy/disabled state and the handler had
+    // no synchronous guard, so it stayed live for the whole write: a double
+    // tap re-ran the rename, re-writing every table in the section from the
+    // pre-rename row spread (a whole-row update, so the replay can revert a
+    // status/position change that landed between the taps) and persisting
+    // the section list a second time, with two success toasts.
+    mockListSections.mockResolvedValue(['Main', 'Patio']);
+    mockListTables.mockResolvedValue([
+      makeTable({ id: 't-1', name: 'Table 1' }),
+      makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 }),
+    ]);
+    const rejectUpdateNotStarted = (_e: Error): void => {
+      throw new Error('rename write had not started, so there was nothing to reject');
+    };
+    let rejectUpdate: (e: Error) => void = rejectUpdateNotStarted;
+    mockUpdateTable.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectUpdate = reject; }),
+    );
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await userEvent.click(await screen.findByTestId('tables-rename-section-Patio'));
+    const editRow = document.querySelector('.tables-manage-section-edit-row') as HTMLElement;
+    expect(editRow).not.toBeNull();
+    fireEvent.change(within(editRow).getByRole('textbox'), { target: { value: 'Terrace' } });
+    const save = within(editRow).getByText('Save');
+
+    await act(async () => {
+      fireEvent.click(save);
+      fireEvent.click(save);
+      await Promise.resolve();
+    });
+    expect(
+      mockUpdateTable.mock.calls.length,
+      'a double tap on rename Save wrote the section tables twice; the ' +
+        'replay spreads the pre-rename row over whatever landed meanwhile',
+    ).toBe(1);
+
+    // The guard releases when the write settles, even on failure: the edit
+    // stays open after a refused rename and a deliberate retry must reach
+    // the handler again, not be swallowed by a latched ref.
+    await act(async () => {
+      rejectUpdate(new Error('database is locked'));
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not update this table.'),
+    );
+    fireEvent.click(within(editRow).getByText('Save'));
+    await waitFor(() => expect(mockUpdateTable).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(mockSetSetting).toHaveBeenCalledWith(
+        MOCK_SESSION_TOKEN,
+        'restaurant.table_sections',
+        JSON.stringify(['Main', 'Terrace']),
+      ),
+    );
+  });
 });
 });

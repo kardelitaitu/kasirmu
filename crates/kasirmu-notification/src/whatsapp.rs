@@ -355,7 +355,7 @@ impl WhatsAppClient {
         let message = &body["messages"][0];
         let message_id = message["id"]
             .as_str()
-            .filter(|id| !id.is_empty())
+            .filter(|id| !id.trim().is_empty())
             .map(|s| s.to_string());
         // A 2xx body with no message id carries no acceptance signal.
         // Returning Ok(accepted=false) let handlers log "sent" for a

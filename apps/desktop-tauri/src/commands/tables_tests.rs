@@ -12,6 +12,7 @@
 
 use super::*;
 use kasirmu_bridge::tables::now_epoch_ms;
+use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use kasirmu_core::session::SessionContext;
 use tauri::Manager as _;

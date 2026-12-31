@@ -989,7 +989,7 @@ async fn update_daemon_status(
 ///
 /// A read failure yields the next link rather than a refusal: the server already scopes
 /// the pull, so this guard is defence in depth and must not stop a valid page.
-fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
+pub(crate) fn expected_tenant_for_pull(store: &Store<'_>) -> Option<String> {
     // Trimmed, not just non-empty: a whitespace-only value is the empty
     // value one spelling over, and as an expected tenant it would
     // mismatch (and quarantine) every pulled row while the anchor

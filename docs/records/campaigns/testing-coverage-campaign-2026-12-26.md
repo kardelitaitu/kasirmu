@@ -20826,3 +20826,59 @@ Both pairs are same-filter (`-- 'commands::fiscal'`, `-- 'commands::legal_entiti
 **Foreign drift banked in the same commit as the fiscal suite:** `scripts/db/write-transactions-baseline.json` re-keyed `platform/sync/src/queue.rs:260:.execute` → `:289:.execute` after another lane grew `fn mark_failed` above it. The commit was blocked three times by that census before the re-key; the gate reads the working tree, the hook grades the commit tree, and only the baseline key links the two.
 
 **Correction (docs audit 2026-12-31, archive-measured; rounds 450–452 above stay as written).** Both size budgets were red at `c5aa25980` (bridge 25394 vs 25386, core db 31922 vs 31886) and were cleared by the `41e57d6d8` dedup extraction (bridge 25308, db 31862) before `4eeb19a59` landed, so that commit's ceiling raises bank headroom (+86 bridge, +60 db), not a red HEAD; whether to restore the pre-raise ceilings is a team-leader/coverage-lane re-bank decision. The identity-helpers flag in round 450 was committed code — `payout_journal` at `crates/kasirmu-core/src/ledger.rs:443` with a raw `reason.trim()` — routed through `foundation::identity::trimmed_identity_ref` by `41e57d6d8`, not another lane's uncommitted edits. The write-transactions re-key above followed `904afa1c4` adding `recovery_anchor` (+29 lines) above the unchanged `mark_failed`, shifting its execute from :260 to :289. Round 451's all-targets shape also reads 9 fewer covered lines (7983 → 7974), so dark lines grow by 178, not 169; the ratchet block's ~24% dark is the lib shape, the campaign's ~25% the all-targets shape.
+
+### Round 453 — two more tablet shims that no test called (exchange rates, bundles)
+
+Both files were flat 0.00% on every door line while their suites were green: the
+cases only pinned argument DTOs (`CreateExchangeRateArgs`, `CreateBundleArgs`),
+never a `#[tauri::command]`. `cargo test` says "passed" for a suite that never
+crosses the IPC boundary, which is why "green" and "covered" are different
+questions for a shell crate.
+
+| File | Before | After | Suite |
+|---|---|---|---|
+| `apps/mobile-tauri/src/commands/exchange_rates.rs` | 3/69 = 4.35% | 64/69 = 92.75% (+61) | 4 -> 6 green |
+| `apps/mobile-tauri/src/commands/bundles.rs` | 0/71 = 0.00% | 65/71 = 91.55% (+65) | 4 -> 9 green |
+
+Pairs are same-filter, both sides from the same warm `llvm-cov-target`:
+`cargo llvm-cov -p kasirmu-mobile --lib -- "commands::exchange_rates"` ->
+`/Volumes/External/kasirmu-tmp/xr453before.json` / `xr453after.json`, and
+`"commands::bundles"` -> `bun453before.json` / `bun453after.json`. The witness
+beside each percentage is the test count (4 vs 6, 4 vs 9) because a filtered run
+that matches nothing also exits 0.
+
+Exchange rates (5 doors): create/list/list-latest/get-latest/delete read back
+what they write, including the repository's deliberate FORWARD fallback — a
+`get_latest` before the first effective date answers the earliest FUTURE rate, not
+`None`, so `None` means "no row for this pair at all" — plus a malformed
+`effective_date` refused as `Invalid`, and the settings gate refusing a
+`sales:view`-only session on all five with an unknown token answering
+`InvalidSession`. The fixture seeds `USD` and `IDR` into the global db AND into
+the store db: the squashed SQLite init CREATES `currencies` but seeds no rows
+(the PG twin does), so a rate insert dies on the FK without them.
+
+Bundles (6 doors): create/read/update/delete/lookup lifecycle over a store seeded
+with `TEA`, `CUP`, `TEA-SET`, an omitted `currency` following the items (`IDR`,
+never a hardcoded `USD`), refused creates persisting nothing, every door refusing
+a `sales:view`-only role and an unknown token, and every door refusing a
+trashed-but-active holder (a `users` row with `deleted_at` set while `is_active`
+stays 1 — session revalidation is windowed and skips the first resolve, so the
+door gate itself has to read the live roster).
+
+**Two porting lessons, both paid twice before landing.**
+
+1. **The tablet doors take the token FIRST.** `create_bundle_scoped(session_token,
+   args, state)` on the tablet against `create_bundle_scoped(args, token, state)`
+   on the desktop. Both parameters are `String`, so a straight port compiles and
+   every call is refused as an unknown session — the product-variants trap
+   (round 51) a second time. Port the BODY, not the argument order, and read the
+   tablet signature before assuming the desktop shape.
+2. **A backtick in a Rust doc comment breaks the tooling that writes the file.**
+   Two of these ports had to be retyped because the doc comments used `` `token` ``
+   and the writer that emits the block is itself a template literal. Doc comments
+   in generated test blocks use straight quotes.
+
+The `#[path]` sibling rule makes the port mechanical: the block goes in a nested
+`mod doors` that imports `crate::commands::<module>::*` (a ported block cannot
+reuse the file's `use super::*;`), and a fixture whose mock app outlives the
+TemporaryDirectory needs the kept path, not the live guard.

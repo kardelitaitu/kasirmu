@@ -182,7 +182,8 @@ describe('tier shape invariants', () => {
 
   it('payment rails open where the recorded product decision says', () => {
     // Authority: subscription-tiers.md §3 "Payments", then supports_qris/
-    // supports_stripe in tier.rs. Stripe Pro+; Midtrans gateway Plus+
+    // supports_stripe in subscription_tier.rs. Stripe Pro+; Midtrans
+    // gateway Plus+
     // (intended, unenforced — D1 2026-12-25). Dynamic QRIS is the exception:
     // owner ruled it Free 2026-09-29 (landing/docs already said so;
     // supports_qris() true on every tier, parity-pinned). Revert = product

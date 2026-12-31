@@ -152,6 +152,21 @@ pub(super) fn decode_base64(input: &str) -> Option<Vec<u8>> {
     if padding > 2 {
         return None;
     }
+    // Padding is trailing-only, in the final quartet: an `=` followed by
+    // data (or closing an earlier quartet) is malformed, not a zero
+    // sextet. The discarded trailing bits must also be zero, so one
+    // signature has exactly one accepted spelling.
+    if bytes[..bytes.len() - padding].contains(&b'=') {
+        return None;
+    }
+    let discarded_bits_ok = match padding {
+        1 => value(bytes[bytes.len() - 2]).is_some_and(|v| v & 0b11 == 0),
+        2 => value(bytes[bytes.len() - 3]).is_some_and(|v| v & 0b1111 == 0),
+        _ => true,
+    };
+    if !discarded_bits_ok {
+        return None;
+    }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     for chunk in bytes.chunks(4) {
         let mut acc: u32 = 0;

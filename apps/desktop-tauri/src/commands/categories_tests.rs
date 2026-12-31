@@ -1,3 +1,4 @@
+use super::test_adapters::run_list_categories;
 use super::*;
 use kasirmu_core::Store;
 use kasirmu_core::session::SessionContext;

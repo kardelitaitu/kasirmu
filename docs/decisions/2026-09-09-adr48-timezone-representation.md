@@ -123,7 +123,7 @@ placeholder from `Utc::now().format("%Y-%m-%d")`:
 
 The table above is the 2026-09-09 record (paths since renamed). **Conversion
 record (2026-12-25): all four sites converted.** Desktop POS delegates to the
-bridge `tax_scope_now` (`apps/desktop-tauri/src/commands/pos.rs:42,164-171`);
+bridge `tax_scope_now` (`apps/desktop-tauri/src/commands/pos.rs:37`);
 mobile POS `apps/mobile-tauri/src/commands/pos.rs:84`; exchange scoped create
 `crates/kasirmu-bridge/src/currency.rs:268`, get-latest `:329`. Residual
 deliberate UTC, not in the original four: legacy global `create_exchange_rate`

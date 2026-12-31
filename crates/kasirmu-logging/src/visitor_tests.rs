@@ -627,3 +627,24 @@ fn server_and_card_credential_fields_are_redacted() {
         assert!(output.contains(visible), "ordinary fields stay: {output:?}");
     }
 }
+
+// ── Mutation pins (2026-12-31, Coding Agent #3 slice B) ─────────────
+// A 17-mutant batch found `field.name() == "message"` executing
+// without an exactness assertion: widening it to a prefix match
+// survived, which would print `message_id`/`message_text` as the
+// bare message (name dropped, value unquoted) instead of ordinary
+// fields. Only the exact `message` field is the message.
+#[test]
+fn message_prefixed_fields_are_ordinary_fields() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            message_id = "m-1\nforged",
+            message_text = ?"plain"
+        );
+    });
+    assert_eq!(
+        output, " message_id=\"m-1\\nforged\" message_text=\"plain\"",
+        "message-prefixed fields keep their name and quoting: {output:?}"
+    );
+}

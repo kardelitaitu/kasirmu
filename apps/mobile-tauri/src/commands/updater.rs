@@ -283,7 +283,10 @@ fn safe_apk_file_name(file_name: &str) -> Result<String, AppError> {
 /// sides first: on Android the cache directory is reachable through more than
 /// one path (`/data/user/0/...` and `/data/data/...`), so a lexical prefix
 /// check would reject the real file on some devices. The file must also sit
-/// directly in the updates directory under a finished download name.
+/// directly in the updates directory under a finished download name, and be
+/// a non-empty regular file: a directory or zero-byte namesake wearing that
+/// name would otherwise be snapshotted for and reported ready to install,
+/// a handoff the OS installer cannot perform.
 async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
     let (Ok(real_path), Ok(real_dir)) = (
         tokio::fs::canonicalize(path).await,
@@ -291,7 +294,12 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
     ) else {
         return false;
     };
-    real_path.parent() == Some(real_dir.as_path())
+    let Ok(metadata) = tokio::fs::metadata(&real_path).await else {
+        return false;
+    };
+    metadata.is_file()
+        && metadata.len() > 0
+        && real_path.parent() == Some(real_dir.as_path())
         && real_path
             .file_name()
             .and_then(|n| n.to_str())

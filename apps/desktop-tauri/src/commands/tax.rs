@@ -28,8 +28,6 @@
 // Retained for the sibling test module, which reaches these through
 // `use super::*`; the command bodies themselves no longer name them,
 // so they are cfg(test) and stay out of the production shell count.
-#[cfg(test)]
-use kasirmu_core::db::Store;
 use tauri::State;
 
 use kasirmu_core::tax_rate::RoundingMode;
@@ -276,12 +274,6 @@ mod test_adapters {
         kasirmu_bridge::tax::run_list_category_tax_rates(db).map_err(AppError::from)
     }
 }
-
-#[cfg(test)]
-use test_adapters::{
-    require_tax_permission, run_create_tax_rate, run_list_category_tax_rates, run_list_tax_rates,
-    run_update_tax_rate,
-};
 
 #[cfg(test)]
 #[path = "tax_tests.rs"]

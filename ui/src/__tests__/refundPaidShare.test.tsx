@@ -8,7 +8,7 @@
 // and `process_refund` takes NO total — the bridge sums the line claims
 // (crates/kasirmu-bridge/src/refunds.rs:143-158), while the core bounds that sum by
 // `sales.total_minor`, the amount the customer actually paid
-// (crates/kasirmu-core/src/db/refunds.rs:119-142). Gross line totals are NOT that
+// (crates/kasirmu-core/src/db/refunds.rs:366-385). Gross line totals are NOT that
 // amount: `Sale.subtotal` is documented 'Subtotal before discount (sum of line totals)'
 // (foundation/src/sales.rs:121-123) and `compute_sale_tax_for_location` builds the paid
 // total as subtotal − discount + exclusive tax + tip + service

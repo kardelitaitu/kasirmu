@@ -1,3 +1,4 @@
+use super::test_seams::{require_customer_permission, validate_customer_fields};
 use super::*;
 use foundation::{Email, Phone};
 use kasirmu_core::db::Store;

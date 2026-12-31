@@ -79,3 +79,18 @@ fn empty_runtime_targets_create_no_tickets() {
     let orders = create_from_sale(&conn, "sale-any", "store-1", Some(&[])).unwrap();
     assert!(orders.is_empty());
 }
+
+#[test]
+fn served_ticket_recalls_to_ready_and_cycles() {
+    // Mutation pin: dropping "ready" from the recall arm survived —
+    // only the preparing recall was exercised.
+    let (conn, id) = conn_with_order();
+    for status in ["preparing", "ready", "served"] {
+        update_status(&conn, &id, status, "kds-main").unwrap();
+    }
+    let recalled = update_status(&conn, &id, "ready", "kds-main").unwrap();
+    assert_eq!(recalled.status, "ready");
+    update_status(&conn, &id, "served", "kds-main").unwrap();
+    let recalled = update_status(&conn, &id, "preparing", "kds-main").unwrap();
+    assert_eq!(recalled.status, "preparing");
+}

@@ -544,7 +544,7 @@ describe('PaymentModal — sale flow', () => {
   it('prints when the setting was never loaded, which is the fail-safe direction', async () => {
     // The OMITTED prop, which is the route PosScreen takes when its settings read
     // fails: it keeps `autoPrintKitchen` null and spreads nothing
-    // (PosScreen.tsx:1795), leaving this component's default (`= true`, :111) to
+    // (PosScreen.tsx:3721), leaving this component's default (`= true`, :111) to
     // apply.
     //
     // Untested until now, and worth a case because THREE routes reach "print": an
@@ -3488,7 +3488,7 @@ describe('PaymentModal — a gift card settles as a tender in the split (ADR-82)
 // ── An open bill must carry the charges it was quoting ───────────────
 //
 // The Open Bill tender saves the cart as a running tab. `PosScreen`'s own hold
-// path (PosScreen.tsx:1519-1541) serialises `tipPercent`,
+// path (PosScreen.tsx:2692-2703) serialises `tipPercent`,
 // `serviceChargeEnabled` and `serviceChargePercent` into `cart_data` -- and the
 // RESUME path reads exactly those three keys back (usePosHeldCarts.ts:512-517) to
 // re-arm the charges. This modal's open-bill payload carried only the lines,

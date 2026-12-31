@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::AppState;
+use kasirmu_core::db::Store;
 use kasirmu_core::db::receipt_formats::ReceiptSource;
 use kasirmu_core::migrations;
 use kasirmu_core::session::SessionContext;

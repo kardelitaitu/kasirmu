@@ -7,7 +7,7 @@
 
 use super::*;
 
-use platform_kernel::{Kernel, KernelError};
+use platform_kernel::{Kernel, KernelError, ModuleManifest};
 
 /// Minimal stand-in for a module `reporting` depends on.
 ///
@@ -284,4 +284,45 @@ fn reporting_manifest_grants_stay_read_only_and_reports_scoped() {
         .collect();
     assert_eq!(strings("capabilities"), expected_capabilities);
     assert_eq!(strings("permissions"), ["reports:view", "reports:export"]);
+}
+
+#[test]
+fn reporting_manifest_passes_kernel_validation() {
+    // The manifest pins above parse generic JSON, so they cannot see the
+    // kernel schema: `ModuleManifest` denies unknown fields and
+    // `validate` refuses an empty name and a non-semver version. A
+    // manifest that drifts past those rules is one tooling rejects
+    // while this crate stays green, so parse the shipped file through
+    // the kernel type itself and pin the typed fields to the shell's
+    // declaration. The shell owns no stores, so it must also claim no
+    // database namespace.
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+    manifest
+        .validate()
+        .expect("manifest.json must pass kernel validation");
+    assert_eq!(manifest.id, ReportingModule::new().id());
+    assert_eq!(manifest.name, "Reporting");
+    assert_eq!(manifest.version, "1.0.0");
+    assert_eq!(manifest.dependencies, ReportingModule::new().dependencies());
+    assert_eq!(manifest.permissions, ["reports:view", "reports:export"]);
+    assert_eq!(manifest.capabilities, ["read:inventory", "read:sales"]);
+    assert!(manifest.database_namespace.is_empty());
+}
+
+#[test]
+fn reporting_handlers_stay_unwired() {
+    // handlers.rs is a record of why the `sale.completed` projection
+    // was removed, not a module: lib.rs deliberately declares no
+    // `mod handlers`. Wiring it back in is the first step to
+    // resurrecting a handler in a shell that owns no domain surface,
+    // and nothing else in this crate would notice — the file is
+    // doc-comments only, so it compiles clean the moment it is wired.
+    let lib = include_str!("lib.rs");
+    for wiring in ["\nmod handlers;", "\npub mod handlers;"] {
+        assert!(
+            !lib.contains(wiring),
+            "lib.rs wires the retired handlers record back into the crate"
+        );
+    }
 }

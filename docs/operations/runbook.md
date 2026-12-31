@@ -1190,15 +1190,18 @@ than it sounds:
 > anyone who can open it, and a shaped row is cleartext to anyone holding
 > both the file and the source.
 >
-> And the branch no query can see. If `OZ_MASTER_KEY` (64 hex chars) was set in the
+> And the branch no query can see. If `KASIRMU_MASTER_KEY` (legacy alias `OZ_MASTER_KEY`, 64 hex chars) was set in the
 > environment that wrote the row, the value went through the HMAC derivation
 > instead, so it will NOT authenticate under the portable key on a machine where
 > that variable is absent — a shaped row that fails to decrypt is therefore not
 > evidence of tampering and not evidence of cleartext either; it may simply be a
 > different derivation. For the process in front of you, ask the code rather than
 > guessing: `kasirmu_crypto::master_key_derivation_active()` is `true` only for a valid
-> master key — unset, malformed and all-zero all report `false` (use
-> `master_key_posture` to distinguish) — and nothing else — a historical install may have had the
+> master key — unset, malformed and all-zero all report `false`, and this
+> report deliberately does not distinguish them (on the cloud server, the
+> `/health` `master_key_posture` field separates `valid` from `absent`;
+> malformed/all-zero refuse boot there) — and nothing else — a historical
+> install may have had the
 > variable set and be long gone. Whether these families should move to
 > machine-bound derivation is a rewrap decision, and it is deliberately not taken
 > here: it changes what every existing install can read back.

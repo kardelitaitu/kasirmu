@@ -1522,3 +1522,64 @@ fn s35b_empty_authority_columns_read_as_absent_everywhere() {
         other => panic!("expected a restorable revision, got {other:?}"),
     }
 }
+
+#[test]
+fn canonical_payload_spells_absent_base_revision_as_none() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): spelling an
+    // absent base revision as "" instead of "none" passed the
+    // suite. The canonical payload is the signed format (ADR-66):
+    // signer and verifier must agree byte-for-byte, and "none"
+    // keeps an absent base distinct from every numeric spelling.
+    let payload =
+        canonical_topology_revision_payload("tenant-a", "org-hq", "branch-main", 7, None, "{}");
+    let (scope, hash) = payload.rsplit_once(':').unwrap();
+    assert_eq!(scope, "tenant-a:org-hq:branch-main:7:none");
+    assert_eq!(hash.len(), 64, "envelope hash is SHA-256 hex: {payload}");
+    assert!(
+        hash.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+
+    let with_base =
+        canonical_topology_revision_payload("tenant-a", "org-hq", "branch-main", 7, Some(6), "{}");
+    assert!(
+        with_base.starts_with("tenant-a:org-hq:branch-main:7:6:"),
+        "{with_base}"
+    );
+    assert_ne!(payload, with_base);
+    // The envelope is hashed, never embedded verbatim.
+    assert!(!payload.contains("{}"));
+}
+
+#[test]
+fn revision_actor_falls_back_to_publisher_and_explicit_actor_wins() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): falling back
+    // to "" instead of `published_by` for a missing actor passed
+    // the suite, leaving history rows with blank attribution.
+    let conn = fresh_conn();
+    let context = ctx("first", "user-rina");
+    save(&conn, vec![store_node("store-1")], Some(0), Some(&context)).unwrap();
+    let (actor, org): (String, String) = conn
+        .query_row(
+            "SELECT actor, org_id FROM topology_revisions WHERE revision = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, "user-rina");
+    assert_eq!(org, "default");
+
+    let mut explicit = ctx("second", "user-rina");
+    explicit.actor = Some("user-bimo");
+    explicit.org_id = Some("org-hq");
+    save(&conn, vec![store_node("store-1")], Some(1), Some(&explicit)).unwrap();
+    let (actor, org): (String, String) = conn
+        .query_row(
+            "SELECT actor, org_id FROM topology_revisions WHERE revision = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, "user-bimo");
+    assert_eq!(org, "org-hq");
+}

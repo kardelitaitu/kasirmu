@@ -65,6 +65,7 @@ export interface ReservationDetails {
 }
 
 /** Vector Grid icon for empty floor plan state */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function GridIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="32" height="32" aria-hidden="true">
@@ -97,6 +98,7 @@ const STATUS_LABEL_IDS: Record<string, string> = {
  * the same contract the seat handler already had for a failed read
  * (RESERVATION-SEAT-READ-FAILS-OPEN-01).
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function parseHeldCartRecord(cartData: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(cartData);
@@ -133,6 +135,7 @@ interface HeldCartData {
 }
 
 /** Parse a held cart's cart_data; an unparseable record reads as empty. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function parseHeldCartData(raw: string): HeldCartData {
   try {
     return JSON.parse(raw) as HeldCartData;
@@ -144,6 +147,7 @@ function parseHeldCartData(raw: string): HeldCartData {
 /** TBL-01: 'occupied' is refused without an active sale (seating creates an
  *  open bill / held cart, not a completed sale), so fall back to
  *  'available' with the open bill attached. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function occupyOrAvailable(sessionToken: string, tableId: string): Promise<Table> {
   try {
     return await updateTableStatusScoped(sessionToken, tableId, 'occupied');
@@ -153,6 +157,7 @@ async function occupyOrAvailable(sessionToken: string, tableId: string): Promise
 }
 
 /** Geometry for a newly created table of the given shape. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function createdTableSize(shape: string): { width: number; height: number } {
   return {
     width: shape === 'rectangle' || shape === 'booth' ? 18 : 12,
@@ -162,6 +167,7 @@ function createdTableSize(shape: string): { width: number; height: number } {
 
 /** Geometry when an edit changes shape: widen/tall-en only on the
  *  transition into a wide/tall shape, never shrink an operator's size. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function editedTableSize(shape: string, existing: Table): { width: number; height: number } {
   const wasWide = existing.shape === 'rectangle' || existing.shape === 'booth';
   const isWide = shape === 'rectangle' || shape === 'booth';
@@ -181,6 +187,7 @@ interface TableModalFields {
 }
 
 /** The create payload for the table modal, placed on the floor-plan grid. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function newTableDraft(fields: TableModalFields, count: number): Table {
   return {
     id: '',
@@ -201,6 +208,7 @@ function newTableDraft(fields: TableModalFields, count: number): Table {
 }
 
 /** The update payload for the table modal over the existing row. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function editedTableDraft(existing: Table, fields: TableModalFields): Table {
   return {
     ...existing,
@@ -225,6 +233,7 @@ function editedTableDraft(existing: Table, fields: TableModalFields): Table {
  *  reconciles to the stored total to the minor unit; a tab parked by an
  *  older build carries no tax stamp, and there a fabricated tax row would
  *  be worse than no rows at all. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function buildTableBillReceipt(
   table: Table,
   full: HeldCartFull,
@@ -271,6 +280,7 @@ function buildTableBillReceipt(
 }
 
 /** The hold payload that re-parks a bill under its destination table. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function movedBillHold(full: HeldCartFull, destTable: Table, storeCurrency: string) {
   const parsed = parseHeldCartData(full.cart_data);
   parsed.tableNumber = destTable.name;
@@ -288,6 +298,7 @@ function movedBillHold(full: HeldCartFull, destTable: Table, storeCurrency: stri
 
 /** Combined guest count for a merge, or undefined when the source tab
  *  carries no readable party size. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mergedGuestCount(src: HeldCartData, dest: HeldCartData): string | undefined {
   const srcPax = parseInt(src.guestCount || '', 10);
   if (isNaN(srcPax) || srcPax <= 0) return undefined;
@@ -296,6 +307,7 @@ function mergedGuestCount(src: HeldCartData, dest: HeldCartData): string | undef
 }
 
 /** The hold payload that parks two tabs as one under the destination. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mergedBillHold(
   srcFull: HeldCartFull,
   destFull: HeldCartFull,
@@ -347,6 +359,7 @@ function mergedBillHold(
 
 /** The party facts a reservation carries into its seated bill, each
  *  present only when the reservation record actually names it. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function reservationPartyFacts(data: HeldCartData) {
   const partySize = typeof data.partySize === 'number' ? data.partySize : undefined;
   const guestCount = typeof data.guestCount === 'string'
@@ -364,6 +377,7 @@ function reservationPartyFacts(data: HeldCartData) {
 
 /** The hold payload that seats a reservation: its lines and party facts
  *  carried into an open bill under the table. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function seatedBillHold(
   table: Table,
   reservationBill: HeldCartRow,
@@ -400,6 +414,7 @@ interface ReserveTableModalProps {
   handleConfirmReservation: (e: React.FormEvent) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function ReserveTableModal(props: ReserveTableModalProps) {
   const { l10n, reserveModal, setReserveModal, reservingTable, handleConfirmReservation } = props;
   return (
@@ -533,6 +548,7 @@ interface MergeTableModalProps {
   handleConfirmMergeTable: () => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function MergeTableModal(props: MergeTableModalProps) {
   const { l10n, mergeTableModal, setMergeTableModal, activeTableList, getTableBill, selectedMergeDestTableId, setSelectedMergeDestTableId, mergingTable, handleConfirmMergeTable } = props;
   return (
@@ -654,6 +670,7 @@ interface MoveTableModalProps {
   handleConfirmMoveTable: () => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function MoveTableModal(props: MoveTableModalProps) {
   const { l10n, moveTableModal, setMoveTableModal, activeTableList, selectedDestTableId, setSelectedDestTableId, movingTable, handleConfirmMoveTable } = props;
   return (
@@ -771,6 +788,7 @@ interface TableFormModalProps {
   handleSaveTableModal: (e: React.FormEvent) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TableFormModal(props: TableFormModalProps) {
   const { l10n, tableModal, setTableModal, sections, tableModalError, tableModalSaving, handleSaveTableModal } = props;
   return (
@@ -927,6 +945,7 @@ interface ManageSectionsModalProps {
   handleDeleteSection: (secName: string) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function ManageSectionsModal(props: ManageSectionsModalProps) {
   const { l10n, sections, tables, newSectionInput, setNewSectionInput, editingSectionName, setEditingSectionName, editSectionInput, setEditSectionInput, setShowManageSections, handleAddSection, handleRenameSection, handleDeleteSection } = props;
   return (
@@ -1103,6 +1122,7 @@ interface TableDetailPanelProps {
   openEditTableModal: (t: Table) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TableDetailPanel(props: TableDetailPanelProps) {
   const { l10n, selected, detailRef, statusLabel, reservation, activeBill, getConflict, forceTakeover, addToast, actionError, showReleaseConfirm, setShowReleaseConfirm, showDeleteConfirm, setShowDeleteConfirm, pendingId, statusAction, handleDeleteTable, onSelectTable, closeDetail, handleSeatReservedGuests, setReserveModal, handleQuickMarkCleaned, handleQuickSeatWalkin, printBillEnabled, printingBill, handlePrintBillForTable, tableTransferEnabled, handleOpenMoveTable, handleOpenMergeTable, openEditTableModal } = props;
   return (
@@ -1145,6 +1165,7 @@ interface ReservationCardProps {
   reservation: ReservationDetails;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function ReservationCard(props: ReservationCardProps) {
   const { l10n, reservation } = props;
   return (
@@ -1181,6 +1202,7 @@ interface ActiveBillInfoProps {
   activeBill: HeldCartRow;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function ActiveBillInfo(props: ActiveBillInfoProps) {
   const { l10n, activeBill } = props;
   return (
@@ -1209,6 +1231,7 @@ interface TabConflictBannerProps {
   addToast: ToastContextValue['addToast'];
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TabConflictBanner(props: TabConflictBannerProps) {
   const { l10n, selected, activeBill, conflictLease, forceTakeover, addToast } = props;
   return (
@@ -1248,6 +1271,7 @@ interface ReleaseConfirmBannerProps {
   statusAction: (table: Table) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function ReleaseConfirmBanner(props: ReleaseConfirmBannerProps) {
   const { selected, activeBill, pendingId, setShowReleaseConfirm, statusAction } = props;
   return (
@@ -1293,6 +1317,7 @@ interface DeleteConfirmBannerProps {
   handleDeleteTable: (tableId: string) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DeleteConfirmBanner(props: DeleteConfirmBannerProps) {
   const { selected, pendingId, setShowDeleteConfirm, handleDeleteTable } = props;
   return (
@@ -1343,6 +1368,7 @@ interface DetailActionsProps {
   openEditTableModal: (t: Table) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DetailActions(props: DetailActionsProps) {
   const { selected, activeBill, pendingId, showReleaseConfirm, showDeleteConfirm, setShowReleaseConfirm, setShowDeleteConfirm, onSelectTable, closeDetail, statusAction, handleSeatReservedGuests, setReserveModal, handleQuickMarkCleaned, handleQuickSeatWalkin, printBillEnabled, printingBill, handlePrintBillForTable, tableTransferEnabled, handleOpenMoveTable, handleOpenMergeTable, openEditTableModal } = props;
   return (
@@ -1388,6 +1414,7 @@ interface DetailStatusActionsProps {
   handleQuickSeatWalkin: (table: Table, partySize: number) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DetailStatusActions(props: DetailStatusActionsProps) {
   const { selected, activeBill, pendingId, setShowReleaseConfirm, statusAction, handleSeatReservedGuests, setReserveModal, handleQuickMarkCleaned, handleQuickSeatWalkin } = props;
   return (
@@ -1496,6 +1523,7 @@ interface DetailBillActionsProps {
   setShowDeleteConfirm: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function DetailBillActions(props: DetailBillActionsProps) {
   const { selected, activeBill, printBillEnabled, printingBill, handlePrintBillForTable, tableTransferEnabled, handleOpenMoveTable, handleOpenMergeTable, openEditTableModal, setShowDeleteConfirm } = props;
   return (
@@ -1567,6 +1595,7 @@ function DetailBillActions(props: DetailBillActionsProps) {
 
 /** Reservation details from the held cart's record, falling back field by
  *  field to what the bill label already named. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mergeReservationDetails(
   data: { customerName?: string; phone?: string; partySize?: number; reservationTime?: string; notes?: string },
   initial: ReservationDetails | null,
@@ -1591,6 +1620,7 @@ interface TableStatusTagProps {
   statusLabel: (status: string) => string;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TableStatusTag(props: TableStatusTagProps) {
   const { t, bill, reservation, elapsedMinutes, isSlaWarn, isSlaCritical, l10n, statusLabel } = props;
   return (
@@ -1649,6 +1679,7 @@ interface FloorTableButtonProps {
  * badge is abbreviated ("12p") and aria-hidden, so without this
  * assistive tech never hears the seat count.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function floorTableAriaLabel(
   t: Table,
   l10n: L10n,
@@ -1658,6 +1689,7 @@ function floorTableAriaLabel(
   return t.capacity > 0 ? `${base}, ${t.capacity} seats` : base;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function FloorTableButton(props: FloorTableButtonProps) {
   const { t, bill, reservation, joinedTable, arrangeMode, draggingTableId, arrangeSelectedTableId, pendingId, l10n, statusLabel, setArrangeSelectedTableId, openDetail, handlePointerDownTable, handlePointerMoveTable, handlePointerUpTable, handlePointerDownResize, handlePointerMoveResize, handlePointerUpResize } = props;
   const shape = t.shape || 'circle';
@@ -1732,6 +1764,7 @@ interface FloorTableButtonContentProps {
   handlePointerUpResize: (e: React.PointerEvent, t: Table) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function FloorTableButtonContent(props: FloorTableButtonContentProps) {
   const { t, bill, reservation, joinedTable, elapsedMinutes, isSlaWarn, isSlaCritical, isArrangeSelected, l10n, statusLabel, handlePointerDownResize, handlePointerMoveResize, handlePointerUpResize } = props;
   return (
@@ -1774,6 +1807,7 @@ interface ArrangeInspectorProps {
   handleAdjustArrangeSize: (deltaW: number, deltaH: number) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function ArrangeInspector(props: ArrangeInspectorProps) {
   const { l10n, arrangeTable, handleUpdateArrangeShape, handleAdjustArrangeSize } = props;
   return (
@@ -1865,6 +1899,7 @@ interface TablesHeaderProps {
   openAddTableModal: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TablesHeader(props: TablesHeaderProps) {
   const { l10n, onBack, hideTitle, showLegend, setShowLegend, arrangeMode, setArrangeMode, openAddTableModal } = props;
   return (
@@ -1935,6 +1970,7 @@ interface SectionBarProps {
   setShowManageSections: React.Dispatch<React.SetStateAction<boolean>>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function SectionBar(props: SectionBarProps) {
   const { l10n, sections, section, setSection, allTotal, allOccupied, getSectionCounts, setShowManageSections } = props;
   return (
@@ -1997,6 +2033,7 @@ interface TablesLegendProps {
   statusLabel: (status: string) => string;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TablesLegend(props: TablesLegendProps) {
   const { statusLabel } = props;
   return (
@@ -2031,6 +2068,7 @@ interface TablesLoadErrorsProps {
   retry: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TablesLoadErrors(props: TablesLoadErrorsProps) {
   const { error, billsUnknown, retry } = props;
   return (
@@ -2097,6 +2135,7 @@ interface TablesFloorplanProps {
   handleAdjustArrangeSize: (deltaW: number, deltaH: number) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TablesFloorplan(props: TablesFloorplanProps) {
   const { l10n, floorplanRef, arrangeMode, loading, tables, showEmpty, section, setSection, openAddTableModal, visibleTables, getTableBill, getTableReservation, getTableJoined, draggingTableId, arrangeSelectedTableId, pendingId, statusLabel, setArrangeSelectedTableId, openDetail, handlePointerDownTable, handlePointerMoveTable, handlePointerUpTable, handlePointerDownResize, handlePointerMoveResize, handlePointerUpResize, handleUpdateArrangeShape, handleAdjustArrangeSize } = props;
   return (
@@ -2226,6 +2265,7 @@ interface TablesOverlaysProps {
   confirmDeleteSection: (secName: string) => Promise<void>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function TablesOverlays(props: TablesOverlaysProps) {
   const { l10n, selected, detailRef, statusLabel, getTableBill, getTableReservation, selectedReservation, getConflict, forceTakeover, addToast, actionError, showReleaseConfirm, setShowReleaseConfirm, showDeleteConfirm, setShowDeleteConfirm, pendingId, statusAction, handleDeleteTable, onSelectTable, closeDetail, handleSeatReservedGuests, setReserveModal, handleQuickMarkCleaned, handleQuickSeatWalkin, printBillEnabled, printingBill, handlePrintBillForTable, tableTransferEnabled, handleOpenMoveTable, handleOpenMergeTable, openEditTableModal, showManageSections, sections, tables, newSectionInput, setNewSectionInput, editingSectionName, setEditingSectionName, editSectionInput, setEditSectionInput, setShowManageSections, handleAddSection, handleRenameSection, handleDeleteSection, tableModal, setTableModal, tableModalError, tableModalSaving, handleSaveTableModal, moveTableModal, setMoveTableModal, activeTableList, selectedDestTableId, setSelectedDestTableId, movingTable, handleConfirmMoveTable, mergeTableModal, setMergeTableModal, selectedMergeDestTableId, setSelectedMergeDestTableId, mergingTable, handleConfirmMergeTable, reserveModal, reservingTable, handleConfirmReservation, pendingSectionDelete, setPendingSectionDelete, deletingSection, setDeletingSection, confirmDeleteSection } = props;
   return (
@@ -2286,6 +2326,7 @@ function TablesOverlays(props: TablesOverlaysProps) {
 }
 
 /** The store currency from settings, defaulting to IDR. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function storeCurrencyOf(
   optionalSettings: ReturnType<typeof useOptionalSettings>,
 ): string {
@@ -2293,18 +2334,61 @@ function storeCurrencyOf(
 }
 
 /** The operator locale for printed bills, from the first Fluent bundle. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function numLocaleOf(l10n: L10n): string {
   return Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
 }
 
 /** Tables in the selected section (all of them when none is selected). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function visibleTablesOf(tables: Table[], section: string | null): Table[] {
   return section === null
     ? tables
     : tables.filter((t) => (t.section || 'Main') === section);
 }
 
+/**
+ * Why a section rename is refused before any write, or `null` to proceed.
+ *
+ * `close-edit`: nothing to rename to, the same name, or no session -- the
+ * edit closes, as it always has. `keep-edit`: another section already
+ * carries the name -- the edit stays open so the operator can pick a
+ * different name (see the duplicate-name reasoning at the call site).
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function renameSectionRefusal(
+  trimmed: string,
+  oldName: string,
+  sessionToken: string,
+  sections: string[],
+): 'close-edit' | 'keep-edit' | null {
+  if (!trimmed || trimmed === oldName || !sessionToken) return 'close-edit';
+  if (sections.includes(trimmed)) return 'keep-edit';
+  return null;
+}
+
+/** The section list with `oldName` renamed in place, order preserved. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function renamedSectionList(sections: string[], oldName: string, trimmed: string): string[] {
+  return sections.map((s) => (s === oldName ? trimmed : s));
+}
+
+/** Move every table in the renamed section onto the new section name. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function moveTablesToRenamedSection(
+  sessionToken: string,
+  tablesInSection: Table[],
+  trimmed: string,
+): Promise<void> {
+  if (tablesInSection.length > 0) {
+    await Promise.all(
+      tablesInSection.map((t) => updateTableScoped(sessionToken, { ...t, section: trimmed })),
+    );
+  }
+}
+
 /** Table management screen — interactive floor-plan view for managing restaurant table status (available, occupied, reserved, cleaning). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function TableManagementScreen({ onSelectTable, onBack, hideTitle }: TableManagementScreenProps = {}) {
   const { l10n } = useLocalization();
   const { sessionToken: rawToken } = useWorkspace();
@@ -2370,6 +2454,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [reserveModal, setReserveModal] = useState<TableReservationModalState | null>(null);
   const [reservingTable, setReservingTable] = useState(false);
   const reservingTableRef = useRef(false);
+  /** In-flight section renames, keyed by the section's current name. The
+   *  rename Save button has no busy/disabled state and the edit stays open
+   *  until the writes settle, so a double tap re-ran the rename: every table
+   *  in the section was written a second time from the pre-rename row spread
+   *  (a whole-row update, so the replay can revert a status/position change
+   *  that landed between the taps) and the section list persisted twice.
+   *  Keyed so a deliberate rename of another section mid-flight is not
+   *  swallowed; released in `finally` so a refused rename can be retried. */
+  const renamingSectionRef = useRef<Set<string>>(new Set());
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -3736,10 +3829,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const handleRenameSection = useCallback(
     async (oldName: string, newName: string) => {
       const trimmed = newName.trim();
-      if (!trimmed || trimmed === oldName || !sessionToken) {
-        setEditingSectionName(null);
-        return;
-      }
       // A name another section already carries is refused BEFORE any write,
       // and the edit stays open so the operator can pick a different name.
       // Without this, renaming Terrace to Main moved its tables into Main and
@@ -3748,16 +3837,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // treats a duplicate as "that section exists"; rename must not be the
       // one path that creates the duplicate. Read the live mirror, not the
       // closure, for the same reason the replacement array below does.
-      if (sectionsRef.current.includes(trimmed)) return;
+      // `renameSectionRefusal` keeps that refusal distinct from the
+      // nothing-to-rename refusal, which closes the edit instead.
+      const refusal = renameSectionRefusal(trimmed, oldName, sessionToken, sectionsRef.current);
+      if (refusal === 'close-edit') {
+        setEditingSectionName(null);
+        return;
+      }
+      if (refusal === 'keep-edit') return;
+      // Re-entry guard, taken AFTER every refusal above so an ordinary tap
+      // still reaches it; see renamingSectionRef.
+      if (renamingSectionRef.current.has(oldName)) return;
+      renamingSectionRef.current.add(oldName);
       try {
-        const tablesInSection = tables.filter((t) => (t.section || 'Main') === oldName);
-        if (tablesInSection.length > 0) {
-          await Promise.all(
-            tablesInSection.map((t) =>
-              updateTableScoped(sessionToken, { ...t, section: trimmed }),
-            ),
-          );
-        }
+        await moveTablesToRenamedSection(sessionToken, visibleTablesOf(tables, oldName), trimmed);
         // ⚠️ READ FROM THE LIVE MIRROR, not from the render closure. The awaits
         // above (`updateTableScoped` per table) keep the screen live, and
         // `handleAddSection` can run inside that window — a separate control on
@@ -3776,7 +3869,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // happens to run an updater. A functional updater is the wrong tool here —
         // its result is not readable on the same pass once the fiber has pending
         // lanes, and this handler queues state of its own (`setEditingSectionName`).
-        const updated = sectionsRef.current.map((s) => (s === oldName ? trimmed : s));
+        const updated = renamedSectionList(sectionsRef.current, oldName, trimmed);
         setSections(updated);
         await setSettingScoped(sessionToken, 'restaurant.table_sections', JSON.stringify(updated));
         if (section === oldName) setSection(trimmed);
@@ -3791,6 +3884,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
         });
+      } finally {
+        renamingSectionRef.current.delete(oldName);
       }
     },
     // `sections` is deliberately ABSENT: both handlers now read the live array

@@ -22,10 +22,10 @@ use super::revisions::{TopologyRevisionPinResult, TopologyRevisionSummary};
 pub use kasirmu_bridge::topology::commands::{TopologyApplyResult, TopologyRevisionGraphResult};
 
 // Only the cfg(test) save_topology helper below reaches persistence names (the
-// library half delegates through kasirmu_bridge directly); an ungated glob here
-// would be a library-build unused-import warning.
+// library half delegates through kasirmu_bridge directly); an ungated import
+// here would be a library-build unused-import warning.
 #[cfg(test)]
-use super::persistence::*;
+use super::persistence::test_adapters::{save_topology_json_at_key, topology_setting_key};
 
 // ── Commands ───────────────────────────────────────────────────────
 

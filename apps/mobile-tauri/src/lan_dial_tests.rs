@@ -136,13 +136,13 @@ fn no_server_with_a_readable_key_ends_the_streak() {
 #[test]
 fn an_unreadable_server_addr_logs_once_per_streak() {
     let read: Result<Option<String>, String> = Err("settings table unreadable".to_string());
-    let first = server_addr_from_read(read, false);
+    let first = server_addr_from_read(read, false, false);
     assert_eq!(first.server_addr, None, "never dial off an unreadable read");
     assert!(first.log_unreadable);
     assert!(first.unreadable_logged);
 
     let read: Result<Option<String>, String> = Err("settings table unreadable".to_string());
-    let again = server_addr_from_read(read, first.unreadable_logged);
+    let again = server_addr_from_read(read, first.unreadable_logged, first.malformed_logged);
     assert_eq!(again.server_addr, None);
     assert!(!again.log_unreadable, "same streak stays quiet");
     assert!(again.unreadable_logged);
@@ -154,16 +154,16 @@ fn an_unreadable_server_addr_logs_once_per_streak() {
 #[test]
 fn a_read_server_addr_is_silent_and_ends_the_streak() {
     let absent: Result<Option<String>, String> = Ok(None);
-    let read = server_addr_from_read(absent, true);
+    let read = server_addr_from_read(absent, true, true);
     assert_eq!(read.server_addr, None);
     assert!(!read.log_unreadable);
     assert!(!read.unreadable_logged, "a successful read ends the streak");
 
     let blank: Result<Option<String>, String> = Ok(Some("  ".to_string()));
-    assert_eq!(server_addr_from_read(blank, false).server_addr, None);
+    assert_eq!(server_addr_from_read(blank, false, false).server_addr, None);
 
     let padded: Result<Option<String>, String> = Ok(Some(" 192.168.1.50:9180 ".to_string()));
-    let read = server_addr_from_read(padded, true);
+    let read = server_addr_from_read(padded, true, true);
     assert_eq!(read.server_addr.as_deref(), Some("192.168.1.50:9180"));
     assert!(!read.log_unreadable);
     assert!(!read.unreadable_logged);
@@ -215,4 +215,94 @@ fn the_noise_identity_loads_only_on_a_dialling_pass() {
         config.noise_static_secret_hex.as_deref(),
         Some("ab".repeat(32).as_str())
     );
+}
+
+/// A stored address that can never dial is not a configuration: the
+/// client retries it forever at debug level, the pass counts as
+/// configured (identity minted, uplink handle installed), and LAN
+/// sync is silently dead. Missing/zero/overflow port, a URL pasted
+/// where a host:port belongs, interior whitespace, and bracket
+/// misuse must sit the pass out like an unreadable read.
+#[test]
+fn a_malformed_server_addr_sits_the_pass_out() {
+    for malformed in [
+        "192.168.1.50",
+        "192.168.1.50:",
+        ":9180",
+        "192.168.1.50:0",
+        "192.168.1.50:65536",
+        "192.168.1.50:99999999999999999999",
+        "http://192.168.1.50:9180",
+        "192.168.1.50:9180/path",
+        "192.168.1.50 :9180",
+        "192.168.1.50: 9180",
+        "user@desktop.local:9180",
+        "[::1]",
+        "[::1]9180",
+        "[not-an-ip]:9180",
+        "::1",
+    ] {
+        let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
+        assert_eq!(
+            server_addr_from_read(read, false, false).server_addr,
+            None,
+            "{malformed:?} can never dial and must not count as configured"
+        );
+    }
+}
+
+/// The forms an operator can legitimately store keep dialling:
+/// IPv4, hostname, and bracketed IPv6, each with a real port.
+#[test]
+fn a_dialable_server_addr_is_kept_verbatim() {
+    for dialable in [
+        "192.168.1.50:9180",
+        "desktop.local:9180",
+        "localhost:9180",
+        "[::1]:9180",
+        "[fd00::5]:9180",
+    ] {
+        let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
+        assert_eq!(
+            server_addr_from_read(read, false, false)
+                .server_addr
+                .as_deref(),
+            Some(dialable),
+            "{dialable:?} is a dialable host:port"
+        );
+    }
+}
+
+/// A malformed address is loud once per streak, on its own flag:
+/// an unreadable read neither spends nor is muted by the malformed
+/// log, and a dialable (or cleared) address ends the streak so the
+/// next malformed value logs again.
+#[test]
+fn a_malformed_server_addr_logs_once_per_streak() {
+    let malformed: Result<Option<String>, String> = Ok(Some("192.168.1.50".to_string()));
+    let first = server_addr_from_read(malformed, false, false);
+    assert_eq!(first.server_addr, None);
+    assert!(first.log_malformed);
+    assert!(first.malformed_logged);
+    assert!(!first.log_unreadable);
+
+    let malformed: Result<Option<String>, String> = Ok(Some("192.168.1.50".to_string()));
+    let again = server_addr_from_read(malformed, first.unreadable_logged, first.malformed_logged);
+    assert!(!again.log_malformed, "same streak stays quiet");
+    assert!(again.malformed_logged);
+
+    // An unreadable read during the malformed streak is its own
+    // incident: it logs, and the malformed flag survives it.
+    let unreadable: Result<Option<String>, String> = Err("settings table unreadable".to_string());
+    let during = server_addr_from_read(unreadable, again.unreadable_logged, again.malformed_logged);
+    assert!(during.log_unreadable);
+    assert!(!during.log_malformed);
+    assert!(during.malformed_logged);
+
+    // A dialable address ends both streaks.
+    let fixed: Result<Option<String>, String> = Ok(Some("192.168.1.50:9180".to_string()));
+    let fixed = server_addr_from_read(fixed, during.unreadable_logged, during.malformed_logged);
+    assert_eq!(fixed.server_addr.as_deref(), Some("192.168.1.50:9180"));
+    assert!(!fixed.malformed_logged);
+    assert!(!fixed.unreadable_logged);
 }

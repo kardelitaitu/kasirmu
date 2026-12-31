@@ -801,3 +801,67 @@ fn trait_rotate_key_repairs_legacy_blank_entry() {
         "a blank current value is unconfigured: nothing to archive"
     );
 }
+
+/// The store holds live secret material, so its `Debug` must redact
+/// like `InstallKeyResolution` does: a derived `Debug` prints every
+/// stored name and value into any log line, panic message or `dbg!`
+/// that formats the keyring; values must never appear.
+#[test]
+fn in_memory_debug_redacts_stored_secrets() {
+    let k = InMemoryKeyring::new();
+    k.set_secret("api-key", "sk-live-do-not-print-me").unwrap();
+    k.set_secret("other", "second-secret-value").unwrap();
+    let rendered = format!("{k:?}");
+    assert!(
+        !rendered.contains("sk-live-do-not-print-me"),
+        "Debug printed a stored secret: {rendered}"
+    );
+    assert!(
+        !rendered.contains("second-secret-value"),
+        "Debug printed a stored secret: {rendered}"
+    );
+    assert!(
+        rendered.contains("<redacted>"),
+        "Debug must show secrets are present without showing them: {rendered}"
+    );
+}
+
+/// The in-memory override must match the trait default here: a legacy
+/// blank current entry is unconfigured, so rotation archives nothing —
+/// archiving the blank would clobber a real `-prev` archive with a
+/// value that reads back as absent, destroying the only copy of the
+/// outgoing key.
+#[test]
+fn in_memory_rotate_does_not_archive_blank_over_prev() {
+    let k = InMemoryKeyring::new();
+    k.set_secret("enc-key-prev", "real-archive").unwrap();
+    k.secrets
+        .lock()
+        .unwrap()
+        .insert("enc-key".into(), "   ".into());
+    let info = k
+        .rotate_key("enc-key")
+        .expect("rotation must repair a legacy blank entry, not refuse");
+    assert_eq!(info.key_bytes, 32);
+    assert_eq!(k.get_secret("enc-key").unwrap().unwrap().len(), 64);
+    assert_eq!(
+        k.get_secret("enc-key-prev").unwrap(),
+        Some("real-archive".into()),
+        "a blank current value must not clobber the archived key"
+    );
+}
+
+/// The in-memory `key_created_at` override reads the companion entry
+/// directly, so it must apply the same blank-as-absent rule the trait
+/// default gets from `get_secret`: a legacy blank timestamp is
+/// unconfigured, never `Some(blank)` for a presence-keyed reader to
+/// parse or compare.
+#[test]
+fn in_memory_key_created_at_blank_companion_reads_as_absent() {
+    let k = InMemoryKeyring::new();
+    k.secrets
+        .lock()
+        .unwrap()
+        .insert("enc-key-created-at".into(), "   ".into());
+    assert_eq!(k.key_created_at("enc-key").unwrap(), None);
+}

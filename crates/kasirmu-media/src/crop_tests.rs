@@ -654,3 +654,116 @@ fn over_tall_source_refused_before_decode() {
     let result = auto_crop(&buf, CropMode::TrimBorders, None);
     assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
 }
+
+#[test]
+fn centre_crop_window_side_rounds_to_nearest_not_up() {
+    // Mutation survivors: ceil() in either window-side branch passed,
+    // because every pinned fractional side was .5 or above (66.67,
+    // 50.5), where round and ceil agree. A .25 fraction separates
+    // them: 103x200 cropped to 4:3 is 103x77.25, which rounds to a
+    // 77px height (ceil would keep 78), centred at row 62.
+    let img = image::DynamicImage::ImageRgb8(row_colour_image(103, 200));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(4, 3))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (103, 77));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 62);
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 76).0[0], 138);
+
+    // Mirror width branch: 200x103 cropped to 3:4 is 77.25x103,
+    // rounding to a 77px width starting at column 61.
+    let img = image::DynamicImage::ImageRgb8(col_colour_image(200, 103));
+    let cropped =
+        auto_crop_img(img, CropMode::CenterCrop, Some(ImageDimensions::new(3, 4))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (77, 103));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 61);
+    assert_eq!(cropped.to_rgb8().get_pixel(76, 0).0[0], 137);
+}
+
+#[test]
+fn trim_borders_semi_transparent_pixels_are_content_not_background() {
+    use image::{Rgba, RgbaImage};
+
+    // Mutation survivors: relaxing either side of the fully-transparent
+    // background rule to alpha < 255 passed, because no fixture paired
+    // a semi-transparent pixel with a transparent one. Only alpha 0 is
+    // invisible; a semi-transparent ring is visible content in both
+    // directions.
+    //
+    // Transparent corner, semi-transparent ring: the ring must stay.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([0, 0, 0, 0]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([255, 255, 255, 128]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 128]);
+
+    // Semi-transparent corner, fully transparent ring: the ring is
+    // not the corner colour and the corner is not invisible, so only
+    // the exact semi-transparent border trims.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 128]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([255, 255, 255, 0]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 0]);
+    assert_eq!(cropped.to_rgba8().get_pixel(40, 40).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn trim_borders_keys_on_every_colour_channel() {
+    // Mutation survivors: dropping any single channel (R, G, or B)
+    // from the background equality passed, because every content
+    // fixture differed from its border in several channels at once.
+    // Content one step off the border in exactly one channel is a
+    // different colour and must survive the trim whole.
+    for centre in [
+        Rgb([101, 100, 100]),
+        Rgb([100, 101, 100]),
+        Rgb([100, 100, 101]),
+    ] {
+        let mut img = RgbImage::from_pixel(100, 100, Rgb([100, 100, 100]));
+        for x in 10..90 {
+            for y in 10..90 {
+                img.put_pixel(x, y, centre);
+            }
+        }
+        let cropped = auto_crop_img(
+            image::DynamicImage::ImageRgb8(img),
+            CropMode::TrimBorders,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (cropped.width(), cropped.height()),
+            (80, 80),
+            "centre {centre:?} must not trim as border"
+        );
+        assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0, centre.0);
+    }
+}

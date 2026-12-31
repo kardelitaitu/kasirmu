@@ -105,6 +105,34 @@ pub async fn get_product_variant_scoped(
         .map_err(Into::into)
 }
 
+/// Build the optional variant price from its two wire halves, mirroring
+/// the bridge twin (`kasirmu_bridge::product_variants::variant_price`).
+///
+/// Both absent means no price override; both present parses the
+/// currency. Exactly one present refuses: silently dropping half a
+/// price would create (or keep) a variant priced differently from
+/// what the caller sent, with no signal to correct it.
+fn variant_price(
+    price_minor: Option<i64>,
+    currency: Option<&str>,
+) -> Result<Option<Money>, AppError> {
+    match (price_minor, currency) {
+        (Some(minor), Some(cur_str)) => {
+            let currency: kasirmu_core::Currency = cur_str
+                .parse()
+                .map_err(|_| AppError::Invalid(format!("invalid currency '{cur_str}'")))?;
+            Ok(Some(Money {
+                minor_units: minor,
+                currency,
+            }))
+        }
+        (None, None) => Ok(None),
+        _ => Err(AppError::Invalid(
+            "price_minor and currency must be provided together".into(),
+        )),
+    }
+}
+
 /// Create a new product variant resolved from a session token. ADR #7.
 ///
 /// # ADR #49 NOT APPLIED, deliberately — the log line is the only obstacle
@@ -134,18 +162,7 @@ pub async fn create_product_variant_scoped(
     validate_not_empty("name", &args.name).map_err(|e| AppError::Invalid(e.to_string()))?;
     validate_not_empty("sku", &args.sku).map_err(|e| AppError::Invalid(e.to_string()))?;
 
-    let price = match (args.price_minor, args.currency) {
-        (Some(minor), Some(cur_str)) => {
-            let currency: kasirmu_core::Currency = cur_str
-                .parse()
-                .map_err(|_| AppError::Invalid(format!("invalid currency '{cur_str}'")))?;
-            Some(Money {
-                minor_units: minor,
-                currency,
-            })
-        }
-        _ => None,
-    };
+    let price = variant_price(args.price_minor, args.currency.as_deref())?;
 
     let mut variant = ProductVariant::new(args.parent_sku, args.name, args.sku);
     if let Some(p) = price {
@@ -195,6 +212,9 @@ pub async fn update_product_variant_scoped(
     state: State<'_, AppState>,
 ) -> Result<UpdateProductVariantResult, AppError> {
     validate_not_empty("sku", &args.sku).map_err(|e| AppError::Invalid(e.to_string()))?;
+    // Refuse half a price before the lookup, so a refused patch
+    // applies none of its other fields either.
+    let price = variant_price(args.price_minor, args.currency.as_deref())?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::PRODUCTS_UPDATE).await?;
@@ -214,14 +234,8 @@ pub async fn update_product_variant_scoped(
         validate_not_empty("name", &name).map_err(|e| AppError::Invalid(e.to_string()))?;
         variant.name = name;
     }
-    if let (Some(minor), Some(cur_str)) = (args.price_minor, args.currency) {
-        let currency: kasirmu_core::Currency = cur_str
-            .parse()
-            .map_err(|_| AppError::Invalid(format!("invalid currency '{cur_str}'")))?;
-        variant.price = Some(Money {
-            minor_units: minor,
-            currency,
-        });
+    if let Some(price) = price {
+        variant.price = Some(price);
     }
     if let Some(ref barcode) = args.barcode {
         let parsed = foundation::Barcode::new(barcode)

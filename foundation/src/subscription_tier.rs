@@ -1,6 +1,9 @@
 //! Subscription tiers: quotas, capabilities and feature entitlements.
 //!
-//! Split out of `subscription.rs` on 2026-09-28. `SubscriptionTier` is the one
+//! Split out of `subscription.rs` on 2026-09-28; moved to `foundation`
+//! on 2026-12-31 (core-ceiling extraction) — pure quota/capability
+//! answers over the workspace-type consts, no database or core types.
+//! `kasirmu_core::subscription::tier` re-exports this module. `SubscriptionTier` is the one
 //! type every entitlement question funnels through — quota limits, workspace-type
 //! admission, and the feature flags the shells read — so it is kept with its
 //! `impl` block rather than beside the row type that carries a tenant current
@@ -25,6 +28,7 @@ pub enum SubscriptionTier {
     /// Deprecated: kept only for database back-compat (`from_db("one_time")`).
     /// Do not use for new code — the canonical lineup is Free / Plus / Pro / Premium / Enterprise.
     #[deprecated(
+        since = "0.0.44",
         note = "legacy perpetual license — kept only for database back-compat; do not use for new code"
     )]
     OneTime,
@@ -43,12 +47,15 @@ impl SubscriptionTier {
     /// Parse from the database TEXT column.
     pub fn from_db(s: &str) -> Self {
         match s.to_lowercase().as_str() {
-            "free" | "trial" => Self::Free,
             "one_time" | "perpetual" | "one-time" | "onetime" => Self::OneTime,
             "plus" | "standard" => Self::Plus, // "standard" is a legacy alias for Plus
             "pro" => Self::Pro,
             "premium" => Self::Premium,
             "enterprise" => Self::Enterprise,
+            // "free" and "trial" land here too: trial-ness is carried as
+            // data alongside the tier, not as a tier of its own, so it
+            // collapses to Free exactly like any unrecognised value
+            // (fail-closed for entitlements).
             _ => Self::Free,
         }
     }
@@ -94,7 +101,7 @@ impl SubscriptionTier {
     /// Deprecated compatibility alias, retained through the staged
     /// migration; the last caller is gone — use
     /// [`max_locations`](Self::max_locations).
-    #[deprecated(note = "use max_locations")]
+    #[deprecated(since = "0.0.44", note = "use max_locations")]
     pub fn max_stores(&self) -> Option<i64> {
         self.max_locations()
     }
@@ -222,7 +229,7 @@ impl SubscriptionTier {
     /// deliberately no unlimited tier: every active endpoint is a delivery
     /// obligation the desktop retries for days. This is the tier answer
     /// only — lifecycle and fail-closed handling live in
-    /// [`Entitlements::max_webhook_endpoints`](crate::entitlements::Entitlements::max_webhook_endpoints).
+    /// `Entitlements::max_webhook_endpoints` in kasirmu-core.
     pub fn max_webhook_endpoints(&self) -> Option<i64> {
         match self {
             Self::Free | Self::OneTime | Self::Plus => Some(0),
@@ -237,7 +244,7 @@ impl SubscriptionTier {
     /// ruled dynamic QRIS available on Free on 2026-09-29, matching the
     /// published pricing matrix. This is the tier answer only — lifecycle and
     /// fail-closed handling live in
-    /// [`Entitlements::supports_qris`](crate::entitlements::Entitlements::supports_qris),
+    /// `Entitlements::supports_qris` in kasirmu-core,
     /// so an unreadable or expired subscription still does not grant it.
     pub fn supports_qris(&self) -> bool {
         true

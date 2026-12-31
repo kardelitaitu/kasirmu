@@ -355,3 +355,104 @@ fn source_identity_is_required_for_idempotency() {
         LedgerError::EmptyJournalField { field: "source_id" }
     );
 }
+
+#[test]
+fn sale_journal_with_adjustments_posts_cost_and_tax_pairs() {
+    let cost = JournalCost {
+        cost_minor: 600,
+        cogs_account_id: "cogs".into(),
+        inventory_account_id: "inventory".into(),
+    };
+    let tax = JournalTax {
+        tax_minor: 100,
+        tax_account_id: "tax".into(),
+    };
+    let journal = sale_journal_with_adjustments(
+        "tenant-1",
+        "sale-9",
+        "IDR",
+        1_100,
+        &[SaleTender {
+            method: "cash".into(),
+            amount_minor: 1_100,
+        }],
+        "sales",
+        &std::collections::BTreeMap::from([("cash".to_string(), "cash".to_string())]),
+        Some(&cost),
+        Some(&tax),
+    )
+    .unwrap();
+    assert_eq!(journal.validate(), Ok(()));
+    let debits: i64 = journal
+        .lines
+        .iter()
+        .filter(|line| line.direction == EntryDirection::Debit)
+        .map(|line| line.amount_minor)
+        .sum();
+    let credits: i64 = journal
+        .lines
+        .iter()
+        .filter(|line| line.direction == EntryDirection::Credit)
+        .map(|line| line.amount_minor)
+        .sum();
+    assert_eq!((debits, credits), (1_700, 1_700));
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "sales" && line.amount_minor == 1_000)
+    );
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "tax" && line.amount_minor == 100)
+    );
+    assert!(journal.lines.iter().any(|line| line.account_id == "cogs"
+        && line.direction == EntryDirection::Debit
+        && line.amount_minor == 600));
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "inventory"
+                && line.direction == EntryDirection::Credit
+                && line.amount_minor == 600)
+    );
+}
+
+#[test]
+fn refund_journal_with_cost_returns_goods_to_inventory() {
+    let cost = JournalCost {
+        cost_minor: 300,
+        cogs_account_id: "cogs".into(),
+        inventory_account_id: "inventory".into(),
+    };
+    let journal = refund_journal_with_cost(
+        "tenant-1",
+        "refund-1",
+        "sale-9",
+        "IDR",
+        1_000,
+        &[SaleTender {
+            method: "cash".into(),
+            amount_minor: 1_000,
+        }],
+        "returns",
+        &std::collections::BTreeMap::from([("cash".to_string(), "cash".to_string())]),
+        Some(&cost),
+    )
+    .unwrap();
+    assert_eq!(journal.validate(), Ok(()));
+    assert!(
+        journal
+            .lines
+            .iter()
+            .any(|line| line.account_id == "inventory"
+                && line.direction == EntryDirection::Debit
+                && line.amount_minor == 300)
+    );
+    assert!(journal.lines.iter().any(|line| line.account_id == "cogs"
+        && line.direction == EntryDirection::Credit
+        && line.amount_minor == 300));
+}

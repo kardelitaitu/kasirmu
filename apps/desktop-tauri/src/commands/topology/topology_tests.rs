@@ -9,6 +9,7 @@
 //! shared helpers below are `pub(crate)` so the sibling modules glob them
 //! via `use super::topology_tests::*`.
 
+use super::persistence::test_adapters::{load_topology_data, save_topology_data};
 use super::*;
 use kasirmu_core::migrations;
 use rusqlite::Connection;

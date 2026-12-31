@@ -105,11 +105,62 @@ else
   note "the paired shape stays quiet" "ok"
 fi
 
+# ── CASE 3: a pub(super) legacy seam WITH a _scoped twin must NOT fire ────
+# The desktop workspace-assignment seams are cfg(test) `pub(super)` fns that
+# refuse; their _scoped twins are the registered commands. An owner
+# extractor that only matched bare `pub async fn` resolved them to an
+# unknown caller and failed the gate on a paired shape.
+cat > "$PROBE" <<PROBE_EOF
+//! Falsification probe -- written and deleted by scripts/tests/test-no-raw-params.sh.
+pub(super) async fn probe_seam_command(user_id: String) -> Result<(), String> {
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn probe_seam_command_scoped(session_token: String) -> Result<(), String> {
+    Ok(())
+}
+PROBE_EOF
+
+set +e
+out3=$(bash "$GATE" 2>&1); rc3=$?
+set -e
+
+if [ "$rc3" -ne 0 ]; then
+  note "a pub(super) paired seam stays quiet" "FAIL (rc=$rc3, want 0)"
+  printf "%s\n" "$out3" | tail -5 | sed "s/^/      /"
+  fails=$((fails + 1))
+else
+  note "a pub(super) paired seam stays quiet" "ok"
+fi
+
+# ── CASE 4: a pub(super) fn WITHOUT a twin MUST still fire ────────────────
+# Recognising restricted visibility must not become an exemption: the same
+# seam shape with no _scoped twin is still a raw parameter.
+cat > "$PROBE" <<PROBE_EOF
+//! Falsification probe -- written and deleted by scripts/tests/test-no-raw-params.sh.
+pub(super) async fn probe_unpaired_seam(user_id: String) -> Result<(), String> {
+    Ok(())
+}
+PROBE_EOF
+
+set +e
+out4=$(bash "$GATE" 2>&1); rc4=$?
+set -e
+
+if [ "$rc4" -ne 1 ] || ! printf "%s" "$out4" | grep -q "VIOLATION in .*__zz_falsification_probe.rs"; then
+  note "a pub(super) unpaired seam FIRES" "FAIL (rc=$rc4, want 1 naming the probe)"
+  printf "%s\n" "$out4" | tail -5 | sed "s/^/      /"
+  fails=$((fails + 1))
+else
+  note "a pub(super) unpaired seam FIRES" "ok"
+fi
+
 cleanup
 
 if [ "$fails" -ne 0 ]; then
   echo "no-raw-params falsification: $fails case(s) failed." >&2
   exit 1
 fi
-echo "no-raw-params falsification: both directions proven (fires on a raw parameter, silent on a paired one)."
+echo "no-raw-params falsification: all directions proven (fires on a raw parameter and on an unpaired pub(super) seam, silent on paired shapes)."
 exit 0

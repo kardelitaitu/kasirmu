@@ -5,6 +5,9 @@
 //! resolves the root's flat namespace; `use super::topology_tests::*`
 //! shares the module's test helpers (fresh_conn, semantic_node, ...).
 
+use super::persistence::test_adapters::{
+    load_topology_data, recover_pending_topology_apply, save_topology_data,
+};
 use super::topology_tests::*;
 use super::*;
 use kasirmu_core::db::Store;

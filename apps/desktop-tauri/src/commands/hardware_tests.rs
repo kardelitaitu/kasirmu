@@ -11,6 +11,7 @@
 //! Drivers come from the HAL mocks (the repo rule for every driver), registered
 //! into `state.registry` before the app is built.
 
+use super::test_seams::{prefer_first, run_print_receipt_inner};
 use super::*;
 use kasirmu_core::Store;
 use kasirmu_core::migrations;

@@ -3212,3 +3212,353 @@ fn import_snapshot_refuses_out_of_bounds_stamps_and_normalizes_offsets() {
     assert_eq!(created, "2026-01-01T00:00:00.000Z");
     assert_eq!(updated, "2026-01-02T00:00:00.000Z");
 }
+
+/// SYNC-APPLY-IGNORES-ITEM-TENANT-01, engine lane: the PG and HTTP
+/// daemons quarantine a pulled row claiming another tenant before the
+/// applier can resolve it by bare SKU under the local tenant. The
+/// embedder engine applied whatever a page carried, so a tampered or
+/// mis-scoped page moved this catalog's stock. The foreign row must
+/// dead-letter on the first attempt, its same-tenant sibling must
+/// still apply, and the page anchor must advance past both.
+#[tokio::test]
+async fn engine_refuses_a_pulled_item_from_another_tenant() {
+    use crate::transport::{PullResponse, PushOutcome, PushResponse};
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    async fn handle_push(Json(items): Json<Vec<serde_json::Value>>) -> Json<PushResponse> {
+        Json(PushResponse {
+            results: vec![PushOutcome::Accepted; items.len()],
+        })
+    }
+    async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
+        let mut foreign = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":10}"#,
+        );
+        foreign.id = "remote-engine-foreign-1".into();
+        foreign.created_at = "2026-01-03T00:00:00.000Z".into();
+        foreign.tenant_id = "tenant-b".into();
+        let mut own = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":5}"#,
+        );
+        own.id = "remote-engine-own-1".into();
+        own.created_at = "2026-01-03T00:00:01.000Z".into();
+        own.tenant_id = "tenant-a".into();
+        Json(PullResponse {
+            items: vec![foreign, own],
+            next_cursor: None,
+        })
+    }
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .route("/api/health", get(|| async { axum::http::StatusCode::OK }))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let db = migrations::fresh_db();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-a").unwrap();
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url: format!("http://localhost:{port}"),
+        api_key: None,
+    });
+
+    let result = engine.run_sync_cycle(&store).await.unwrap();
+    assert_eq!(result.pulled, 2);
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        55,
+        "only the same-tenant delta may move this catalog's stock"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("remote-engine-foreign-1")
+            .unwrap(),
+        "the foreign row is quarantined on the first attempt, not retried"
+    );
+    assert!(
+        !store
+            .is_remote_failure_dead_lettered("remote-engine-own-1")
+            .unwrap(),
+        "the same-tenant sibling applied cleanly"
+    );
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-03T00:00:01.000Z"),
+        "the anchor advances past the quarantined row"
+    );
+}
+
+// ── AGENT3-1608-SYNC-ENGINE-TWINS-01: ADR #6 rebuild + SYNC-09 ──
+
+/// Spawn a mock server whose pull endpoint returns one remote
+/// `stock.movement` item (+40 for `prod-coffee`). A movement writes
+/// ONLY the raw delta-ledger row; the materialized `stock_summary`
+/// cache is rebuilt by the pull lane, never by the applier.
+async fn spawn_movement_engine_server() -> String {
+    use crate::transport::{PullResponse, PushOutcome, PushResponse};
+    use axum::{
+        Json, Router,
+        routing::{get, post},
+    };
+
+    async fn handle_push(Json(items): Json<Vec<serde_json::Value>>) -> Json<PushResponse> {
+        Json(PushResponse {
+            results: vec![PushOutcome::Accepted; items.len()],
+        })
+    }
+    async fn handle_pull(Json(_req): Json<serde_json::Value>) -> Json<PullResponse> {
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.movement",
+            r#"{"id":"sm-engine-1","item_id":"prod-coffee","delta":40,"reason":"restock","store_id":"default","created_at":"2026-01-05T00:00:00.000Z"}"#,
+        );
+        item.id = "remote-engine-movement-1".into();
+        item.created_at = "2026-01-05T00:00:00.000Z".into();
+        Json(PullResponse {
+            items: vec![item],
+            next_cursor: None,
+        })
+    }
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .route("/api/health", get(|| async { axum::http::StatusCode::OK }))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    format!("http://localhost:{port}")
+}
+
+/// Seed `prod-coffee` with a ledger-backed opening balance of 50, so a
+/// summary total is arithmetic on ledger deltas (50 + pulled delta).
+fn seed_engine_coffee_with_opening_balance(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');
+         INSERT INTO stock_movements (id, item_id, location_id, delta, reason, created_at)
+         VALUES ('seed-opening-balance', 'prod-coffee', '01926b3a-0000-7000-8000-000000000001', 50, 'opening-balance', '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+}
+
+/// ADR #6, engine lane: both daemons rebuild `stock_summary` after a
+/// page carrying a `stock.movement` (daemon_tick per page, pg_daemon
+/// once per tick) because the applier writes only the ledger row. The
+/// engine advanced its anchor past the movement with the summary cache
+/// the app reads left permanently stale.
+#[tokio::test]
+async fn engine_rebuilds_stock_summary_after_a_stock_movement_page() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = spawn_movement_engine_server().await;
+    let db = migrations::fresh_db();
+    seed_engine_coffee_with_opening_balance(&db);
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = engine.run_sync_cycle(&store).await.unwrap();
+    assert_eq!(result.pulled, 1);
+
+    let summary: Option<i64> = db
+        .query_row(
+            "SELECT SUM(qty) FROM stock_summary WHERE item_id = 'prod-coffee'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        summary,
+        Some(90),
+        "the pulled +40 movement must reach stock_summary (50 opening + 40), \
+         not only the delta ledger"
+    );
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-05T00:00:00.000Z"),
+        "the anchor advances once the page and its rebuild succeed"
+    );
+}
+
+/// ADR #6 failure arm, engine lane: when the rebuild fails the anchor
+/// must NOT advance past the movement page (both daemons retain /
+/// restore it), so the next cycle re-pulls and retries the rebuild —
+/// the ledger receipt makes that replay safe. The failure must also
+/// surface as the cycle's error, not a clean report.
+#[tokio::test]
+async fn engine_retains_anchor_when_stock_summary_rebuild_fails() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = spawn_movement_engine_server().await;
+    let db = migrations::fresh_db();
+    seed_engine_coffee_with_opening_balance(&db);
+    db.execute_batch("DROP TABLE stock_summary").unwrap();
+    let store = Store::new(&db);
+    store
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = engine.run_sync_cycle(&store).await;
+    assert!(
+        matches!(result, Err(SyncError::Database(_))),
+        "a failed rebuild must surface as the cycle error, got {result:?}"
+    );
+    assert_eq!(
+        store.get_sync_pull_state().unwrap().since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor must be retained so the next cycle retries the rebuild"
+    );
+    let ledger_rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE id = 'sm-engine-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        ledger_rows, 1,
+        "the movement itself landed; only the derived cache failed"
+    );
+}
+
+/// SYNC-09, engine lane: an operator rewind (`requeue_remote_failure`
+/// nulls `sync_pull_state.since` to force a full re-pull) landing
+/// while a pull page is in flight must survive the engine's anchor
+/// advance, exactly as on both daemon lanes. The engine wrote its
+/// computed `new_since` blindly, clobbering the rewind so the
+/// requeued dead-lettered item was never re-fetched.
+#[tokio::test]
+async fn engine_pull_does_not_clobber_operator_rewind() {
+    use crate::transport::{PullResponse, PushOutcome, PushResponse};
+    use axum::{
+        Json, Router,
+        extract::State,
+        routing::{get, post},
+    };
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    async fn handle_push(Json(items): Json<Vec<serde_json::Value>>) -> Json<PushResponse> {
+        Json(PushResponse {
+            results: vec![PushOutcome::Accepted; items.len()],
+        })
+    }
+    async fn handle_pull(
+        State((arrived, release)): State<(Arc<Notify>, Arc<Notify>)>,
+        Json(_req): Json<serde_json::Value>,
+    ) -> Json<PullResponse> {
+        // The engine has captured the durable anchor by the time its
+        // pull request reaches here; block until the test rewinds it.
+        arrived.notify_one();
+        release.notified().await;
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":10}"#,
+        );
+        item.id = "remote-engine-rewind-1".into();
+        item.created_at = "2026-01-02T00:00:00.000Z".into();
+        Json(PullResponse {
+            items: vec![item],
+            next_cursor: None,
+        })
+    }
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let arrived = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let app = Router::new()
+        .route("/api/health", get(|| async { axum::http::StatusCode::OK }))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull))
+        .with_state((arrived.clone(), release.clone()));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+    let db = migrations::fresh_db();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&db);
+    // A durable anchor for the engine to capture at pull start.
+    store
+        .set_sync_pull_state(Some("2026-01-01T00:00:00.000Z"), None)
+        .unwrap();
+    let engine = SyncEngine::new(SyncConfig {
+        server_url: format!("http://localhost:{port}"),
+        api_key: None,
+    });
+
+    // Poll the cycle and the operator rewind on the same task: the
+    // engine borrows the connection, so the rewind shares it through a
+    // second Store while the pull request is blocked in the handler.
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(engine.run_sync_cycle(&store), async {
+            arrived.notified().await;
+            Store::new(&db).set_sync_pull_state(None, None).unwrap();
+            release.notify_one();
+        })
+    })
+    .await
+    .expect("engine cycle must reach the pull phase and complete");
+
+    let result = result.unwrap();
+    assert_eq!(result.pulled, 1);
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        60,
+        "the page must still apply despite the rewind"
+    );
+    let anchor = store.get_sync_pull_state().unwrap();
+    assert!(
+        anchor.since.is_none(),
+        "operator rewind must survive the engine's anchor advance (since = {:?})",
+        anchor.since
+    );
+    assert!(
+        anchor.cursor.is_none(),
+        "rewound cursor must survive the engine's anchor advance (cursor = {:?})",
+        anchor.cursor
+    );
+}

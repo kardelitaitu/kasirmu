@@ -34,7 +34,7 @@ pattern in shell sources.
 `crates/kasirmu-bridge` headless, with events leaving through `pub trait EventSink: Send + Sync`
 (`crates/kasirmu-bridge/src/ctx.rs:57`). `BridgeCtx::emitter: Option<Arc<dyn EventSink>>` (`:96`) is the
 injected door; every shell implements it over its own `AppHandle` (`desktop`,
-`apps/desktop-tauri/src/commands/authz.rs:31` `struct TauriEventSink`). A command body that keeps its own
+`apps/desktop-tauri/src/commands/authz.rs:30` `struct TauriEventSink`). A command body that keeps its own
 handle and calls `app.emit(..)` on it forks that path: the shell then holds two ways to broadcast, and a
 third shell has to find and copy the forked one. The rule grades the fork, not the seam.
 
@@ -133,7 +133,7 @@ sits in `RULES` with `category: renderer`, `severity: P1` (`scripts/verify/verif
 its implementation is `event_sink_findings` (:829) and it is wired at :1180. `verify-architecture-boundaries.py
 --strict` exits 0 with **0 tracked / 0 blocking / 0 stale**, and the exemption walkers D2/D3 describe are
 present. The four seam trait coordinates are EXACT: `ctx.rs:57` (`pub trait EventSink`), `ctx.rs:96`
-(`BridgeCtx::emitter`), `authz.rs:31` (`struct TauriEventSink`), and the D5 sites carry no raw-handle
+(`BridgeCtx::emitter`), `authz.rs:30` (`struct TauriEventSink`), and the D5 sites carry no raw-handle
 emit — `apps/mobile-tauri/src/commands/{hardware,kds}.rs` and `apps/desktop-tauri/src/commands/sync.rs` all
 return NONE for `app.emit(`/`app_handle.emit(`/`handle.emit(`. The eight remaining raw emits in
 `apps/desktop-tauri/src/lib.rs` are correctly handled by this decision's own two exemptions: :294 sits inside
@@ -174,7 +174,7 @@ instead of being rewritten in place.
 
 - `pub trait EventSink: Send + Sync` at `crates/kasirmu-bridge/src/ctx.rs:57` and
   `BridgeCtx::emitter: Option<Arc<dyn EventSink>>` at `:96` — the seam's two doors, unchanged.
-- `struct TauriEventSink` at `apps/desktop-tauri/src/commands/authz.rs:31`.
+- `struct TauriEventSink` at `apps/desktop-tauri/src/commands/authz.rs:30`.
 - `set_settings_emit_fn` at `platform/startup/src/event_handlers.rs:577` — D3's hook, still the
   only one, still installed from the composition root.
 - The `--strict` gate: exit 0, **0 tracked / 0 blocking / 0 stale**, no baseline entry. D5's
@@ -234,7 +234,7 @@ toolchain today, and the runtime behaviour of the seam. The gate result above is
      THE REST: `RULES` entry `:103` (was `:102`), `event_sink_findings` `:906` (was `:829`), wiring
      `:1595` (was `:1180`), population 301 (was 297), DTO 96 distinct / 112 occurrences (was 94/109),
      forwarding range end `:1241` (was `:1239`).
-     RE-VERIFIED AND KEPT: `ctx.rs:57` and `:96`; `authz.rs:31`; `event_handlers.rs:577`; `--strict`
+     RE-VERIFIED AND KEPT: `ctx.rs:57` and `:96`; `authz.rs:30`; `event_handlers.rs:577`; `--strict`
      exit 0 with 0/0/0 and no baseline row; 0 `.slint` files; 2 shells with `src/lib.rs`; `:294`
      inside the `set_settings_emit_fn` call at `:292`; the three References coordinates into
      `docs/plans/_active/todo-audit-and-analytics-deferred-index.md` at `:1558`, `:1560-1565` and

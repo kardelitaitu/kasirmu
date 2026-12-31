@@ -7,8 +7,10 @@
 //! doors are driven only as far as their security gate, because their happy
 //! path opens the real OS keychain, which a unit fixture must not do.
 
+use super::test_adapters::{key_rotation_info_with, key_rotation_status, with_keyring};
 use super::*;
 use kasirmu_security::InMemoryKeyring;
+use kasirmu_security::Keyring;
 
 use crate::state::AppState;
 use kasirmu_core::db::Store;

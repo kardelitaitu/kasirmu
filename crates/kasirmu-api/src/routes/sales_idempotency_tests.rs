@@ -291,6 +291,33 @@ fn guard_key_is_taken_verbatim() {
     assert_eq!(guard_key(&h), Ok(Some("a-1.B_2:c")));
 }
 
+/// The guard field sent more than once is ambiguous, never a choice
+/// between values: reading only the first would book unguarded when
+/// that value is blank and the real key follows, or guard under a key
+/// the client may not replay with when two different keys arrive.
+/// Even two identical values are refused - the field must arrive at
+/// most once, so no mount of this handler can narrow it silently.
+#[test]
+fn guard_key_refuses_duplicate_headers() {
+    for values in [
+        ["", "dup-key-1"],
+        ["dup-key-1", "dup-key-2"],
+        ["dup-key-1", "dup-key-1"],
+    ] {
+        let mut h = HeaderMap::new();
+        for raw in values {
+            h.append(
+                IDEMPOTENCY_KEY_HEADER,
+                axum::http::HeaderValue::from_str(raw).unwrap(),
+            );
+        }
+        assert!(
+            guard_key(&h).is_err(),
+            "duplicate guard headers {values:?} must be refused, not narrowed to the first"
+        );
+    }
+}
+
 /// A present key that cannot be stored is rejected, never repaired.
 #[test]
 fn guard_key_rejects_unstorable_values() {
@@ -394,6 +421,42 @@ async fn non_ascii_key_is_refused_with_400_before_any_write() {
     assert!(
         receipts(&c).await.is_empty(),
         "a refused key must not leave a receipt row"
+    );
+}
+
+/// Route-level twin of the unit refusal above: blank first, real key
+/// second is the shape that would book UNGUARDED if only the first
+/// value were read, so a retry would double-book. The route must
+/// answer 400 and write neither a sale nor a receipt.
+#[tokio::test]
+async fn duplicate_idempotency_key_headers_are_refused_before_any_write() {
+    let c = ctx();
+    let mut req = post(None, None, &basket("SKU-K", 100));
+    for raw in ["", "dup-key-1"] {
+        req.headers_mut().append(
+            IDEMPOTENCY_KEY_HEADER,
+            axum::http::HeaderValue::from_str(raw).unwrap(),
+        );
+    }
+    let resp = c.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "duplicate guard headers must be refused, never booked unguarded"
+    );
+    let json = json_of(resp).await;
+    assert!(
+        json["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the refusal must name its reason"
+    );
+    assert_eq!(
+        sales(&c).await,
+        0,
+        "a refused ambiguous key must not create a sale"
+    );
+    assert!(
+        receipts(&c).await.is_empty(),
+        "a refused ambiguous key must not leave a receipt row"
     );
 }
 

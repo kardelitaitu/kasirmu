@@ -1,4 +1,9 @@
+use super::test_adapters::{
+    require_tax_permission, run_create_tax_rate, run_list_category_tax_rates, run_list_tax_rates,
+    run_update_tax_rate,
+};
 use super::*;
+use kasirmu_core::db::Store;
 use kasirmu_core::session::SessionContext;
 use kasirmu_test_support::tempdir;
 use platform_core::StoreDatabaseManager;

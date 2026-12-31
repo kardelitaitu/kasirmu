@@ -31,7 +31,7 @@ Currently, the coursing lifecycle in `kasir.mu` exhibits an architectural asymme
      lines and calls the `publishCourseFiredScoped` wrapper (`:840`), which invokes
      `publish_course_fired_scoped` at `crates/kasirmu-bridge/src/pos/cart.rs:520`. Its two Tauri
      wrappers are `publish_course_fired_scoped` at
-     `apps/desktop-tauri/src/commands/pos.rs:137` and `apps/mobile-tauri/src/commands/pos.rs:388`.
+     `apps/desktop-tauri/src/commands/pos.rs:154` and `apps/mobile-tauri/src/commands/pos.rs:388`.
      *(Corrected 2026-12-08: the original sentence pointed at the filter line three above the call,
      and named a `kasirmu-lan` file that does not implement the command at all — that crate only
      subscribes to the resulting `order.course_fired` event, which its own module doc records.)*

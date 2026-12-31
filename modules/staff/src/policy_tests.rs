@@ -1560,3 +1560,107 @@ fn unreadable_owner_spelling_does_not_inflate_last_owner_count() {
     enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
         .expect("demoting one of two effective Owners is allowed");
 }
+
+// ── Liveness refusal (Coding Agent #3, 2026-12-31) ─────────────────
+// The core gate (`Store::require_permission`) denies an inactive or
+// trashed holder, and this module already fails closed on its own
+// for a trashed caller ROLE and a corrupt caller assignment. The
+// holder's own liveness was the missing twin: policy resolved the
+// caller's grants/reach from the role id alone, so a deactivated
+// (or trashed-but-active) Owner kept the authoring exemption, a
+// deactivated Admin kept unrestricted staff reach, and a
+// deactivated cashier could still assign every role within its
+// grants. The doors gate first today; the policy must not hand a
+// dead holder its grants to any caller that forgets the gate.
+
+#[test]
+fn dead_holder_holds_no_grants_reach_or_exemption() {
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive controls while every holder is live.
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect("live owner is exempt");
+    enforce_role_authoring_grants(&store, "user-cashier", &["sales:view".to_string()])
+        .expect("live cashier authors its held key");
+    assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true)
+        .expect("live cashier assigns within its grants");
+
+    // Deactivate every holder: grants, exemption and reach all go.
+    conn.execute(
+        "UPDATE users SET is_active = 0 WHERE id IN ('user-owner', 'user-admin', 'user-cashier')",
+        [],
+    )
+    .unwrap();
+    for (user, key) in [("user-owner", "sales:void"), ("user-cashier", "sales:view")] {
+        let err = enforce_role_authoring_grants(&store, user, &[key.to_string()])
+            .expect_err("inactive holder authors nothing");
+        assert!(
+            matches!(err, StaffPolicyError::PermissionDenied(_)),
+            "{user}: got {err:?}"
+        );
+    }
+    // Requesting nothing still needs no grants (ghost parity).
+    enforce_role_authoring_grants(&store, "user-owner", &[])
+        .expect("empty request needs no holder");
+    for user in ["user-owner", "user-admin"] {
+        let denied = caller_staff_reach(&store, user);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{user}: inactive org-global holder has no reach, got {denied:?}"
+        );
+    }
+    let denied = enforce_staff_scope_policy(&store, "user-admin", None, None);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "inactive admin administers nobody, got {denied:?}"
+    );
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "inactive cashier assigns no grant-bearing role, got {denied:?}"
+    );
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-empty", true)
+        .expect("empty grant set is a subset of a dead holder, as of a ghost");
+
+    // Trashed-but-active is the same dead holder (crafted write or
+    // sync tombstone; the trash normally requires deactivation).
+    conn.execute_batch(
+        "UPDATE users SET is_active = 1, deleted_at = '2026-08-01T00:00:00.000Z'
+         WHERE id IN ('user-owner', 'user-admin', 'user-cashier');",
+    )
+    .unwrap();
+    let err = enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect_err("trashed owner is not exempt");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+    let denied = caller_staff_reach(&store, "user-admin");
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "trashed admin has no reach, got {denied:?}"
+    );
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "trashed cashier assigns no grant-bearing role, got {denied:?}"
+    );
+
+    // Restored holders get their grants and reach back: liveness is
+    // read live, not latched.
+    conn.execute_batch(
+        "UPDATE users SET deleted_at = NULL
+         WHERE id IN ('user-owner', 'user-admin', 'user-cashier');",
+    )
+    .unwrap();
+    assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect("restored owner is exempt again");
+}

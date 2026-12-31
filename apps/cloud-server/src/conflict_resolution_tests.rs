@@ -503,3 +503,75 @@ fn missing_payload_fails_closed_on_the_field_wise_policy() {
         }
     ));
 }
+
+#[test]
+fn money_stock_hybrid_never_auto_merges_and_stock_needles_hold() {
+    // Money is checked before stock: a hybrid name must not reach the
+    // additive-delta arm, where summing a money movement invents value.
+    assert_eq!(
+        policy_for("stock_sale_adjusted"),
+        MergePolicy::NeverAutoMerge
+    );
+    assert_eq!(severity_for("stock_sale_adjusted"), Severity::High);
+    // The stock needles themselves: `stock` anywhere, and `inventory`.
+    assert_eq!(policy_for("adjusted_stock"), MergePolicy::AutoMergeDeltas);
+    assert_eq!(policy_for("inventory_count"), MergePolicy::AutoMergeDeltas);
+}
+
+#[test]
+fn non_object_customer_payloads_flag_not_merge() {
+    // A missing payload already fails closed. A present but non-object
+    // payload has no field set, so "no overlap" proves nothing: two
+    // different bodies would auto-merge and the incoming side would be
+    // dropped without a review row.
+    assert!(!fields_are_disjoint(&json!([1]), &json!([2])));
+    assert!(!fields_are_disjoint(
+        &json!(null),
+        &json!({"email": "a@x.com"})
+    ));
+    assert!(!fields_are_disjoint(&json!("a"), &json!("b")));
+    assert!(fields_are_disjoint(&json!({}), &json!({})));
+
+    let mut stored = VersionVector::new();
+    stored.record("t1", 1);
+    let mut incoming = VersionVector::new();
+    incoming.record("t2", 1);
+    let stored_body = json!(["old"]);
+    let incoming_body = json!(["new"]);
+    let candidate = ConflictCandidate {
+        entity_type: "customer.updated",
+        stored: &stored,
+        incoming: &incoming,
+        stored_payload: Some(&stored_body),
+        incoming_payload: Some(&incoming_body),
+    };
+    assert!(matches!(
+        classify(&candidate),
+        Decision::Flag {
+            severity: Severity::Medium
+        }
+    ));
+}
+
+#[test]
+fn entity_id_empty_or_non_string_does_not_shadow_a_valid_id() {
+    // An empty or non-string `entity_id` names no entity. Returning it
+    // conflates every such mutation under one conflict key, and letting
+    // it shadow a valid `id` discards the identity that was present.
+    for payload in [
+        json!({"entity_id": "", "id": "i1"}),
+        json!({"entity_id": 42, "id": "i1"}),
+        json!({"entity_id": null, "id": "i1"}),
+        json!({"entity_id": " e1 ", "id": "i1"}),
+    ] {
+        assert_eq!(entity_id_of(&payload.to_string(), "fallback"), "i1");
+    }
+    assert_eq!(
+        entity_id_of(&json!({"entity_id": ""}).to_string(), "fallback"),
+        "fallback"
+    );
+    assert_eq!(
+        entity_id_of(&json!({"id": ""}).to_string(), "fallback"),
+        "fallback"
+    );
+}
