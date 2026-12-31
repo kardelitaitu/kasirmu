@@ -1098,3 +1098,86 @@ fn serializer_refuses_money_fields_the_parser_refuses() {
     }
     QrisPayload::parse(&minimal_payload()).unwrap();
 }
+
+#[test]
+fn externally_checksummed_payload_parses() {
+    // The trailing 7557 was computed with an independent bit-by-bit
+    // CRC-16/CCITT-FALSE reference, not by this crate: a payload
+    // minted by another producer (or a printed sticker) must parse
+    // here. A wrong CRC init/table would still round-trip through
+    // our own builder while refusing this.
+    let raw = "00020101021126370014ID.CO.QRIS.WWW0215ID10200012345675204581253033605802ID5913Test Merchant6007Jakarta63047557";
+    assert!(QrisPayload::is_valid_crc(raw));
+    let p = QrisPayload::parse(raw).unwrap();
+    assert_eq!(p.nmid(), "ID1020001234567");
+    assert!(p.is_static());
+    assert_eq!(p.to_qris_string().unwrap(), raw);
+}
+
+#[test]
+fn payload_at_exactly_the_size_cap_parses() {
+    // The cap refuses payloads OVER 4096 bytes; exactly 4096 is the
+    // last legitimate size. Pad a valid payload with distinct
+    // unknown tags to land on the boundary byte-for-byte.
+    let mut partial = minimal_partial();
+    let mut remaining = MAX_QRIS_PAYLOAD_BYTES - 8 - partial.len();
+    for tag in (2..=25u8).chain(64..=99) {
+        if remaining == 0 {
+            break;
+        }
+        let vlen = if remaining <= 103 {
+            remaining - 4
+        } else if remaining - 103 < 4 {
+            99 - (4 - (remaining - 103))
+        } else {
+            99
+        };
+        partial.push_str(&format!("{tag:02}{vlen:02}{}", "A".repeat(vlen)));
+        remaining -= vlen + 4;
+    }
+    assert_eq!(remaining, 0, "padding must land exactly on the cap");
+    let forged = reforge(&partial);
+    assert_eq!(forged.len(), MAX_QRIS_PAYLOAD_BYTES);
+    assert!(QrisPayload::is_valid_crc(&forged));
+    let p = QrisPayload::parse(&forged).unwrap();
+    assert_eq!(p.nmid(), "ID1020001234567");
+}
+
+#[test]
+fn overlong_mcc_and_currency_are_refused_at_parse() {
+    // MCC is exactly four digits and currency exactly three: a
+    // five-digit MCC or four-digit currency ("3600" is not IDR
+    // 360) is a different merchant category / currency than the
+    // payer app reads, so parse refuses rather than truncating or
+    // accepting the longer code.
+    let partial = minimal_partial();
+    for (forged_partial, tag) in [
+        (partial.replace("52045812", "520558121"), TAG_MCC),
+        (partial.replace("5303360", "53043600"), TAG_CURRENCY),
+    ] {
+        assert_ne!(forged_partial, partial, "fixture must actually change");
+        let err = QrisPayload::parse(&reforge(&forged_partial))
+            .expect_err("overlong coded field must refuse");
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: t, .. } if t == tag),
+            "tag {tag}: got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn display_control_in_slot_51_is_attributed_to_the_sub_tag() {
+    // Slot 51 (the national aggregator slot) is a container like
+    // 26-50: the nested parse attributes a display-control refusal
+    // to the sub-tag carrying it (here the GUID, sub-tag 00), not
+    // to the outer slot tag.
+    let inner = "0017ID.CO.QRIS.WWW\u{200b}0215ID1020001234567";
+    let slot = format!("51{:02}{inner}", inner.len());
+    let partial = format!("000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta");
+    let err = QrisPayload::parse(&reforge(&partial))
+        .expect_err("display-control GUID in slot 51 must refuse");
+    assert!(
+        matches!(err, QrisError::InvalidTagValue { tag: 0, .. }),
+        "got {err:?}"
+    );
+}

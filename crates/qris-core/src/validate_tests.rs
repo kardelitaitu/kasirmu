@@ -802,3 +802,77 @@ fn whitespace_only_known_fields_fail_validation_like_empty_ones() {
     p.extra.push((99, "   ".to_string()));
     assert!(validate(&p).is_ok(), "unknown extra value is opaque");
 }
+
+#[test]
+fn overlong_mcc_and_currency_fail_validation() {
+    // Constructed-payload twin of the parser rule: exactly four
+    // MCC digits, exactly three currency digits. "3600" is not
+    // IDR (360) and a five-digit MCC names no category.
+    let mut p = valid();
+    p.merchant_category_code = "58121".to_string();
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::InvalidTagValue { tag: TAG_MCC, .. })
+        ),
+        "five-digit MCC must fail validation"
+    );
+    let mut p = valid();
+    p.currency = "3600".to_string();
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::InvalidTagValue {
+                tag: TAG_CURRENCY,
+                ..
+            })
+        ),
+        "four-digit currency must fail validation"
+    );
+}
+
+#[test]
+fn nested_aggregate_of_exactly_100_bytes_fails_validation() {
+    // 100 is the first unemittable aggregate: the outer length
+    // field holds two digits, so validate() must refuse at 100,
+    // not only past it, matching the serializer.
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(9, "A".repeat(96))],
+        ..Default::default()
+    });
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong {
+                tag: TAG_ADDITIONAL_DATA,
+                len: 100
+            })
+        ),
+        "100-byte additional-data aggregate must fail validation"
+    );
+    assert!(
+        matches!(
+            p.to_qris_string(),
+            Err(QrisError::FieldTooLong {
+                tag: TAG_ADDITIONAL_DATA,
+                len: 100
+            })
+        ),
+        "serializer parity at exactly 100 bytes"
+    );
+
+    // Merchant slot: GUID (14+4) + NMID (15+4) = 37, plus a
+    // 59-byte extra sub-tag (63 encoded) lands on exactly 100.
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((4, "A".repeat(59)));
+    assert!(
+        matches!(
+            validate(&p),
+            Err(QrisError::FieldTooLong { tag: 26, len: 100 })
+        ),
+        "100-byte merchant-slot aggregate must fail validation"
+    );
+}

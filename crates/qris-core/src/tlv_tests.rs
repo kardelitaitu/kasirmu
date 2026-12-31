@@ -123,3 +123,34 @@ fn length_one_past_remaining_refuses_and_exact_fit_parses() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn half_non_digit_tag_or_length_refuses_instead_of_wrapping_into_a_value() {
+    // One digit plus one letter: "5A" as a tag would wrap to tag 67
+    // (the CRC tag) and "0A" as a length to 17 under a guard that
+    // only refuses when BOTH characters are non-digits, so a forged
+    // payload could smuggle fields past this parser that every
+    // payer app reads differently or refuses. Each position must
+    // refuse on its own, top-level and nested.
+    for (input, tag) in [("5A02XY", 0), ("A502XY", 0), ("59A0XY", 59)] {
+        let err = parse_tlvs(input).expect_err("half-non-digit field must refuse");
+        assert!(
+            matches!(err, QrisError::BadLength { tag: t, .. } if t == tag),
+            "{input}: got {err:?}"
+        );
+    }
+    // Length "0A" with 17 value bytes present: the wrapped length
+    // would fit exactly, so only the digit guard refuses this.
+    let forged = format!("590A{}", "X".repeat(17));
+    let err = parse_tlvs(&forged).expect_err("letter in length must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 59, .. }),
+        "got {err:?}"
+    );
+    let forged_nested = format!("010A{}", "X".repeat(17));
+    let err = parse_nested(&forged_nested).expect_err("nested letter in length must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 1, .. }),
+        "got {err:?}"
+    );
+}

@@ -9,12 +9,40 @@ use super::*;
 
 #[test]
 fn known_crc_vector() {
-    // From the EMVCo specification example
+    // Known-answer vectors computed independently of this crate
+    // (CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection,
+    // no final XOR). Round-trip-only checks cannot catch a wrong
+    // init value or table entry: builder and verifier would agree
+    // with each other while every payer app disagrees with both,
+    // so stickers we mint would not scan and real stickers would
+    // not parse. "123456789" is the standard check string for this
+    // CRC variant; its check value is 0x29B1.
+    assert_eq!(crc16_ccitt("123456789"), 0x29B1);
+    // EMVCo-shaped partial (including the "6304" prefix the CRC
+    // covers); 3AA2 was derived with a bit-by-bit reference
+    // implementation, not from this crate's table.
     let partial = "00020101021126570011ID.CO.QRIS.WWW011893600911000393401150000000000000000520459995303360540650000550256035005802ID5920Warung Sayur Bu Sugeng6010Kab. Demak6304";
-    let _crc = crc16_ccitt(partial);
-    // The CRC value varies per example; we just verify compute() is consistent with verify()
-    let full = append_crc("00020101021126570011ID.CO.QRIS.WWW0118936009110003934011500000000000000005204599953033605406500005502560350050580 2ID5920Warung Sayur Bu Sugeng6010Kab. Demak".to_string());
-    assert!(verify(&full).is_ok(), "round-trip CRC should pass");
+    assert_eq!(crc16_ccitt(partial), 0x3AA2);
+    assert_eq!(compute(partial), "3AA2");
+    assert!(verify(&format!("{partial}3AA2")).is_ok());
+    assert!(verify(&format!("{partial}3AA3")).is_err());
+}
+
+#[test]
+fn verify_refuses_payloads_shorter_than_the_crc_field_as_too_short() {
+    // Seven bytes cannot hold "6304" plus four hex digits. The
+    // refusal must be TooShort (the length fact), not a missing-tag
+    // or mismatch guess about bytes that are not there.
+    for short in ["", "6304", "6304ABC"] {
+        let err = verify(short).expect_err("shorter than the CRC field must refuse");
+        assert!(
+            matches!(
+                err,
+                crate::error::QrisError::TooShort { needed: 8, got } if got == short.len()
+            ),
+            "{short:?}: got {err:?}"
+        );
+    }
 }
 
 #[test]
