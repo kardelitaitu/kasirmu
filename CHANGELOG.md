@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Desktop KDS cache lends nothing without a session**: a scoped refresh whose session cannot be resolved reuses no cached ticket's lines or station routing and carries none over, instead of letting a same-id foreign ticket lend another store's lines to a live order; live orders are re-read live.
+
 - **Table section rename is double-tap safe per section**: a second tap on rename Save while the first rename is in flight is dropped in the UI instead of re-writing every table in the section from the pre-rename row and persisting the section list twice; renaming a different section mid-flight still works, and a refused rename can be retried deliberately.
 - **Sync batch sizing charges every string field**: the batch byte estimate now charges the exact JSON-escaped size of every queue-item string field (`id`, `action`, `last_error`, `tenant_id`, timestamps, origin terminal, sale id) on top of the payload bound, instead of letting a fixed envelope absorb them — a long stored `last_error` or peer-minted id can no longer push a supposedly-fitting batch past the 64 KiB body limit; such batches simply split earlier.
 - **PKCE verifier never prints**: `Pkce` `Debug` redacts the verifier, the secret half of the device-link pair; the public challenge stays visible.
