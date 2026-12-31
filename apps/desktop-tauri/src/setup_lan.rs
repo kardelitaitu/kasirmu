@@ -459,6 +459,12 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                             // than dropped.
                             let store = kasirmu_core::db::Store::new(&db);
                             match store.apply_crdt_delta_batch(&delta.batch) {
+                                // The count is rows actually inserted:
+                                // a replay (INSERT OR IGNORE) and an
+                                // empty batch both insert 0, so
+                                // discarding it announced a replication
+                                // that landed nothing new.
+                                Ok(0) => outcomes.push(CrdtStoreOutcome::AlreadyHeld),
                                 Ok(_) => outcomes.push(CrdtStoreOutcome::Applied),
                                 Err(e) => {
                                     tracing::warn!(
@@ -728,15 +734,19 @@ fn crdt_batch_belongs_or_refuse<'a, E>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CrdtStoreOutcome {
     Applied,
+    /// The batch was this store's, but every row was already held
+    /// (a replay) or the batch was empty: nothing new landed.
+    AlreadyHeld,
     ForeignTenant,
     ApplyFailed,
 }
 
 /// Whether a replicated CRDT delta batch may be announced to the UI as
 /// received: only when at least one store actually applied it. A batch
-/// every store skipped as another tenant's, failed to apply, or never
-/// saw (no store open / lock unavailable) landed nowhere and must not
-/// be announced as replicated.
+/// every store skipped as another tenant's, already held (a replay or
+/// an empty batch), failed to apply, or never saw (no store open /
+/// lock unavailable) landed nowhere new and must not be announced as
+/// replicated.
 fn crdt_delta_should_announce(outcomes: impl IntoIterator<Item = CrdtStoreOutcome>) -> bool {
     outcomes
         .into_iter()

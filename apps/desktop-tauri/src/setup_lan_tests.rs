@@ -1305,7 +1305,11 @@ fn crdt_delta_is_announced_only_after_a_store_applies_it() {
     // unconditionally after the per-store loop, so batches that landed
     // nowhere -- another tenant's, refused by every store's apply, or
     // received with no store open -- were announced as replicated.
-    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    use CrdtStoreOutcome::{AlreadyHeld, Applied, ApplyFailed, ForeignTenant};
+    assert!(
+        !crdt_delta_should_announce([AlreadyHeld]),
+        "a replayed or empty batch inserted nothing: no announcement"
+    );
     assert!(
         !crdt_delta_should_announce([]),
         "no store attempted the batch: nothing landed, no announcement"
@@ -1332,7 +1336,8 @@ fn crdt_delta_is_announced_only_after_a_store_applies_it() {
 fn crdt_delta_applied_by_one_store_is_announced_despite_other_stores() {
     // Multi-store installs: one store landing the batch is enough to
     // announce, even when another store skips it as foreign or fails.
-    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    use CrdtStoreOutcome::{AlreadyHeld, Applied, ApplyFailed, ForeignTenant};
+    assert!(crdt_delta_should_announce([AlreadyHeld, Applied]));
     assert!(crdt_delta_should_announce([ForeignTenant, Applied]));
     assert!(crdt_delta_should_announce([ApplyFailed, Applied]));
     assert!(crdt_delta_should_announce([

@@ -995,6 +995,69 @@ fn a_crdt_batch_the_store_cannot_write_is_not_announced() {
 }
 
 #[test]
+fn a_replayed_or_empty_crdt_batch_is_not_announced_as_received() {
+    // apply_crdt_delta_batch counts rows actually inserted: 0 on a
+    // replay (INSERT OR IGNORE) and 0 for an empty batch. The arm
+    // discarded that count, so a peer re-sending a batch this store
+    // already held -- the normal reconnect/retry shape -- announced
+    // sync:crdt-delta-received again, and an empty batch announced a
+    // replication that carried nothing. Announce only what landed.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local")
+            .expect("stamp the tenant");
+    }
+    let wire = |batch: Vec<foundation::sync_wire::OfflineQueueItem>| {
+        serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch,
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+    let item = foundation::sync_wire::OfflineQueueItem {
+        id: "item-replay".to_string(),
+        action: "complete_sale".to_string(),
+        payload: "{}".to_string(),
+        status: foundation::sync_wire::OfflineQueueStatus::Pending,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: "tenant-local".to_string(),
+        created_at: now(),
+        synced_at: None,
+        priority: foundation::sync_wire::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    };
+
+    probe.run(&wire(vec![item.clone()]));
+    assert_eq!(
+        probe.emit_names(),
+        vec!["sync:crdt-delta-received".to_string()],
+        "the first delivery lands and announces"
+    );
+
+    probe.run(&wire(vec![item]));
+    assert_eq!(
+        probe.emit_names().len(),
+        1,
+        "a replay inserts nothing and must not announce again, got {:?}",
+        probe.emit_names()
+    );
+
+    probe.run(&wire(Vec::new()));
+    assert_eq!(
+        probe.emit_names().len(),
+        1,
+        "an empty batch carries nothing and must not announce, got {:?}",
+        probe.emit_names()
+    );
+}
+
+#[test]
 fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
     // The wire scopes a bump by (ticket, line). A ticket this store does
     // not hold, or a store whose line table is unreadable, must not move
