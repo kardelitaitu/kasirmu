@@ -466,7 +466,10 @@ impl Kernel {
     /// `start()`. Modules get the same at-most-once-per-cycle treatment:
     /// a module already in [`Stopped`](ModuleStatus::Stopped) state (by
     /// an earlier `stop_all` or `stop_module`) is not stopped again, so
-    /// shutdown is idempotent; its handlers are still unsubscribed.
+    /// shutdown is idempotent, and a module still
+    /// [`Registered`](ModuleStatus::Registered) (never loaded this
+    /// cycle) is not stopped at all; in both cases its handlers are
+    /// still unsubscribed.
     ///
     /// # Errors
     ///
@@ -506,6 +509,23 @@ impl Kernel {
             .map(|(id, _)| *id)
             .collect();
 
+        // Modules that never loaded in this cycle (still Registered:
+        // `stop_all` before any load, or left behind by a partial
+        // load) never entered the cycle being torn down, so they do
+        // not receive `on_stop` either — the module twin of the
+        // started-services rule above, and of `stop_module` refusing
+        // anything not Started. Their status stays Registered (the
+        // update below only moves Started/Loaded), so without this
+        // guard every repeated `stop_all` would call `on_stop` again
+        // and a failing one would surface as a shutdown error for a
+        // module that never ran. Handlers are still unsubscribed.
+        let never_loaded: HashSet<&'static str> = self
+            .statuses
+            .iter()
+            .filter(|(_, status)| **status == ModuleStatus::Registered)
+            .map(|(id, _)| *id)
+            .collect();
+
         // Stop modules in reverse dependency order. If dependency
         // resolution fails (e.g. circular dependency or missing dep),
         // fall back to stopping all modules in arbitrary order rather
@@ -514,6 +534,7 @@ impl Kernel {
             Ok(order) => {
                 for &id in order.iter().rev() {
                     if !already_stopped.contains(id)
+                        && !never_loaded.contains(id)
                         && let Some(module) = self.modules.get_mut(id)
                     {
                         debug!(module = id, "stopping module");
@@ -543,7 +564,7 @@ impl Kernel {
                 // that becomes the first error since it's more specific.
                 first_error.get_or_insert(e);
                 for (id, module) in &mut self.modules {
-                    if already_stopped.contains(id) {
+                    if already_stopped.contains(id) || never_loaded.contains(id) {
                         self.event_bus.unsubscribe_module(id);
                         continue;
                     }

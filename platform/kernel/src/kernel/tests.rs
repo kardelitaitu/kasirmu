@@ -1303,14 +1303,41 @@ fn resolve_dependencies_refuses_a_cycle() {
 }
 
 /// Shutdown must not silently skip modules just because dependency
-/// resolution fails at stop time: every module still gets `on_stop`
-/// (fallback order), a failing `on_stop` does not stop the rest, and the
-/// resolution error is surfaced.
+/// resolution fails at stop time: a module that loaded still gets
+/// `on_stop` (fallback order) and the resolution error is surfaced.
+/// The circular pair registered after the partial load never loaded,
+/// so — like every never-loaded module — it does not get `on_stop`
+/// even on the fallback path.
 #[test]
 fn stop_all_falls_back_to_stopping_every_module_when_resolution_fails() {
+    #[derive(Debug)]
+    struct FailingLoad;
+    impl Module for FailingLoad {
+        fn id(&self) -> &'static str {
+            "broken"
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["reporting"]
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Err(anyhow::anyhow!("load failed"))
+        }
+    }
+
     let mut kernel = Kernel::new();
-    let mut sales = DepModule::new("sales", &["inventory"]);
-    sales.fail_stop = true;
+    let reporting = DepModule::new("reporting", &[]);
+    let reporting_stopped = std::sync::Arc::clone(&reporting.stop_called);
+    kernel.register(Box::new(reporting)).unwrap();
+    kernel.register(Box::new(FailingLoad)).unwrap();
+    assert!(kernel.load_all().is_err(), "partial load fails on broken");
+    assert_eq!(
+        kernel.module_status("reporting"),
+        Some(ModuleStatus::Loaded)
+    );
+
+    // Registration stays open after a failed load; the pair added now
+    // makes resolution fail at shutdown.
+    let sales = DepModule::new("sales", &["inventory"]);
     let sales_stopped = std::sync::Arc::clone(&sales.stop_called);
     let inventory = DepModule::new("inventory", &["sales"]);
     let inventory_stopped = std::sync::Arc::clone(&inventory.stop_called);
@@ -1325,12 +1352,16 @@ fn stop_all_falls_back_to_stopping_every_module_when_resolution_fails() {
         "expected the resolution error, got {err:?}"
     );
     assert!(
-        sales_stopped.load(Ordering::SeqCst),
-        "fallback shutdown must still stop sales"
+        reporting_stopped.load(Ordering::SeqCst),
+        "fallback shutdown must still stop the loaded module"
     );
     assert!(
-        inventory_stopped.load(Ordering::SeqCst),
-        "one module's failing on_stop must not skip the rest"
+        !sales_stopped.load(Ordering::SeqCst),
+        "a never-loaded module is not stopped, even in fallback"
+    );
+    assert!(
+        !inventory_stopped.load(Ordering::SeqCst),
+        "a never-loaded module is not stopped, even in fallback"
     );
 }
 
@@ -2020,5 +2051,144 @@ fn stop_all_does_not_re_stop_an_already_stopped_module() {
         stops.load(Ordering::SeqCst),
         2,
         "stop_all after stop_module must not re-stop it"
+    );
+}
+
+/// A module that never loaded in this cycle must not receive
+/// `on_stop`: services already honour stop-only-after-start, and
+/// `stop_module` refuses anything not Started, but `stop_all` called
+/// `on_stop` on `Registered` modules — and because their status never
+/// moved to Stopped, every repeated `stop_all` called it again, and
+/// a failing `on_stop` on a module that never ran surfaced as a
+/// shutdown error. Their handlers are still unsubscribed; the module
+/// stays Registered so a later load runs normally.
+#[test]
+fn stop_all_does_not_stop_a_module_that_never_loaded() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug)]
+    struct CountingStop {
+        stops: Arc<AtomicI32>,
+        fail_stop: bool,
+    }
+    impl Module for CountingStop {
+        fn id(&self) -> &'static str {
+            "counter"
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop {
+                return Err(anyhow::anyhow!("stop failed"));
+            }
+            Ok(())
+        }
+    }
+
+    let stops = Arc::new(AtomicI32::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(CountingStop {
+            stops: Arc::clone(&stops),
+            fail_stop: true,
+        }))
+        .unwrap();
+
+    kernel
+        .stop_all()
+        .expect("a never-loaded module cannot fail shutdown");
+    kernel.stop_all().expect("repeated stop_all stays clean");
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        0,
+        "on_stop must not run on a module that never loaded"
+    );
+    assert_eq!(
+        kernel.module_status("counter"),
+        Some(ModuleStatus::Registered),
+        "the module remains Registered for a later load"
+    );
+
+    kernel.load_all().expect("load after stop_all succeeds");
+    assert_eq!(kernel.module_status("counter"), Some(ModuleStatus::Loaded));
+}
+
+/// Partial load: the module that loaded is stopped, the one whose
+/// `on_load` failed and the dependent never attempted are not — they
+/// never entered the cycle `stop_all` is tearing down.
+#[test]
+fn stop_all_after_a_partial_load_stops_only_the_loaded_modules() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug)]
+    struct PartialModule {
+        id: &'static str,
+        deps: &'static [&'static str],
+        fail_load: bool,
+        stops: Arc<AtomicI32>,
+    }
+    impl Module for PartialModule {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            self.deps
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            if self.fail_load {
+                return Err(anyhow::anyhow!("load failed"));
+            }
+            Ok(())
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let loaded_stops = Arc::new(AtomicI32::new(0));
+    let failed_stops = Arc::new(AtomicI32::new(0));
+    let unattempted_stops = Arc::new(AtomicI32::new(0));
+    let mut kernel = Kernel::new();
+    for module in [
+        PartialModule {
+            id: "alpha",
+            deps: &[],
+            fail_load: false,
+            stops: Arc::clone(&loaded_stops),
+        },
+        PartialModule {
+            id: "beta",
+            deps: &["alpha"],
+            fail_load: true,
+            stops: Arc::clone(&failed_stops),
+        },
+        PartialModule {
+            id: "gamma",
+            deps: &["beta"],
+            fail_load: false,
+            stops: Arc::clone(&unattempted_stops),
+        },
+    ] {
+        kernel.register(Box::new(module)).unwrap();
+    }
+    assert!(kernel.load_all().is_err(), "partial load fails on beta");
+
+    kernel.stop_all().expect("stop_all succeeds");
+    assert_eq!(
+        loaded_stops.load(Ordering::SeqCst),
+        1,
+        "loaded module stops"
+    );
+    assert_eq!(
+        failed_stops.load(Ordering::SeqCst),
+        0,
+        "a module whose on_load failed never entered the cycle"
+    );
+    assert_eq!(
+        unattempted_stops.load(Ordering::SeqCst),
+        0,
+        "a module load never reached is not stopped"
     );
 }
