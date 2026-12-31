@@ -253,3 +253,78 @@ fn an_implausible_table_claim_is_not_announced() {
         );
     }
 }
+
+/// The lease stamps must parse before the tracker sees the frame,
+/// mirroring the desktop uplink gates: the tracker judges stamps
+/// only for stale-replay ordering and fails open when one cannot
+/// parse, so a garbled `acquired_at` installed a live lease (and
+/// sat in the replica as the epoch both ordering guards fail open
+/// against), a garbled renewal overwrote a parseable epoch, and a
+/// garbled `released_at` cleared the holder's lease -- each
+/// announced to the UI. No producer mints a non-RFC-3339 stamp, so
+/// refusing whole loses no legitimate transition; the lease is
+/// left to its TTL, the safe side.
+#[test]
+fn garbled_table_lease_stamps_are_refused_whole() {
+    const NOW_MS: u64 = 1_800_000_000_000;
+    let acquire = |acquired_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+            table_id: "tbl-7".to_string(),
+            terminal_id: "term-b".to_string(),
+            terminal_label: None,
+            held_cart_id: None,
+            lease_ttl_ms: 300_000,
+            acquired_at: acquired_at.to_string(),
+        })
+    };
+    let release = |released_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
+            table_id: "tbl-7".to_string(),
+            terminal_id: "term-b".to_string(),
+            released_at: released_at.to_string(),
+        })
+    };
+    let mut tracker = kasirmu_lan::TableLeaseTracker::new();
+    assert_eq!(
+        apply_judged_table_lease_event(&mut tracker, &acquire("not-a-timestamp"), NOW_MS),
+        None,
+        "a garbled acquire announces nothing"
+    );
+    assert!(
+        tracker.active_leases(NOW_MS).is_empty(),
+        "a garbled acquire installs no lease"
+    );
+    assert!(matches!(
+        apply_judged_table_lease_event(&mut tracker, &acquire("2026-12-30T03:00:00.000Z"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_judged_table_lease_event(&mut tracker, &acquire("garbled-renewal"), NOW_MS + 1_000),
+        None,
+        "a garbled renewal announces nothing"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000)[0].acquired_at,
+        "2026-12-30T03:00:00.000Z",
+        "a garbled renewal leaves the parseable epoch intact"
+    );
+    assert_eq!(
+        apply_judged_table_lease_event(&mut tracker, &release("not-a-timestamp"), NOW_MS + 2_000),
+        None,
+        "a garbled release announces nothing"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 2_000).len(),
+        1,
+        "a garbled release leaves the live lease to its TTL"
+    );
+    assert!(matches!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &release("2026-12-30T03:01:00.000Z"),
+            NOW_MS + 3_000
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    assert!(tracker.active_leases(NOW_MS + 3_000).is_empty());
+}

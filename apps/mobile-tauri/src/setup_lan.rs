@@ -225,7 +225,11 @@ pub(crate) fn configure<R: tauri::Runtime>(
                             event @ kasirmu_lan::TableSyncEvent::LockAcquired(_),
                         ) => {
                             if let Some(TableLeaseAnnouncement::Acquired(lock)) =
-                                apply_table_lease_event(&mut table_leases, &event, now_epoch_ms())
+                                apply_judged_table_lease_event(
+                                    &mut table_leases,
+                                    &event,
+                                    now_epoch_ms(),
+                                )
                             {
                                 let _ = lan_app_handle.emit("tables:lock-acquired", &lock);
                             }
@@ -234,7 +238,11 @@ pub(crate) fn configure<R: tauri::Runtime>(
                             event @ kasirmu_lan::TableSyncEvent::LockReleased(_),
                         ) => {
                             if let Some(TableLeaseAnnouncement::Released(rel)) =
-                                apply_table_lease_event(&mut table_leases, &event, now_epoch_ms())
+                                apply_judged_table_lease_event(
+                                    &mut table_leases,
+                                    &event,
+                                    now_epoch_ms(),
+                                )
                             {
                                 let _ = lan_app_handle.emit("tables:lock-released", &rel);
                             }
@@ -723,6 +731,48 @@ fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested) -> bool
     foundation::identity::classify_identity(&claim.table_id).is_ok()
         && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
         && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
+}
+
+/// Judge a replicated table-lease frame's stamp, then apply it to
+/// the tracker replica: only an accepted transition announces.
+///
+/// The stamp must parse, like the claim gate's `requested_at` and
+/// the desktop uplink lease gates: the tracker judges stamps only
+/// for stale-replay ordering and fails open when one cannot parse,
+/// so a garbled `acquired_at` installed a live lease announced to
+/// the UI and sat in the replica as the epoch both ordering guards
+/// fail open against, a garbled renewal overwrote a parseable
+/// epoch, and a garbled `released_at` cleared the holder's lease.
+/// No producer mints a non-RFC-3339 stamp, so refusing whole loses
+/// no legitimate transition; the lease is left to its TTL.
+fn apply_judged_table_lease_event(
+    tracker: &mut kasirmu_lan::TableLeaseTracker,
+    event: &kasirmu_lan::TableSyncEvent,
+    now_ms: u64,
+) -> Option<TableLeaseAnnouncement> {
+    let garbled = match event {
+        kasirmu_lan::TableSyncEvent::LockAcquired(lock)
+            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none() =>
+        {
+            Some((&lock.table_id, &lock.terminal_id, &lock.acquired_at))
+        }
+        kasirmu_lan::TableSyncEvent::LockReleased(rel)
+            if foundation::timestamp::parse_stamp(&rel.released_at).is_none() =>
+        {
+            Some((&rel.table_id, &rel.terminal_id, &rel.released_at))
+        }
+        _ => None,
+    };
+    if let Some((table_id, terminal_id, stamp)) = garbled {
+        tracing::warn!(
+            table_id = %table_id,
+            terminal = %terminal_id,
+            stamp = %stamp,
+            "refusing a replicated table lease frame with an unparseable stamp"
+        );
+        return None;
+    }
+    apply_table_lease_event(tracker, event, now_ms)
 }
 
 #[cfg(test)]
