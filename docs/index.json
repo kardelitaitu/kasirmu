@@ -1771,7 +1771,7 @@
    "path": "docs/decisions/2026-09-09-adr48-timezone-representation.md",
    "class": "claims",
    "title": "ADR #48: Location Timezone Representation & asof Semantics",
-   "lines": 146,
+   "lines": 148,
    "headings": [
     "ADR #48: Location Timezone Representation & asof Semantics",
     "1. Context & Motivation",
@@ -1780,7 +1780,7 @@
     "4. Decision 3 — asof semantics: business date in the location's zone",
     "5. Status & Follow-ups"
    ],
-   "keywords": "already apps asia boundary bridge cashier client commands core crates data decided desktop dst exchange future instant kasir kasirmu legacy lokasi migration must name pajak political pos rate regional resolve sites src table tax three write",
+   "keywords": "apps asia boundary bridge cashier client commands core crates data decided desktop dst exchange future instant kasir kasirmu legacy lokasi migration mobile must name pajak political pos rate regional resolve sites src table tax three write",
    "audited": "2026-09-29"
   },
   {
@@ -2917,10 +2917,10 @@
     "commands::void (1)",
     "commands::workspaces (16)",
     "Names this page deliberately does not list",
-    "Retired unscoped twins (96 names)",
+    "Retired unscoped twins (100 names)",
     "Documented as non-commands before, moved here (8 names)",
     "Retired by a rename, with no unscoped twin (3 names)",
-    "Defined but in no handler (3 names)"
+    "Defined but in no handler (0 names)"
    ],
    "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status still stock stok store stored table token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"

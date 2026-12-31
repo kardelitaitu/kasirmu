@@ -895,9 +895,10 @@ compiled cold-boot market profile.
 > `crates/kasirmu-core/src/db/locations.rs` were retired 2026-12-25 (zero callers);
 > they were never IPC surface. A doc comment pointing at one of those as a command is
 > how 7 rows came to look like live API.
-> **Changed 2026-09-29:** `get_primary_location` is defined at
-> `apps/desktop-tauri/src/commands/locations.rs:100` and wired into no handler, so it is no <!-- dead-ref: ok: verified 2026-10-19; :100 IS the #[tauri::command] attribute on the unregistered fn the note describes -->
-> longer listed here as a command — see [Defined but in no handler](#defined-but-in-no-handler-3-names).
+> **Changed 2026-12-31:** `get_primary_location` is deleted (listed under
+> Retired unscoped twins below); both shells pin defined = registered, so no
+> annotated command sits outside a handler — see
+> [Defined but in no handler](#defined-but-in-no-handler-0-names).
 > The section keeps the seven `_scoped` commands, all of which are registered in the
 > desktop handler.
 
@@ -1038,7 +1039,7 @@ Everything removed from the module sections above is here. None of these names c
 invoked today; each line says what to call instead or where the real function lives.
 Re-derive the whole set with `python3.12 .agents/skills/docs-auditor/scripts/check-api-surface.py --full`.
 
-### Retired unscoped twins (96 names)
+### Retired unscoped twins (100 names)
 
 The ADR #7 convention's legacy half. Each row's unscoped name was deleted from both
 clients; **the callable surface is the `_scoped` twin of the same name, which has its own
@@ -1047,6 +1048,7 @@ row above.** No name in this table is a defined or registered command under `app
 
 | Module | Retired unscoped names (`_scoped` twin is the callable one) |
 |---|---|
+| `commands::exchange_rates` | `create_exchange_rate` |
 | `commands::branding` | `set_brand_logo_path`, `set_brand_primary_colour`, `set_brand_store_name` |
 | `commands::bundles` | `create_bundle`, `delete_bundle`, `get_bundle`, `list_bundles`, `lookup_bundle_by_sku`, `update_bundle` |
 | `commands::gift_cards` | `freeze_gift_card`, `get_gift_card`, `get_gift_card_balance`, `issue_gift_card`, `list_gift_cards`, `redeem_gift_card`, `top_up_gift_card`, `unfreeze_gift_card` |
@@ -1054,13 +1056,13 @@ row above.** No name in this table is a defined or registered command under `app
 | `commands::history` | `export_daily_summary`, `export_eod_report`, `export_sales_by_hour`, `get_sale`, `list_sales` |
 | `commands::offline` | `delete_offline_item`, `enqueue_offline`, `list_all_offline`, `list_pending_offline`, `list_remote_failures`, `pending_offline_count`, `requeue_remote_failure`, `retry_offline_sync` |
 | `commands::product_variants` | `create_product_variant`, `delete_product_variant`, `get_product_variant`, `list_product_variants`, `update_product_variant` |
-| `commands::products` | `create_product`, `delete_product`, `get_product_track_serial`, `get_product_track_serial_batch`, `list_warehouse_products`, `lookup_product_by_sku`, `record_product_search`, `update_product` |
+| `commands::products` | `adjust_stock`, `create_product`, `delete_product`, `get_product_track_serial`, `get_product_track_serial_batch`, `list_products`, `list_warehouse_products`, `lookup_product_by_sku`, `record_product_search`, `update_product` |
 | `commands::promotions` | `apply_promotion`, `create_promotion`, `delete_promotion`, `get_promotion`, `get_sale_promotions`, `list_promotions`, `update_promotion` |
 | `commands::purchasing` | `create_purchase_order`, `create_supplier`, `get_purchase_order`, `get_supplier`, `list_purchase_orders`, `list_suppliers`, `receive_purchase_order`, `update_po_status`, `update_supplier` |
 | `commands::settings` | `get_credit_settings`, `get_receipt_settings`, `get_store_settings`, `list_credit_sales`, `set_credit_settings`, `set_receipt_settings`, `set_store_settings`, `settle_credit` |
 | `commands::sync` | `get_sync_plan`, `get_sync_settings`, `pending_sync_count`, `request_sync_token`, `sync_pull`, `sync_run`, `update_sync_settings` |
 | `commands::tables` | `assign_table_order`, `create_table`, `delete_table`, `get_table`, `list_sections`, `list_tables`, `release_table`, `update_table`, `update_table_status` |
-| `commands::terminals` | `delete_terminal`, `delete_terminal_override`, `get_terminal`, `list_terminal_overrides`, `list_terminals`, `ping_terminal`, `set_terminal_override`, `update_terminal` |
+| `commands::terminals` | `delete_terminal`, `delete_terminal_override`, `get_terminal`, `list_terminal_overrides`, `list_terminals`, `ping_terminal`, `register_terminal`, `set_terminal_override`, `update_terminal` |
 | `commands::locations` | `get_primary_location` |
 | `commands::pos` | `get_cart_deduction_location` |
 
@@ -1088,17 +1090,15 @@ are real code at the wrong layer, kept because callers exist for them.
 | `dismiss_setup_wizard` | `provision_device` — the wizard's dismissal is a first-run state, not a separate command |
 | `get_setup_status` | `get_first_run_state` (ADR #56 §2.1) — a state, not the retired boolean |
 
-### Defined but in no handler (3 names)
+### Defined but in no handler (0 names)
 
-Annotated `#[tauri::command]`, and absent from both `generate_handler!` lists. The
-front-end cannot call any of these; they are listed here rather than in the module
-sections because this page documents the **callable** surface.
-
-| Name | Note |
-|---|---|
-| `adjust_stock` | Superseded by `adjust_stock_scoped`; carries no `///` line in source |
-| `list_products` | Superseded by `list_products_scoped` |
-| `register_terminal` | Source marks it "**Deprecated for multi-store (ADR #7):** Use `register_terminal_scoped`" |
+Both shells pin defined = registered shell-wide
+(`drift_pin_every_defined_command_is_registered` in each shell's
+`registration_gate_tests.rs`), so no annotated `#[tauri::command]` can sit
+outside a `generate_handler!` list: a dead door must be registered gated or
+deleted. The last such doors — mobile `adjust_stock`/`list_products` and both
+shells' unscoped `create_exchange_rate` — were deleted 2026-12-31 and are
+listed under Retired unscoped twins above.
 
 ---
 
