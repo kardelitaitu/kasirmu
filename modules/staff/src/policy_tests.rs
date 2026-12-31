@@ -1803,3 +1803,36 @@ fn authoring_ceiling_store_fault_is_core_not_a_denial() {
         );
     }
 }
+
+#[test]
+fn assignment_spec_normalizes_dimension_id_lists() {
+    // Dimension ids are identity keys, judged exactly by
+    // matches_scope / grants and stored under a composite PK
+    // (assignment_branches / assignment_workspaces). Carrying the
+    // wire list verbatim meant a duplicate id aborted the whole
+    // staff write on that PK as a Db fault, and a padded or blank
+    // id was stored as a scope row that grants nothing while the
+    // DTO rendered it as held (a blank workspace key instead hit
+    // the workspaces FK). The scope_id axis already trims and
+    // reads blank as absent; the dimension lists take the same
+    // reading, deduplicated in first-seen order.
+    let args = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: false,
+        branch_ids: vec![
+            " b1 ".into(),
+            "b2".into(),
+            "b1".into(),
+            "".into(),
+            "   ".into(),
+            " b2".into(),
+        ],
+        workspaces_all: false,
+        workspace_keys: vec![" retail-pos ".into(), "retail-pos".into(), "".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    let spec = assignment_spec(&args).expect("dimension lists normalize");
+    assert_eq!(spec.branches, vec!["b1".to_string(), "b2".to_string()]);
+    assert_eq!(spec.workspaces, vec!["retail-pos".to_string()]);
+}

@@ -204,12 +204,29 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
     Ok(AssignmentSpec {
         scope_mode: parse_scope_mode(&args.scope_mode)?,
         branches_all: args.branches_all,
-        branches: args.branch_ids.clone(),
+        branches: normalize_dimension_ids(&args.branch_ids),
         workspaces_all: args.workspaces_all,
-        workspaces: args.workspace_keys.clone(),
+        workspaces: normalize_dimension_ids(&args.workspace_keys),
         scope_type,
         scope_id,
     })
+}
+
+/// Dimension ids as the scope gates judge them: trimmed, blank
+/// entries absent, duplicates collapsed in first-seen order — the
+/// same reading `scope_id` gets above. Verbatim lists stored a
+/// padded/blank id as a scope row granting nothing (the DTO still
+/// rendered it as held), and a duplicate id aborted the staff write
+/// on the dimension tables' composite PK as a Db fault.
+fn normalize_dimension_ids(ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        let id = id.trim();
+        if !id.is_empty() && !out.iter().any(|held| held == id) {
+            out.push(id.to_string());
+        }
+    }
+    out
 }
 
 /// Build the authoring DTO from a domain role, adding the two facts the
