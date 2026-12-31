@@ -294,6 +294,7 @@ pub use foundation::memo;
 pub mod ledger;
 /// Posted account history and running statements.
 pub mod ledger_history;
+pub mod ledger_journals;
 /// Tenant and currency scoped account mappings for ledger posting.
 pub mod ledger_mapping;
 /// Financial statements derived from posted journals.

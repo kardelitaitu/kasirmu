@@ -16,6 +16,7 @@ use crate::ledger::{
 use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
 
 pub use crate::ledger_history::*;
+pub use crate::ledger_journals::*;
 pub use crate::ledger_reports::*;
 
 /// Outcome of attempting to post a source journal.
@@ -162,6 +163,12 @@ pub enum LedgerStoreError {
         account_id: String,
         /// Candidate parent that reaches the account.
         parent_id: String,
+    },
+    /// A reversal journal was itself asked to be reversed.
+    #[error("ledger journal {journal_id} is a reversal and cannot be reversed again")]
+    ReversalOfReversal {
+        /// Reversal journal identifier.
+        journal_id: String,
     },
     /// A financial report total exceeded the representable minor-unit range.
     #[error("ledger {report} total {field} overflow")]

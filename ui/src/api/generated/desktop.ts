@@ -765,6 +765,12 @@ export const commands = {
 	getLedgerIncomeStatementScoped: (startDate: string, endDate: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerIncomeStatementDto>("get_ledger_income_statement_scoped", { startDate, endDate, sessionToken }, options),
 	/**  Balance sheet as of an inclusive date. Requires settings:read. */
 	getLedgerBalanceSheetScoped: (asOfDate: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerBalanceSheetDto>("get_ledger_balance_sheet_scoped", { asOfDate, sessionToken }, options),
+	/**  List committed journals for the store currency. Requires settings:read. */
+	listLedgerJournalsScoped: (args: ListLedgerJournalsArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerJournalDto[]>("list_ledger_journals_scoped", { args, sessionToken }, options),
+	/**  Load one committed journal with account codes. Requires settings:read. */
+	getLedgerJournalScoped: (journalId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerJournalDetailDto | null>("get_ledger_journal_scoped", { journalId, sessionToken }, options),
+	/**  Post the reversal journal for one journal. Requires settings:edit. */
+	reverseLedgerJournalScoped: (args: ReverseLedgerJournalArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("reverse_ledger_journal_scoped", { args, sessionToken }, options),
 	/**  List receivables. Requires `receivables:view`. */
 	listReceivablesScoped: (status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }, options),
 	/**  List receivables for a single customer. Requires `receivables:view`. */
@@ -8182,6 +8188,58 @@ export type LedgerIncomeStatementRowDto = {
 	balanceMinor: number,
 };
 
+/**  One committed journal with its account-resolved lines. */
+export type LedgerJournalDetailDto = {
+	/**  Journal identifier. */
+	id: string,
+	/**  Owning tenant. */
+	tenantId: string,
+	/**  Source event kind. */
+	sourceType: string,
+	/**  Source event identifier. */
+	sourceId: string,
+	/**  Posting description. */
+	description: string,
+	/**  Journal currency. */
+	currency: string,
+	/**  UTC posting timestamp. */
+	postedAt: string,
+	/**  Journal lines in posting order. */
+	lines: LedgerJournalLineDto[],
+};
+
+/**  One committed journal header on the wire. */
+export type LedgerJournalDto = {
+	/**  Journal identifier. */
+	id: string,
+	/**  Source event kind. */
+	sourceType: string,
+	/**  Source event identifier. */
+	sourceId: string,
+	/**  Posting description. */
+	description: string,
+	/**  Journal currency. */
+	currency: string,
+	/**  UTC posting timestamp. */
+	postedAt: string,
+};
+
+/**  One journal line on the wire. */
+export type LedgerJournalLineDto = {
+	/**  Chart-of-accounts identifier. */
+	accountId: string,
+	/**  Human-facing account code. */
+	accountCode: string,
+	/**  Account display name. */
+	accountName: string,
+	/**  `debit` or `credit`. */
+	direction: string,
+	/**  Positive minor-unit amount. */
+	amountMinor: number,
+	/**  Line currency. */
+	currency: string,
+};
+
 /**  One persisted posting mapping on the wire. */
 export type LedgerMappingDto = {
 	/**  Stable mapping identifier. */
@@ -8369,6 +8427,25 @@ export type ListAuditLogScopedArgs_Serialize = {
 	beforeCreatedAt: string | null,
 	/**  Keyset tie-breaker: `audit_log.id` of the newest entry covered. */
 	beforeId: string | null,
+};
+
+/**  Pagination for the recent-journal list. */
+export type ListLedgerJournalsArgs = ListLedgerJournalsArgs_Serialize | ListLedgerJournalsArgs_Deserialize;
+
+/**  Pagination for the recent-journal list. */
+export type ListLedgerJournalsArgs_Deserialize = {
+	/**  Page size, capped at 200. */
+	limit?: number | null,
+	/**  Rows to skip. */
+	offset?: number | null,
+};
+
+/**  Pagination for the recent-journal list. */
+export type ListLedgerJournalsArgs_Serialize = {
+	/**  Page size, capped at 200. */
+	limit: number | null,
+	/**  Rows to skip. */
+	offset: number | null,
 };
 
 /**  Listrestorecandidatesresult. */
@@ -12560,6 +12637,25 @@ export type RestoreStatus_Serialize = {
 	error: string | null,
 };
 
+/**  The journal to reverse and the operator's reason. */
+export type ReverseLedgerJournalArgs = ReverseLedgerJournalArgs_Serialize | ReverseLedgerJournalArgs_Deserialize;
+
+/**  The journal to reverse and the operator's reason. */
+export type ReverseLedgerJournalArgs_Deserialize = {
+	/**  Journal being reversed. */
+	journalId: string,
+	/**  Optional operator note appended to the reversal description. */
+	reason?: string | null,
+};
+
+/**  The journal to reverse and the operator's reason. */
+export type ReverseLedgerJournalArgs_Serialize = {
+	/**  Journal being reversed. */
+	journalId: string,
+	/**  Optional operator note appended to the reversal description. */
+	reason: string | null,
+};
+
 /**  A persisted server-side review checkpoint (AUD-04). */
 export type ReviewCheckpointDto = {
 	/**  UUID v7 identifier. */
@@ -13061,7 +13157,7 @@ export type SaleLineMargin = {
 	margin_minor: number,
 	/**
 	 *  Margin as a percentage of the line total (`margin / total × 100`).
-	 *  0.0 when the line total is zero. Negative for loss-leader lines.
+	 *  0.0 when the line total is non-positive. Negative for loss-leader lines.
 	 */
 	margin_percent: number | null,
 };

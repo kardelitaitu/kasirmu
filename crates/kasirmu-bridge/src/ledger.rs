@@ -21,7 +21,8 @@ use kasirmu_core::ledger_reports::{
     BalanceSheet, IncomeStatement, TrialBalanceRow, balance_sheet, income_statement, trial_balance,
 };
 use kasirmu_core::ledger_seed::seed_chart_of_accounts;
-use kasirmu_core::ledger_store::list_accounts;
+use kasirmu_core::ledger_journals::{JournalDetail, journal_detail, reverse_journal};
+use kasirmu_core::ledger_store::{JournalSummary, PostStatus, list_accounts, list_journals};
 use kasirmu_core::{Settings, permissions};
 use serde::{Deserialize, Serialize};
 
@@ -513,3 +514,183 @@ pub async fn get_ledger_balance_sheet_scoped(
     let sheet = balance_sheet(&db, DEFAULT_TENANT_ID, &currency, &as_of).map_err(ledger_error)?;
     Ok(LedgerBalanceSheetDto::from_sheet(sheet, currency))
 }
+
+/// One journal line on the wire.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerJournalLineDto {
+    /// Chart-of-accounts identifier.
+    pub account_id: String,
+    /// Human-facing account code.
+    pub account_code: String,
+    /// Account display name.
+    pub account_name: String,
+    /// `debit` or `credit`.
+    pub direction: String,
+    /// Positive minor-unit amount.
+    pub amount_minor: i64,
+    /// Line currency.
+    pub currency: String,
+}
+
+/// One committed journal header on the wire.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerJournalDto {
+    /// Journal identifier.
+    pub id: String,
+    /// Source event kind.
+    pub source_type: String,
+    /// Source event identifier.
+    pub source_id: String,
+    /// Posting description.
+    pub description: String,
+    /// Journal currency.
+    pub currency: String,
+    /// UTC posting timestamp.
+    pub posted_at: String,
+}
+
+impl LedgerJournalDto {
+    fn from_summary(summary: JournalSummary) -> Self {
+        Self {
+            id: summary.id,
+            source_type: summary.source_type,
+            source_id: summary.source_id,
+            description: summary.description,
+            currency: summary.currency,
+            posted_at: summary.posted_at,
+        }
+    }
+}
+
+/// One committed journal with its account-resolved lines.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerJournalDetailDto {
+    /// Journal identifier.
+    pub id: String,
+    /// Owning tenant.
+    pub tenant_id: String,
+    /// Source event kind.
+    pub source_type: String,
+    /// Source event identifier.
+    pub source_id: String,
+    /// Posting description.
+    pub description: String,
+    /// Journal currency.
+    pub currency: String,
+    /// UTC posting timestamp.
+    pub posted_at: String,
+    /// Journal lines in posting order.
+    pub lines: Vec<LedgerJournalLineDto>,
+}
+
+impl LedgerJournalDetailDto {
+    fn from_detail(detail: JournalDetail) -> Self {
+        Self {
+            id: detail.id,
+            tenant_id: detail.tenant_id,
+            source_type: detail.source_type,
+            source_id: detail.source_id,
+            description: detail.description,
+            currency: detail.currency,
+            posted_at: detail.posted_at,
+            lines: detail
+                .lines
+                .into_iter()
+                .map(|line| LedgerJournalLineDto {
+                    account_id: line.account_id,
+                    account_code: line.account_code,
+                    account_name: line.account_name,
+                    direction: match line.direction {
+                        kasirmu_core::ledger::EntryDirection::Debit => "debit".to_string(),
+                        kasirmu_core::ledger::EntryDirection::Credit => "credit".to_string(),
+                    },
+                    amount_minor: line.amount_minor,
+                    currency: line.currency,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Pagination for the recent-journal list.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListLedgerJournalsArgs {
+    /// Page size, capped at 200.
+    pub limit: Option<u32>,
+    /// Rows to skip.
+    pub offset: Option<u32>,
+}
+
+/// The journal to reverse and the operator's reason.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverseLedgerJournalArgs {
+    /// Journal being reversed.
+    pub journal_id: String,
+    /// Optional operator note appended to the reversal description.
+    pub reason: Option<String>,
+}
+
+/// List committed journals for the store currency, newest first page window.
+pub async fn list_ledger_journals_scoped(
+    ctx: &BridgeCtx<'_>,
+    args: ListLedgerJournalsArgs,
+    session_token: &str,
+) -> Result<Vec<LedgerJournalDto>, BridgeError> {
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let currency = store_currency(&db)?;
+    let limit = args.limit.unwrap_or(50).clamp(1, 200);
+    let offset = args.offset.unwrap_or(0);
+    let journals = list_journals(&db, DEFAULT_TENANT_ID, &currency, limit, offset)
+        .map_err(ledger_error)?;
+    Ok(journals
+        .into_iter()
+        .map(LedgerJournalDto::from_summary)
+        .collect())
+}
+
+/// Load one committed journal with its account codes for display.
+pub async fn get_ledger_journal_scoped(
+    ctx: &BridgeCtx<'_>,
+    journal_id: String,
+    session_token: &str,
+) -> Result<Option<LedgerJournalDetailDto>, BridgeError> {
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let detail = journal_detail(&db, &journal_id).map_err(ledger_error)?;
+    Ok(detail.map(LedgerJournalDetailDto::from_detail))
+}
+
+/// Post the reversal journal for one committed journal.
+///
+/// Returns `false` when the reversal was already posted, so a retried click is
+/// idempotent rather than an error.
+pub async fn reverse_ledger_journal_scoped(
+    ctx: &BridgeCtx<'_>,
+    args: ReverseLedgerJournalArgs,
+    session_token: &str,
+) -> Result<bool, BridgeError> {
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)
+        .await?;
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let status = reverse_journal(&db, &args.journal_id, args.reason.as_deref())
+        .map_err(ledger_error)?;
+    Ok(matches!(status, PostStatus::Posted))
+}
+

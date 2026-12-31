@@ -11,8 +11,9 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::ledger::{
-    LedgerAccountDto, LedgerBalanceSheetDto, LedgerIncomeStatementDto, LedgerMappingDto,
-    SetLedgerMappingActiveArgs, TrialBalanceDto, UpsertLedgerMappingArgs,
+    LedgerAccountDto, LedgerBalanceSheetDto, LedgerIncomeStatementDto, LedgerJournalDetailDto,
+    LedgerJournalDto, LedgerJournalLineDto, LedgerMappingDto, ListLedgerJournalsArgs,
+    ReverseLedgerJournalArgs, SetLedgerMappingActiveArgs, TrialBalanceDto, UpsertLedgerMappingArgs,
 };
 
 /// List the chart of accounts for the session store. Requires settings:read.
@@ -125,6 +126,48 @@ pub async fn get_ledger_balance_sheet_scoped(
 ) -> Result<LedgerBalanceSheetDto, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::ledger::get_ledger_balance_sheet_scoped(&ctx, as_of_date, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// List committed journals for the store currency. Requires settings:read.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ledger_journals_scoped(
+    args: ListLedgerJournalsArgs,
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<LedgerJournalDto>, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::ledger::list_ledger_journals_scoped(&ctx, args, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// Load one committed journal with account codes. Requires settings:read.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_ledger_journal_scoped(
+    journal_id: String,
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<Option<LedgerJournalDetailDto>, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::ledger::get_ledger_journal_scoped(&ctx, journal_id, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// Post the reversal journal for one journal. Requires settings:edit.
+#[tauri::command]
+#[specta::specta]
+pub async fn reverse_ledger_journal_scoped(
+    args: ReverseLedgerJournalArgs,
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<bool, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::ledger::reverse_ledger_journal_scoped(&ctx, args, &session_token)
         .await
         .map_err(Into::into)
 }

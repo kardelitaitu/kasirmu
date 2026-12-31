@@ -23,15 +23,20 @@ import { useWorkspace } from '@/contexts/WorkspaceContext';
 import {
   getLedgerBalanceSheetScoped,
   getLedgerIncomeStatementScoped,
+  getLedgerJournalScoped,
   getLedgerTrialBalanceScoped,
   listLedgerAccountsScoped,
+  listLedgerJournalsScoped,
   listLedgerMappingsScoped,
+  reverseLedgerJournalScoped,
   seedLedgerChartScoped,
   setLedgerMappingActiveScoped,
   upsertLedgerMappingScoped,
   type LedgerAccount,
   type LedgerBalanceSheet,
   type LedgerIncomeStatement,
+  type LedgerJournal,
+  type LedgerJournalDetail,
   type LedgerMapping,
   type TrialBalanceRow,
 } from '@/api/ledger';
@@ -41,7 +46,18 @@ import { asArray } from '@/utils/ipc-payload';
 import './GeneralLedgerScreen.css';
 
 /** Purposes a mapping may carry; tender additionally needs a method. */
-const PURPOSES = ['revenue', 'returns', 'tender', 'expense', 'cash', 'receivable', 'payable'] as const;
+const PURPOSES = [
+  'revenue',
+  'returns',
+  'tender',
+  'expense',
+  'cash',
+  'receivable',
+  'payable',
+  'cogs',
+  'inventory',
+  'tax',
+] as const;
 type Purpose = (typeof PURPOSES)[number];
 
 /** Literal keys (not composed) so the bundle-parity gate can see each one. */
@@ -53,6 +69,9 @@ const PURPOSE_LABEL: Record<Purpose, string> = {
   cash: 'settings-ledger-purpose-cash',
   receivable: 'settings-ledger-purpose-receivable',
   payable: 'settings-ledger-purpose-payable',
+  cogs: 'settings-ledger-purpose-cogs',
+  inventory: 'settings-ledger-purpose-inventory',
+  tax: 'settings-ledger-purpose-tax',
 };
 
 const ACCOUNT_TYPE_LABEL: Record<string, string> = {
@@ -87,6 +106,9 @@ export function GeneralLedgerScreen() {
   const [trialBalance, setTrialBalance] = useState<TrialBalanceRow[]>([]);
   const [incomeStatement, setIncomeStatement] = useState<LedgerIncomeStatement | null>(null);
   const [balanceSheet, setBalanceSheet] = useState<LedgerBalanceSheet | null>(null);
+  const [journals, setJournals] = useState<LedgerJournal[]>([]);
+  const [selectedJournal, setSelectedJournal] = useState<LedgerJournalDetail | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
   const today = todayIso();
   const [startDate, setStartDate] = useState(`${today.slice(0, 8)}01`);
   const [endDate, setEndDate] = useState(today);
@@ -102,14 +124,16 @@ export function GeneralLedgerScreen() {
 
   const load = useCallback(
     async (token: string) => {
-      const [nextAccounts, nextMappings, nextTrialBalance] = await Promise.all([
+      const [nextAccounts, nextMappings, nextTrialBalance, nextJournals] = await Promise.all([
         listLedgerAccountsScoped(token),
         listLedgerMappingsScoped(token),
         getLedgerTrialBalanceScoped(token),
+        listLedgerJournalsScoped(token, { limit: 25 }),
       ]);
       setAccounts(asArray<LedgerAccount>(nextAccounts));
       setMappings(asArray<LedgerMapping>(nextMappings));
       setTrialBalance(asArray<TrialBalanceRow>(nextTrialBalance));
+      setJournals(asArray<LedgerJournal>(nextJournals));
     },
     [],
   );
@@ -209,6 +233,35 @@ export function GeneralLedgerScreen() {
         method: mapping.purpose === 'tender' ? mapping.method : null,
         active: !mapping.active,
       });
+    });
+
+  const onInspectJournal = async (journalId: string) => {
+    if (!sessionToken) return;
+    setError(null);
+    try {
+      const detail = await getLedgerJournalScoped(sessionToken, journalId);
+      setSelectedJournal(detail && Array.isArray(detail.lines) ? detail : null);
+      setReverseReason('');
+    } catch (err) {
+      setError(l10nErrorMessage(err, l10n));
+    }
+  };
+
+  const onReverseJournal = () =>
+    run(async () => {
+      if (!selectedJournal) return;
+      const posted = await reverseLedgerJournalScoped(sessionToken ?? '', {
+        journalId: selectedJournal.id,
+        reason: reverseReason.trim() || null,
+      });
+      setNotice(
+        l10n.getString(
+          posted ? 'settings-ledger-reversed' : 'settings-ledger-already-reversed',
+        ),
+      );
+      const detail = await getLedgerJournalScoped(sessionToken ?? '', selectedJournal.id);
+      setSelectedJournal(detail && Array.isArray(detail.lines) ? detail : null);
+      setReverseReason('');
     });
 
   const canSaveMapping = accountId !== '' && (purpose !== 'tender' || method.trim() !== '');
@@ -453,6 +506,108 @@ export function GeneralLedgerScreen() {
               )}
             </p>
           </>
+        )}
+      </Card>
+
+      <Card shadow="sm" header={<h2><Localized id="settings-ledger-journals-title">Journals</Localized></h2>}>
+        <p className="general-ledger-hint">
+          <Localized id="settings-ledger-journals-hint">
+            Journals are immutable. A correction posts a mirrored reversal journal and
+            leaves the original readable.
+          </Localized>
+        </p>
+        {journals.length === 0 ? (
+          <p className="general-ledger-hint">
+            <Localized id="settings-ledger-journals-empty">No journals posted yet.</Localized>
+          </p>
+        ) : (
+          <table className="general-ledger-table">
+            <thead>
+              <tr>
+                <th scope="col"><Localized id="settings-ledger-col-date">Posted</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-source">Source</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-description">Description</Localized></th>
+                <th scope="col"><Localized id="settings-ledger-col-actions">Actions</Localized></th>
+              </tr>
+            </thead>
+            <tbody>
+              {journals.map((journal) => (
+                <tr key={journal.id}>
+                  <td className="general-ledger-code">{journal.postedAt}</td>
+                  <td>{journal.sourceType} · {journal.sourceId}</td>
+                  <td>{journal.description}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      onClick={() => void onInspectJournal(journal.id)}
+                      aria-label={l10n.getString('settings-ledger-inspect-journal', {
+                        id: journal.id,
+                      })}
+                    >
+                      <Localized id="settings-ledger-inspect">Inspect</Localized>
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {selectedJournal && (
+          <div className="general-ledger-journal">
+            <h3 className="general-ledger-subtitle">
+              <Localized id="settings-ledger-journal-lines-title">Journal lines</Localized>
+            </h3>
+            <p className="general-ledger-hint">{selectedJournal.id}</p>
+            <table className="general-ledger-table">
+              <thead>
+                <tr>
+                  <th scope="col"><Localized id="settings-ledger-col-code">Code</Localized></th>
+                  <th scope="col"><Localized id="settings-ledger-col-name">Name</Localized></th>
+                  <th scope="col"><Localized id="settings-ledger-col-direction">Side</Localized></th>
+                  <th scope="col"><Localized id="settings-ledger-col-amount">Amount</Localized></th>
+                </tr>
+              </thead>
+              <tbody>
+                {selectedJournal.lines.map((line, index) => (
+                  <tr key={`${line.accountId}:${index}`}>
+                    <td className="general-ledger-code">{line.accountCode}</td>
+                    <td>{line.accountName}</td>
+                    <td>
+                      {line.direction === 'debit' ? (
+                        <Localized id="settings-ledger-debit">Debit</Localized>
+                      ) : (
+                        <Localized id="settings-ledger-credit">Credit</Localized>
+                      )}
+                    </td>
+                    <td className="general-ledger-amount">{money(line.amountMinor, line.currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {selectedJournal.sourceType !== 'reversal' && (
+              <div className="general-ledger-form">
+                <label className="general-ledger-field">
+                  <span><Localized id="settings-ledger-reverse-reason">Reason (optional)</Localized></span>
+                  <input
+                    type="text"
+                    value={reverseReason}
+                    onChange={(event) => setReverseReason(event.target.value)}
+                    aria-label={l10n.getString('settings-ledger-reverse-reason')}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  onClick={() => void onReverseJournal()}
+                  disabled={busy || !sessionToken}
+                >
+                  <Localized id="settings-ledger-reverse">Post reversal</Localized>
+                </button>
+              </div>
+            )}
+          </div>
         )}
       </Card>
 

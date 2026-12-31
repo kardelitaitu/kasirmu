@@ -414,6 +414,9 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::ledger::get_ledger_trial_balance_scoped,
             commands::ledger::get_ledger_income_statement_scoped,
             commands::ledger::get_ledger_balance_sheet_scoped,
+            commands::ledger::list_ledger_journals_scoped,
+            commands::ledger::get_ledger_journal_scoped,
+            commands::ledger::reverse_ledger_journal_scoped,
             // Accounts Receivable (Piutang / Kasbon — Phase 3).
             commands::receivables::list_receivables_scoped,
             commands::receivables::list_customer_receivables_scoped,
