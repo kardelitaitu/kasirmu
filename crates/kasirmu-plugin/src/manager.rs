@@ -30,6 +30,14 @@ pub struct PendingDiscount {
     pub percent: i64,
 }
 
+/// Maximum bytes in an `oz.apply_discount` target. The queue cap
+/// bounds how many discounts Rust retains; this bounds how large
+/// each retained target is, so 64 near-VM-limit strings cannot grow
+/// the Rust-side queue past anything the VM memory cap bounds (the
+/// same class `MAX_HOOK_NAME_BYTES` exists for). A target is
+/// `"cart"` or `"line:<SKU>"`, so 256 bytes is generous for any SKU.
+const MAX_DISCOUNT_TARGET_BYTES: usize = 256;
+
 /// The target spellings `oz.apply_discount` accepts.
 ///
 /// The published contract is `docs/guides/developer/plugin-guide.md:187` —
@@ -41,10 +49,11 @@ pub struct PendingDiscount {
 /// (PLG-QUEUEMONEY-01). Accepting a spelling is not a promise the checkout can
 /// honour it — see `line:` and PLG-LINETARGET-01.
 pub(crate) fn is_supported_discount_target(target: &str) -> bool {
-    target == "cart"
-        || target
-            .strip_prefix("line:")
-            .is_some_and(|sku| !sku.trim().is_empty())
+    target.len() <= MAX_DISCOUNT_TARGET_BYTES
+        && (target == "cart"
+            || target
+                .strip_prefix("line:")
+                .is_some_and(|sku| !sku.trim().is_empty()))
 }
 /// A single loaded plugin's isolated environment and granted capabilities.
 #[derive(Debug)]
@@ -581,8 +590,15 @@ impl PluginManager {
                     // PLG-QUEUEMONEY-01: validate the target spelling
                     // at the binding (see is_supported_discount_target).
                     if !is_supported_discount_target(&target) {
+                        // Echo only a bounded prefix: the refusal for an
+                        // over-long target must not itself copy the whole
+                        // string into the error and every log that prints it.
+                        let shown: String = target.chars().take(64).collect();
                         return Err(mlua::Error::RuntimeError(format!(
-                            "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
+                            "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\" \
+                             (at most {MAX_DISCOUNT_TARGET_BYTES} bytes), got {shown:?} \
+                             ({} bytes)",
+                            target.len()
                         )));
                     }
                     // A poisoned queue must refuse loudly: silently
@@ -597,8 +613,7 @@ impl PluginManager {
                     })?;
                     if guard.len() >= 64 {
                         return Err(mlua::Error::RuntimeError(
-                            "oz.apply_discount: pending discount queue is full"
-                                .to_string(),
+                            "oz.apply_discount: pending discount queue is full".to_string(),
                         ));
                     }
                     guard.push(PendingDiscount {

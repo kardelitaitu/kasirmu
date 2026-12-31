@@ -2373,3 +2373,37 @@ fn degraded_manager_refuses_validate_order_but_prices_at_db_rates() {
     assert!(mgr.calc_line_tax("SKU", 1, 1000, "IDR").unwrap().is_none());
     assert!(mgr.pending_discounts_snapshot().is_empty());
 }
+
+#[test]
+fn oz_apply_discount_target_length_is_bounded() {
+    // The queue cap bounds how MANY discounts Rust retains, but each
+    // queued target was retained at whatever length the plugin handed
+    // over: 64 targets of near-VM-limit strings would grow the
+    // Rust-side queue far past anything the 10 MiB VM cap bounds
+    // (the same class the hook-name cap exists for). A target is
+    // "cart" or "line:<SKU>", so 256 bytes is generous for any SKU;
+    // the boundary itself must still queue, one byte past it and a
+    // huge target must refuse loudly and queue nothing.
+    let lua = r#"
+local at_cap = "line:" .. string.rep("S", 251)
+assert(#at_cap == 256)
+oz.apply_discount(at_cap, 5)
+local over_cap = "line:" .. string.rep("S", 252)
+local ok_over, err_over = pcall(oz.apply_discount, over_cap, 5)
+assert(not ok_over, "257-byte target must be refused")
+assert(
+    string.find(tostring(err_over), "target", 1, true),
+    "refusal must name the target, got: " .. tostring(err_over)
+)
+local huge = "line:" .. string.rep("S", 100000)
+local ok_huge = pcall(oz.apply_discount, huge, 5)
+assert(not ok_huge, "huge target must be refused")
+"#;
+    let (_dir, root) = create_plugin_dir("target-length", lua, &["cart:write"]);
+    let mgr =
+        PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode).unwrap();
+    let queued = mgr.drain_pending_discounts();
+    assert_eq!(queued.len(), 1, "only the at-cap target may queue");
+    assert_eq!(queued[0].target.len(), 256);
+    assert_eq!(queued[0].percent, 5);
+}
