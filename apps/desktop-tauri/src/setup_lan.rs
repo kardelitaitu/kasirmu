@@ -903,6 +903,28 @@ fn apply_uplink_table_lease(
     };
     match event {
         crate::lan_server::TableSyncEvent::LockAcquired(lock) => {
+            // The stamp must parse, like the release gate's
+            // `released_at` and the claim gate's `requested_at`:
+            // the tracker judges an acquire stamp only for
+            // stale-replay ordering and fails open when it cannot
+            // parse, so a garbled `acquired_at` installed a live
+            // lease that was announced and re-broadcast, and the
+            // garbled stamp then sat in the tracker as the lease
+            // epoch both ordering guards fail open against -- a
+            // replayed prior-epoch claim overwrote the lease and a
+            // stale prior-epoch release cleared it. No producer
+            // mints a non-RFC-3339 stamp, so refusing whole loses
+            // no legitimate claim; a garbled renewal likewise
+            // leaves the live lease and its parseable epoch intact.
+            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none() {
+                tracing::warn!(
+                    table_id = %lock.table_id,
+                    terminal = %lock.terminal_id,
+                    acquired_at = %lock.acquired_at,
+                    "refusing a replicated table acquire with an unparseable stamp"
+                );
+                return None;
+            }
             match trk.try_acquire(lock.clone(), now_ms) {
                 Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
                 Err(holder) => {

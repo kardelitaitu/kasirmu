@@ -1455,6 +1455,74 @@ fn garbled_release_stamp_is_refused_whole_and_clears_nothing() {
 }
 
 #[test]
+fn garbled_acquire_stamp_is_refused_whole_and_installs_nothing() {
+    // Sibling of the garbled-release gate: the tracker judges an
+    // acquire stamp only for stale-replay ordering and fails open
+    // when it cannot parse, so a claim carrying a garbled
+    // `acquired_at` installed a live lease, was announced to the
+    // UI, and was re-broadcast to peers, even though no producer
+    // in this system mints a non-RFC-3339 stamp (both claim doors
+    // stamp chrono UTC). Worse, the garbled stamp then sits in the
+    // tracker as the lease epoch, where both ordering guards fail
+    // open against it: a replayed prior-epoch claim from the same
+    // terminal overwrites the live lease, and a stale prior-epoch
+    // release clears it. Refuse the frame whole, like the release
+    // and claim gates: nothing installs, nothing is announced or
+    // re-broadcast, and a garbled renewal leaves the live lease
+    // (and its parseable epoch) untouched. A well-stamped claim
+    // still acquires.
+    let now_ms = 1_800_000_000_000;
+    for stamp in [
+        "",
+        "not-a-stamp",
+        "2026-13-40T99:99:99Z",
+        " 2026-12-29T07:00:00Z",
+    ] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.acquired_at = stamp.to_string();
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms),
+            None,
+            "an acquire with garbled stamp {stamp:?} must not be announced"
+        );
+        assert!(
+            tracker.read().unwrap().active_leases(now_ms).is_empty(),
+            "an acquire with garbled stamp {stamp:?} must install nothing"
+        );
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+
+    // A garbled renewal from the holder must not replace the live
+    // lease epoch: the original lease stays, so the stale-release
+    // ordering guard keeps judging against a parseable stamp.
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut event = table_lock_event("terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+        lock.acquired_at = "not-a-stamp".to_string();
+        lock.held_cart_id = Some("cart-replayed".to_string());
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+        None,
+        "a holder renewal with a garbled stamp must not be announced"
+    );
+    let leases = tracker.read().unwrap().active_leases(now_ms + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].acquired_at, "2026-12-29T07:00:00Z");
+    assert_eq!(leases[0].held_cart_id, None);
+}
+
+#[test]
 fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
     // The uplink handler used to re-broadcast the raw frame to every
     // other peer BEFORE judging it, so a refused acquire (another
