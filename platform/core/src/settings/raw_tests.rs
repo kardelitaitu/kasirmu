@@ -2265,6 +2265,56 @@ fn validated_value_canonicalises_currency_and_credit_but_tax_is_exact() {
     );
 }
 
+/// A case variant of a typed key is the whitespace-padded key's twin:
+/// the gate matches typed arms by exact spelling and every canonical
+/// reader reads the exact row, so `Credit.Max_Limit` admitted here
+/// lands as a distinct inert row — the save reports success, the
+/// ceiling silently never takes effect, and the garbage the exact
+/// spelling refuses (`-1`) is stored verbatim. The mirror door
+/// already refuses these spellings; the canonical gate is the one
+/// definition both doors apply, so it refuses them itself. Case
+/// variants of ordinary keys stay distinct rows (open namespace).
+#[test]
+fn validated_value_refuses_case_variants_of_typed_keys() {
+    for canonical in [
+        keys::DEFAULT_CURRENCY,
+        "store.default_currency",
+        keys::RATE_SYNC_BASE_CURRENCY,
+        keys::CREDIT_MAX_LIMIT,
+        keys::CREDIT_REMINDER_INTERVAL,
+        keys::RECEIPT_MARGIN_TOP,
+        keys::RECEIPT_MARGIN_BOTTOM,
+        keys::RECEIPT_MARGIN_LEFT,
+        keys::RECEIPT_MARGIN_RIGHT,
+        keys::TAX_ROUNDING_MODE,
+    ] {
+        let variant = canonical.to_ascii_uppercase();
+        for value in ["-1", "garbage"] {
+            let err = Settings::validated_value(&variant, value, "term-a")
+                .expect_err("case variant of a typed key must refuse");
+            assert!(
+                matches!(err, PlatformError::Validation { field: "key", .. }),
+                "{variant}: refusal is a key Validation, got: {err}"
+            );
+            assert!(
+                err.to_string().contains(canonical),
+                "{variant}: refusal names the exact spelling {canonical}, got: {err}"
+            );
+        }
+    }
+    // A valid value under a variant spelling refuses too: admitted, it
+    // would still write the inert row no reader reads.
+    assert!(
+        Settings::validated_value("Currency.Default", "USD", "term-a").is_err(),
+        "valid value, variant spelling: still the inert-row refusal"
+    );
+    assert_eq!(
+        Settings::validated_value("Future.Note", "keep", "term-a").unwrap(),
+        "keep",
+        "case variants of ordinary keys stay distinct rows"
+    );
+}
+
 // ── Settings bounds (Wave 2): open namespace, bounded rows ──────────
 
 #[test]
