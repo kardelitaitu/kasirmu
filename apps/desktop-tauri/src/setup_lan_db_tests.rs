@@ -1024,6 +1024,115 @@ fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
     assert_eq!(probe.kds_announce_count(), 0);
 }
 
+#[test]
+fn a_kds_bump_for_a_ticket_two_stores_claim_applies_to_neither() {
+    // The bump frame names a ticket and a line but no store, so the
+    // same (ticket, line) pair held by two open stores is two rows
+    // with one identity -- the ambiguity the KDS snapshot rebuild
+    // already refuses whole, and table status refuses by moving
+    // neither copy. Fanning the frame out to every store let one
+    // store's peer bump the other store's dish too.
+    let probe = UplinkProbe::new();
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("open a store");
+        let db = conn.lock().expect("lock the store");
+        db.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status)
+             VALUES ('s-shared', 1000, 'USD', 1, 'completed');
+             INSERT INTO kds_orders (id, sale_id, status, received_at)
+             VALUES ('o-shared', 's-shared', 'pending', '2026-12-30T00:00:00Z');
+             INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, item_status)
+             VALUES ('l-shared', 'o-shared', 'SKU-1', 'Nasi Goreng', 1, 'pending');",
+        )
+        .expect("seed the shared ticket");
+    }
+    // A ticket only store-a holds, to prove the refusal is scoped to
+    // the ambiguous identity rather than to multi-store installs.
+    {
+        let conn = probe.manager.open_store("store-a").expect("reopen store-a");
+        let db = conn.lock().expect("lock store-a");
+        db.execute_batch(
+            "INSERT INTO kds_orders (id, sale_id, status, received_at)
+             VALUES ('o-unique', 's-shared', 'pending', '2026-12-30T00:00:00Z');
+             INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, item_status)
+             VALUES ('l-unique', 'o-unique', 'SKU-1', 'Nasi Goreng', 1, 'pending');",
+        )
+        .expect("seed the unique ticket");
+    }
+    let bump = |order: &str, line: &str| {
+        serde_json::to_string(&KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
+            kds_order_id: order.to_string(),
+            sale_id: "s-shared".to_string(),
+            line_item_id: line.to_string(),
+            stations: Vec::new(),
+            to_status: "preparing".to_string(),
+            bumped_by: Some("peer".to_string()),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+    let line_status = |store_id: &str, line: &str| -> String {
+        let conn = probe.manager.open_store(store_id).expect("reopen a store");
+        let db = conn.lock().expect("lock the store");
+        db.query_row(
+            "SELECT item_status FROM kds_line_items WHERE id = ?1",
+            [line],
+            |r| r.get(0),
+        )
+        .expect("read the line")
+    };
+
+    probe.run(&bump("o-shared", "l-shared"));
+    assert_eq!(
+        probe.kds_announce_count(),
+        0,
+        "an ambiguous ticket must not be announced"
+    );
+    for store_id in ["store-a", "store-b"] {
+        assert_eq!(
+            line_status(store_id, "l-shared"),
+            "pending",
+            "{store_id} must not take a bump that names no store"
+        );
+    }
+
+    // A whole-ticket frame for the same ambiguous id is refused the
+    // same way: neither copy goes ready.
+    probe.run(
+        &serde_json::to_string(&KdsSyncEvent::OrderReady(KdsOrderReady {
+            kds_order_id: "o-shared".to_string(),
+            sale_id: "s-shared".to_string(),
+            stations: Vec::new(),
+            display_number: None,
+            ready_at: None,
+            bumped_by: Some("peer".to_string()),
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+    assert_eq!(probe.kds_announce_count(), 0);
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("reopen a store");
+        let db = conn.lock().expect("lock the store");
+        let status: String = db
+            .query_row(
+                "SELECT status FROM kds_orders WHERE id = 'o-shared'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("read the ticket");
+        assert_eq!(status, "pending", "{store_id} ticket must not go ready");
+    }
+
+    probe.run(&bump("o-unique", "l-unique"));
+    assert_eq!(line_status("store-a", "l-unique"), "preparing");
+    assert_eq!(
+        probe.kds_announce_count(),
+        1,
+        "a uniquely held ticket still lands and announces"
+    );
+}
+
 /// Seed a file-backed global db and wrap it in an AppState for configure().
 fn lan_app_with_settings(
     name: &str,

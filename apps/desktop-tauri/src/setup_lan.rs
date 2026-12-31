@@ -341,13 +341,28 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
     let trimmed = raw_msg.trim();
     if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
         if let Ok(event) = serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed) {
+            // A KDS frame names a ticket (and, for a bump, a line) but
+            // no store, so an identity two open stores both hold is
+            // ambiguous: fanning the frame out to every store let one
+            // store's peer move the other store's ticket too -- the
+            // same ambiguity the snapshot rebuild below refuses whole
+            // and table status refuses by moving neither copy. An
+            // ambiguous identity moves neither row; a uniquely held
+            // one applies to its holder only. A store that cannot be
+            // read withholds only itself, matching table status.
+            let holders = kds_event_holders(ctx.db_manager, &event);
             let mut outcomes = Vec::new();
-            for store_id in ctx.db_manager.open_store_ids() {
-                if let Ok(conn) = ctx.db_manager.open_store(&store_id)
-                    && let Ok(db) = conn.lock()
-                {
-                    outcomes.push(apply_uplink_kds_event(&db, &event));
-                }
+            if holders.len() > 1 {
+                tracing::warn!(
+                    holders = holders.len(),
+                    "refusing a replicated KDS event: the ticket id is claimed by two stores and the frame names no store"
+                );
+                outcomes.push(KdsStoreOutcome::NotApplied);
+            } else if let Some(store_id) = holders.first()
+                && let Ok(conn) = ctx.db_manager.open_store(store_id)
+                && let Ok(db) = conn.lock()
+            {
+                outcomes.push(apply_uplink_kds_event(&db, &event));
             }
 
             // A partial rebuild must never replace the cache: one unreadable
@@ -891,6 +906,58 @@ fn apply_uplink_table_lease(
         }
         _ => None,
     }
+}
+
+/// The open stores holding the identity a KDS frame names: the
+/// (ticket, line) pair for a bump, the ticket alone for a ready or
+/// recall. `OrderPlaced` names no row this shell ingests, so it has
+/// no holders and applies nowhere, as before. A store that cannot
+/// be opened, locked or read withholds only itself and logs, rather
+/// than flattening its read error into "does not hold it" silently.
+fn kds_event_holders(
+    db_manager: &platform_core::StoreDatabaseManager,
+    event: &crate::lan_server::KdsSyncEvent,
+) -> Vec<String> {
+    let (order_id, line_id) = match event {
+        crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
+            (bump.kds_order_id.as_str(), Some(bump.line_item_id.as_str()))
+        }
+        crate::lan_server::KdsSyncEvent::OrderReady(ready) => (ready.kds_order_id.as_str(), None),
+        crate::lan_server::KdsSyncEvent::Recalled(recalled) => {
+            (recalled.kds_order_id.as_str(), None)
+        }
+        crate::lan_server::KdsSyncEvent::OrderPlaced(_) => return Vec::new(),
+    };
+    let mut holders = Vec::new();
+    for store_id in db_manager.open_store_ids() {
+        let held = db_manager.open_store(&store_id).ok().and_then(|conn| {
+            conn.lock().ok().map(|db| {
+                let store = kasirmu_core::db::Store::new(&db);
+                match line_id {
+                    Some(line_id) => store
+                        .get_kds_order_lines(order_id)
+                        .map(|lines| lines.iter().any(|line| line.id == line_id)),
+                    None => store.get_kds_order(order_id).map(|order| order.is_some()),
+                }
+            })
+        });
+        match held {
+            Some(Ok(true)) => holders.push(store_id),
+            Some(Ok(false)) => {}
+            Some(Err(e)) => tracing::warn!(
+                error = %e,
+                store = %store_id,
+                order = %order_id,
+                "could not check a store for a replicated KDS event"
+            ),
+            None => tracing::warn!(
+                store = %store_id,
+                order = %order_id,
+                "a store was unavailable while checking a replicated KDS event"
+            ),
+        }
+    }
+    holders
 }
 
 /// Apply one replicated KDS event to one open store database.
