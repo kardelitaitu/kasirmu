@@ -33,6 +33,8 @@ use crate::error::PaymentError;
 use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
+use super::gateway_id_segment;
+
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
 /// passed directly to `env` functions.
 const STRIPE_SECRET_KEY_ENV: &str = "STRIPE_SECRET_KEY";
@@ -600,7 +602,10 @@ impl PaymentProcessor for StripePaymentProcessor {
         // response, not a second charge.
         let (status, body) = self
             .post(
-                &format!("/payment_intents/{transaction_id}/capture"),
+                &format!(
+                    "/payment_intents/{}/capture",
+                    gateway_id_segment(transaction_id)?
+                ),
                 vec![],
                 None,
             )
@@ -646,7 +651,10 @@ impl PaymentProcessor for StripePaymentProcessor {
         // original captured amount is the only ceiling its echo can
         // be checked against (the QRIS full-refund twin).
         let (status, body) = self
-            .get(&format!("/payment_intents/{transaction_id}"))
+            .get(&format!(
+                "/payment_intents/{}",
+                gateway_id_segment(transaction_id)?
+            ))
             .await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &body));
@@ -769,7 +777,10 @@ impl PaymentProcessor for StripePaymentProcessor {
         // not a second state change, so a retry cannot double-apply.
         let (status, body) = self
             .post(
-                &format!("/payment_intents/{transaction_id}/cancel"),
+                &format!(
+                    "/payment_intents/{}/cancel",
+                    gateway_id_segment(transaction_id)?
+                ),
                 vec![],
                 None,
             )
@@ -801,7 +812,10 @@ impl PaymentProcessor for StripePaymentProcessor {
 
     async fn receipt(&self, transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
         let (status, body) = self
-            .get(&format!("/payment_intents/{transaction_id}"))
+            .get(&format!(
+                "/payment_intents/{}",
+                gateway_id_segment(transaction_id)?
+            ))
             .await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &body));

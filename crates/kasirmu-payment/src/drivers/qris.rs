@@ -60,6 +60,8 @@ use crate::error::PaymentError;
 use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
+use super::gateway_id_segment;
+
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
 /// passed directly to `env` functions.
 const MIDTRANS_SERVER_KEY_ENV: &str = "MIDTRANS_SERVER_KEY";
@@ -750,7 +752,9 @@ impl QrisPaymentProcessor {
         &self,
         order_id: &str,
     ) -> Result<TransactionStatusResponse, PaymentError> {
-        let (status, text) = self.get_json(&format!("/{order_id}/status")).await?;
+        let (status, text) = self
+            .get_json(&format!("/{}/status", gateway_id_segment(order_id)?))
+            .await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &text));
         }
@@ -845,7 +849,9 @@ impl QrisPaymentProcessor {
     /// Poll the transaction status until settlement or failure.
     async fn poll_status(&self, order_id: &str) -> Result<TransactionStatusResponse, PaymentError> {
         for attempt in 1..=MAX_POLL_ATTEMPTS {
-            let (status, text) = self.get_json(&format!("/{order_id}/status")).await?;
+            let (status, text) = self
+                .get_json(&format!("/{}/status", gateway_id_segment(order_id)?))
+                .await?;
 
             if !(200..300).contains(&status) {
                 return Err(Self::parse_error(status, &text));
@@ -1177,7 +1183,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         });
 
         let (status, text) = self
-            .post_json(&format!("/{transaction_id}/refund"), refund_body)
+            .post_json(
+                &format!("/{}/refund", gateway_id_segment(transaction_id)?),
+                refund_body,
+            )
             .await?;
 
         if !(200..300).contains(&status) {
@@ -1270,7 +1279,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// Cancel/void a pending QRIS transaction.
     async fn void(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError> {
         let (status, text) = self
-            .post_json(&format!("/{transaction_id}/cancel"), serde_json::json!({}))
+            .post_json(
+                &format!("/{}/cancel", gateway_id_segment(transaction_id)?),
+                serde_json::json!({}),
+            )
             .await?;
 
         if !(200..300).contains(&status) {

@@ -1378,3 +1378,57 @@ async fn stripe_authorize_still_needing_action_is_issued_not_confirmed() {
     assert!(!result.success);
     assert_eq!(result.phase, PaymentPhase::Issued);
 }
+
+#[tokio::test]
+async fn stripe_void_crafted_transaction_id_cannot_become_a_capture() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // The transaction id is interpolated into the request path. An id
+    // carrying `/capture?x=` used to turn void() into a POST to the
+    // capture endpoint of another intent (the `/cancel` suffix became
+    // the query value) — a void that captures money. The id must travel
+    // as ONE percent-encoded path segment, and a blank id must refuse
+    // locally instead of addressing the collection endpoint.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_victim/capture?x=","amount":1000,"amount_received":0,"currency":"usd","status":"canceled"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    let result = proc.void("pi_victim/capture?x=").await.unwrap();
+    assert!(result.success);
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].url.path(),
+        "/payment_intents/pi_victim%2Fcapture%3Fx%3D/cancel",
+        "the id must be one encoded segment naming the cancel endpoint"
+    );
+    assert_eq!(reqs[0].url.query(), None);
+
+    for blank in ["", "   "] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"id":"","amount":1000,"amount_received":0,"currency":"usd","status":"canceled"}"#,
+            ))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc
+            .void(blank)
+            .await
+            .expect_err("a blank transaction id must refuse locally");
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{blank:?}: {err:?}"
+        );
+        assert!(
+            server.received_requests().await.unwrap().is_empty(),
+            "{blank:?}: no gateway request may be sent for a blank id"
+        );
+    }
+}

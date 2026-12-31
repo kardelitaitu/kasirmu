@@ -29,6 +29,8 @@ use crate::error::PaymentError;
 use crate::processor::require_bounded_amount;
 use crate::types::{PaymentMethod, PaymentPhase, PaymentReceipt, PaymentRequest, PaymentResult};
 
+use super::gateway_id_segment;
+
 /// Default base URL for the Square API.
 const SQUARE_API_BASE: &str = "https://connect.squareup.com/v2";
 
@@ -549,7 +551,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
     }
 
     async fn capture(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError> {
-        let path = format!("/payments/{transaction_id}/complete");
+        let path = format!("/payments/{}/complete", gateway_id_segment(transaction_id)?);
         let (status, body_text) = self.post(&path, &serde_json::json!({})).await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &body_text));
@@ -592,7 +594,12 @@ impl PaymentProcessor for SquarePaymentProcessor {
         // amount is bare minor units, so a currency differing from the
         // charge would refund the wrong value — refuse the mismatch
         // before submitting.
-        let (status, body_text) = self.get(&format!("/payments/{transaction_id}")).await?;
+        let (status, body_text) = self
+            .get(&format!(
+                "/payments/{}",
+                gateway_id_segment(transaction_id)?
+            ))
+            .await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &body_text));
         }
@@ -676,7 +683,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
     }
 
     async fn void(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError> {
-        let path = format!("/payments/{transaction_id}/cancel");
+        let path = format!("/payments/{}/cancel", gateway_id_segment(transaction_id)?);
         let (status, body_text) = self.post(&path, &serde_json::json!({})).await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &body_text));
@@ -704,7 +711,7 @@ impl PaymentProcessor for SquarePaymentProcessor {
     }
 
     async fn receipt(&self, transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
-        let path = format!("/payments/{transaction_id}");
+        let path = format!("/payments/{}", gateway_id_segment(transaction_id)?);
         let (status, body_text) = self.get(&path).await?;
         if !(200..300).contains(&status) {
             return Err(Self::parse_error(status, &body_text));
