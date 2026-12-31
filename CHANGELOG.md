@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Tablet table leases refuse garbled held carts and discovered entries**: a replicated acquire whose present `held_cart_id` is blank, padded, or control-carrying is refused whole (an absent cart stays legitimate), and a discovery-snapshot entry with an unparseable `acquired_at` or a garbled present `held_cart_id` is likewise refused whole — neither installed nor announced — instead of squatting under a cart key no release can match.
+
 - **Desktop KDS cache lends nothing without a session**: a scoped refresh whose session cannot be resolved reuses no cached ticket's lines or station routing and carries none over, instead of letting a same-id foreign ticket lend another store's lines to a live order; live orders are re-read live.
 
 - **Table section rename is double-tap safe per section**: a second tap on rename Save while the first rename is in flight is dropped in the UI instead of re-writing every table in the section from the pre-rename row and persisting the section list twice; renaming a different section mid-flight still works, and a refused rename can be retried deliberately.
