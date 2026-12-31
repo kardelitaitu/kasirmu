@@ -309,3 +309,20 @@ fn reporting_manifest_passes_kernel_validation() {
     assert_eq!(manifest.capabilities, ["read:inventory", "read:sales"]);
     assert!(manifest.database_namespace.is_empty());
 }
+
+#[test]
+fn reporting_handlers_stay_unwired() {
+    // handlers.rs is a record of why the `sale.completed` projection
+    // was removed, not a module: lib.rs deliberately declares no
+    // `mod handlers`. Wiring it back in is the first step to
+    // resurrecting a handler in a shell that owns no domain surface,
+    // and nothing else in this crate would notice — the file is
+    // doc-comments only, so it compiles clean the moment it is wired.
+    let lib = include_str!("lib.rs");
+    for wiring in ["\nmod handlers;", "\npub mod handlers;"] {
+        assert!(
+            !lib.contains(wiring),
+            "lib.rs wires the retired handlers record back into the crate"
+        );
+    }
+}
