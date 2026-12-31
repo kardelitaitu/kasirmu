@@ -52,7 +52,13 @@ pub struct MessageVisitor<'a>(
 /// shape), while `card_type` stays. The auth/payment names (`auth`,
 /// `otp`, `cvv`, `cookie`, `bearer`), the bearer-shaped `session`,
 /// `jwt` and `totp`, and the one-word `privatekey` are segments in
-/// their own right.
+/// their own right. Segmentation splits the compound credentials
+/// themselves -- `passWord` is `pass` + `word`, `passPhrase` is
+/// `pass` + `phrase` -- so those pairs redact too, as does
+/// `gift` + `card` (a bare `gift_card` field carries the bearer
+/// number, or a whole-card Debug containing it; the one-word
+/// `giftcard` is a segment). `licence`/`license` join the key
+/// owners: the licence key is the paid credential.
 /// Acronym-led camelCase segments at the acronym's end
 /// (`APIToken` is `API` + `Token`, `PINCode` is `PIN` + `Code`), and
 /// a numbered field (`password1`, `api1_key`) matches its unnumbered segment.
@@ -78,6 +84,7 @@ fn is_credential_field(name: &str) -> bool {
         "session",
         "jwt",
         "totp",
+        "giftcard",
     ];
     // Split on `_`/`-`/`.` and on camelCase humps, so the camelCase
     // spellings JSON APIs use segment like the snake_case ones:
@@ -120,6 +127,8 @@ fn is_credential_field(name: &str) -> bool {
         "master",
         "encryption",
         "signing",
+        "licence",
+        "license",
     ];
     segments
         .iter()
@@ -128,6 +137,9 @@ fn is_credential_field(name: &str) -> bool {
             (KEY_OWNERS.contains(&unnumbered(&pair[0])) && unnumbered(&pair[1]) == "key")
                 || (unnumbered(&pair[0]) == "key" && KEY_OWNERS.contains(&unnumbered(&pair[1])))
                 || (unnumbered(&pair[0]) == "card" && unnumbered(&pair[1]) == "number")
+                || (unnumbered(&pair[0]) == "pass"
+                    && matches!(unnumbered(&pair[1]), "word" | "phrase"))
+                || (unnumbered(&pair[0]) == "gift" && unnumbered(&pair[1]) == "card")
         })
 }
 
