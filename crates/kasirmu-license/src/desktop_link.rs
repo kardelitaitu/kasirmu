@@ -79,12 +79,23 @@ pub struct PairingPollResponse {
 }
 
 /// A PKCE pair for one link attempt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pkce {
     /// The secret half; sent only to the licence server at `/start`.
     pub verifier: String,
     /// The S256 of the verifier; travels to Google in the consent URL.
     pub challenge: String,
+}
+
+/// Redacted: the verifier is the secret half and never prints
+/// (check-secret-debug gate); the challenge is public and stays.
+impl std::fmt::Debug for Pkce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pkce")
+            .field("verifier", &"<redacted>")
+            .field("challenge", &self.challenge)
+            .finish()
+    }
 }
 
 /// Derives the S256 challenge for a verifier (RFC 7636 §4.2).

@@ -182,6 +182,26 @@ fn generate_pkce_produces_a_usable_fresh_pair() {
     );
 }
 
+#[test]
+fn pkce_debug_never_prints_the_verifier() {
+    // The verifier is the secret half of the pair: a derived Debug would
+    // leak it into any log line that formats a Pkce, letting a reader of
+    // the log complete the exchange the challenge was meant to bind.
+    let pair = Pkce {
+        verifier: "SENTINEL-pkce-verifier".into(),
+        challenge: "challenge-visible".into(),
+    };
+    let rendered = format!("{pair:?} {pair:#?}");
+    assert!(
+        !rendered.contains("SENTINEL-pkce-verifier"),
+        "the verifier must never print: {rendered}"
+    );
+    assert!(
+        rendered.contains("challenge-visible"),
+        "the public challenge stays visible for diagnosis: {rendered}"
+    );
+}
+
 #[cfg(feature = "sync-http")]
 #[tokio::test]
 async fn start_desktop_link_posts_the_verifier_and_returns_the_consent_url() {
