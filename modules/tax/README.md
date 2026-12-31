@@ -41,6 +41,8 @@ already be written by a mid-loop refusal; they are recomputed on retry. A
 successful computation is not idempotent — re-running it on an already-taxed
 sale adds the folds again.
 
+Known hazard, pinned not fixed: cart-preview `tax_minor` is the *total* tax (inclusive + exclusive) while `has_exclusive` is a bare boolean, so adding `tax_minor` to the payable whenever `has_exclusive` is true double-adds the inclusive portion under mixed rates. The fix is an exclusive-only amount on the preview result consumed by the POS screens; until then `hazard_cart_preview_payable_double_adds_inclusive_tax_under_mixed_rates` pins the divergence exactly.
+
 `TaxRate::display_rate` is sign-aware: a corrupt stored/wire row carrying a
 negative `rate_bps` displays truthfully (e.g. `-1.50%`) rather than garbling
 through signed division. `TaxRateScope::classify` refuses a present-but-blank

@@ -40,7 +40,7 @@ a key scheme changes.
 - **Reads are branch-tolerant; writes use exactly one derivation.** `decrypt`
   accepts whichever candidate key authenticates the row: the legacy family
   derivation, the master-key HMAC derivation, or an installed per-install key.
-  `encrypt` selects by `portable_key`: install key, else master key, else legacy.
+  `encrypt` selects by `portable_key_checked`: install key, else master key, else legacy — and refuses a malformed or all-zero master key outright (even with an install key present), and refuses the legacy derivation when confidential writes are required. `portable_key` is the tolerant read-side selector, now `#[cfg(test)]`-only; no writer or current-writer predicate may use it.
 - **Envelope v2 writes, v1+v2 reads.** New rows are surveyable by
   version + key-id; pre-v2 rows keep decrypting. Downgrading to a
   pre-v2 binary after v2 rows exist fails closed on those rows.
@@ -54,6 +54,7 @@ a key scheme changes.
   `set_previous_install_key([0u8; 32])` return `false` and install nothing —
   the previous-key slot does not keep zero as a read candidate either. Any
   key with a non-zero byte is unaffected.
+- **Current-writer predicates refuse when the writer refuses.** `is_current_license_api_key_seal`, `opens_under_current_key_only` and `is_current_envelope` answer `false` for every row, and `current_key_id` returns empty, whenever the checked writer would refuse (malformed/all-zero master, or confidential writes required with only the legacy derivation available) — a sweep can no longer report a clean no-op over publicly known material. `master_key_derivation_active` is `true` only for a valid master key (all-zero and malformed report `false`, undistinguished). `rewrap_license_api_key` resolves the checked key before its empty/already-current shortcuts, so a refusing sweep errors instead of succeeding silently.
 - **Portable derivation is obfuscation, not confidentiality.** It is documented
   as such in the source; the master key is opt-in.
 - `#![deny(unsafe_code)]` at the crate root.
