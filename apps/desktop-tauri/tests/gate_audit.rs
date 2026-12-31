@@ -728,7 +728,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("qris_listener", 1, &["SALES_PROCESS"]),
     ("receipt_format", 2, &["SETTINGS_EDIT"]),
     ("receivables", 0, &[]),
-    ("refunds", 3, &["SALES_PROCESS", "SALES_REFUND"]),
+    // 3 -> 0: tablet refund bodies delegate to kasirmu_bridge::refunds
+    // (849438925); gates still run there and are pinned under the desktop
+    // refunds row (bridge root). Tablet census sees only the shell root.
+    ("refunds", 0, &[]),
     // 2 -> 3 by the same d635b58f0 as the desktop row.
     ("regional", 3, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // The tablet ledger landed in 3c793f8e3 and still sits at the top of
@@ -813,7 +816,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
             "TERMINALS_REGISTER",
         ],
     ),
-    ("void", 1, &["SALES_VOID"]),
+    // 1 -> 0: tablet void delegates to kasirmu_bridge::void (2594f42c7);
+    // SALES_VOID gate still runs there, pinned under the desktop void row.
+    ("void", 0, &[]),
     ("workspaces", 0, &[]),
 ];
 
