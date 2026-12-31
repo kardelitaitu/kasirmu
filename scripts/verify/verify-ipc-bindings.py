@@ -13,7 +13,11 @@ against the committed copies (needs a Rust toolchain; CI runs this leg
 in the cargo-check job, check.sh runs invariants + self-test).
 
 --self-test plants drift (renamed field, dropped command, raw-invoke
-import) in temp copies and proves each is caught.
+import) in temp copies and proves each is caught, and grades a synthetic
+fixture tree through check_dir/check_registry (forbidden cross-shell
+commands, missing typ exports/files, registry mismatches, and a registry
+source with no PILOT_COMMANDS/collect_commands! definition, which must be
+refused by name rather than crash).
 """
 from __future__ import annotations
 import argparse, pathlib, re, shutil, subprocess, sys, tempfile
@@ -43,13 +47,15 @@ def _routing_errors(name: str, text: str) -> list[str]:
         errs.append(f"{name}: raw Tauri invoke import present")
     return errs
 
+MONEY_FIELDS = ["rate_millionths: number", "affected_products: number", "unreviewed_count: number", "total_minor: number", "minor_units: number", "cost_minor: number", "sale_total_minor: number", "shift_sales_minor: number", "current_qty: number", "price_minor: number", "gross_profit_minor: number", "margin_minor: number", "amountMinor: number", "totalMinor: number", "maxLimitMinor: number", "unitPriceMinor: number", "baseTotalMinor: number", "discountMinor: number", "tenderedMinor: number", "newPriceMinor: number", "cogsMinor: number", "grossProfitMinor: number", "currentMinor: number", "totalOutstandingMinor: number", "discount_minor: number", "openingBalanceMinor: number", "value_minor: number", "min_order_minor: number", "unit_cost_minor: number", "line_total_minor: number", "subtotal_minor: number", "tax_minor: number", "monthly_take_home_minor: number | null", "bundle_price_minor: number", "unit_price_minor: number", "tendered_minor: number", "base_total_minor: number", "tip_minor: number", "service_charge_minor: number", "initial_balance_minor: number", "current_balance_minor: number", "initial_amount_minor: number", "amount_minor: number", "balance_after_minor: number", "balance_minor: number", "rate_bps: number", "rateBps: number", "lineTotalMinor: number", "total_revenue_minor: number", "discount_total_minor: number", "net_revenue_minor: number", "void_total_minor: number", "refund_minor: number", "taxMinor: number", "tipMinor: number", "serviceChargeMinor: number"]
+
 def _command_field_errors(name: str, text: str, commands: list[str]) -> list[str]:
     """Pilot command presence and money fields as TS number, never bigint."""
     errs = []
     for cmd in commands:
         if f'"{cmd}"' not in text:
             errs.append(f"{name}: pilot command {cmd} missing from bindings")
-    for field in ["rate_millionths: number", "affected_products: number", "unreviewed_count: number", "total_minor: number", "minor_units: number", "cost_minor: number", "sale_total_minor: number", "shift_sales_minor: number", "current_qty: number", "price_minor: number", "gross_profit_minor: number", "margin_minor: number", "amountMinor: number", "totalMinor: number", "maxLimitMinor: number", "unitPriceMinor: number", "baseTotalMinor: number", "discountMinor: number", "tenderedMinor: number", "newPriceMinor: number", "cogsMinor: number", "grossProfitMinor: number", "currentMinor: number", "totalOutstandingMinor: number", "discount_minor: number", "openingBalanceMinor: number", "value_minor: number", "min_order_minor: number", "unit_cost_minor: number", "line_total_minor: number", "subtotal_minor: number", "tax_minor: number", "monthly_take_home_minor: number | null", "bundle_price_minor: number", "unit_price_minor: number", "tendered_minor: number", "base_total_minor: number", "tip_minor: number", "service_charge_minor: number", "initial_balance_minor: number", "current_balance_minor: number", "initial_amount_minor: number", "amount_minor: number", "balance_after_minor: number", "balance_minor: number", "rate_bps: number", "rateBps: number", "lineTotalMinor: number", "total_revenue_minor: number", "discount_total_minor: number", "net_revenue_minor: number", "void_total_minor: number", "refund_minor: number", "taxMinor: number", "tipMinor: number", "serviceChargeMinor: number"]:
+    for field in MONEY_FIELDS:
         if field not in text:
             errs.append(f"{name}: money field not TS number: {field}")
     # POS ambient door retired 2026-12-26: neither shell may promise
@@ -85,21 +91,31 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
             + _command_field_errors(name, text, commands)
             + _shared_shape_errors(name, text))
 
-def check_registry(name: str, text: str) -> list[str]:
+def check_registry(name: str, text: str, src: str | None = None) -> list[str]:
     """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
-    # The registry splits across ipc_specta*.rs siblings (builder in
-    # ipc_specta_builder.rs since the 1000-line split, both shells);
-    # PILOT_COMMANDS stays in ipc_specta.rs, which sorts first.
-    shell = ROOT / SHELLS[name]
-    src = "\n".join(f.read_text() for f in sorted(shell.parent.glob("ipc_specta*.rs")))
+    if src is None:
+        # The registry splits across ipc_specta*.rs siblings (builder in
+        # ipc_specta_builder.rs since the 1000-line split, both shells);
+        # PILOT_COMMANDS stays in ipc_specta.rs, which sorts first.
+        shell = ROOT / SHELLS[name]
+        src = "\n".join(f.read_text() for f in sorted(shell.parent.glob("ipc_specta*.rs")))
     # Anchored on the definition/macro bracket so doc mentions of
     # PILOT_COMMANDS / collect_commands! cannot shadow the registry.
-    pilot = set(re.findall(r'"([a-z0-9_]+)"',
-                           re.search(r"PILOT_COMMANDS[^=]*=\s*&\[(.*?)\];", src, re.S).group(1)))
-    collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)",
-                             re.search(r"collect_commands!\[(.*?)\]\)", src, re.S).group(1)))
-    generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))
+    # A registry source with no definition at all is a finding, not a
+    # crash: .group(1) on a failed search raised AttributeError, so the
+    # gate died with a traceback naming neither shell nor registry.
+    pilot_m = re.search(r"PILOT_COMMANDS[^=]*=\s*&\[(.*?)\];", src, re.S)
+    collect_m = re.search(r"collect_commands!\[(.*?)\]\)", src, re.S)
     errs = []
+    if pilot_m is None:
+        errs.append(f"{name}: no PILOT_COMMANDS definition in registry source")
+    if collect_m is None:
+        errs.append(f"{name}: no collect_commands! invocation in registry source")
+    if errs:
+        return errs
+    pilot = set(re.findall(r'"([a-z0-9_]+)"', pilot_m.group(1)))
+    collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)", collect_m.group(1)))
+    generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))
     if pilot != collect:
         errs.append(f"{name}: PILOT_COMMANDS != collect_commands! "
                     f"(only-pilot={sorted(pilot-collect)} only-collect={sorted(collect-pilot)})")
@@ -230,6 +246,124 @@ def check_dir(gen: pathlib.Path) -> list[str]:
         [("DownloadProgressPayload", "DownloadProgressPayload")])
     return errs
 
+def _fixture_cases() -> int:
+    """check_dir/check_registry on a synthetic tree, good and bad.
+
+    The planted-drift cases above only reach check_text: deleting the
+    check_registry call and a forbidden-command arm from check_dir left
+    this self-test green (measured 2026-12-31, mutant rc 0), because the
+    only check_dir run was the positive one on the committed bindings.
+    So grade a fresh fixture tree instead: one command per shell, the
+    registry sources under a temp ROOT, globals restored afterwards.
+    """
+    def bindings(cmd: str, types: list[str]) -> str:
+        return "\n".join([
+            "// @generated by tauri-specta",
+            'import { loggedInvoke as __TAURI_INVOKE } from "../../utils/logged-invoke";',
+            f'__TAURI_INVOKE("{cmd}");',
+            "export const events = [" + ", ".join(f'"{e}"' for e in EVENTS) + "];",
+            'kind: "topologyValidation"; kind: "insufficientStorage";',
+            "; ".join(MONEY_FIELDS) + ";",
+            *[f"export type {t} = null;" for t in types],
+        ]) + "\n"
+
+    def registry(cmd: str) -> str:
+        return (f'PILOT_COMMANDS: &[&str] = &["{cmd}"];\n'
+                f"collect_commands![commands::demo::{cmd}])\n"
+                + "".join(f'#[tauri_specta(event_name = "{e}")]\n' for e in EVENTS))
+
+    desktop = bindings("alpha_cmd", ["TopologyApplyResult",
+                                     "CreateInstanceRequest_Deserialize",
+                                     "UpdateInstanceRequest_Deserialize",
+                                     "ProcessRefundArgs_Deserialize"])
+    tablet = bindings("beta_cmd", ["ProcessRefundArgs_Deserialize",
+                                   "DownloadProgressPayload"])
+    failed = 0
+
+    def verdict(label: str, errs: list[str], want: str | None) -> None:
+        nonlocal failed
+        ok = (errs == []) if want is None else any(want in e for e in errs)
+        if ok:
+            print(f"self-test ok: fixture {label} "
+                  f"({'clean' if want is None else 'caught'})")
+        else:
+            print(f"self-test FAIL: fixture {label}: errs={errs!r}")
+            failed += 1
+
+    saved = (globals()["ROOT"], globals()["DESKTOP_COMMANDS"],
+             globals()["TABLET_COMMANDS"])
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            gen = root / "generated"
+            gen.mkdir()
+            for shell, cmd in [("desktop-tauri", "alpha_cmd"),
+                               ("mobile-tauri", "beta_cmd")]:
+                d = root / "apps" / shell / "src"
+                d.mkdir(parents=True)
+                (d / "ipc_specta.rs").write_text(registry(cmd))
+            globals()["ROOT"] = root
+            globals()["DESKTOP_COMMANDS"] = ["alpha_cmd"]
+            globals()["TABLET_COMMANDS"] = ["beta_cmd"]
+
+            def build(desk: str = desktop, tab: str | None = tablet) -> None:
+                (gen / "desktop.ts").write_text(desk)
+                if tab is None:
+                    (gen / "tablet.ts").unlink(missing_ok=True)
+                else:
+                    (gen / "tablet.ts").write_text(tab)
+
+            build()
+            verdict("good tree passes", check_dir(gen), None)
+            build(desktop + '"set_setting";\n')
+            verdict("desktop promises tablet-only set_setting", check_dir(gen),
+                    "promises tablet-only set_setting")
+            build(tab=tablet + '"save_topology_template";\n')
+            verdict("tablet promises desktop-only topology", check_dir(gen),
+                    "promises desktop-only save_topology_template")
+            build(desktop.replace("export type ProcessRefundArgs_Deserialize",
+                                  "export type ProcessRefundArgsGone"))
+            verdict("desktop missing typ export", check_dir(gen),
+                    "typ-exported ProcessRefundArgs_Deserialize missing")
+            build(tab=None)
+            verdict("tablet bindings missing", check_dir(gen), "tablet.ts: missing")
+            # Registry drift through check_dir itself, so deleting the
+            # check_registry call site (not just breaking the function)
+            # turns this red.
+            reg = root / "apps/desktop-tauri/src/ipc_specta.rs"
+            reg.write_text(registry("alpha_cmd").replace(
+                '"alpha_cmd"]', '"alpha_cmd", "gamma_cmd"]'))
+            build()
+            verdict("registry drift via check_dir", check_dir(gen),
+                    "PILOT_COMMANDS != collect_commands!")
+            reg.write_text(registry("alpha_cmd"))
+            # Registry arms, graded directly on synthetic sources.
+            verdict("registry agrees", check_registry(
+                "desktop.ts", desktop, registry("alpha_cmd")), None)
+            verdict("pilot != collect", check_registry(
+                "desktop.ts", desktop,
+                registry("alpha_cmd").replace('"alpha_cmd"]',
+                                              '"alpha_cmd", "gamma_cmd"]')),
+                "PILOT_COMMANDS != collect_commands!")
+            verdict("pilot != generated", check_registry(
+                "desktop.ts", desktop.replace('"alpha_cmd"', '"delta_cmd"'),
+                registry("alpha_cmd")), "PILOT_COMMANDS != generated commands")
+            verdict("declared events drift", check_registry(
+                "desktop.ts", desktop,
+                registry("alpha_cmd").replace(EVENTS[0], "kds:gone")),
+                "declared specta events")
+            verdict("no PILOT_COMMANDS definition refused", check_registry(
+                "desktop.ts", desktop, "// no registry here\n"),
+                "no PILOT_COMMANDS definition")
+            verdict("no collect_commands! refused", check_registry(
+                "desktop.ts", desktop,
+                'PILOT_COMMANDS: &[&str] = &["alpha_cmd"];\n'),
+                "no collect_commands! invocation")
+    finally:
+        (globals()["ROOT"], globals()["DESKTOP_COMMANDS"],
+         globals()["TABLET_COMMANDS"]) = saved
+    return failed
+
 def self_test() -> int:
     base = {n: (GEN / n).read_text() for n in ["desktop.ts", "tablet.ts"]}
     cases = {
@@ -312,6 +446,7 @@ def self_test() -> int:
             print(f"self-test ok: {label} caught ({errs[0]})")
         else:
             print(f"self-test FAIL: {label} not caught"); failed += 1
+    failed += _fixture_cases()
     if check_dir(GEN):
         print("self-test FAIL: committed bindings do not pass invariants"); failed += 1
     return 1 if failed else 0
