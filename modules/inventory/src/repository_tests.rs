@@ -738,3 +738,65 @@ fn get_product_refuses_a_negative_stored_price() {
         .expect("zero price must still read back");
     assert_eq!(p.price.minor_units, 0);
 }
+
+/// Identity-uniqueness invariant: `get_product` must never pick one
+/// of two rows sharing an id. The schema mints `id` as the primary
+/// key, but a restored/imported table rebuilt without constraints
+/// (the `CREATE TABLE AS SELECT` shape the is_active test above
+/// simulates) carries neither the PK nor the SKU unique index, so
+/// two rows can share one id with different prices. The mapper took
+/// `rows.into_iter().next()` over an unordered SELECT, silently
+/// returning whichever price SQLite scanned first — an ambiguous
+/// sellable price with no signal. Refuse with a typed Validation
+/// naming the id field; a single row in the same rebuilt table and
+/// a distinct neighbouring id keep resolving.
+#[test]
+fn get_product_refuses_two_rows_sharing_one_id() {
+    let conn = fresh();
+    seed_product(&conn, "p-dup", "SKU-DUP", "Widget", 1500, "USD");
+    seed_product(&conn, "p-other", "SKU-OTHER", "Gadget", 700, "USD");
+    conn.execute_batch(
+        "ALTER TABLE products RENAME TO products_full;
+         CREATE TABLE products AS SELECT * FROM products_full;",
+    )
+    .expect("rebuild products without constraints");
+    let repo = InventoryRepository::new(&conn);
+
+    // Sanity: the rebuilt table with one row still resolves, so the
+    // refusal below is about duplication, not the rebuild shape.
+    assert_eq!(
+        repo.get_product("p-dup")
+            .unwrap()
+            .unwrap()
+            .price
+            .minor_units,
+        1500
+    );
+
+    // A second row claiming the same id at a different price:
+    // copy the stored row (every column populated) and reprice the
+    // copy, so the only incoherence is the shared identity.
+    conn.execute_batch(
+        "INSERT INTO products SELECT * FROM products WHERE id = 'p-dup';
+         UPDATE products SET sku = 'SKU-DUP-2', price_minor = 999
+          WHERE rowid = (SELECT MAX(rowid) FROM products);",
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-dup")
+        .expect_err("two rows sharing one id must refuse, not pick a price");
+    assert!(
+        matches!(err, InventoryError::Validation { field: "id", .. }),
+        "the refusal must be a typed Validation naming the id field, got: {err:?}"
+    );
+
+    // A distinct neighbouring id is unaffected by the duplicate.
+    assert_eq!(
+        repo.get_product("p-other")
+            .unwrap()
+            .unwrap()
+            .price
+            .minor_units,
+        700
+    );
+}

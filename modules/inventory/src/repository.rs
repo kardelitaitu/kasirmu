@@ -63,10 +63,23 @@ impl<'a> InventoryRepository<'a> {
         }
         let rows = self.ns.own().query_try(
             "SELECT id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id, popularity_score, image_hash
-             FROM products WHERE id = ?1",
+             FROM products WHERE id = ?1 LIMIT 2",
             rusqlite::params![id],
             Self::map_product_row,
         )?;
+        // Identity uniqueness: `id` is the primary key, but a
+        // restored/imported table rebuilt without constraints can
+        // carry two rows under one id at different prices. Taking
+        // the first row of an unordered SELECT would silently pick
+        // whichever price SQLite scanned first; an ambiguous
+        // identity must refuse instead. LIMIT 2 bounds the check:
+        // a second row is all the evidence ambiguity needs.
+        if rows.len() > 1 {
+            return Err(InventoryError::validation(
+                "id",
+                "multiple products share this id; refusing to pick one",
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 
