@@ -921,3 +921,74 @@ fn row_id_never_resolves_another_holders_balance() {
     assert!(repo.get_account_by_customer("acct-b").unwrap().is_none());
     assert!(repo.get_gift_card_by_number("gc-b").unwrap().is_none());
 }
+
+// ── Invariant: terminal-state cards still report their balance ─────────
+//
+// Expiry and redemption are spend-side refusals, enforced where value
+// leaves the card; this read door is how an operator sees what value a
+// card still carries. A lookup that filtered to spendable statuses, or
+// zeroed the balance of a non-active card, would make the remaining
+// minor units on an expired or redeemed card vanish from view — the
+// exact figure a refund, reissue or breakage decision is made from.
+// The frozen-card projection above cannot kill that mutant class: no
+// test seeded an `expired` or `redeemed` row, and the only past-expiry
+// seed carries status `active` with no balance assertion. Seed all
+// three shapes with distinct remaining balances and assert the door
+// reports each one exactly, status and expiry included.
+#[test]
+fn terminal_state_cards_still_report_their_remaining_balance() {
+    let conn = fresh();
+    for (id, number, initial, current, status, expiry) in [
+        (
+            "gc-expired",
+            "GC-EXPIRED",
+            9_000,
+            4_000,
+            "expired",
+            Some("2020-01-01"),
+        ),
+        ("gc-redeemed", "GC-REDEEMED", 7_000, 1_500, "redeemed", None),
+        // Past its expiry date but never transitioned: the stored status
+        // and date project verbatim; judging expiry is the spend door's
+        // job, not a reason for the balance to disappear here.
+        (
+            "gc-stale-active",
+            "GC-STALE",
+            5_000,
+            2_500,
+            "active",
+            Some("2020-06-01"),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'IDR', ?5, '', '2019-01-01', ?6, '2026-01-01')",
+            rusqlite::params![id, number, initial, current, status, expiry],
+        )
+        .unwrap();
+    }
+    let repo = LoyaltyRepository::new(&conn);
+
+    let expired = repo.get_gift_card_by_number("GC-EXPIRED").unwrap().unwrap();
+    assert_eq!(expired.id, "gc-expired");
+    assert_eq!(expired.status, "expired");
+    assert_eq!(expired.initial_balance_minor, 9_000);
+    assert_eq!(expired.current_balance_minor, 4_000);
+    assert_eq!(expired.expiry_date.as_deref(), Some("2020-01-01"));
+
+    let redeemed = repo
+        .get_gift_card_by_number("GC-REDEEMED")
+        .unwrap()
+        .unwrap();
+    assert_eq!(redeemed.id, "gc-redeemed");
+    assert_eq!(redeemed.status, "redeemed");
+    assert_eq!(redeemed.initial_balance_minor, 7_000);
+    assert_eq!(redeemed.current_balance_minor, 1_500);
+    assert_eq!(redeemed.expiry_date, None);
+
+    let stale = repo.get_gift_card_by_number("GC-STALE").unwrap().unwrap();
+    assert_eq!(stale.id, "gc-stale-active");
+    assert_eq!(stale.status, "active");
+    assert_eq!(stale.current_balance_minor, 2_500);
+    assert_eq!(stale.expiry_date.as_deref(), Some("2020-06-01"));
+}
