@@ -1282,3 +1282,48 @@ fn test_match_engine_dedupe_normalizes_sender_whitespace_and_case() {
         MatchResult::Exact
     );
 }
+
+#[test]
+fn test_notification_amount_boundaries_refuse_rather_than_guess() {
+    // A zero figure is not a payment: accepting it would let a
+    // balance-info push read as a settled sale of nothing.
+    assert!(
+        parse_notification("com.bca", None, "QRIS masuk Rp 0 dari BUDI", 1726400000000).is_none()
+    );
+    // A four-digit first group is malformed grouping, not a larger
+    // amount: "1234.567" must not rescale into 1.234.567.
+    assert_eq!(extract_amount("QRIS masuk Rp 1234.567"), None);
+    assert_eq!(extract_amount("QRIS masuk Rp 999.999"), Some(999_999));
+    // The trailing group of a space-grouped suffix figure is not the
+    // amount, however wide the leading group is.
+    assert_eq!(extract_amount("QRIS masuk 123 500 Rp"), None);
+    // "saldo masuk" after the figure is the payment phrase, not a
+    // balance label setting the figure aside.
+    assert_eq!(
+        extract_amount("Rp 50.000 saldo masuk dari BUDI"),
+        Some(50_000)
+    );
+    // A semicolon ends the clause: a destination named after it is
+    // not the destination of the verb before it, so this settled
+    // text still parses.
+    let notif = parse_notification(
+        "com.bca",
+        None,
+        "Pembayaran diterima Rp 50.000. Transfer; ke BUDI tercatat.",
+        1726400000000,
+    )
+    .expect("semicolon-separated destination must not refuse a settled payment");
+    assert_eq!(notif.amount_minor, 50_000);
+    // Sender capture is capped: exactly 60 chars is a name, 61 is
+    // not recorded as one.
+    let name60 = "A".repeat(60);
+    let name61 = "A".repeat(61);
+    assert_eq!(
+        extract_sender_name(&format!("QRIS masuk dari {name60}")).as_deref(),
+        Some(name60.as_str())
+    );
+    assert_eq!(
+        extract_sender_name(&format!("QRIS masuk dari {name61}")),
+        None
+    );
+}
