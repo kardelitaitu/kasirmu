@@ -61,12 +61,12 @@
       "note": "Single-statement atomic conditional claim of the Stripe customer-mapping ordering watermark: the SQLite query_row arm counted here and the PG query_opt twin are mutually exclusive branches, each one INSERT .. ON CONFLICT DO UPDATE .. WHERE .. RETURNING statement in its own implicit transaction, and the compare-and-swap lives inside that statement, so there is no cross-statement atomicity to lose. Banked 2026-12-31 after 77c94a6d9 added the per-customer mapping claim beside claim_subscription_watermark.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "crates/kasirmu-api/src/pg/exchange_rates.rs:233:.execute": {
+    "crates/kasirmu-api/src/pg/exchange_rates.rs:242:.execute": {
       "fn": "fn create_exchange_rate_pg",
       "note": "PG single INSERT INTO exchange_rates. One statement, one implicit transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_milli"
     },
-    "crates/kasirmu-api/src/pg/exchange_rates.rs:270:.execute": {
+    "crates/kasirmu-api/src/pg/exchange_rates.rs:279:.execute": {
       "fn": "fn delete_exchange_rate_pg",
       "note": "PG single DELETE FROM exchange_rates WHERE id. One statement. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "DELETE FROM exchange_rates WHERE id = $1"
