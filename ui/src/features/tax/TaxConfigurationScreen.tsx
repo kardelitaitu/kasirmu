@@ -394,82 +394,90 @@ interface TaxDeleteDialogsProps {
 }
 
 /** Delete / refusal / tier-move consent dialogs, split for complexity. */
+function TaxDeleteConfirmDialog(props: TaxDeleteDialogsProps) {
+  const { l10n, pendingDelete, pendingDeleteCounts, loadingDeleteCounts, deleting } = props;
+  const blocked = pendingDeleteCounts !== null && pendingDeleteCounts.sale_lines > 0;
+  return (
+    <ConfirmDialog
+      open={pendingDelete !== null && !loadingDeleteCounts}
+      onCancel={props.onCancelDelete}
+      onConfirm={props.onConfirmDelete}
+      title={l10n.getString(
+        blocked ? 'tax-config-delete-blocked-title' : 'tax-config-delete-confirm-title',
+        { name: pendingDelete?.name ?? '' },
+      )}
+      message={
+        blocked ? (
+          l10n.getString('tax-config-delete-blocked-message', {
+            name: pendingDelete?.name ?? '',
+            count: String(pendingDeleteCounts.sale_lines),
+          })
+        ) : (
+          <>
+            {l10n.getString('tax-config-delete-confirm-message', { name: pendingDelete?.name ?? '' })}
+            {pendingDeleteCounts &&
+              (pendingDeleteCounts.products > 0 || pendingDeleteCounts.categories > 0) && (
+                <span className="tax-config-delete-deps">
+                  {l10n.getString('tax-config-delete-deps-products', {
+                    count: String(pendingDeleteCounts.products),
+                  })}
+                  {' \u00b7 '}
+                  {l10n.getString('tax-config-delete-deps-categories', {
+                    count: String(pendingDeleteCounts.categories),
+                  })}
+                </span>
+              )}
+          </>
+        )
+      }
+      variant="danger"
+      loading={deleting !== null}
+      disabled={(pendingDeleteCounts?.sale_lines ?? 0) > 0}
+      confirmLabel={l10n.getString('tax-config-btn-delete')}
+      cancelLabel={l10n.getString('tax-config-btn-cancel')}
+    />
+  );
+}
+
+function TaxDeleteRefusalDialog(props: TaxDeleteDialogsProps) {
+  const { l10n, pendingDelete, deleteRefusal } = props;
+  return (
+    <ConfirmDialog
+      open={deleteRefusal && pendingDelete !== null}
+      onCancel={props.onCancelRefusal}
+      onConfirm={props.onReplaceAfterRefusal}
+      title={l10n.getString('tax-config-delete-refusal-title', { name: pendingDelete?.name ?? '' })}
+      message={l10n.getString('tax-config-delete-refusal-message', { name: pendingDelete?.name ?? '' })}
+      variant="warning"
+      confirmLabel={l10n.getString('tax-config-delete-refusal-replace')}
+      cancelLabel={l10n.getString('tax-config-btn-cancel')}
+    />
+  );
+}
+
+function TaxTierMoveDialog(props: TaxDeleteDialogsProps) {
+  const { l10n, pendingTierMove, saving } = props;
+  return (
+    <ConfirmDialog
+      open={pendingTierMove !== null}
+      onCancel={props.onCancelTierMove}
+      onConfirm={props.onConfirmTierMove}
+      title={l10n.getString('confirm')}
+      message={l10n.getString('tax-config-tier-change-warning')}
+      variant="warning"
+      confirmLabel={l10n.getString('tax-config-btn-save')}
+      cancelLabel={l10n.getString('tax-config-btn-cancel')}
+      loading={saving}
+    />
+  );
+}
+
 function TaxDeleteDialogs(props: TaxDeleteDialogsProps) {
-  const {
-    l10n, pendingDelete, pendingDeleteCounts, loadingDeleteCounts, deleting,
-    deleteRefusal, pendingTierMove, saving,
-  } = props;
-  const confirmDelete = props.onConfirmDelete;
-  const replaceAfterRefusal = props.onReplaceAfterRefusal;
-  const confirmTierMove = props.onConfirmTierMove;
   return (
     <>
-{/* ── Delete confirmation (TAX-03/07) ──────────────────────── */}
-<ConfirmDialog
-  open={pendingDelete !== null && !loadingDeleteCounts}
-  onCancel={props.onCancelDelete}
-  onConfirm={confirmDelete}
-  title={
-    pendingDeleteCounts && pendingDeleteCounts.sale_lines > 0
-      ? l10n.getString('tax-config-delete-blocked-title', { name: pendingDelete?.name ?? '' })
-      : l10n.getString('tax-config-delete-confirm-title', { name: pendingDelete?.name ?? '' })
-  }
-  message={
-    pendingDeleteCounts && pendingDeleteCounts.sale_lines > 0 ? (
-      l10n.getString('tax-config-delete-blocked-message', {
-        name: pendingDelete?.name ?? '',
-        count: String(pendingDeleteCounts.sale_lines),
-      })
-    ) : (
-      <>
-        {l10n.getString('tax-config-delete-confirm-message', { name: pendingDelete?.name ?? '' })}
-        {pendingDeleteCounts &&
-          (pendingDeleteCounts.products > 0 || pendingDeleteCounts.categories > 0) && (
-            <span className="tax-config-delete-deps">
-              {l10n.getString('tax-config-delete-deps-products', {
-                count: String(pendingDeleteCounts.products),
-              })}
-              {' \u00b7 '}
-              {l10n.getString('tax-config-delete-deps-categories', {
-                count: String(pendingDeleteCounts.categories),
-              })}
-            </span>
-          )}
-      </>
-    )
-  }
-  variant="danger"
-  loading={deleting !== null}
-  disabled={(pendingDeleteCounts?.sale_lines ?? 0) > 0}
-  confirmLabel={l10n.getString('tax-config-btn-delete')}
-  cancelLabel={l10n.getString('tax-config-btn-cancel')}
-/>
-
-{/* ── Delete refusal (F1: last-covering-row guard remedy) ──── */}
-<ConfirmDialog
-  open={deleteRefusal && pendingDelete !== null}
-  onCancel={props.onCancelRefusal}
-  onConfirm={replaceAfterRefusal}
-  title={l10n.getString('tax-config-delete-refusal-title', { name: pendingDelete?.name ?? '' })}
-  message={l10n.getString('tax-config-delete-refusal-message', { name: pendingDelete?.name ?? '' })}
-  variant="warning"
-  confirmLabel={l10n.getString('tax-config-delete-refusal-replace')}
-  cancelLabel={l10n.getString('tax-config-btn-cancel')}
-/>
-
-{/* ── Tier-move consent (F1 debt; replaces the native confirm) ── */}
-<ConfirmDialog
-  open={pendingTierMove !== null}
-  onCancel={props.onCancelTierMove}
-  onConfirm={() => void confirmTierMove()}
-  title={l10n.getString('confirm')}
-  message={l10n.getString('tax-config-tier-change-warning')}
-  variant="warning"
-  confirmLabel={l10n.getString('tax-config-btn-save')}
-  cancelLabel={l10n.getString('tax-config-btn-cancel')}
-  loading={saving}
-/>
-
+      <TaxDeleteConfirmDialog {...props} />
+      <TaxDeleteRefusalDialog {...props} />
+      <TaxTierMoveDialog {...props} />
     </>
   );
 }
