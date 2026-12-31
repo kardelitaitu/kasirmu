@@ -58,7 +58,7 @@ that operators must know how to rotate safely (audit finding **L-4**).
       * **`UPDATER_PRIVATE_KEY` must be set as a repository secret.** Without it
         `release-build` hard-fails: the bundler signs the updater payload during
         `cargo tauri build` and refuses to emit it unsigned. That is deliberate,
-        and `scripts/verify-release-workflow.py` guards it. The manifest step in
+        and `scripts/verify/verify-release-workflow.py` guards it. The manifest step in
         `release-publish` only consumes the `.sig` files and never sees the key.
       * **Signing is a pilot entry gate (G7.2), not a warning.** A `v*` tag
         fails in `release-validate` unless Windows has one complete route
