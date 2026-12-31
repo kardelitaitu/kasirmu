@@ -52,6 +52,15 @@ fn trailing_slashes_are_trimmed_and_ports_preserved() {
         normalize_origin("http://localhost:8080///").as_deref(),
         Some("http://localhost:8080")
     );
+    // The port range edges stay legitimate.
+    assert_eq!(
+        normalize_origin("https://license.kasir.mu:1").as_deref(),
+        Some("https://license.kasir.mu:1")
+    );
+    assert_eq!(
+        normalize_origin("https://license.kasir.mu:65535").as_deref(),
+        Some("https://license.kasir.mu:65535")
+    );
 }
 
 #[test]
@@ -70,10 +79,10 @@ fn malformed_override_falls_through_to_the_next_tier() {
 /// name spends a second token from the same bucket for nothing.
 #[test]
 fn the_ladder_advances_only_on_a_reachability_fault() {
-    for status in [403_u16, 404, 421, 500, 502, 503, 504] {
+    for status in [403_u16, 404, 421, 500, 502, 503, 504, 599] {
         assert!(advances_ladder(status), "HTTP {status} must advance");
     }
-    for status in [400_u16, 401, 409, 429] {
+    for status in [400_u16, 401, 409, 429, 499, 600] {
         assert!(!advances_ladder(status), "HTTP {status} must NOT advance");
     }
     // 429 is the measured tablet failure; keep it named even if the loop changes.
@@ -168,6 +177,12 @@ fn non_canonical_origins_are_refused_not_used_as_credential_destinations() {
         "https://license.kasir.mu\t@evil.example",
         "https://evil.example\\@license.kasir.mu",
         "https://evil .example",
+        // Port 0 and an out-of-range port name no dialable endpoint;
+        // accepting either would send the credential to a base URL
+        // no URL parser reads the same way.
+        "https://license.kasir.mu:0",
+        "https://license.kasir.mu:65536",
+        "http://[::1]:0",
     ] {
         assert_eq!(normalize_origin(raw), None, "must refuse: {raw:?}");
     }
