@@ -246,3 +246,96 @@ pub fn gate_import_user_batch(
         .map_err(BridgeError::from)?;
     Ok(new_users)
 }
+
+/// Refuse a repeated identity inside one import arm.
+///
+/// BRIDGE-IMPORT-DUPLICATE-IDENTITY-01 (CLI twin
+/// CLI-IMPORT-DUPLICATE-IDENTITY-01): an export reads each arm from a
+/// table whose identity is unique, so the same identity twice (with
+/// conflicting content) is a hand-edited or corrupt package. The upsert
+/// arms applied both rows in order — the last row silently won while
+/// the summary counted both as written — and a second conflicting sale
+/// was reported as merely already present. Which row was meant is
+/// unknowable, so the duplicate refuses by name before anything is
+/// written, like a row that cannot be decoded.
+pub(super) fn refuse_duplicate_identity(
+    seen: &mut std::collections::HashSet<String>,
+    arm: &'static str,
+    identity: &str,
+) -> Result<(), BridgeError> {
+    if seen.insert(identity.to_owned()) {
+        return Ok(());
+    }
+    Err(BridgeError::Invalid(format!(
+        "duplicate {arm} identity '{identity}' in the import package; \
+         each {arm} identity may appear once. Nothing was imported."
+    )))
+}
+
+/// Refuse every duplicate identity in the package, arm by arm.
+///
+/// Runs first in `preflight_import_package` in the parent module so both import doors
+/// (preview and import) refuse by name before the quota gates can
+/// miscount a duplicated row or the transaction can apply one. The
+/// secondary unique identities (category name, product id, username)
+/// refuse the same way instead of dying unnamed on a schema unique
+/// index mid-transaction. Settings rows count only when the portable
+/// policy admits the key and the row carries a string value — the rows
+/// the settings arm would actually write; refused keys are counted as
+/// refusals there, never as duplicates.
+pub(super) fn refuse_duplicate_identities(
+    payload: &kasirmu_core::kasirpkg::KasirpkgPayload,
+) -> Result<(), BridgeError> {
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_names = std::collections::HashSet::new();
+    for (row, val) in payload.categories.iter().enumerate() {
+        let cat: kasirmu_core::Category =
+            super::decode_import_row(val.clone(), "categories", row + 1)?;
+        refuse_duplicate_identity(&mut seen_ids, "categories", &cat.id)?;
+        refuse_duplicate_identity(&mut seen_names, "categories", &cat.name)?;
+    }
+    let mut seen_skus = std::collections::HashSet::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for (row, val) in payload.products.iter().enumerate() {
+        let product: kasirmu_core::Product =
+            super::decode_import_row(val.clone(), "products", row + 1)?;
+        refuse_duplicate_identity(&mut seen_skus, "products", &product.sku.to_string())?;
+        refuse_duplicate_identity(&mut seen_ids, "products", &product.id)?;
+    }
+    if let Some(sales) = payload.sales.as_deref() {
+        let mut seen_ids = std::collections::HashSet::new();
+        for (row, val) in sales.iter().enumerate() {
+            let sale: kasirmu_core::Sale = super::decode_import_row(val.clone(), "sales", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "sales", &sale.id)?;
+        }
+    }
+    if let Some(customers) = payload.customers.as_deref() {
+        let mut seen_ids = std::collections::HashSet::new();
+        for (row, val) in customers.iter().enumerate() {
+            let cust: kasirmu_core::Customer =
+                super::decode_import_row(val.clone(), "customers", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "customers", &cust.id)?;
+        }
+    }
+    if let Some(users) = payload.users.as_deref() {
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_usernames = std::collections::HashSet::new();
+        for (row, val) in users.iter().enumerate() {
+            let user: kasirmu_core::User = super::decode_import_row(val.clone(), "users", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "users", &user.id)?;
+            refuse_duplicate_identity(&mut seen_usernames, "users", &user.username)?;
+        }
+    }
+    if let Some(settings) = payload.settings.as_deref() {
+        let mut seen_keys = std::collections::HashSet::new();
+        for val in settings {
+            if let Some(key) = val.get("key").and_then(|v| v.as_str())
+                && val.get("value").and_then(|v| v.as_str()).is_some()
+                && IngestPolicy::PortablePackage.admits(key)
+            {
+                refuse_duplicate_identity(&mut seen_keys, "settings", key)?;
+            }
+        }
+    }
+    Ok(())
+}

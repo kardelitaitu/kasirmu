@@ -5109,17 +5109,11 @@ async fn import_data_reimport_updates_category_and_customer_without_touching_bal
     customer.currency = "USD".to_owned();
 
     let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
-        // The same category twice: the first row updates the seeded row,
-        // the second must also take the UPDATE arm (not a duplicate
-        // INSERT), and its empty colour lands as the default.
+        // One row for the seeded category: it takes the UPDATE arm, and
+        // its empty colour lands as the default. (The same id twice in
+        // one package refuses outright — see
+        // `import_refuses_duplicate_identities_within_the_package`.)
         categories: vec![
-            serde_json::to_value(kasirmu_core::Category::new(
-                "cat-upd",
-                "New Drinks",
-                "#222222",
-                "cup",
-            ))
-            .unwrap(),
             serde_json::to_value(kasirmu_core::Category::new(
                 "cat-upd",
                 "Final Drinks",
@@ -5145,7 +5139,7 @@ async fn import_data_reimport_updates_category_and_customer_without_touching_bal
     )
     .await
     .expect("re-importing existing category/customer rows must update them");
-    assert_eq!(result.categories_imported, 2);
+    assert_eq!(result.categories_imported, 1);
     assert_eq!(result.customers_imported, 1);
 
     let conn = ctx.db.lock().await;
@@ -5159,9 +5153,12 @@ async fn import_data_reimport_updates_category_and_customer_without_touching_bal
         .unwrap();
     assert_eq!(
         cat_count, 1,
-        "a repeated category id updates, never duplicates"
+        "the seeded category is updated, never duplicated"
     );
-    assert_eq!(cat_name, "Final Drinks", "the last row in the package wins");
+    assert_eq!(
+        cat_name, "Final Drinks",
+        "the package row updates the seeded row"
+    );
     assert_eq!(
         cat_colour, "#6366f1",
         "an empty package colour lands as the default"
@@ -5717,12 +5714,12 @@ fn check_import_role_change_direct_arms() {
 }
 
 #[tokio::test]
-async fn import_data_same_user_id_twice_second_row_is_a_role_change() {
+async fn import_data_same_user_id_twice_refuses_duplicate_identity() {
     use crate::testing::TestBridge;
-    // Preflight sees both rows as a NEW account and passes them; the
-    // in-transaction re-check is the only thing standing between this
-    // package and a manager minting a Manager account in two steps.
-    // The whole import must refuse and roll the first row back.
+    // The same user id twice — second row carrying a stronger role — is
+    // a duplicate identity inside the package and refuses by name in
+    // preflight, before either row lands. (The in-transaction role
+    // re-check remains as defence in depth behind it.)
     let bridge = TestBridge::new();
     let token = seed_import_session(&bridge, "user-manager", "manager", "role-manager").await;
     let (_dir, path) = users_package(
@@ -5742,9 +5739,9 @@ async fn import_data_same_user_id_twice_second_row_is_a_role_change() {
         },
     )
     .await
-    .expect_err("the second row changes the role the first row just created");
+    .expect_err("a duplicate user identity inside the package must refuse");
     assert!(
-        matches!(err, BridgeError::PermissionDenied(_)),
+        matches!(&err, BridgeError::Invalid(m) if m.contains("duplicate") && m.contains("users") && m.contains("user-planted")),
         "got: {err:?}"
     );
     let conn = ctx.db.lock().await;
@@ -5755,10 +5752,7 @@ async fn import_data_same_user_id_twice_second_row_is_a_role_change() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(
-        planted, 0,
-        "the refused import must roll the first row back"
-    );
+    assert_eq!(planted, 0, "the refused import must write neither row");
 }
 
 #[tokio::test]
@@ -5876,61 +5870,70 @@ async fn import_malformed_rows_name_their_arm_and_roll_back() {
 }
 
 #[tokio::test]
-async fn import_duplicate_rows_in_one_package_update_or_skip() {
+async fn import_refuses_duplicate_identities_within_the_package() {
     use crate::testing::TestBridge;
-    // The same SKU / customer id / sale id twice in ONE package: the
-    // second product and customer rows take the UPDATE arm, the second
-    // sale is skipped — never a duplicate-key abort of the whole import.
-    let bridge = TestBridge::new();
-    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
-
-    let mut product = kasirmu_core::Product::new(
-        "PRD-DUP-19B",
-        "First Name",
-        kasirmu_core::Money {
-            minor_units: 1_000,
-            currency: kasirmu_core::Currency(*b"USD"),
-        },
-    );
-    product.id = "id-PRD-DUP-19B".to_owned();
-    product.price_updated_at = "2026-01-02T03:04:05.000Z".to_owned();
-    let mut product_again = product.clone();
-    product_again.name = "Second Name".to_owned();
-    // Same price, newer stamp in the package: the UPDATE arm's CASE
-    // keeps the stored stamp when the price did not move.
-    product_again.price_updated_at = "2026-06-02T03:04:05.000Z".to_owned();
-
-    let mut customer = kasirmu_core::Customer::new("First Customer");
-    customer.id = "cust-dup-19b".to_owned();
-    customer.loyalty_points = 500;
-    customer.total_spent_minor = 12_345;
-    customer.currency = "  ".to_owned();
-    let mut customer_again = customer.clone();
-    customer_again.name = "Second Customer".to_owned();
-    customer_again.loyalty_points = 1;
-
-    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
-    let money = |minor: i64| kasirmu_core::Money {
-        minor_units: minor,
-        currency: usd,
+    // BRIDGE-IMPORT-DUPLICATE-IDENTITY-01 (CLI twin
+    // CLI-IMPORT-DUPLICATE-IDENTITY-01, 0ae49e17e): an export reads each
+    // arm from a table whose identity is unique, so the same identity
+    // twice with conflicting content is a hand-edited or corrupt
+    // package. The upsert arms used to apply both rows in order — the
+    // last row silently won while the summary counted both as written,
+    // and a second conflicting sale was reported as merely already
+    // present. Which row was meant is unknowable, so every arm refuses
+    // the duplicate by name in the shared preflight (preview and import
+    // alike) and nothing is written.
+    let empty = || kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
     };
-    let sale = kasirmu_core::Sale {
-        id: "sale-dup-19b".to_owned(),
+    let product = |sku: &str, name: &str, price: i64| {
+        let mut product = kasirmu_core::Product::new(
+            sku,
+            name,
+            kasirmu_core::Money {
+                minor_units: price,
+                currency: kasirmu_core::Currency(*b"USD"),
+            },
+        );
+        product.id = format!("id-{sku}");
+        product
+    };
+    let customer = |name: &str| {
+        let mut customer = kasirmu_core::Customer::new(name);
+        customer.id = "cust-dup".to_owned();
+        customer
+    };
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    let sale = |total: i64| kasirmu_core::Sale {
+        id: "sale-dup".to_owned(),
         status: kasirmu_core::SaleStatus::Completed,
-        total: money(100),
+        total: kasirmu_core::Money {
+            minor_units: total,
+            currency: usd,
+        },
         line_count: 0,
         currency: usd,
         payment_method: Some("cash".into()),
-        tendered_minor: Some(100),
+        tendered_minor: Some(total),
         discount_percent: 0,
         discount_label: None,
         user_id: None,
         created_at: "2026-01-01T00:00:00.000Z".to_owned(),
         updated_at: "2026-01-01T00:00:00.000Z".to_owned(),
         lines: Vec::new(),
-        subtotal: money(100),
-        tax_total: money(0),
-        customer_id: Some("cust-dup-19b".to_owned()),
+        subtotal: kasirmu_core::Money {
+            minor_units: total,
+            currency: usd,
+        },
+        tax_total: kasirmu_core::Money {
+            minor_units: 0,
+            currency: usd,
+        },
+        customer_id: None,
         base_currency: None,
         base_total_minor: None,
         tender_rate_millionths: None,
@@ -5939,86 +5942,163 @@ async fn import_duplicate_rows_in_one_package_update_or_skip() {
         version: 1,
     };
 
-    let payload = kasirmu_core::kasirpkg::KasirpkgPayload {
-        categories: Vec::new(),
-        products: vec![
-            serde_json::to_value(&product).unwrap(),
-            serde_json::to_value(&product_again).unwrap(),
-        ],
-        sales: Some(vec![
-            serde_json::to_value(&sale).unwrap(),
-            serde_json::to_value(&sale).unwrap(),
-        ]),
-        customers: Some(vec![
-            serde_json::to_value(&customer).unwrap(),
-            serde_json::to_value(&customer_again).unwrap(),
-        ]),
-        users: None,
-        settings: None,
-    };
-    let (_dir, path) = import_fixture_package("kasirmu-bridge-import-duplicates-19b", &payload);
-    let ctx = bridge.ctx();
-    // The sale references the customer the same package carries, but
-    // the sales arm runs BEFORE the customers arm, so the reference is
-    // nulled rather than aborting — the import still lands whole.
-    let result = super::import_data(
-        &ctx,
-        &token,
-        ImportDataArgs {
-            file_path: path.to_string_lossy().into_owned(),
-            password: "pw".into(),
-        },
-    )
-    .await
-    .expect("duplicate rows in one package must not abort the import");
-    assert_eq!(result.products_imported, 2);
-    assert_eq!(result.customers_imported, 2);
-    assert_eq!(result.sales_imported, 1);
-    assert_eq!(result.sales_skipped, 1, "the second sale row is a skip");
+    let mut categories = empty();
+    categories.categories = vec![
+        serde_json::to_value(kasirmu_core::Category::new("cat-dup", "Drinks", "", "")).unwrap(),
+        serde_json::to_value(kasirmu_core::Category::new("cat-dup", "Food", "", "")).unwrap(),
+    ];
+    let mut products = empty();
+    products.products = vec![
+        serde_json::to_value(product("PRD-DUP", "Coffee", 1_000)).unwrap(),
+        serde_json::to_value(product("PRD-DUP", "Coffee", 9_999)).unwrap(),
+    ];
+    let mut customers = empty();
+    customers.customers = Some(vec![
+        serde_json::to_value(customer("Alice")).unwrap(),
+        serde_json::to_value(customer("Alicia")).unwrap(),
+    ]);
+    let mut users = empty();
+    users.users = Some(vec![
+        serde_json::to_value(package_user("user-dup", "alice", "role-staff")).unwrap(),
+        serde_json::to_value(package_user("user-dup", "alicia", "role-staff")).unwrap(),
+    ]);
+    let mut sales = empty();
+    sales.sales = Some(vec![
+        serde_json::to_value(sale(100)).unwrap(),
+        serde_json::to_value(sale(200)).unwrap(),
+    ]);
+    let mut settings = empty();
+    settings.settings = Some(vec![
+        serde_json::json!({ "key": "store.name", "value": "First Store" }),
+        serde_json::json!({ "key": "store.name", "value": "Second Store" }),
+    ]);
+    // Secondary unique identities: same category name / product id /
+    // username under a different primary identity used to die unnamed on
+    // the schema unique index; they refuse by name like the primaries.
+    let mut category_names = empty();
+    category_names.categories = vec![
+        serde_json::to_value(kasirmu_core::Category::new("cat-a", "Drinks", "", "")).unwrap(),
+        serde_json::to_value(kasirmu_core::Category::new("cat-b", "Drinks", "", "")).unwrap(),
+    ];
+    let mut product_ids = empty();
+    let mut twin = product("PRD-OTHER", "Tea", 500);
+    twin.id = "id-PRD-DUP".to_owned();
+    product_ids.products = vec![
+        serde_json::to_value(product("PRD-DUP", "Coffee", 1_000)).unwrap(),
+        serde_json::to_value(twin).unwrap(),
+    ];
+    let mut usernames = empty();
+    usernames.users = Some(vec![
+        serde_json::to_value(package_user("user-a", "alice", "role-staff")).unwrap(),
+        serde_json::to_value(package_user("user-b", "alice", "role-staff")).unwrap(),
+    ]);
 
-    let conn = ctx.db.lock().await;
-    let (name, price_updated_at, product_rows): (String, String, i64) = conn
-        .query_row(
-            "SELECT name, price_updated_at, \
-                    (SELECT COUNT(*) FROM products WHERE sku = 'PRD-DUP-19B') \
-             FROM products WHERE sku = 'PRD-DUP-19B'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    for (arm, identity, payload, probe) in [
+        (
+            "categories",
+            "cat-dup",
+            categories,
+            "SELECT COUNT(*) FROM categories WHERE id = 'cat-dup'",
+        ),
+        (
+            "products",
+            "PRD-DUP",
+            products,
+            "SELECT COUNT(*) FROM products WHERE sku = 'PRD-DUP'",
+        ),
+        (
+            "customers",
+            "cust-dup",
+            customers,
+            "SELECT COUNT(*) FROM customers WHERE id = 'cust-dup'",
+        ),
+        (
+            "users",
+            "user-dup",
+            users,
+            "SELECT COUNT(*) FROM users WHERE id = 'user-dup'",
+        ),
+        (
+            "sales",
+            "sale-dup",
+            sales,
+            "SELECT COUNT(*) FROM sales WHERE id = 'sale-dup'",
+        ),
+        (
+            "settings",
+            "store.name",
+            settings,
+            "SELECT COUNT(*) FROM settings WHERE key = 'store.name' \
+             AND value IN ('First Store', 'Second Store')",
+        ),
+        (
+            "categories",
+            "Drinks",
+            category_names,
+            "SELECT COUNT(*) FROM categories WHERE name = 'Drinks'",
+        ),
+        (
+            "products",
+            "id-PRD-DUP",
+            product_ids,
+            "SELECT COUNT(*) FROM products WHERE id = 'id-PRD-DUP'",
+        ),
+        (
+            "users",
+            "alice",
+            usernames,
+            "SELECT COUNT(*) FROM users WHERE username = 'alice'",
+        ),
+    ] {
+        let bridge = TestBridge::new();
+        let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+        let ctx = bridge.ctx();
+        {
+            // Two package users must not trip the Free staff cap before
+            // the duplicate refusal is reached.
+            let conn = ctx.db.lock().await;
+            conn.execute(
+                "UPDATE tenant_subscription SET tier_key = 'pro' WHERE tenant_id = 'default'",
+                [],
+            )
+            .unwrap();
+        }
+        let tag = format!("kasirmu-bridge-import-dup-{arm}-{identity}");
+        let (_dir, path) = import_fixture_package(&tag, &payload);
+        let file_path = path.to_string_lossy().into_owned();
+        // The preview door refuses exactly what the import refuses.
+        let err = import_preview(
+            &ctx,
+            &token,
+            ImportPreviewArgs {
+                file_path: file_path.clone(),
+                password: "pw".to_owned(),
+            },
         )
-        .unwrap();
-    assert_eq!(product_rows, 1, "one SKU, one row");
-    assert_eq!(name, "Second Name", "the last row in the package wins");
-    assert_eq!(
-        price_updated_at, "2026-01-02T03:04:05.000Z",
-        "an unchanged price keeps the stored price stamp"
-    );
-    let (cust_name, points, currency, customer_rows): (String, i64, String, i64) = conn
-        .query_row(
-            "SELECT name, loyalty_points, currency, \
-                    (SELECT COUNT(*) FROM customers WHERE id = 'cust-dup-19b') \
-             FROM customers WHERE id = 'cust-dup-19b'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        .await
+        .expect_err("preview must refuse a duplicate identity inside the package");
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("duplicate") && m.contains(arm) && m.contains(identity)),
+            "{arm}: preview refusal must name arm and identity: {err:?}"
+        );
+        let err = super::import_data(
+            &ctx,
+            &token,
+            ImportDataArgs {
+                file_path,
+                password: "pw".to_owned(),
+            },
         )
-        .unwrap();
-    assert_eq!(customer_rows, 1);
-    assert_eq!(cust_name, "Second Customer");
-    assert_eq!(points, 500, "the update arm leaves the balance alone");
-    assert_eq!(
-        currency, "USD",
-        "a blank package currency lands as the USD default on insert"
-    );
-    let sale_customer: Option<String> = conn
-        .query_row(
-            "SELECT customer_id FROM sales WHERE id = 'sale-dup-19b'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        sale_customer, None,
-        "the sale arm runs before customers land, so the reference nulls"
-    );
+        .await
+        .expect_err("a duplicate identity inside the package must refuse the import");
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("duplicate") && m.contains(arm) && m.contains(identity)),
+            "{arm}: import refusal must name arm and identity: {err:?}"
+        );
+        let conn = ctx.db.lock().await;
+        let rows: i64 = conn.query_row(probe, [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 0, "{arm}: the refused import must write nothing");
+    }
 }
 
 #[test]
