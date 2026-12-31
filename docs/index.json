@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apply apps broadcast cannot cart claim desktop event held holder identity kds lease mobile noise nothing passphrase peer psk refused release setup shop snapshot src store table tauri terminal toko v1 v2"
+   "keywords": "announce announces applied apply apps broadcast cannot cart claim desktop event frame held holder identity kds lease mobile noise nothing peer psk refused release setup src store table tablet tauri terminal ticket toko v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
