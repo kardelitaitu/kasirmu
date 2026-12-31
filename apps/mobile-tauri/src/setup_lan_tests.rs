@@ -391,3 +391,74 @@ fn garbled_held_cart_id_acquire_is_refused_whole() {
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
 }
+
+/// A stale-stamped renewal announces nothing and extends nothing.
+/// The garbled-stamp gate above refuses stamps that cannot parse;
+/// a parseable stamp from a prior epoch is the queued-uplink
+/// replay shape (the client queue survives reconnects, so an old
+/// claim can land after the holder re-claimed the table). The
+/// tracker refuses it, and this arm must announce only what
+/// landed: forwarding the replay would re-announce the settled
+/// cart as held and restart the UI conflict countdown from the
+/// replay's ttl while the replica lease still expires on the
+/// original grant. The offset spelling sorts after the live
+/// stamp as text but names the earlier instant, so ordering
+/// must be by instant, not lexically. An equal-stamp resend is
+/// the heartbeat shape and still renews and announces.
+#[test]
+fn a_stale_stamped_renewal_announces_nothing_and_extends_nothing() {
+    const NOW_MS: u64 = 1_800_000_000_000;
+    let acquire = |cart: &str, lease_ttl_ms: u64, acquired_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+            table_id: "tbl-7".to_string(),
+            terminal_id: "term-b".to_string(),
+            terminal_label: None,
+            held_cart_id: Some(cart.to_string()),
+            lease_ttl_ms,
+            acquired_at: acquired_at.to_string(),
+        })
+    };
+    let mut tracker = kasirmu_lan::TableLeaseTracker::new();
+    assert!(matches!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &acquire("cart-9", 300_000, "2026-12-30T03:01:00.000Z"),
+            NOW_MS
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    // 10:00+07:00 is 03:00Z, a minute before the live claim,
+    // carrying the settled cart and a longer ttl.
+    assert_eq!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &acquire("cart-8", 600_000, "2026-12-30T10:00:00.000+07:00"),
+            NOW_MS + 60_000
+        ),
+        None,
+        "a stale-stamped renewal must announce nothing"
+    );
+    let leases = tracker.active_leases(NOW_MS + 60_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+    assert_eq!(leases[0].acquired_at, "2026-12-30T03:01:00.000Z");
+    assert_eq!(
+        leases[0].expires_at_epoch_ms,
+        NOW_MS + 300_000,
+        "a stale renewal must not extend the live grant"
+    );
+    // Equal-stamp heartbeat resend still renews and announces,
+    // extending expiry from the resend instant.
+    assert!(matches!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &acquire("cart-9", 300_000, "2026-12-30T03:01:00.000Z"),
+            NOW_MS + 120_000
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 120_000)[0].expires_at_epoch_ms,
+        NOW_MS + 120_000 + 300_000
+    );
+}
