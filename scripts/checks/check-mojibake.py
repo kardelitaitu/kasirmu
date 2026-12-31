@@ -116,7 +116,7 @@ HIGH = {ch: b for ch, b in CP1252_BYTE.items() if b >= 0x80}
 
 #: Files that are legitimately not UTF-8 text, so the gate is blind to them. An entry
 #: whose file starts decoding as UTF-8 fails as STALE-OPAQUE. The set below
-#: is the whole allowance: thirteen deliberate binary fuzz seeds plus the
+#: is the whole allowance: fourteen deliberate binary fuzz seeds plus the
 #: Illustrator source document.
 OPAQUE = {
     "tools/fuzz/corpus/cart_deser/invalid-utf8-sku": (
@@ -148,6 +148,9 @@ OPAQUE = {
         "fuzz corpus seed: deliberate binary input for the percentage parser"
     ),
     "tools/fuzz/corpus/percentage_parse/money-neg-199": (
+        "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/percentage_parse/money-neg100-33pct": (
         "fuzz corpus seed: deliberate binary input for the percentage parser"
     ),
     "tools/fuzz/corpus/percentage_parse/money-neg-one": (
