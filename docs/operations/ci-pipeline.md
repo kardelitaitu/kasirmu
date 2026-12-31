@@ -303,7 +303,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `capability-parity` — Capability parity (manifest capabilities) | `static-gates` (dev-ci.yml) | Required | `check.sh` (capability parity) |
 | `ownership-map-parity` — Ownership map parity (single source) | `static-gates` (dev-ci.yml) | Required | `check.sh` (ownership map parity; ownership map generate check) |
 | `core-size-ratchet` — Core size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (core size ratchet; core size ratchet self-test) |
-| `shell-size-ratchet` — Shell size ratchet | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell size ratchet; shell size ratchet self-test) |
+| `shell-size-ratchet` — Shell size ratchet (generated shims without their manifest, or an unreadable manifest, refuse by name) | `static-gates` (dev-ci.yml) | Required | `check.sh` (shell size ratchet; shell size ratchet self-test) |
 | `sync-serde-default-budget` — Sync serde-default budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (sync serde-default budget; sync serde-default budget self-test) |
 | `merged-lines` — Merged source lines | `static-gates` (dev-ci.yml) | Required | `check.sh` (merged lines; merged lines self-test) |
 | `docs-orphans` — Docs orphans (structural: wrappers, heading skips, stale version headers) | `static-gates` (dev-ci.yml) | Required | `check.sh` (docs orphans) |
