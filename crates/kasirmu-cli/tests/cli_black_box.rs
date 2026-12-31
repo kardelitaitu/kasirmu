@@ -512,7 +512,7 @@ fn completion_script_survives_a_closed_stdout() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("spawn kasir completions");
-    drop(child.stdout.take());
+    drop(child.stdout.take()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let status = child.wait().expect("wait for kasir completions");
     assert!(
         status.success(),
@@ -677,7 +677,7 @@ fn credential_deltas_text_confirm_deletes_ledger_only_and_then_reports_zero() {
         4,
         "no settings row is ever deleted by this command"
     );
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let again = store.run(&["credential-deltas", "--confirm"]);
     assert_eq!(code(&again), 0, "stderr: {}", stderr(&again));
@@ -1215,7 +1215,7 @@ fn stock_variance_json_rows_carry_the_frozen_key_set_and_signed_difference() {
              ('item-under', 'loc-main', 1, '2025-01-01T00:00:00.000Z');",
     )
     .expect("seed divergent pairs");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&["stock-variance", "--format", "json"]);
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -1287,7 +1287,7 @@ fn migrate_check_is_zero_when_current_and_one_when_pending() {
         .unwrap();
     conn.execute("DELETE FROM schema_migrations WHERE id = ?1", [&removed])
         .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let pending = store.run(&["migrate", "--check", "--format", "json"]);
     assert_eq!(code(&pending), 1, "stderr: {}", stderr(&pending));
@@ -1334,7 +1334,7 @@ fn db_status_applied_never_exceeds_the_registry_total() {
         ["9999_from_a_newer_build"],
     )
     .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let check = store.run(&["migrate", "--check", "--format", "json"]);
     assert_eq!(code(&check), 0, "stderr: {}", stderr(&check));
@@ -1372,7 +1372,7 @@ fn db_status_applied_is_total_minus_pending_when_migrations_are_pending() {
         [],
     )
     .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let check = store.run(&["migrate", "--check", "--format", "json"]);
     assert_eq!(code(&check), 1, "stderr: {}", stderr(&check));
@@ -1419,7 +1419,7 @@ fn db_check_reports_foreign_key_violations() {
          VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
     )
     .expect("plant orphan sale line");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&["db", "check", "--format", "json"]);
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
@@ -1558,7 +1558,7 @@ fn db_check_text_format_lists_findings_and_exits_one() {
          VALUES ('line-orphan', 'sale-missing', 'SKU', 1, 100, 100, 'USD', 0, 0, 'default');",
     )
     .expect("plant orphan sale line");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&["db", "check"]);
     assert_eq!(code(&out), 1, "stderr: {}", stderr(&out));
@@ -1734,7 +1734,7 @@ fn sale_list_pages_and_notes_truncation() {
         )
         .unwrap();
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
     assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
@@ -1795,7 +1795,7 @@ fn sale_list_exactly_full_page_is_not_reported_truncated() {
         )
         .unwrap();
     }
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let page = store.run(&["sale", "list", "--limit", "2", "--format", "json"]);
     assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
@@ -1830,7 +1830,7 @@ fn sale_list_reports_truncation_at_the_maximum_page() {
         .unwrap();
     }
     tx.commit().unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let page = store.run(&["sale", "list", "--limit", "1000", "--format", "json"]);
     assert_eq!(code(&page), 0, "stderr: {}", stderr(&page));
@@ -2064,7 +2064,7 @@ fn user_list_exactly_full_page_is_not_reported_truncated() {
         [],
     )
     .unwrap();
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let cut = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
     assert_eq!(code(&cut), 0, "stderr: {}", stderr(&cut));
@@ -2205,7 +2205,7 @@ fn settings_set_get_and_list_redact_credentials() {
         [],
     )
     .expect("plant credential row");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let list = store.run(&["settings", "list", "--format", "json"]);
     assert_eq!(code(&list), 0, "stderr: {}", stderr(&list));
@@ -2533,7 +2533,7 @@ fn customer_default_text_list_and_get_render_rows_and_absent_contacts() {
         rusqlite::params![one],
     )
     .expect("plant spend");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let get = store.run(&["customer", "get", &one]);
     assert_eq!(code(&get), 0, "stderr: {}", stderr(&get));
@@ -2622,7 +2622,7 @@ fn user_default_text_list_get_create_and_update_render_without_credentials() {
             |row| row.get(0),
         )
         .expect("admin hash");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let created = store.run(&["user", "create", "bob", &pin_hash, "Bob", &role_id]);
     assert_eq!(code(&created), 0, "stderr: {}", stderr(&created));
     assert_eq!(stdout(&created).trim(), "Created user: Bob (bob)");
@@ -2659,7 +2659,7 @@ fn export_csv_output_without_window_reports_the_rows_written() {
                  strftime('%Y-%m-%dT%H:%M:%fZ','now'), strftime('%Y-%m-%dT%H:%M:%fZ','now'));",
     )
     .expect("seed today's sale");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let report = store.root().join("today.csv");
     let out = store.run(&[
@@ -2774,7 +2774,7 @@ fn report_margin_text_table_renders_rows_and_raw_currency_fallback() {
                  9999, 9999, 'USD', 0, 1);",
     )
     .expect("seed margin sales");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let out = store.run(&[
         "report",
