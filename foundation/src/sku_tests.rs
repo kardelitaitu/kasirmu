@@ -148,3 +148,30 @@ fn lineid_specta_shape_is_string() {
         String::definition(&mut specta::Types::default())
     );
 }
+
+#[test]
+fn sku_refuses_interior_control_characters() {
+    // A SKU is matched verbatim as product identity and printed on
+    // receipts/labels; embedded controls are garbled/injection
+    // material. Hyphens/underscores stay valid (real SKUs use them).
+    assert!(Sku::try_new("COF\u{1b}FEE").is_none());
+    assert!(Sku::try_new("COF\nFEE").is_none());
+    assert!(Sku::try_new("COFFEE-1_A").is_some());
+    let result: Result<Sku, _> = serde_json::from_str("\"COF\\u0000FEE\"");
+    assert!(result.is_err());
+}
+
+#[test]
+#[should_panic(expected = "SKU cannot contain control characters")]
+fn sku_new_panics_on_control_characters() {
+    Sku::new("COF\u{1b}FEE");
+}
+
+#[test]
+fn line_id_is_uuid_v7() {
+    // Survivor: Uuid::new_v4() passed because only uniqueness/length
+    // were pinned. v7 is the documented contract (time-ordered line
+    // identity); a silent downgrade to random v4 breaks ordering.
+    assert_eq!(LineId::new().0.get_version_num(), 7);
+    assert_eq!(LineId::default().0.get_version_num(), 7);
+}
