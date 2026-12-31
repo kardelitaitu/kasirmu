@@ -1909,3 +1909,57 @@ fn email_renders_weekly_and_monthly_revenue_sections() {
         email.text_body
     );
 }
+
+#[test]
+fn report_email_html_escapes_hostile_currency_label() {
+    // Currency columns are unconstrained TEXT and import/sync can carry
+    // an unparseable value in (see the COR-14 note in kasirmu-core's
+    // products module), so a row currency is user-controlled text like
+    // a product name. Every other string cell in render_html goes
+    // through html_escape; the amount cells must too, or the label
+    // lands in the recipient's mailbox as live HTML (link/image
+    // injection) while the header stamp claims all cells are escaped.
+    let hostile = r#"<a href="https://evil.example">USD</a>"#;
+    let mut bundle = minimal_bundle();
+    bundle.daily_revenue = vec![DailyRevenueRow {
+        date: "2026-12-31".into(),
+        total_minor: 50_000,
+        currency: hostile.into(),
+        sale_count: 3,
+        cogs_minor: 0,
+        gross_profit_minor: 50_000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 50_000,
+    }];
+    bundle.top_products = vec![TopProductRow {
+        currency: hostile.into(),
+        product_id: "p1".into(),
+        sku: "SKU-1".into(),
+        name: "Kopi".into(),
+        total_qty: 2,
+        total_minor: 50_000,
+        cogs_minor: 0,
+        gross_profit_minor: 50_000,
+        gross_margin_percent: 100.0,
+    }];
+    let email = ReportEmailBuilder::build(&bundle, "Store", "today");
+    assert!(
+        !email.html_body.contains(hostile),
+        "hostile currency reached HTML unescaped: {}",
+        email.html_body
+    );
+    assert!(
+        email
+            .html_body
+            .contains("&lt;a href=&quot;https://evil.example&quot;&gt;USD&lt;/a&gt;"),
+        "escaped currency label missing from HTML: {}",
+        email.html_body
+    );
+    // The plain-text twin is not HTML: the label stays verbatim there.
+    assert!(
+        email.text_body.contains(hostile),
+        "text body should carry the label verbatim: {}",
+        email.text_body
+    );
+}
