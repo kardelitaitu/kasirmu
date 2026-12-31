@@ -1120,12 +1120,12 @@ export const commands = {
 	 *  Read the effective regional configuration for one location of the
 	 *  session's store (regional slice 2, saas-2 design slice queue #2).
 	 * 
-	 *  Resolves the session's store database (ADR #7), checks `settings:read`
-	 *  inline, and walks Location → Legal Entity → Organization in core. The
-	 *  location id is explicit — the caller knows which location it is asking
-	 *  about (primary via `get_primary_location_scoped`, or the inspector's
-	 *  selection) — so a read can never silently answer for a different
-	 *  location than the caller meant. An unknown location is a typed
+	 *  Gates `settings:read` in the bridge body and walks Location →
+	 *  Legal Entity → Organization in core. The location id is explicit
+	 *  — the caller knows which location it is asking about (primary via
+	 *  `get_primary_location_scoped`, or the inspector's selection) — so
+	 *  a read can never silently answer for a different location than
+	 *  the caller meant. An unknown location is a typed
 	 *  `CoreErrorKind::NotFound` — the walk refuses to invent defaults for a
 	 *  typo'd id.
 	 */
@@ -1134,30 +1134,25 @@ export const commands = {
 	 *  Write the regional configuration for one location of the session's
 	 *  store (regional slice 3).
 	 * 
-	 *  Resolves the session's store database (ADR #7) and checks `settings:edit`
-	 *  on the session (the tablet shell's scoped-write precedent; the desktop
-	 *  twin adds the ADR #47 location-resource gate on top). All validation
-	 *  happens in core — `Store::update_regional_config_for_location` enforces
-	 *  the ADR #48 timezone contract (the three Indonesian IANA presets or the
-	 *  legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47 locale shape and
-	 *  ISO-3166 country shape, inside the same transaction that writes the row;
-	 *  this command adds no validation of its own and never touches a column
-	 *  directly. The payload reuses core serde names verbatim, mirroring the
-	 *  read command: field names are the axis names in `locations`/
-	 *  `legal_entities` (snake_case on the wire), and an empty string on any axis
-	 *  means "clear it, inherit from the scope above". The type itself lives in
-	 *  the shared bridge module (`kasirmu_bridge::regional::SetRegionalConfig`).
+	 *  Gates `settings:edit` plus the ADR #47 location-resource check on
+	 *  `location_id`, in the bridge body. All validation happens in
+	 *  core — `Store::update_regional_config_for_location` enforces the
+	 *  ADR #48 timezone contract (the three Indonesian IANA presets or
+	 *  the legacy `UTC` sentinel), ISO-4217 currency shape, BCP-47
+	 *  locale shape and ISO-3166 country shape, inside the same
+	 *  transaction that writes the row. An empty string on any axis
+	 *  means "clear it, inherit from the scope above".
 	 * 
-	 *  Returns the freshly resolved effective config (read-after-write on the
-	 *  same connection) so the card can re-render provenance without a second
-	 *  round-trip.
+	 *  Returns the freshly resolved effective config (read-after-write
+	 *  on the same connection) so the card can re-render provenance
+	 *  without a second round-trip.
 	 */
 	setRegionalConfigScoped: (locationId: string, config: SetRegionalConfig_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RegionalConfig_Serialize>("set_regional_config_scoped", { locationId, config, sessionToken }, options),
 	/**
 	 *  Load the compiled, locked market profile for one location.
 	 * 
-	 *  Resolves the session's store database (ADR #7), checks `settings:read`
-	 *  inline, and loads the active profile from core in a single read pass.
+	 *  Gates `settings:read` in the bridge body and loads the active
+	 *  profile from core in a single read pass.
 	 */
 	getActiveMarketProfileScoped: (locationId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ActiveMarketProfile>("get_active_market_profile_scoped", { locationId, sessionToken }, options),
 	/**
@@ -11957,7 +11952,7 @@ export type SaleLineMargin = {
 	margin_minor: number,
 	/**
 	 *  Margin as a percentage of the line total (`margin / total × 100`).
-	 *  0.0 when the line total is zero. Negative for loss-leader lines.
+	 *  0.0 when the line total is non-positive. Negative for loss-leader lines.
 	 */
 	margin_percent: number | null,
 };
