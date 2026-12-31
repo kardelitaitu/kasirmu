@@ -1580,3 +1580,5 @@ settings-ledger-col-credit = Credit
 settings-ledger-totals = Totals
 settings-ledger-balanced = Debits equal credits.
 settings-ledger-unbalanced = Debits and credits differ — inspect the journals.
+settings-ledger-purpose-expense = Payout expense
+settings-ledger-purpose-cash = Payout cash account

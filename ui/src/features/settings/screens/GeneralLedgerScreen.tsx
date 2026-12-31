@@ -37,7 +37,7 @@ import { asArray } from '@/utils/ipc-payload';
 import './GeneralLedgerScreen.css';
 
 /** Purposes a mapping may carry; tender additionally needs a method. */
-const PURPOSES = ['revenue', 'returns', 'tender'] as const;
+const PURPOSES = ['revenue', 'returns', 'tender', 'expense', 'cash'] as const;
 type Purpose = (typeof PURPOSES)[number];
 
 /** Literal keys (not composed) so the bundle-parity gate can see each one. */
@@ -45,6 +45,8 @@ const PURPOSE_LABEL: Record<Purpose, string> = {
   revenue: 'settings-ledger-purpose-revenue',
   returns: 'settings-ledger-purpose-returns',
   tender: 'settings-ledger-purpose-tender',
+  expense: 'settings-ledger-purpose-expense',
+  cash: 'settings-ledger-purpose-cash',
 };
 
 const ACCOUNT_TYPE_LABEL: Record<string, string> = {

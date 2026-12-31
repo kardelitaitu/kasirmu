@@ -539,3 +539,122 @@ fn money_ceiling_cash_payout_above_ceiling_refused_boundary_accepted() {
         .unwrap();
     assert_eq!(payout.amount_minor, 1_000_000_000_000);
 }
+
+/// Configure the standard chart plus the payout mapping pair for tenant
+/// `default` in IDR, so posting runs for the shift seeded below.
+fn configure_payout_ledger(conn: &Connection) {
+    crate::settings::Settings::set_default_currency(conn, "IDR").unwrap();
+    crate::ledger_seed::seed_chart_of_accounts(conn, "default", "IDR").unwrap();
+    let account = |code: &str| -> String {
+        conn.query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = 'default' AND code = ?1",
+            [code],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    for (key, code) in [
+        (crate::ledger_mapping::LedgerMappingKey::PayoutExpense, "6100"),
+        (crate::ledger_mapping::LedgerMappingKey::PayoutCash, "1000"),
+    ] {
+        crate::ledger_mapping::upsert_ledger_account_mapping(
+            conn,
+            &crate::ledger_mapping::LedgerAccountMapping {
+                id: format!("map-default-IDR-{code}"),
+                tenant_id: "default".into(),
+                currency: "IDR".into(),
+                key,
+                account_id: account(code),
+                active: true,
+            },
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn payout_posts_balanced_journal_when_both_mappings_are_configured() {
+    let conn = fresh();
+    configure_payout_ledger(&conn);
+    let (s, shift_id) = seed_user_and_shift(&conn);
+
+    let payout = s.create_cash_payout(&shift_id, 5000, "bank drop").unwrap();
+
+    let (source_type, description): (String, String) = conn
+        .query_row(
+            "SELECT source_type, description FROM ledger_journals WHERE source_id = ?1",
+            [payout.id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(source_type, "cash_payout");
+    assert!(description.contains("bank drop"));
+
+    let (debits, credits): (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(CASE WHEN direction = 'debit' THEN amount_minor END), 0),
+                    COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor END), 0)
+             FROM ledger_lines
+             WHERE journal_id = (SELECT id FROM ledger_journals WHERE source_id = ?1)",
+            [payout.id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((debits, credits), (5000, 5000));
+}
+
+#[test]
+fn payout_posts_nothing_when_the_store_is_unconfigured() {
+    let conn = fresh();
+    let (s, shift_id) = seed_user_and_shift(&conn);
+
+    let payout = s.create_cash_payout(&shift_id, 5000, "bank drop").unwrap();
+
+    let journals: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_id = ?1",
+            [payout.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(journals, 0);
+}
+
+#[test]
+fn payout_posts_nothing_when_only_one_side_is_mapped() {
+    let conn = fresh();
+    crate::settings::Settings::set_default_currency(&conn, "IDR").unwrap();
+    crate::ledger_seed::seed_chart_of_accounts(&conn, "default", "IDR").unwrap();
+    let expense_id: String = conn
+        .query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = 'default' AND code = '6100'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    crate::ledger_mapping::upsert_ledger_account_mapping(
+        &conn,
+        &crate::ledger_mapping::LedgerAccountMapping {
+            id: "map-only-expense".into(),
+            tenant_id: "default".into(),
+            currency: "IDR".into(),
+            key: crate::ledger_mapping::LedgerMappingKey::PayoutExpense,
+            account_id: expense_id,
+            active: true,
+        },
+    )
+    .unwrap();
+    let (s, shift_id) = seed_user_and_shift(&conn);
+
+    // The payout must still be recorded: payouts are shift bookkeeping, and a
+    // half-configured ledger must not stop a cashier dropping cash.
+    let payout = s.create_cash_payout(&shift_id, 5000, "bank drop").unwrap();
+    let journals: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_id = ?1",
+            [payout.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(journals, 0);
+}

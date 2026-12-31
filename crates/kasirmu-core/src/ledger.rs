@@ -351,6 +351,54 @@ pub fn refund_journal(
     Ok(journal)
 }
 
+/// Build the balanced journal for one cash payout (safe drop).
+///
+/// Cash leaving the drawer debits the configured expense account and credits
+/// the configured cash account for the same amount. Both accounts are explicit
+/// inputs: no identifier is inferred from the payout reason.
+pub fn payout_journal(
+    tenant_id: &str,
+    payout_id: &str,
+    currency: &str,
+    amount_minor: i64,
+    reason: &str,
+    expense_account_id: &str,
+    cash_account_id: &str,
+) -> Result<Journal, LedgerError> {
+    if amount_minor <= 0 {
+        return Err(LedgerError::NonPositiveAmount { index: 0 });
+    }
+    let reason = reason.trim();
+    let description = if reason.is_empty() {
+        format!("Cash payout {payout_id}")
+    } else {
+        format!("Cash payout {payout_id}: {reason}")
+    };
+    let journal = Journal {
+        id: format!("payout:{payout_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "cash_payout".into(),
+        source_id: payout_id.to_owned(),
+        description,
+        lines: vec![
+            JournalLine {
+                account_id: expense_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor,
+                direction: EntryDirection::Debit,
+            },
+            JournalLine {
+                account_id: cash_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor,
+                direction: EntryDirection::Credit,
+            },
+        ],
+    };
+    journal.validate()?;
+    Ok(journal)
+}
+
 impl Journal {
     /// Build a balanced journal that reverses every line in this journal.
     ///

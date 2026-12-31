@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    refund_journal, sale_journal, validate_account, Account, EntryDirection, Journal, JournalLine,
-    LedgerError, SaleTender,
+    payout_journal, refund_journal, sale_journal, validate_account, Account, EntryDirection, Journal,
+    JournalLine, LedgerError, SaleTender,
 };
 use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
 
@@ -682,6 +682,88 @@ pub fn post_sale_journal_if_configured_in_tx(
         return Ok(None);
     }
     post_sale_journal_from_mappings_in_tx(tx, sale_id).map(Some)
+}
+
+/// Post the two-line journal for one cash payout when the store is configured.
+///
+/// Payout posting is an opt-in PAIR: it runs only when both the expense and the
+/// cash mapping resolve for the payout's tenant and the default currency. One
+/// mapping without the other is treated as "not configured yet" rather than an
+/// error, because payouts sit inside shift bookkeeping — refusing them would
+/// stop a cashier from dropping cash from a drawer that has not been set up for
+/// the ledger. A store that has configured both mappings always posts.
+///
+/// The tenant comes from the user who owns the shift, and the currency from the
+/// store's default currency setting; the payout row itself carries neither.
+///
+/// # Errors
+///
+/// Returns [LedgerStoreError::InvalidJournal] when the payout amount or
+/// accounts cannot form a valid balanced journal, a mapping error other than
+/// "missing" when configuration is inconsistent, or a persistence error.
+pub fn post_payout_journal_if_configured_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    payout_id: &str,
+) -> Result<Option<PostStatus>, LedgerStoreError> {
+    let payout: Option<(i64, String, String)> = tx
+        .query_row(
+            "SELECT p.amount_minor, p.reason, u.tenant_id
+             FROM cash_payouts p
+             JOIN shifts s ON s.id = p.shift_id
+             JOIN users u ON u.id = s.user_id
+             WHERE p.id = ?1",
+            [payout_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((amount_minor, reason, tenant_id)) = payout else {
+        return Ok(None);
+    };
+    if amount_minor <= 0 {
+        return Ok(None);
+    }
+    let stored_currency: Option<String> = tx
+        .query_row(
+            "SELECT value FROM settings
+             WHERE key IN ('currency.default', 'store.default_currency')
+             ORDER BY key = 'currency.default' DESC
+             LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let currency = stored_currency
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    if currency.is_empty() {
+        return Ok(None);
+    }
+    let resolve = |key: &LedgerMappingKey| -> Result<Option<String>, LedgerStoreError> {
+        match resolve_ledger_account_mapping(tx, &tenant_id, &currency, key) {
+            Ok(account_id) => Ok(Some(account_id)),
+            Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
+                Ok(None)
+            }
+            Err(error) => Err(LedgerStoreError::Mapping(error)),
+        }
+    };
+    let (Some(expense_account_id), Some(cash_account_id)) = (
+        resolve(&LedgerMappingKey::PayoutExpense)?,
+        resolve(&LedgerMappingKey::PayoutCash)?,
+    ) else {
+        return Ok(None);
+    };
+    let journal = payout_journal(
+        &tenant_id,
+        payout_id,
+        &currency,
+        amount_minor,
+        &reason,
+        &expense_account_id,
+        &cash_account_id,
+    )?;
+    post_journal_in_tx(tx, &journal).map(Some)
 }
 
 /// Validate and atomically persist one general-ledger journal.

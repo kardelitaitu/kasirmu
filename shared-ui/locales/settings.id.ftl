@@ -1524,3 +1524,5 @@ settings-ledger-col-credit = Kredit
 settings-ledger-totals = Total
 settings-ledger-balanced = Debit sama dengan kredit.
 settings-ledger-unbalanced = Debit dan kredit berbeda — periksa jurnal.
+settings-ledger-purpose-expense = Beban pengeluaran kas
+settings-ledger-purpose-cash = Akun kas pengeluaran

@@ -91,6 +91,15 @@ impl Store<'_> {
                 message: "cannot add payout to a closed shift".into(),
             });
         }
+        // Post the paired journal in the SAME transaction as the payout row, so
+        // a configured store can never persist cash leaving the drawer without
+        // its expense/cash pair. An unconfigured store posts nothing.
+        crate::ledger_store::post_payout_journal_if_configured_in_tx(&tx, &payout.id).map_err(
+            |error| CoreError::Validation {
+                field: "ledger",
+                message: error.to_string(),
+            },
+        )?;
         tx.commit()?;
 
         Ok(payout)
