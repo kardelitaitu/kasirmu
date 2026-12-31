@@ -1480,6 +1480,60 @@ fn table_discovery_publishes_neither_copy_of_a_duplicated_table_id() {
 }
 
 #[test]
+fn table_discovery_withholds_peer_refused_rows_and_publishes_the_rest() {
+    // The peer validates a discovery snapshot whole before applying
+    // any of it (blank name, negative capacity, implausible geometry,
+    // unknown status), so publishing one garbled local row -- a
+    // legacy or hand-edited row no create door would mint today --
+    // made every reconnect reject the entire floor plan, healthy
+    // tables included. A blank table id is worse: the peer mints a
+    // fresh UUID for it on each discovery, accumulating phantom
+    // tables, and a padded id never exact-matches the status/lease
+    // frames that name the real one. Withhold such rows here, like
+    // the duplicated-id rule above, and publish the rest.
+    let (manager, _dir) = lan_store_manager("peer-refused");
+    let conn = manager.open_store("store-a").expect("open store");
+    {
+        let guard = conn.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&guard);
+        for (id, name) in [
+            ("t-good", "Good"),
+            ("t-blank-name", "BlankName"),
+            ("t-negative-capacity", "NegativeCapacity"),
+            ("t-bad-geometry", "BadGeometry"),
+            ("t-unknown-status", "UnknownStatus"),
+            ("t-blank-id", "BlankId"),
+            ("t-padded-id", "PaddedId"),
+            ("t-garbled-sale", "GarbledSale"),
+        ] {
+            store
+                .create_table(&lan_table(id, name))
+                .expect("create a table");
+        }
+        guard
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE tables SET name = '   ' WHERE id = 't-blank-name';
+                 UPDATE tables SET capacity = -1 WHERE id = 't-negative-capacity';
+                 UPDATE tables SET width = 1.0 WHERE id = 't-bad-geometry';
+                 UPDATE tables SET status = 'bogus' WHERE id = 't-unknown-status';
+                 UPDATE tables SET id = '' WHERE id = 't-blank-id';
+                 UPDATE tables SET id = ' t-padded-id ' WHERE id = 't-padded-id';
+                 UPDATE tables SET active_sale_id = ' sale-1 ' WHERE id = 't-garbled-sale';",
+            )
+            .expect("garble rows the way a legacy database could hold them");
+    }
+
+    let states = super::collect_table_states(&manager);
+    let ids: Vec<&str> = states.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["t-good"],
+        "only the peer-acceptable table publishes: {states:?}"
+    );
+}
+
+#[test]
 fn the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read() {
     // load_or_create_loopback_psk_v2 reads LOOPBACK_PSK_SETTING first; an
     // unreadable settings table must answer None (LAN peers refused), never
