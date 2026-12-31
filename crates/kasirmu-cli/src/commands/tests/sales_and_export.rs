@@ -1235,7 +1235,15 @@ fn product_create_without_currency_falls_back_when_the_default_is_unparseable() 
     use crate::cli::{Cli, Command};
 
     let conn = setup_in_memory_db();
-    kasirmu_core::Settings::set_default_currency(&conn, "NOPE").unwrap();
+    // Plant the raw row: the typed door now refuses a non-ISO code, but a
+    // legacy/hand-edited store can still carry one, which is the state
+    // under test.
+    kasirmu_core::Settings::set(
+        &conn,
+        kasirmu_core::settings::keys::DEFAULT_CURRENCY,
+        "NOPE",
+    )
+    .unwrap();
     let store = make_store(&conn);
 
     let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-BADDEF", "Kopi", "15000"])
@@ -1254,7 +1262,12 @@ fn product_create_without_currency_falls_back_when_the_default_is_unparseable() 
         "an unparseable stored default must fall back to USD, not be stored verbatim"
     );
 
-    kasirmu_core::Settings::set_default_currency(&conn, " idr ").unwrap();
+    kasirmu_core::Settings::set(
+        &conn,
+        kasirmu_core::settings::keys::DEFAULT_CURRENCY,
+        " idr ",
+    )
+    .unwrap();
     let cli = Cli::try_parse_from(["kasir", "product", "create", "SKU-LOWDEF", "Teh", "8000"])
         .expect("product create parses without --currency");
     let args = match cli.command {
