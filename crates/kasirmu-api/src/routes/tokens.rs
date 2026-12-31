@@ -155,12 +155,18 @@ pub fn admin_key_authorised(headers: &HeaderMap, configured: Option<&str>) -> bo
     let Some(key) = configured else {
         return true; // dev mode — no admin key configured
     };
-    let Some(supplied) = headers
-        .get(header::HeaderName::from_static(ADMIN_KEY_HEADER))
-        .and_then(|v| v.to_str().ok())
-    else {
+    // A repeated admin-key header refuses rather than first-wins,
+    // the same ambiguous-credential rule the Authorization doors
+    // apply: no reader may disagree about which key was presented.
+    let mut supplied_values = headers
+        .get_all(header::HeaderName::from_static(ADMIN_KEY_HEADER))
+        .iter();
+    let Some(supplied) = supplied_values.next().and_then(|v| v.to_str().ok()) else {
         return false;
     };
+    if supplied_values.next().is_some() {
+        return false;
+    }
 
     type HmacSha256 = Hmac<Sha256>;
     let digest = |value: &str| {

@@ -646,6 +646,13 @@ fn error_code_for(e: &jsonwebtoken::errors::Error) -> &'static str {
 /// dev-fallback resolution).
 #[allow(clippy::result_large_err)]
 async fn authenticate(req: &mut Request, secret: Option<&str>) -> Result<(), Response> {
+    // A repeated Authorization header refuses rather than
+    // first-wins: the credential that authenticated must never
+    // depend on header order (see the combined door in
+    // `api_key_auth`, which applies the same rule before branching).
+    if req.headers().get_all(header::AUTHORIZATION).iter().count() > 1 {
+        return Err(unauthorized("invalid_token"));
+    }
     let auth_header = req
         .headers()
         .get(header::AUTHORIZATION)

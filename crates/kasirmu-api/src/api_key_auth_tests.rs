@@ -381,3 +381,57 @@ async fn valid_key_use_touches_last_used_off_request_path() {
     }
     panic!("touch never landed: {:?}", fake.touches.lock().unwrap());
 }
+
+/// A repeated `Authorization` header is an ambiguous credential:
+/// `headers.get` reads the first value only, so which credential
+/// authenticated the request depended on header order — a valid key
+/// followed by garbage passed, and any intermediary that appends
+/// its own header (or a client that smuggles a second one past a
+/// proxy that reads the last) disagrees with this door about who
+/// called. The duplicate-idempotency-key and duplicate-query-param
+/// refusals set the house rule: a repeated known header refuses
+/// rather than narrowing to one value. Both orders, and a key/JWT
+/// pair, answer the same `invalid_token`.
+#[tokio::test]
+async fn duplicate_authorization_headers_refuse_instead_of_first_wins() {
+    let fake = fake();
+    let (app, secret) = app(Some(fake.verifier.clone()), None);
+    let jwt = crate::auth::create_token_full("script", None, None, None, None, Some(&secret))
+        .expect("mint")
+        .token;
+    let cases: Vec<(String, String)> = vec![
+        (key(1), "garbage".to_string()),
+        ("garbage".to_string(), key(1)),
+        (key(1), jwt.clone()),
+        (jwt, key(1)),
+        (key(1), key(1)),
+    ];
+    for (first, second) in cases {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/v1/sales")
+            .header("Authorization", format!("Bearer {first}"))
+            .header("Authorization", format!("Bearer {second}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            req.headers()
+                .get_all(axum::http::header::AUTHORIZATION)
+                .iter()
+                .count(),
+            2,
+            "fixture must really carry two Authorization headers"
+        );
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "duplicate Authorization must refuse, not first-wins"
+        );
+        assert_eq!(error_code(resp).await, "invalid_token");
+    }
+    assert!(
+        fake.touches.lock().unwrap().is_empty(),
+        "a refused duplicate must not touch last_used"
+    );
+}

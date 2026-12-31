@@ -207,6 +207,16 @@ pub async fn combined_auth_middleware(
         )
             .into_response());
     }
+    // A repeated Authorization header is an ambiguous credential:
+    // `get` reads the first value only, so which credential
+    // authenticated would depend on header order, and any
+    // intermediary reading a different value would disagree with
+    // this door about who called. Refuse rather than narrow to
+    // one value (the duplicate-idempotency-key rule, applied to
+    // the credential itself).
+    if req.headers().get_all(header::AUTHORIZATION).iter().count() > 1 {
+        return Err(unauthorized("invalid_token"));
+    }
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
