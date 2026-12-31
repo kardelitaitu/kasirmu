@@ -111,10 +111,64 @@ async fn mint_uses_persisted_secret_stably() {
 
 // ── Lifecycle helpers (run_* bodies, review LOW-7) ─────────────────
 
+/// A free loopback port a test can persist BEFORE the server binds it.
+///
+/// The port cannot be reserved: the persisted setting must name it
+/// before `run_set_enabled` binds, so any probe listener is dropped
+/// first and the number sits unclaimed through the caller's setup.
+/// Probing with `:0` picks from the OS ephemeral range, which is
+/// exactly the pool parallel nextest processes draw from for their
+/// own `:0` servers and outbound client sockets — one of them can
+/// claim the dropped number before this test binds it, and the
+/// enable then fails `Address already in use` (CI shard 1,
+/// 2026-12-31: `set_store_to_unopenable_store_keeps_running_server`
+/// binding 127.0.0.1:43043, rescued by retry). Allocating below
+/// every platform's ephemeral floor (Linux 32768, macOS/Windows
+/// 49152) removes that squatter class entirely — including for the
+/// stop/start rebinds of restart and rollback, which no enable-time
+/// retry could cover. The start offset spreads by PID (concurrent
+/// nextest processes have distinct, near-sequential PIDs) and by a
+/// per-process counter stride, so neighbours and successive
+/// allocations in one process do not pick the same candidate; the
+/// probe bind still verifies the candidate is free right now. The
+/// only remaining squatter is a process explicitly binding that
+/// exact below-ephemeral number inside the window.
+fn probe_free_port() -> u16 {
+    probe_free_port_on(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+        .expect("a free below-ephemeral loopback port")
+}
+
+fn probe_free_port_on(addr: std::net::IpAddr) -> Option<u16> {
+    const BASE: u32 = 20_000;
+    const SPAN: u32 = 32_768 - BASE;
+    static ALLOCATIONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = ALLOCATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let start = (std::process::id() % SPAN + nth % SPAN * 4_099) % SPAN;
+    (0..SPAN).find_map(|step| {
+        let candidate = (BASE + (start + step * 101) % SPAN) as u16;
+        std::net::TcpListener::bind((addr, candidate))
+            .ok()
+            .map(|_| candidate)
+    })
+}
+
+#[test]
+fn probe_free_port_stays_below_the_ephemeral_range() {
+    let first = probe_free_port();
+    let second = probe_free_port();
+    for port in [first, second] {
+        assert!((20_000..32_768).contains(&port), "{port}");
+        // Free right now: the probe verified it and nothing in this
+        // process has claimed it since.
+        std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    }
+    assert_ne!(first, second);
+}
+
 /// State wired for real start/stop cycles: fresh global DB (port
 /// pre-persisted on the raw connection before wrapping — no lock needed,
 /// `blocking_lock` would panic inside the test runtime), isolated store
-/// dir, and a probe-bound free port.
+/// dir, and a below-ephemeral free port (`probe_free_port`).
 ///
 /// The scratch dir is returned WITH its `ScratchDir` guard, never as a bare
 /// path: the guard deletes the directory on drop, so building it here and
@@ -129,10 +183,10 @@ fn lifecycle_state() -> (
 ) {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-life");
     let tmp = scratch.path().to_path_buf();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = kasirmu_core::migrations::fresh_db();
+    // Probe AFTER fresh_db: migrations are the longest setup step, and
+    // every moment between probe and bind is squatter window.
+    let port = probe_free_port();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager =
@@ -232,9 +286,7 @@ async fn set_port_restarts_running_server_on_new_port() {
     run_set_enabled(&state, image_dir.clone(), true)
         .await
         .unwrap();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let new_port = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let new_port = probe_free_port();
 
     let s = run_set_port(&state, image_dir.clone(), new_port)
         .await
@@ -277,9 +329,7 @@ async fn set_port_to_serving_port_aligns_persisted_without_restart() {
     run_set_enabled(&state, image_dir.clone(), true)
         .await
         .unwrap();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let diverged = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let diverged = probe_free_port();
     assert_ne!(diverged, port);
     {
         let db = state.db.lock().await;
@@ -320,9 +370,7 @@ async fn set_port_to_persisted_but_not_serving_port_restarts_onto_it() {
     run_set_enabled(&state, image_dir.clone(), true)
         .await
         .unwrap();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let new_port = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let new_port = probe_free_port();
     assert_ne!(new_port, old_port);
     {
         let db = state.db.lock().await;
@@ -487,9 +535,7 @@ async fn set_port_refuses_configured_lan_port_even_while_lan_disabled() {
 
     // A custom configured LAN port, LAN still disabled, is refused.
     let lan_port = loop {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let candidate = probe.local_addr().unwrap().port();
-        drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        let candidate = probe_free_port();
         if candidate != old_port
             && candidate != local_api::DEFAULT_LAN_PORT
             && candidate != crate::setup_local_api::TERMINAL_CHANNEL_PORT
@@ -1106,9 +1152,7 @@ async fn set_port_with_unopenable_served_store_keeps_server_and_old_port() {
     run_set_enabled(&state, image_dir.clone(), true)
         .await
         .unwrap();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let new_port = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let new_port = probe_free_port();
     assert_ne!(new_port, old_port);
 
     // Make the served store ("default") unopenable for a fresh
@@ -1480,9 +1524,7 @@ async fn set_port_rollback_restore_failure_restarts_on_old_port() {
     run_set_enabled(&state, image_dir.clone(), true)
         .await
         .unwrap();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let new_port = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let new_port = probe_free_port();
     assert_ne!(new_port, old_port);
     refuse_second_setting_persist(&state, local_api::SETTINGS_PORT).await;
     arm_fail_next_start(new_port);
@@ -2787,11 +2829,9 @@ async fn toggle_app() -> (
 ) {
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-toggle");
     let tmp = scratch.path().to_path_buf();
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-
     let conn = kasirmu_core::migrations::fresh_db();
+    // Probe after fresh_db, as in `lifecycle_state`.
+    let port = probe_free_port();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
     conn.execute_batch(
         "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
@@ -2982,14 +3022,14 @@ async fn lan_running_state() -> Option<(
     u16,
 )> {
     let bind = local_api::lan::suggested_bind()?;
-    // Probe both ports at once so the LAN and loopback ports cannot
-    // collide with each other.
-    let lan_probe = std::net::TcpListener::bind((bind, 0)).ok()?;
-    let lan_port = lan_probe.local_addr().ok()?.port();
-    let loopback_probe = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
-    let loopback_port = loopback_probe.local_addr().ok()?.port();
-    drop(lan_probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    drop(loopback_probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    // Below-ephemeral ports (`probe_free_port`), re-probed until the
+    // LAN and loopback numbers differ: the loopback/LAN collision
+    // refusal keys on the numbers, not the bind addresses.
+    let lan_port = probe_free_port_on(bind)?;
+    let mut loopback_port = probe_free_port();
+    while loopback_port == lan_port {
+        loopback_port = probe_free_port();
+    }
 
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-lan-hook");
     let global_path = scratch.path().join("global.db");
