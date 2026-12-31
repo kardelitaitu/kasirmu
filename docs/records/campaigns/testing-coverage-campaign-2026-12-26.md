@@ -20751,3 +20751,14 @@ Owner said "you decide" between an in-process boot rehearsal and a process-level
 **Measured (same-filter pair, `-- 'app_setup'`, both runs from `cargo llvm-cov clean --profraw-only`):** `app_setup.rs` 42/162 = 25.93% → 45/162 = 27.78% (+3). The remaining dark there is `configure<R: Runtime>` body and its log arms — the concrete-field wall.
 
 **Traps banked.** (a) `consume_pending_restore` refuses a request with **no** `candidate_sha256` ("written by an older build") — the pin is mandatory, not optional, and the hash comes from `kasirmu_core::db::candidate_sha256(&path)`. (b) `recovery.rs` and `state.rs` numbers from this filtered run are NOT comparable to the full sweep (103/169 and 76/614 filtered vs 160/167 and 478/614 full), which is the standing rule: only same-filter pairs are evidence.
+
+## Round 448 — the boot rehearsal learns to survive a poisoned request (2026-12-31)
+
+Two more cases in `apps/desktop-tauri/src/app_setup_tests.rs`, both composing the real boot order:
+
+- `the_boot_rehearsal_refuses_a_poisoned_restore_request_and_keeps_the_install` — a well-formed request with **no** `candidate_sha256` (the shape an older build wrote) and then a request that is not JSON at all. Both are refused, the request file is **left on disk** for the operator, and the live install keeps its data. This is the property that makes leaving request files lying around safe.
+- `the_boot_rehearsal_refuses_a_pinned_candidate_that_is_not_a_database` — the pin matches a file that is not SQLite (a legitimate scenario: the candidate is swapped after prepare). The boot re-validates and refuses rather than promoting a corrupt file over a working install.
+
+**Measured (same-filter pair, `-- 'app_setup'`): 45/162 = 27.78% → 45/162 = 27.78%, delta 0.** Both refusal paths run entirely inside `recovery::consume_pending_restore`, and the `Refused` arm of `app_setup::consume_pending_restore_logged` was already paid by round 447. Recorded honestly: these two cases buy **behavioural proof, not lines**, and the campaign counts only the former for them.
+
+**Why keep them anyway.** The composition is the claim under test — a boot that refuses a bad request without taking the install down — and `recovery_tests.rs` proves each refusal in isolation, never through the boot order. The moment a future change reorders `consume_pending_restore_logged` after the open, round 447’s case fails; the moment one makes a refusal fatal, rounds 448’s cases fail. Neither would be caught by the unit suites.
