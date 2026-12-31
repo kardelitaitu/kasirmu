@@ -431,6 +431,7 @@ describe('WCAG AA colour contrast compliance', () => {
             if (err instanceof Error && err.message.startsWith('Cannot parse')) {
               throw new Error(
                 `[${label}] Parse error for ${pair.fgLabel}/${pair.bgLabel}: ${err.message}`,
+                { cause: err },
               );
             }
             throw err;

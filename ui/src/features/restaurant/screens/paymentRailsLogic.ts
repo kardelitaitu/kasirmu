@@ -153,7 +153,7 @@ export function sanitizeRailParams(
 ): string {
   const allowed = RAIL_PARAM_ALLOWLIST[railCode.toLowerCase()];
   if (!allowed) return parameters;
-  let parsed: Record<string, unknown> = {};
+  let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(parameters) as Record<string, unknown>;
   } catch {

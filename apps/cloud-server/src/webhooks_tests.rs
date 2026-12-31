@@ -1329,7 +1329,7 @@ async fn customer_mapping_never_regresses_to_an_older_tenant_event() {
     // deliveries race concurrently: the settled mapping is the
     // newest event's tenant whichever handler runs first.
     let state = test_state_with_stripe("whsec_sub_test");
-    let grant = |tenant: &str| {
+    fn grant(tenant: &str) -> serde_json::Value {
         serde_json::json!({
             "id": "sub_shared",
             "customer": "cus_shared",
@@ -1337,7 +1337,7 @@ async fn customer_mapping_never_regresses_to_an_older_tenant_event() {
             "metadata": { "tenant_id": tenant },
             "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         })
-    };
+    }
     let grant_b = grant("tenant-b");
     let (status, _) =
         post_stripe_subscription_at(&state, "customer.subscription.created", 3000, grant_b).await;

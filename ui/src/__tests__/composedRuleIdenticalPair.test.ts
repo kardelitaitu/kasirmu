@@ -270,7 +270,7 @@ function collectSameBlockPairs(cssPath: string): { pairs: Pair[]; total: number;
 
 function cssFiles(dir: string): string[] {
   const out: string[] = [];
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = readdirSync(dir);
   } catch {
@@ -283,7 +283,7 @@ function cssFiles(dir: string): string[] {
     // stat. A tree walk that throws on that would sink the suite for a reason
     // that has nothing to do with colour, so stat failure means: not a
     // directory, not a .css, skip.
-    let isDir = false;
+    let isDir: boolean;
     try {
       isDir = statSync(full).isDirectory();
     } catch {

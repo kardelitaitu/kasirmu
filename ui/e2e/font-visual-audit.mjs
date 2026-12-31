@@ -280,7 +280,7 @@ async function forceLoad(page) {
     const families = {};
     for (const fam of FAMILIES) {
       const spec = '64px "' + fam + '"';
-      let resolved = -1;
+      let resolved;
       try {
         // The digits and the rupiah sign are the glyphs the app actually paints in mono
         // (totals, receipt numbers); a subset that excludes them would load and still be
@@ -560,7 +560,7 @@ async function run() {
     // screenshot of a splash is mostly background, so its size proves little; the
     // clip around the painted text is the part that must differ between the two runs
     // if the faces changed anything on screen. Bytes are reported, not judged.
-    let clipBytes = 0;
+    let clipBytes;
     let clipSource = '';
     // An ordered list, because a CSS attribute selector cannot take a suffix: the
     // first attempt here was `[class*="splash"]__label`, which is not valid CSS and

@@ -1139,7 +1139,7 @@ function shellFontSrc(): ShellFontSrc[] {
   const out: ShellFontSrc[] = [];
   for (const s of SHELL_CONFIGS) {
     if (!existsSync(s.file)) continue;
-    let sec: Record<string, unknown> = {};
+    let sec: Record<string, unknown>;
     try {
       sec = (JSON.parse(readFileSync(s.file, 'utf-8'))?.app?.security ?? {}) as Record<string, unknown>;
     } catch {
@@ -2442,7 +2442,7 @@ const JS_WALK_ABANDONED: { dir: string; reason: string }[] = [];
 /** .ts/.tsx under dir -- production code only: no __tests__, no *.test.*, no spec. */
 function collectScriptFiles(dir: string): string[] {
   const out: string[] = [];
-  let entries: Dirent[] = [];
+  let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (e) {

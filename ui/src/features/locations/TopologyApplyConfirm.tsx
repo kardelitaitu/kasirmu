@@ -121,7 +121,7 @@ export default function TopologyApplyConfirm({
   const submit = useCallback(async () => {
     if (pin.length < 4 || pinVerifying) return;
     setPinVerifying(true);
-    let accepted = false;
+    let accepted: boolean;
     try {
       accepted = await onConfirm(pin, rememberPin, changeNote);
     } finally {

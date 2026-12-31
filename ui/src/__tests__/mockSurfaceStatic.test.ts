@@ -185,6 +185,30 @@ function stripComments(src: string): string {
   return out.join('');
 }
 
+/**
+ * The object literal a mock factory returns, or null when the factory
+ * delegates (a block body with no returned literal) — those sites are
+ * covered by mockFactorySurface instead.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function mockObjectLiteral(after: string): string | null {
+  if (after.startsWith('(')) {
+    const ob = after.indexOf('{');
+    const oe = balance(after, ob);
+    return oe > 0 ? after.slice(ob, oe) : '';
+  }
+  // Block body: the returned literal, if the factory returns one at all.
+  const ob = after.indexOf('{');
+  if (ob < 0) return null;
+  const oe = balance(after, ob);
+  const block = oe > 0 ? after.slice(ob, oe) : '';
+  const r = block.match(/return\s*\(?\s*\{/);
+  if (!r) return null;
+  const rb = block.indexOf('{', r.index!);
+  const re = balance(block, rb);
+  return re > 0 ? block.slice(rb, re) : '';
+}
+
 /** Every hand-rolled `vi.mock('@/api/...', ...)` literal in `src`. */
 function mockSites(file: string, rawSrc: string): MockSite[] {
   const src = stripComments(rawSrc);
@@ -198,23 +222,8 @@ function mockSites(file: string, rawSrc: string): MockSite[] {
     const arrow = rest.indexOf('=>');
     if (arrow < 0) continue;
     const after = rest.slice(arrow + 2).replace(/^\s+/, '');
-    let obj = '';
-    if (after.startsWith('(')) {
-      const ob = after.indexOf('{');
-      const oe = balance(after, ob);
-      obj = oe > 0 ? after.slice(ob, oe) : '';
-    } else {
-      // Block body: the returned literal, if the factory returns one at all.
-      const ob = after.indexOf('{');
-      if (ob < 0) continue;
-      const oe = balance(after, ob);
-      const block = oe > 0 ? after.slice(ob, oe) : '';
-      const r = block.match(/return\s*\(?\s*\{/);
-      if (!r) continue; // delegates to a factory -- covered by mockFactorySurface
-      const rb = block.indexOf('{', r.index!);
-      const re = balance(block, rb);
-      obj = re > 0 ? block.slice(rb, re) : '';
-    }
+    const obj = mockObjectLiteral(after);
+    if (obj === null) continue;
     const { keys } = topLevelKeys(obj);
     if (keys.size) sites.push({ file, spec, keys });
   }

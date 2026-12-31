@@ -621,7 +621,7 @@ export function RestaurantPaymentsScreen({
       if (idx >= 0) {
         return prev.map((d, i) => {
           if (i !== idx) return d;
-          let parsed: Record<string, unknown> = {};
+          let parsed: Record<string, unknown>;
           try {
             parsed = JSON.parse(d.parameters);
           } catch {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, type ChangeEvent } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type ChangeEvent, type ReactNode } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { requiredLocalized } from '@/components/requiredLocalized';
 import { l10nErrorMessage } from '@/utils/app-error';
@@ -1771,8 +1771,8 @@ export default function RestaurantReceiptsScreen({
                     const codeSpan = showReceiptCode ? <span>01-01-260929-01-000042</span> : null;
                     const dateSpan = showDateTime ? <span>29/09/2026 21:15</span> : null;
 
-                    let row1Left = null;
-                    let row1Right = null;
+                    let row1Left: ReactNode;
+                    let row1Right: ReactNode;
                     let row2Left = null;
                     let row2Right = null;
 

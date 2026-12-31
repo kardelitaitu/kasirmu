@@ -306,7 +306,21 @@ mod debt;
 /// `local_api_list_webhook_deliveries_scoped` (SETTINGS_READ) and
 /// `local_api_requeue_webhook_delivery_scoped` (SETTINGS_EDIT). Raising
 /// this floor records that they landed; it does not approve them.
-const REGISTERED_FLOOR: usize = 514;
+/// The 514 -> 522 step, 2026-12-31 (general-ledger IPC, `37c04998f`):
+/// eight doors arrived ALREADY GATED in `kasirmu_bridge::ledger` and
+/// moved no debt row -- `ledger::list_ledger_accounts_scoped`,
+/// `ledger::list_ledger_mappings_scoped`,
+/// `ledger::get_ledger_trial_balance_scoped`,
+/// `ledger::get_ledger_income_statement_scoped` and
+/// `ledger::get_ledger_balance_sheet_scoped` on SETTINGS_READ, and
+/// `ledger::seed_ledger_chart_scoped`,
+/// `ledger::upsert_ledger_mapping_scoped` and
+/// `ledger::set_ledger_mapping_active_scoped` on SETTINGS_EDIT. The
+/// generated ledger was regenerated in the same pass (REGISTERED_TOTAL
+/// 497 -> 522; debt rows unchanged), because 522 - 497 exceeds
+/// REGISTERED_SLACK. Raising this floor records that they landed; it
+/// does not approve them.
+const REGISTERED_FLOOR: usize = 522;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

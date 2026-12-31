@@ -433,6 +433,44 @@ export function formatMoneyInput(minor: number, currency: string = 'IDR'): strin
 }
 
 /**
+ * Strip grouping separators from a money string, leaving at most one
+ * decimal point. Both-separator forms are unambiguous (the last separator
+ * is the decimal one); single-separator forms need the currency exponent
+ * to tell grouping from decimals.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function degroupMoneyInput(normalised: string, exp: number): string {
+  if (/^\d{1,3}(\.\d{3})+,\d+$/.test(normalised)) {
+    // Dot grouping followed by comma decimal (e.g. 1.234,50): strip dots, comma becomes dot
+    return normalised.replace(/\./g, '').replace(',', '.');
+  }
+  if (/^\d{1,3}(,\d{3})+\.\d+$/.test(normalised)) {
+    // Comma grouping followed by dot decimal (e.g. 1,234.50): strip commas
+    return normalised.replace(/,/g, '');
+  }
+  return degroupSingleSeparator(normalised, exp);
+}
+
+/** Degroup a money string carrying at most one separator kind. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function degroupSingleSeparator(normalised: string, exp: number): string {
+  const threePlaceDotGroups = /^\d{1,3}(\.\d{3})+$/.test(normalised);
+  const multiDotGroup = threePlaceDotGroups && (normalised.match(/\./g) ?? []).length > 1;
+  const looksDotGrouped =
+    !normalised.includes(',') && threePlaceDotGroups && (exp === 0 || multiDotGroup);
+  if (looksDotGrouped) return normalised.replace(/\./g, '');
+
+  const threePlaceCommaGroups = /^\d{1,3}(,\d{3})+$/.test(normalised);
+  const multiCommaGroup = threePlaceCommaGroups && (normalised.match(/,/g) ?? []).length > 1;
+  const looksCommaGrouped =
+    !normalised.includes('.') && threePlaceCommaGroups && (exp === 0 || multiCommaGroup);
+  if (looksCommaGrouped) return normalised.replace(/,/g, '');
+
+  // If a comma is present and no dot, treat comma as potential decimal point
+  return normalised.includes('.') ? normalised : normalised.replace(',', '.');
+}
+
+/**
  * Parse operator input (major units, as typed) into integer minor units across any currency.
  *
  * Handles grouping dots/commas safely:
@@ -454,34 +492,7 @@ export function parseMoneyInput(input: string, currency: string = 'IDR'): number
 
   const exp = minorUnitExponent(currency);
 
-  let degrouped = normalised;
-  if (/^\d{1,3}(\.\d{3})+,\d+$/.test(normalised)) {
-    // Dot grouping followed by comma decimal (e.g. 1.234,50): strip dots, comma becomes dot
-    degrouped = normalised.replace(/\./g, '').replace(',', '.');
-  } else if (/^\d{1,3}(,\d{3})+\.\d+$/.test(normalised)) {
-    // Comma grouping followed by dot decimal (e.g. 1,234.50): strip commas
-    degrouped = normalised.replace(/,/g, '');
-  } else {
-    // Single separator type or no decimals:
-    const threePlaceDotGroups = /^\d{1,3}(\.\d{3})+$/.test(normalised);
-    const multiDotGroup = threePlaceDotGroups && (normalised.match(/\./g) ?? []).length > 1;
-    const looksDotGrouped =
-      !normalised.includes(',') && threePlaceDotGroups && (exp === 0 || multiDotGroup);
-
-    const threePlaceCommaGroups = /^\d{1,3}(,\d{3})+$/.test(normalised);
-    const multiCommaGroup = threePlaceCommaGroups && (normalised.match(/,/g) ?? []).length > 1;
-    const looksCommaGrouped =
-      !normalised.includes('.') && threePlaceCommaGroups && (exp === 0 || multiCommaGroup);
-
-    if (looksDotGrouped) {
-      degrouped = normalised.replace(/\./g, '');
-    } else if (looksCommaGrouped) {
-      degrouped = normalised.replace(/,/g, '');
-    } else {
-      // If a comma is present and no dot, treat comma as potential decimal point
-      degrouped = normalised.includes('.') ? normalised : normalised.replace(',', '.');
-    }
-  }
+  const degrouped = degroupMoneyInput(normalised, exp);
 
   if (!/^\d+(\.\d*)?$/.test(degrouped)) return null;
 

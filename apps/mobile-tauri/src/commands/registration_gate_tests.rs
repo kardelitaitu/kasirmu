@@ -317,7 +317,22 @@ mod debt;
 /// (useTerminalHardware loads unconfirmed defaults without a session;
 /// every consumer sits behind login). Its ledger row shed with it and
 /// the census carries no unjustified residual.
-const REGISTERED_FLOOR: usize = 428;
+/// The 428 -> 436 step, 2026-12-31 (general-ledger IPC, `37c04998f`):
+/// the same eight ledger doors the desktop floor absorbed were
+/// registered on the tablet too -- `ledger::list_ledger_accounts_scoped`,
+/// `ledger::list_ledger_mappings_scoped`,
+/// `ledger::get_ledger_trial_balance_scoped`,
+/// `ledger::get_ledger_income_statement_scoped` and
+/// `ledger::get_ledger_balance_sheet_scoped` on SETTINGS_READ, and
+/// `ledger::seed_ledger_chart_scoped`,
+/// `ledger::upsert_ledger_mapping_scoped` and
+/// `ledger::set_ledger_mapping_active_scoped` on SETTINGS_EDIT, all
+/// gated in `kasirmu_bridge::ledger` behind generated shims. They move
+/// no debt row; the generated ledger was regenerated in the same pass
+/// (REGISTERED_TOTAL 428 -> 436, debt rows unchanged) because this
+/// floor must equal the ledger total. Raising it records what landed;
+/// it does not approve it.
+const REGISTERED_FLOOR: usize = 436;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.

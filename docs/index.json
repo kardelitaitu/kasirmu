@@ -18496,7 +18496,7 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 270,
+   "lines": 288,
    "headings": [
     "Engineering Journal - part 15",
     "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
@@ -18530,9 +18530,10 @@
     "Coding Agent #3 2026-12-30 04:08 WIB run",
     "2026-12-30 — Registration floor 512 -> 514 (ADR-89 webhook delivery log and requeue doors)",
     "2026-12-30 04:16 WIB — Coding Agent #1 rotation (desktop recovery store-name / mobile lease-release key / UI LAN panel stale state)",
-    "2026-12-30 04:23 WIB — Coding Agent #3 bug hunt (terminal exact-id / media mutation / cartdeser oracle)"
+    "2026-12-30 04:23 WIB — Coding Agent #3 bug hunt (terminal exact-id / media mutation / cartdeser oracle)",
+    "2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)"
    ],
-   "keywords": "amplop bindings bridge cabang core jeda killed langganan lanjutkan lokasi next outlet pause pembayaran red refund residual resume retur scoped sinkronisasi toko v1 v2 verified"
+   "keywords": "amplop bindings bridge cabang commands jeda killed langganan lanjutkan lokasi next outlet pause pembayaran red refund residual resume retur scoped sinkronisasi toko v1 v2 verified"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
