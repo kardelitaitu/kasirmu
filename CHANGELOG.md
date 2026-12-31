@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Bound-store webhook delivery-log door**: `list_webhook_deliveries_bound` hides rows whose endpoint is bound to another store, keeps orphaned rows, and fetches the 200-row maximum before filtering so foreign rows cannot crowd own rows out of the caller's limit; the desktop delivery-log door already behaved this way inline.
 - **Email and Phone refuse header/terminal-unsafe characters**: `Email` refuses interior whitespace (NBSP included) and control characters after end-trimming, `Phone` refuses control characters while keeping spaces and punctuation valid; deserialisation shares both doors, so a stored or wire value carrying CR/LF/ESC/NUL never reads back as a validated contact.
 - **CRM one-sided customer stamps mirror instead of inverting**: a supplied `created_at` or `updated_at` alone now mirrors onto the absent side in the mirror create door, instead of insert-stamping the absent side and planting an inverted pair or a fabricated modification time; only a pair with neither stamp supplied is stamped at insert.
 - **Tablet refund doors answer from the session store**: process/lookup/list refund now run through the bridge against the session's store database with the live-holder gate, instead of the global identity database with a plain role check — a sale made on the tablet is no longer "not found" at refund time.
