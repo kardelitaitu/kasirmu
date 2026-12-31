@@ -530,3 +530,79 @@ fn map_dto_in_stock_follows_an_explicit_stock_row_on_untracked_items() {
     assert_eq!(dto.stock_qty, None);
     assert!(dto.in_stock);
 }
+
+/// Image-slot laundering through the DTO mapper: slots are 1..=5 by
+/// schema CHECK in both engines, by the write door
+/// (`set_product_image` refuses outside 1..=5), and by the DTO
+/// contract itself (slot 1 primary, 2..=5 alternatives; the UI
+/// renders exactly those). A restored/imported table rebuilt
+/// without the CHECK, or a caller-constructed `ProductWithDetails`,
+/// can still carry slot 0, slot 6, or two images claiming the same
+/// slot. The mapper forwarded all three verbatim: an out-of-range
+/// image is silently invisible in every slot the UI renders, and a
+/// duplicate slot shadows whichever image the UI `find` does not
+/// pick first, so the catalog shows a different primary than the
+/// stored assignments name. Refuse by field name in both mappers,
+/// same fail-closed shape as the price/cost/popularity guards;
+/// slots 1 and 5 (the boundaries) stay legitimate.
+#[test]
+fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
+    let conn = fresh();
+    seed(&conn);
+    // One stored image to clone: the CHECK forbids seeding the bad
+    // slots directly, so mutate the loaded assignment the way a
+    // restored-without-CHECK row or caller construction presents it.
+    conn.execute(
+        "INSERT INTO product_images (product_id, slot, hash, position) VALUES (?1, 1, ?2, 0)",
+        rusqlite::params!["p1", "hash-stored"],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let template = store.get_product("LATTE").unwrap().unwrap().images[0].clone();
+    let img = |slot: i32, hash: &str| {
+        let mut image = template.clone();
+        image.slot = slot;
+        image.hash = hash.to_string();
+        image
+    };
+
+    for bad in [
+        vec![img(0, "hash-zero")],
+        vec![img(6, "hash-six")],
+        vec![img(-1, "hash-neg")],
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.images = bad;
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an out-of-range image slot must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+            "the refusal must be a typed Validation naming images, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse the same slot shape");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+            "the batch refusal must name images, got: {err:?}"
+        );
+    }
+
+    // Two images claiming the primary slot: one shadows the other.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.images = vec![img(1, "hash-first"), img(1, "hash-second")];
+    let err = map_pwd_to_dto(&store, Some(pwd))
+        .expect_err("a duplicate image slot must refuse, not shadow an image");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+        "the duplicate refusal must name images, got: {err:?}"
+    );
+
+    // Boundary slots 1 and 5 stay legitimate and map verbatim.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.images = vec![img(1, "hash-primary"), img(5, "hash-last")];
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("boundary slots must still map");
+    let slots: Vec<i32> = dto.images.unwrap().iter().map(|i| i.slot).collect();
+    assert_eq!(slots, vec![1, 5]);
+}
