@@ -2151,3 +2151,24 @@ fn extract_to_over_existing_longer_file_truncates_exactly() {
         b"-- new"
     );
 }
+
+#[test]
+fn parse_manifest_preserves_every_json_value_kind() {
+    // The duplicate-key-refusing parser must round-trip every JSON value
+    // kind a manifest may carry, not just the strings/bools/arrays the
+    // current schema uses: numbers keep their exact value (signed,
+    // unsigned beyond i64, fractional), null stays null, and escaped
+    // strings decode. A parser that silently coerced or dropped a kind
+    // would let a future schema field read a different value than the
+    // archive declares.
+    let value = parse_manifest(
+        br#"{"id":"p","name":"P","version":"1.0.0","signed":-42,"unsigned":18446744073709551615,"ratio":1.5,"nothing":null,"escaped":"A","nested":[true,{"deep":-1}]}"#,
+    )
+    .unwrap();
+    assert_eq!(value["signed"], serde_json::json!(-42));
+    assert_eq!(value["unsigned"], serde_json::json!(u64::MAX));
+    assert_eq!(value["ratio"], serde_json::json!(1.5));
+    assert_eq!(value["nothing"], serde_json::Value::Null);
+    assert_eq!(value["escaped"], serde_json::json!("A"));
+    assert_eq!(value["nested"], serde_json::json!([true, {"deep": -1}]));
+}
