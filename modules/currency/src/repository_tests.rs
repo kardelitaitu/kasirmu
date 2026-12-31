@@ -1735,3 +1735,101 @@ fn latest_rate_selection_matches_brute_force_oracle_over_generated_history() {
         );
     }
 }
+
+#[test]
+fn unicode_expansion_never_invents_a_default_currency_code() {
+    // Canonicalisation must never invent a code the caller did not
+    // name. Unicode uppercase expands some characters: "ß" -> "SS"
+    // and the ligature "ﬀ" -> "FF", so the two-character non-codes
+    // "ßp" and "ﬀa" used to canonicalise into the well-formed
+    // three-letter codes "SSP" and "FFA" and pass the shape check --
+    // silently re-denominating the store to a currency nobody
+    // selected. The typed Currency door (foundation) is ASCII-only
+    // and refuses both spellings; this repository must agree.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    repo.set_default_currency("IDR").unwrap();
+    for bad in ["\u{df}p", "\u{fb00}a"] {
+        let err = repo.set_default_currency(bad).unwrap_err();
+        assert!(
+            matches!(err, CurrencyError::Validation { field: "code", .. }),
+            "expected Validation naming code for {bad:?}, got {err:?}"
+        );
+        assert_eq!(
+            repo.get_default_currency().unwrap(),
+            Some("IDR".into()),
+            "refused write {bad:?} must not replace the previous default"
+        );
+    }
+    // A legacy/foreign stored expansion spelling is malformed, so it
+    // comes back verbatim for the caller's validation instead of
+    // being read as the invented code.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        rusqlite::params!["\u{df}p"],
+    )
+    .unwrap();
+    assert_eq!(
+        repo.get_default_currency().unwrap(),
+        Some("\u{df}p".into()),
+        "stored expansion spelling must not be read as SSP"
+    );
+}
+
+#[test]
+fn unicode_expansion_never_aliases_an_exchange_rate_pair() {
+    // Same invention at the pair doors: with SSP present in the
+    // currencies table, "ßp" used to write and read the SSP pair --
+    // a rate recorded or selected under a currency the caller never
+    // named. Create/upsert must refuse naming the field, and pair
+    // lookups must not alias onto the real SSP rows.
+    let conn = fresh();
+    seed_currency(&conn, "SSP", "728", "South Sudanese Pound", 2, "SSP");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    let err = repo
+        .create_exchange_rate("\u{df}p", "EUR", 500_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "from_currency",
+                ..
+            }
+        ),
+        "expected Validation naming from_currency, got {err:?}"
+    );
+    let err = repo
+        .upsert_exchange_rate("EUR", "\u{df}p", 500_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "to_currency",
+                ..
+            }
+        ),
+        "expected Validation naming to_currency, got {err:?}"
+    );
+    assert!(
+        repo.list_exchange_rates().unwrap().is_empty(),
+        "refused expansion spellings must write no row"
+    );
+    repo.create_exchange_rate("SSP", "EUR", 500_000, "manual", "2026-01-01")
+        .unwrap();
+    assert!(
+        repo.get_latest_exchange_rate("\u{df}p", "EUR", "2026-01-01")
+            .unwrap()
+            .is_none(),
+        "lookup by expansion spelling must not alias the SSP pair"
+    );
+    assert!(
+        repo.list_exchange_rates_for_pair("\u{df}p", "EUR")
+            .unwrap()
+            .is_empty(),
+        "pair listing by expansion spelling must not alias the SSP pair"
+    );
+}

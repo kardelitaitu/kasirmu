@@ -12,11 +12,18 @@ use crate::commands::CurrencyDto;
 use crate::error::CurrencyError;
 use crate::models::ExchangeRateRow;
 
-/// Canonical stored form of a currency code: trimmed and uppercased.
-/// Writes and pair lookups must agree on this, or a code spelling the
-/// write path accepts cannot read its own row back.
+/// Canonical stored form of a currency code: trimmed and ASCII-
+/// uppercased. Writes and pair lookups must agree on this, or a code
+/// spelling the write path accepts cannot read its own row back.
+///
+/// ASCII-only, like the typed `Currency` door in foundation: Unicode
+/// uppercase expands some characters ("ß" -> "SS", "ﬀ" -> "FF"), so
+/// a two-character non-code like "ßp" would canonicalise into the
+/// well-formed code "SSP" -- inventing a currency the caller never
+/// named at every door that shares this helper (default-currency
+/// write/read, exchange-rate writes, pair lookups).
 fn normalize_currency_code(code: &str) -> String {
-    code.trim().to_uppercase()
+    code.trim().to_ascii_uppercase()
 }
 
 /// Canonical stored form of an effective date: zero-padded
