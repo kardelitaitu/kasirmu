@@ -380,6 +380,35 @@ fn gift_card_filter_serde_roundtrip() {
     assert_eq!(back.min_balance, Some(1000));
 }
 
+#[test]
+fn gift_card_filter_debug_redacts_search_term() {
+    // The search term is matched against `card_number` as well as
+    // `issued_to` (gift_card_list_query), and staff search by the full
+    // number: it can carry the sole bearer credential verbatim. Like
+    // GiftCard and IssueGiftCardInput, a stray `{:?}` must not hand it
+    // to a log line, while the non-secret filter fields stay visible
+    // and an absent search stays absent.
+    let f = GiftCardFilter {
+        search: Some("GC-SECRET-9876".into()),
+        status: Some("active".into()),
+        issued_to: Some("John".into()),
+        min_balance: Some(1000),
+    };
+    let dbg = format!("{f:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "GiftCardFilter Debug leaked search term: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("active"), "{dbg}");
+    assert!(dbg.contains("John"), "{dbg}");
+    assert!(dbg.contains("1000"), "{dbg}");
+
+    let dbg = format!("{:?}", GiftCardFilter::default());
+    assert!(dbg.contains("search: None"), "{dbg}");
+    assert!(!dbg.contains("<redacted>"), "{dbg}");
+}
+
 // ── RedeemGiftCardResult ────────────────────────────────────────
 
 #[test]
