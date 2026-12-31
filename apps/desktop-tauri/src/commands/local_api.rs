@@ -108,6 +108,21 @@ pub(crate) async fn start_and_store(
         return Err(AppError::Internal("injected start failure".into()));
     }
     let (configured_port, secret, api_db, api_db_path, store_id) = prepare(state).await?;
+    // Persisted-port starts (Settings enable, boot auto-start)
+    // refuse an inherited collision before binding; explicit-port
+    // restarts skip this -- the set-port door already validated its
+    // port, and a restart onto the serving port must not be refused
+    // out from under a running server.
+    if port == 0 {
+        let lan_port = local_api::lan::read_lan_settings(&*state.db.lock().await)
+            .map_err(AppError::Internal)?
+            .port;
+        if let Some(msg) =
+            crate::setup_local_api::loopback_port_collision(configured_port, lan_port)
+        {
+            return Err(AppError::Invalid(msg));
+        }
+    }
     let port = if port == 0 { configured_port } else { port };
     let mut handle = local_api::start_with_audit_and_keys(
         api_db.clone(),
@@ -259,25 +274,12 @@ async fn run_set_port(
     let _op = state.local_api_op.lock().await;
 
     // Collision refusal before any persist (and before the
-    // serving-port no-op): 9180 is the terminal channel's port,
-    // bound unconditionally, and the configured LAN port stays
-    // reserved even while LAN is off -- the LAN save validates
-    // the pair either way. The LAN save holds this same op lock.
-    if port == crate::setup_local_api::TERMINAL_CHANNEL_PORT {
-        return Err(AppError::Invalid(format!(
-            "port {port} refused: it is the terminal channel's port; \
-             the loopback API needs its own port"
-        )));
-    }
+    // serving-port no-op); the LAN save holds this same op lock.
     let lan_port = local_api::lan::read_lan_settings(&*state.db.lock().await)
         .map_err(AppError::Internal)?
         .port;
-    if port == lan_port {
-        return Err(AppError::Invalid(format!(
-            "port {port} refused: it is the configured LAN API port; \
-             change the LAN port in Settings first, or choose another \
-             loopback port"
-        )));
+    if let Some(msg) = crate::setup_local_api::loopback_port_collision(port, lan_port) {
+        return Err(AppError::Invalid(msg));
     }
 
     // Already serving the requested port: persist (aligning a

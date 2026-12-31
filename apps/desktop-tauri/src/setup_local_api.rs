@@ -35,6 +35,32 @@ pub(crate) const WEBHOOK_POLL_INTERVAL: std::time::Duration = std::time::Duratio
 /// port in `kasirmu_local_api::lan`; no crate exports it yet.
 pub(crate) const TERMINAL_CHANNEL_PORT: u16 = 9180;
 
+/// Refusal message when a loopback port collides with another own
+/// listener, `None` when the pair is clean. Shared by the set-port
+/// door (refusing before persist) and persisted-port starts --
+/// Settings enable and boot auto-start -- so a collision persisted
+/// before the set-port refusal existed (or restored from an older
+/// backup) is refused with the remedy named instead of binding
+/// 9180 over the terminal channel or sharing the LAN port. The
+/// configured LAN port stays reserved even while LAN is off: the
+/// LAN save validates the pair either way.
+pub(crate) fn loopback_port_collision(port: u16, lan_port: u16) -> Option<String> {
+    if port == TERMINAL_CHANNEL_PORT {
+        return Some(format!(
+            "port {port} refused: it is the terminal channel's port; \
+             the loopback API needs its own port"
+        ));
+    }
+    if port == lan_port {
+        return Some(format!(
+            "port {port} refused: it is the configured LAN API port; \
+             change the LAN port in Settings first, or choose another \
+             loopback port"
+        ));
+    }
+    None
+}
+
 /// Assemble the own-ports refusal set: order-preserving, each
 /// port once. A configured port can collide with another entry
 /// (loopback set onto the LAN or terminal-channel port), and

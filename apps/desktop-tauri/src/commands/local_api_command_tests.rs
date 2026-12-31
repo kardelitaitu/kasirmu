@@ -533,6 +533,77 @@ async fn set_port_refuses_configured_lan_port_even_while_lan_disabled() {
 }
 
 #[tokio::test]
+async fn enable_refuses_persisted_terminal_channel_port() {
+    // A port persisted before the set-port collision refusal (or
+    // restored from an older backup) must not bind at enable time:
+    // 9180 is the terminal channel's port, bound unconditionally,
+    // so binding it either fails with a bare address-in-use or
+    // steals the channel's socket. The refusal names the remedy
+    // and leaves the enabled intent off, so boot does not retry
+    // the collision every launch.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::SETTINGS_PORT,
+            &crate::setup_local_api::TERMINAL_CHANNEL_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let err = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("9180") && err.to_string().contains("terminal"),
+        "error must name the terminal channel collision: {err}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running, "refusal must not bind the terminal port");
+    assert!(!s.enabled, "refusal must not persist the enabled intent");
+    assert_eq!(s.port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+}
+
+#[tokio::test]
+async fn enable_refuses_persisted_port_colliding_with_configured_lan_port() {
+    // Same inherited-collision shape on the LAN pair: the persisted
+    // loopback port equals the configured LAN port (LAN itself off).
+    // Enabling must refuse naming the LAN surface instead of
+    // binding a pair the LAN save would then refuse; moving the
+    // LAN port away (the named remedy) frees the number again.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    assert_ne!(port, local_api::DEFAULT_LAN_PORT);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::lan::SETTINGS_LAN_PORT, &port.to_string()).unwrap();
+    }
+    let err = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("LAN"),
+        "error must name the LAN surface: {err}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running && !s.enabled, "refusal changes nothing: {s:?}");
+
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::lan::SETTINGS_LAN_PORT,
+            &local_api::DEFAULT_LAN_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let s = run_set_enabled(&state, image_dir, true).await.unwrap();
+    assert!(s.enabled && s.running);
+    assert_eq!(s.port, port);
+}
+
+#[tokio::test]
 async fn rotate_secret_swaps_key_and_keeps_server_up() {
     let (state, image_dir, port, _scratch) = lifecycle_state();
     run_set_enabled(&state, image_dir.clone(), true)

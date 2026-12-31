@@ -612,6 +612,24 @@ async fn a_loopback_intent_with_an_image_dir_starts_the_server() {
 }
 
 #[tokio::test]
+async fn a_persisted_terminal_channel_port_never_binds_at_boot() {
+    // Inherited collision: enabled intent + port 9180 persisted
+    // before the set-port refusal existed. Boot must refuse the
+    // bind (logged with the remedy) rather than steal the
+    // terminal channel's socket or fail address-in-use, and must
+    // not block the rest of startup.
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-9180-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.enabled", "1"), ("local_api.port", "9180")]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+    assert!(
+        state.local_api.lock().await.is_none(),
+        "boot must not bind the terminal channel port"
+    );
+}
+
+#[tokio::test]
 async fn a_lan_intent_with_an_image_dir_never_blocks_the_boot() {
     let dir = std::env::temp_dir().join(format!("kasirmu-autostart-lan-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
