@@ -1490,3 +1490,20 @@ fn parse_retry_after_year_must_be_four_digits_not_overflow() {
         Some(253_402_300_799)
     );
 }
+
+#[test]
+fn parse_response_whitespace_message_id_is_no_id() {
+    // A whitespace-only id carries no acceptance signal, exactly like
+    // the empty id already refused: accepting it disarms the dedupe
+    // claim for a message Meta never identified.
+    for id in [" ", "  \t "] {
+        let body = serde_json::json!({
+            "messages": [{"id": id, "message_status": "accepted"}]
+        });
+        let err = WhatsAppClient::parse_response(&body).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::Api(_)),
+            "{id:?} -> {err:?}"
+        );
+    }
+}
