@@ -678,3 +678,75 @@ fn manifest_declared_surface_is_exactly_the_stub_declaration() {
          deliberate promotion step, update this pin in the same change"
     );
 }
+
+/// The exact-JSON pin above cannot see the kernel schema, mirroring the
+/// promotions/reporting stubs: `ModuleManifest` denies unknown fields,
+/// rejects a duplicated JSON key that generic `Value` parsing silently
+/// collapses to the last value, and `validate` refuses an empty name, a
+/// non-semver version, and malformed permission/capability/namespace
+/// shapes. A manifest (or a kernel schema change: a renamed field, a new
+/// required field, a tightened `validate`) drifting past those rules is
+/// one boot tooling rejects while generic-JSON pins stay green, so parse
+/// the shipped file through the kernel type itself and pin every typed
+/// field exactly. In particular this stub owns no tables, so it must
+/// claim no `database_namespace` table prefix: a foreign prefix such as
+/// `sales_` passes kernel format validation while silently claiming
+/// another module's namespace, and claiming any prefix at all must be a
+/// deliberate promotion step. The description's stub claim is pinned for
+/// the same reason: the migration that moves supplier/PO logic here
+/// must update it deliberately.
+#[test]
+fn manifest_passes_kernel_validation_with_exact_typed_fields() {
+    use platform_kernel::ModuleManifest;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+    manifest
+        .validate()
+        .expect("manifest.json must pass kernel validation");
+
+    assert_eq!(manifest.id, PurchasingModule::new().id());
+    assert_eq!(manifest.name, "Purchasing");
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(
+        manifest.description,
+        "Supplier records, purchase orders, goods receipt, and \
+         landed-cost updates. Stub: lifecycle only, domain logic not \
+         yet migrated."
+    );
+    assert_eq!(manifest.author, "kasir.mu contributors");
+    assert_eq!(
+        manifest.dependencies,
+        PurchasingModule::new().dependencies()
+    );
+    assert_eq!(
+        manifest.permissions,
+        [
+            "purchasing:view",
+            "purchasing:order",
+            "purchasing:receive",
+            "purchasing:manage",
+        ]
+    );
+    assert_eq!(
+        manifest.capabilities,
+        ["read:inventory", "read:purchasing", "write:purchasing"]
+    );
+    assert!(manifest.database_namespace.is_empty());
+}
+
+/// The stub owns no stores and reads no foreign namespace — receiving
+/// logic does not exist yet — so it must claim no namespace grants,
+/// mirroring the promotions stub. The manifest's `read:inventory`
+/// capability declares the future receiving dependency; it is not a
+/// present-tense grant. Claiming `inventory` here would pass the
+/// kernel's dependency check (inventory is a declared dependency) while
+/// silently widening the namespace boundary for a module with no
+/// repository to justify it — mutation-proven: that override passed
+/// every other test in this crate — so the empty set is pinned exactly
+/// and the migration that adds a repository must widen it deliberately.
+#[test]
+fn purchasing_module_claims_no_namespace_grants() {
+    assert!(PurchasingModule::new().namespace_grants().is_empty());
+    assert!(PurchasingModule::default().namespace_grants().is_empty());
+}
