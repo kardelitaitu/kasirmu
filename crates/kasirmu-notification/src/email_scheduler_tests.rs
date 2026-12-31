@@ -1522,3 +1522,46 @@ async fn scheduled_report_carries_configured_store_name_or_default() {
         captured[1].data
     );
 }
+
+#[tokio::test]
+async fn delivered_ledger_matches_recipient_case_insensitively_across_polls() {
+    // parse_recipients treats case variants of an address as one
+    // recipient; the delivery ledger must use the same identity.
+    // Otherwise a recipient delivered as "Owner@Example.com" whose
+    // configured address is later written "owner@example.com" (or
+    // the reverse) is sent the same period's report again on the
+    // re-poll after a partial failure.
+    let db = test_db();
+    let period = "2026-12-31";
+    let first = parse_recipients(&["Owner@Example.com".to_string()]).unwrap();
+    let db_record = db.clone();
+    let period_record = period.to_string();
+    let sent = deliver_recipients(
+        first,
+        |_mailbox: lettre::message::Mailbox| async { Ok(()) },
+        move |email: String| {
+            let db = db_record.clone();
+            let period = period_record.clone();
+            async move { record_delivery(&db, &period, email).await }
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(sent, 1);
+    let repoll = parse_recipients(&["owner@example.com".to_string()]).unwrap();
+    assert!(
+        undelivered(&db, period, repoll).is_empty(),
+        "case-variant of a delivered recipient must filter out on re-poll"
+    );
+
+    // Ledger rows written before canonicalisation (mixed case as
+    // recorded) must still match a lowercase-configured recipient.
+    record_delivery(&db, period, "Legacy@Example.com".to_string())
+        .await
+        .unwrap();
+    let repoll = parse_recipients(&["legacy@example.com".to_string()]).unwrap();
+    assert!(
+        undelivered(&db, period, repoll).is_empty(),
+        "legacy mixed-case ledger row must filter out on re-poll"
+    );
+}
