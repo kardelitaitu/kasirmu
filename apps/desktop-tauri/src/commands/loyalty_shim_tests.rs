@@ -8,6 +8,7 @@
 use super::*;
 
 use kasirmu_core::migrations;
+use kasirmu_core::permissions;
 use kasirmu_core::session::SessionContext;
 use kasirmu_test_support::tempdir;
 use platform_core::StoreDatabaseManager;
