@@ -215,3 +215,41 @@ fn a_replayed_or_empty_crdt_batch_is_not_announced_as_received() {
     assert!(matches!(outcome, CrdtDeltaOutcome::ApplyFailed(_)));
     assert!(!announce);
 }
+
+/// The claim arm was the last mobile LAN arm judged nowhere: the
+/// lease arms announce only tracker-accepted transitions and the
+/// CRDT/status/KDS arms only what this store applied, but a
+/// `ClaimRequested` frame was emitted to the UI unconditionally, so
+/// a claim naming no table, no requester, or no parseable request
+/// time still announced a handover nobody could act on. The desktop
+/// uplink judges plausibility before announcing and re-broadcasting
+/// (`table_claim_should_announce` there); the tablet mirrors that
+/// verdict so an implausible claim announces nothing here either,
+/// whatever server relayed it.
+#[test]
+fn an_implausible_table_claim_is_not_announced() {
+    let claim = |table_id: &str, requester_terminal_id: &str, requested_at: &str| {
+        kasirmu_lan::TableClaimRequested {
+            table_id: table_id.to_string(),
+            requester_terminal_id: requester_terminal_id.to_string(),
+            requested_at: requested_at.to_string(),
+        }
+    };
+    assert!(
+        table_claim_should_announce(&claim("tbl-7", "term-b", "2026-12-30T03:00:00.000Z")),
+        "a producer-shaped claim announces"
+    );
+    for implausible in [
+        claim("", "term-b", "2026-12-30T03:00:00.000Z"),
+        claim("   ", "term-b", "2026-12-30T03:00:00.000Z"),
+        claim(" tbl-7", "term-b", "2026-12-30T03:00:00.000Z"),
+        claim("tbl-7", "", "2026-12-30T03:00:00.000Z"),
+        claim("tbl-7", " term-b ", "2026-12-30T03:00:00.000Z"),
+        claim("tbl-7", "term-b", "not-a-timestamp"),
+    ] {
+        assert!(
+            !table_claim_should_announce(&implausible),
+            "an implausible claim must announce nothing: {implausible:?}"
+        );
+    }
+}

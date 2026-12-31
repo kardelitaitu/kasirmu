@@ -242,7 +242,22 @@ pub(crate) fn configure<R: tauri::Runtime>(
                         kasirmu_lan::LanEvent::Table(
                             kasirmu_lan::TableSyncEvent::ClaimRequested(claim),
                         ) => {
-                            let _ = lan_app_handle.emit("tables:claim-requested", &claim);
+                            // Announce only a claim that names a table, a
+                            // requester, and a parseable request time, like
+                            // the desktop uplink arm: this emit used to run
+                            // unconditionally, so an implausible claim
+                            // announced a handover nobody could act on.
+                            // The decision lives in
+                            // `table_claim_should_announce` below.
+                            if table_claim_should_announce(&claim) {
+                                let _ = lan_app_handle.emit("tables:claim-requested", &claim);
+                            } else {
+                                tracing::warn!(
+                                    table_id = %claim.table_id,
+                                    requester = %claim.requester_terminal_id,
+                                    "refusing an implausible replicated table claim request"
+                                );
+                            }
                         }
                         kasirmu_lan::LanEvent::Kds(kds_ev) => {
                             // Announce only an event this store attempted
@@ -677,6 +692,21 @@ fn run_crdt_delta_counting<E>(
     });
     let landed = outcome.should_announce() && inserted.is_some_and(|rows| rows > 0);
     (outcome, landed)
+}
+
+/// Whether a replicated table-claim request may be announced to
+/// the UI (`tables:claim-requested`): only when it names a table
+/// and a requesting terminal in the producer identity shape
+/// (matched verbatim downstream, so a blank or padded spelling
+/// names nothing a holder can act on) and carries a parseable
+/// request time. A claim is a request, not a state change, so no
+/// tracker or store verdict applies -- plausibility is the whole
+/// gate, mirroring the desktop uplink arm, and an implausible
+/// claim announces nothing whatever server relayed it.
+fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested) -> bool {
+    foundation::identity::classify_identity(&claim.table_id).is_ok()
+        && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
+        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
 }
 
 #[cfg(test)]
