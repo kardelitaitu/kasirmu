@@ -162,7 +162,55 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		}
 		var req tenantUpdateRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// Either field may be omitted, and an explicit "" reads as
+		// omitted. A body carrying an instruction the struct cannot
+		// see must refuse instead of editing anyway: a misspelled
+		// "emial" used to apply the phone half while the rename
+		// silently never happened, an unknown field (e.g. status)
+		// was ignored while the operator believed it set, null
+		// email/phone decoded to "" and read as omitted while the
+		// other half applied, and a whitespace-only phone silently
+		// cleared the stored number ("" means omitted, "   " meant
+		// erase). Presence is checked on the raw object because
+		// null and absent decode identically into the struct, and
+		// unmarshalling the whole body also refuses a second
+		// trailing JSON object. Mirrors the admin
+		// grant-subscription field refusals below.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "email", "phone":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in update-tenant body (use email or phone)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+			var value string
+			if err := json.Unmarshal(fields[name], &value); err != nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
+			}
+			if value != "" && strings.TrimSpace(value) == "" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be blank"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		if req.Email == "" && req.Phone == "" {
