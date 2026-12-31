@@ -2,7 +2,7 @@
 /*
 last audited 25-07-26 by RSA-Agent (platform-kernel slice B: lifecycle deep read)
 crate: platform-kernel | status: SAFE | lint: CLEAN
-findings: exemplary — only started services receive stop() (Service contract honored, partial-start tracked via started_service_ids); first-error-continue shutdown; manifest-validated registration with id-match enforcement; topological load with MissingDependency fail; production 1-300 read + tail structurally verified (pure accessors)
+findings: exemplary — only started services receive stop() (Service contract honored, partial-start tracked via started_service_indices); first-error-continue shutdown; manifest-validated registration with id-match enforcement; topological load with MissingDependency fail; production 1-300 read + tail structurally verified (pure accessors)
 next: none | perf: N/A
 */
 
@@ -32,11 +32,14 @@ pub struct Kernel {
     loaded: bool,
     /// Whether `start_all` has been called.
     started: bool,
-    /// IDs of services that successfully started during `start_all`.
-    /// Tracked so `stop_all` only calls `stop()` on services that were
-    /// actually started — never on services skipped after a partial
-    /// `start_all` failure (Service contract: stop() only after start()).
-    started_service_ids: Vec<&'static str>,
+    /// Indices (into `services`) of the service instances that
+    /// successfully started during `start_all`. Tracked by instance,
+    /// not by id, so `stop_all` only calls `stop()` on services that
+    /// were actually started — never on services skipped after a
+    /// partial `start_all` failure, and never on a same-id duplicate
+    /// that was registered late or failed to start (Service contract:
+    /// stop() only after start()).
+    started_service_indices: Vec<usize>,
     /// In-process event bus for module-to-module communication.
     event_bus: EventBus,
     /// Declared and granted capabilities per module (Phase 2).
@@ -52,7 +55,7 @@ impl Kernel {
             statuses: HashMap::new(),
             loaded: false,
             started: false,
-            started_service_ids: Vec::new(),
+            started_service_indices: Vec::new(),
             event_bus: EventBus::new(),
             capabilities: CapabilityRegistry::new(),
         }
@@ -62,14 +65,32 @@ impl Kernel {
 
     /// Register a module with the kernel.
     ///
+    /// Registration is a boot-phase act: it is refused once
+    /// `load_all` has completed, because a module registered after
+    /// that point would never receive `on_load`/`on_start` in the
+    /// current cycle while `is_loaded`/`is_started` claim the kernel
+    /// is up — and `stop_all` would call its `on_stop` despite it
+    /// never having run. Register before loading, or after
+    /// `stop_all` ends the cycle. A failed (incomplete) load does
+    /// not block registration, so a missing dependency can still be
+    /// supplied and the load retried.
+    ///
     /// # Errors
     ///
     /// Returns [`KernelError::DuplicateModule`] if a module with the same
-    /// id is already registered.
+    /// id is already registered. Returns [`KernelError::Internal`] if
+    /// `load_all` has already completed in the current cycle; in
+    /// either case nothing is registered.
     pub fn register(&mut self, module: Box<dyn Module>) -> Result<(), KernelError> {
         let id = module.id();
         if self.modules.contains_key(id) {
             return Err(KernelError::DuplicateModule(id));
+        }
+        if self.loaded {
+            return Err(KernelError::Internal(format!(
+                "module '{id}' cannot be registered after load_all has completed; \
+                 register before loading or after stop_all"
+            )));
         }
         debug!(module = id, "registering module");
         self.modules.insert(id, module);
@@ -209,6 +230,10 @@ impl Kernel {
     }
 
     /// Register a service with the kernel.
+    ///
+    /// A service registered after `start_all` is queued for the
+    /// next cycle: it is not started mid-cycle and the current
+    /// cycle's `stop_all` does not stop it.
     pub fn register_service(&mut self, service: Box<dyn Service>) {
         debug!(svc = service.id(), "registering service");
         self.services.push(service);
@@ -371,8 +396,8 @@ impl Kernel {
         // Start services after modules. Track each successfully-started
         // service id so stop_all only stops services that actually started
         // (skip services after a partial-start failure point).
-        self.started_service_ids.clear();
-        for service in &mut self.services {
+        self.started_service_indices.clear();
+        for (index, service) in self.services.iter_mut().enumerate() {
             let id = service.id();
             debug!(svc = id, "starting service");
             service.start().map_err(|e| KernelError::ServiceError {
@@ -381,8 +406,10 @@ impl Kernel {
                 source: e,
             })?;
             // Record only AFTER a successful start — a service whose
-            // start() returned Err is NOT considered started.
-            self.started_service_ids.push(id);
+            // start() returned Err is NOT considered started. The
+            // instance index is recorded, not the id: a same-id
+            // duplicate must not inherit this service's started state.
+            self.started_service_indices.push(index);
         }
 
         self.started = true;
@@ -418,10 +445,10 @@ impl Kernel {
         // violates the Service contract (stop() only after start()) and
         // can panic/misbehave for services that allocate stop() resources
         // in start().
-        let started: HashSet<&'static str> = self.started_service_ids.iter().copied().collect();
-        for service in self.services.iter_mut().rev() {
+        let started: HashSet<usize> = self.started_service_indices.iter().copied().collect();
+        for (index, service) in self.services.iter_mut().enumerate().rev() {
             let id = service.id();
-            if !started.contains(id) {
+            if !started.contains(&index) {
                 debug!(svc = id, "skipping stop — service was never started");
                 continue;
             }
@@ -498,7 +525,7 @@ impl Kernel {
         self.loaded = false;
         // Clear the started-service tracking so a subsequent start_all
         // records a fresh set (no stale ids from the prior run).
-        self.started_service_ids.clear();
+        self.started_service_indices.clear();
 
         match first_error {
             Some(e) => Err(e),
