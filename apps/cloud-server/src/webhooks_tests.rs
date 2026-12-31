@@ -5283,3 +5283,38 @@ async fn square_duplicate_reference_rows_for_one_sale_still_finalize_once() {
     assert_eq!(json["sale_id"], "sale-sq-dup-ref");
     assert_eq!(finalize_queue_count(&state).await, 1);
 }
+
+#[test]
+fn square_freshness_window_is_five_minutes_not_an_hour() {
+    // The stale pin uses a 2020 timestamp, so widening the window to an
+    // hour would survive it. A correctly signed delivery ten minutes
+    // out in either direction must refuse; four minutes still verifies.
+    let secret = "sq_window";
+    let url = "https://example.com/api/webhooks/square";
+    let payload = b"{\"event_id\":\"e-window\"}";
+    let good = square_signature(payload, url, secret);
+    for offset_secs in [-600i64, 600] {
+        let ts = (chrono::Utc::now() + chrono::Duration::seconds(offset_secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        assert!(
+            !verify_square_signature(payload, &good, url, secret, &ts),
+            "offset {offset_secs}s must refuse"
+        );
+    }
+    let ts = (chrono::Utc::now() - chrono::Duration::seconds(240))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    assert!(verify_square_signature(payload, &good, url, secret, &ts));
+}
+
+#[test]
+fn base64_padding_must_be_trailing_and_canonical() {
+    // Padding followed by data, padding in a non-final quartet, and
+    // non-zero discarded trailing bits are all malformed encodings of
+    // a signature: each must refuse rather than decode as a zero sextet
+    // or as a second spelling of the same bytes.
+    for malformed in ["AB=C", "AB==CD==", "AB==AB==", "YR==", "YWJ="] {
+        assert_eq!(decode_base64(malformed), None, "{malformed:?} must refuse");
+    }
+    assert_eq!(decode_base64("YQ=="), Some(b"a".to_vec()));
+    assert_eq!(decode_base64("YWI="), Some(b"ab".to_vec()));
+}
