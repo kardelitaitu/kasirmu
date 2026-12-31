@@ -3326,3 +3326,33 @@ fn current_writer_predicates_refuse_when_the_writer_refuses() {
         key_id_for(&derive_key(SYNC_API_KEY_DOMAIN, "static"))
     );
 }
+
+/// Mutation survivor (corrupted-envelope version segment capped below four
+/// characters): the window form judges a version segment of up to four
+/// characters, so a brand-corrupted envelope from a three-digit version
+/// generation (`v100`) still refuses instead of demoting to legacy
+/// plaintext a passthrough family would hand back as the credential.
+/// Five characters is past the deliberate recognition bar and stays a
+/// legacy lookalike.
+#[test]
+fn corrupted_envelope_version_segment_length_boundary() {
+    let payload = "A".repeat(43);
+    let key_id = "0123456789abcdef";
+
+    let corrupted = format!("abc.v100.{key_id}.{payload}");
+    assert_eq!(survey_envelope(&corrupted), EnvelopeSurvey::Malformed);
+    assert!(has_ciphertext_shape(&corrupted));
+    assert!(
+        decrypt_smtp_at_rest(&corrupted).is_err(),
+        "four-character version segment must refuse, not pass through"
+    );
+    assert_eq!(
+        rewrap_resumable(AtRestFamily::SmtpAtRest, &corrupted).unwrap(),
+        RewrapOutcome::Unreadable,
+        "a sweep must not seal over a brand-corrupted future envelope"
+    );
+
+    let lookalike = format!("abc.v1000.{key_id}.{payload}");
+    assert_eq!(survey_envelope(&lookalike), EnvelopeSurvey::LegacyPlaintext);
+    assert_eq!(decrypt_smtp_at_rest(&lookalike).unwrap(), lookalike);
+}
