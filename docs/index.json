@@ -1112,7 +1112,7 @@
    "path": "docs/decisions/2026-08-07-adr34-business-logic-topology-builder.md",
    "class": "claims",
    "title": "ADR #34: Topology Editor as the Business Logic Builder",
-   "lines": 676,
+   "lines": 678,
    "headings": [
     "ADR #34: Topology Editor as the Business Logic Builder",
     "Context",
@@ -1150,7 +1150,7 @@
     "Slice 2 — live validation badges",
     "Related decisions"
    ],
-   "keywords": "amplop backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed contains cycle data default diagram duplicate edge envelope error every exact existing explicit fails fan feed fields gate generic gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname outlet pengguna persisted pos remain requires room routing schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
+   "keywords": "amplop backend bearing behavior both cabang canonical canvas capacity cardinality cashier closed compensation contains cycle data default diagram duplicate edge envelope error every exact existing explicit fails fan feed gate gudang hardware identity inbound invalid inventory kasir kds label load lokasi may missing multiple must needs never non operation opname outlet pengguna persisted pos remain requires room routing row schema scope stable stok store target ticket toko top transfer user valid version visual wire workspace workspaces",
    "audited": "2026-10-11"
   },
   {

@@ -363,7 +363,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`freeze_gift_card_scoped`** [D+T] — Freeze a gift card (scoped).
 - **`get_gift_card_balance_scoped`** [D+T] — Get the current balance of a gift card (scoped).
 - **`get_gift_card_scoped`** [D+T] — Get a gift card by its card number or internal ID (scoped).
-- **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session). The recorded ledger note carries the amount only, never the card number.
+- **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session). The recorded ledger note carries the amount only, never the card number. Issue refuses a blank `created_by` and a present expiry that is not an exact RFC 3339 timestamp or has already passed, so no unredeemable card is minted.
 - **`list_gift_cards_scoped`** [D+T] — List all gift cards with optional filtering by status (scoped).
 - **`redeem_gift_card_scoped`** [D+T] — Redeem (spend) a gift card balance against a sale (scoped). The re-derived due cap never exceeds the sale ceiling: a negative already-tendered sum counts as nothing tendered, never as headroom above the ceiling, and a non-positive redemption amount refuses on `amount_minor` before the replay/due checks.
 - **`top_up_gift_card_scoped`** [D+T] — Add value (top up) to an existing gift card (scoped). The recorded ledger note carries the amount only, never the card number.
