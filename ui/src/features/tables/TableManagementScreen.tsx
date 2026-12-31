@@ -220,8 +220,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  A refused write does not poison the chain: the stored tail swallows
    *  the rejection (the awaiting handler still sees it), so later writes
    *  proceed. When a later snapshot was queued behind a refused write it
-   *  still names the rolled-back section, so the add/delete rollbacks
-   *  enqueue a corrective write in that case — and only that case, which
+   *  still names the rolled-back section, so the add/rename/delete
+   *  rollbacks enqueue a corrective write in that case — and only that
+   *  case, which
    *  `sectionListWriteSeqRef` lets them tell: a handler captures
    *  `seq + 1` before persisting, and a higher seq at refusal time means
    *  a later write is queued behind it. With nothing queued behind, the
@@ -1888,6 +1889,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // still reaches it; see renamingSectionRef.
       if (renamingSectionRef.current.has(oldName)) return;
       renamingSectionRef.current.add(oldName);
+      // Only a refused SETTING write earns the rollback in the catch below:
+      // once it lands the rename is persisted, and a later `loadTables`
+      // failure must not resurrect the old name locally. `writeSeq` stays
+      // null until the optimistic list replacement, so a refused table-row
+      // update (list untouched, edit still open) rolls nothing back.
+      let persisted = false;
+      let writeSeq: number | null = null;
       try {
         const tablesInSection = tables.filter((t) => (t.section || 'Main') === oldName);
         if (tablesInSection.length > 0) {
@@ -1917,7 +1925,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // lanes, and this handler queues state of its own (`setEditingSectionName`).
         const updated = sectionsRef.current.map((s) => (s === oldName ? trimmed : s));
         setSections(updated);
+        writeSeq = sectionListWriteSeqRef.current + 1;
         await persistSectionList(sessionToken, updated);
+        persisted = true;
         if (section === oldName) setSection(trimmed);
         setEditingSectionName(null);
         await loadTables();
@@ -1926,6 +1936,40 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           type: 'success',
         });
       } catch (err) {
+        if (writeSeq !== null && !persisted) {
+          // PUT THE OLD NAME BACK. The list was replaced optimistically
+          // above, so a refused write left the new name on screen with
+          // nothing persisted — and no way to retry: the edit row is keyed
+          // by the old name, so it vanished with it, and re-saving the
+          // phantom name would hit the duplicate guard against the
+          // optimistic entry itself. Rolling back restores the edit row
+          // (still carrying the attempted name) and frees the retry.
+          // Functional, like the add/delete rollbacks: a section added
+          // while the write was in flight survives, and if the old name
+          // was re-added meanwhile the refused name is dropped instead of
+          // duplicating the old one. The selected-section filter needs no
+          // rollback: it only moves to the new name after the write lands.
+          setSections((prev) => {
+            if (!prev.includes(trimmed)) return prev;
+            if (prev.includes(oldName)) return prev.filter((s) => s !== trimmed);
+            return prev.map((s) => (s === trimmed ? oldName : s));
+          });
+          // Same corrective write as handleAddSection/confirmDeleteSection:
+          // a later snapshot queued before this refusal still names the
+          // refused name, and landing last it would persist the rename the
+          // backend just refused while the screen shows the old name.
+          // Mirror the rollback above on the live list; best-effort behind
+          // the reported refusal.
+          if (sectionListWriteSeqRef.current > writeSeq) {
+            const live = sectionsRef.current;
+            const corrected = !live.includes(trimmed)
+              ? live
+              : live.includes(oldName)
+                ? live.filter((s) => s !== trimmed)
+                : live.map((s) => (s === trimmed ? oldName : s));
+            await persistSectionList(sessionToken, corrected).catch(() => undefined);
+          }
+        }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',

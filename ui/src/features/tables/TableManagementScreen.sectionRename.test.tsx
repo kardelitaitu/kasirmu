@@ -7,6 +7,16 @@
 //! same React key, double counts, and a later delete of "Main" filtering
 //! both entries out at once. The merge was silent and irreversible from the
 //! manage-sections dialog that offered it.
+//!
+//! A rename whose section-list write is REFUSED must roll back too. The
+//! handler replaced the section list optimistically before awaiting the
+//! settings write and its catch only toasted, so a refused write left the
+//! new name on screen with nothing persisted — and the edit row vanished
+//! with the old name, so the only retry on offer was renaming the phantom
+//! section to itself, which closes the edit without ever persisting. The
+//! add/delete handlers already roll back (and re-persist a corrected list
+//! when a later snapshot queued behind the refusal still names the
+//! rolled-back section); rename was the one path that did neither.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, screen } from '@testing-library/react';
@@ -81,6 +91,33 @@ function makeTable(overrides: Partial<Table> = {}): Table {
   };
 }
 
+function persistedSectionLists(): string[] {
+  return mockSetSetting.mock.calls
+    .filter((c) => c[1] === 'restaurant.table_sections')
+    .map((c) => c[2] as string);
+}
+
+async function renderAndOpenManageSections() {
+  renderWithWorkspace(
+    <LocalizationProvider l10n={l10n}>
+      <TableManagementScreen />
+    </LocalizationProvider>,
+  );
+  await userEvent.click(await screen.findByTestId('tables-manage-sections-btn'));
+}
+
+async function renameSection(oldName: string, newName: string) {
+  await userEvent.click(await screen.findByTestId(`tables-rename-section-${oldName}`));
+  const item = screen.getByTestId(`tables-manage-section-${oldName}`);
+  const input = item.querySelector('input')!;
+  await userEvent.clear(input);
+  await userEvent.type(input, newName);
+  const save = Array.from(item.querySelectorAll('button')).find(
+    (b) => b.textContent?.trim() === 'Save',
+  )!;
+  await userEvent.click(save);
+}
+
 describe('TableManagementScreen section rename', () => {
   beforeEach(() => {
     resetMemoryLeasesForTest();
@@ -141,5 +178,96 @@ describe('TableManagementScreen section rename', () => {
     ).toBe(0);
     // The edit stays open so the operator can pick a different name.
     expect(item.querySelector('input')).not.toBeNull();
+  });
+
+  it('rolls the section name back when the rename write is refused, and the retry persists', async () => {
+    mockSetSetting.mockRejectedValueOnce(new Error('setting refused'));
+    await renderAndOpenManageSections();
+
+    await renameSection('Terrace', 'Patio');
+
+    // The refused name must not stay on screen: the old section is back,
+    // with the edit still open carrying the attempted name so the operator
+    // can retry the same rename the error toast invites.
+    const item = await screen.findByTestId('tables-manage-section-Terrace');
+    expect(
+      screen.queryByTestId('tables-manage-section-Patio'),
+      'a refused rename left the new section name on screen with nothing persisted',
+    ).toBeNull();
+    const input = item.querySelector('input');
+    expect(input, 'the rename edit closed on a refused write, leaving no retry').not.toBeNull();
+    expect((input as HTMLInputElement).value).toBe('Patio');
+
+    // Retry: the same Save must now reach the settings write and persist
+    // the renamed list (before the rollback it hit the duplicate-name
+    // guard against the phantom optimistic entry and silently did nothing).
+    const save = Array.from(item.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save',
+    )!;
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    await userEvent.click(save);
+
+    expect(await screen.findByTestId('tables-manage-section-Patio')).toBeInTheDocument();
+    expect(screen.queryByTestId('tables-manage-section-Terrace')).toBeNull();
+    const lists = persistedSectionLists();
+    expect(lists[lists.length - 1]).toBe('["Main","Patio"]');
+  });
+
+  it('re-persists the corrected list when a refused rename has a later add queued behind it', async () => {
+    interface DeferredWrite {
+      resolve: () => void;
+      reject: (err: Error) => void;
+    }
+    const writes: DeferredWrite[] = [];
+    mockSetSetting.mockImplementation(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          writes.push({ resolve: () => resolve(), reject });
+        }),
+    );
+    await renderAndOpenManageSections();
+
+    // Rename Terrace -> Patio; its section-list write stays in flight.
+    await renameSection('Terrace', 'Patio');
+    expect(persistedSectionLists()).toEqual(['["Main","Patio"]']);
+
+    // A different section added while the rename write is in flight queues
+    // a snapshot that still names the not-yet-persisted Patio.
+    const addInput = screen.getByTestId('tables-new-section-input');
+    await userEvent.type(addInput, 'Teras');
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    expect(persistedSectionLists()).toEqual(['["Main","Patio"]']);
+
+    // The rename write is refused. The queued Teras snapshot lands next;
+    // without a corrective write it would persist the refused Patio name
+    // even though the screen rolled back to Terrace.
+    await act(async () => {
+      writes[0]!.reject(new Error('setting refused'));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    for (const write of writes.slice(1)) {
+      await act(async () => {
+        write.resolve();
+      });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    for (const write of writes.slice(1)) {
+      await act(async () => {
+        write.resolve();
+      });
+    }
+
+    const lists = persistedSectionLists();
+    expect(
+      lists[lists.length - 1],
+      'the last persisted section list still names the refused rename',
+    ).toBe('["Main","Terrace","Teras"]');
+    expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull();
+    expect(screen.getByTestId('tables-manage-section-Terrace')).toBeInTheDocument();
+    expect(screen.getByTestId('tables-manage-section-Teras')).toBeInTheDocument();
   });
 });
