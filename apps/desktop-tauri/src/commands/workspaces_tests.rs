@@ -17,6 +17,7 @@
 
 use super::*;
 use chrono::Utc;
+use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use kasirmu_core::session::SessionContext;
 use kasirmu_test_support::tempdir;

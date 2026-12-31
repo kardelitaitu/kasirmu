@@ -16,11 +16,9 @@
 //! inside the bridge against the global identity DB, in the same order as
 //! before. The DTOs moved with the bodies and are re-exported so
 //! `use super::*` in `workspaces_tests.rs` still resolves them; the
-//! `remediation_target` validator stays as an AppError adapter for the same
-//! tests.
+//! `remediation_target` validator stays only as a `#[cfg(test)]` AppError
+//! adapter for the same tests.
 
-#[allow(unused_imports)] // sibling workspaces_tests.rs depends on it
-use kasirmu_core::db::Store;
 use kasirmu_core::db::workspaces::WorkspaceDto;
 
 use tauri::State;
@@ -32,19 +30,28 @@ pub use kasirmu_bridge::workspaces::{
     BootResolution, CreateInstanceRequest, WorkspaceScreenDto, WorkspaceTypeDto,
 };
 
-/// Resolve which store a §J quota-remediation command will act on.
-///
-/// Desktop adapter: `workspaces_tests.rs` calls this validator directly;
-/// the behaviour lives in `kasirmu_bridge::workspaces::remediation_target`.
-#[allow(dead_code)] // retained for workspaces_tests.rs, which calls it directly
-fn remediation_target(
-    global: &rusqlite::Connection,
-    session_store_id: &str,
-    requested: Option<String>,
-) -> Result<String, AppError> {
-    kasirmu_bridge::workspaces::remediation_target(global, session_store_id, requested)
-        .map_err(AppError::from)
+// Test-seam adapter: workspaces_tests.rs is its only caller, so it
+// lives in a cfg(test) module instead of the production shell count (a
+// lone cfg(test) fn still counts); production doors reach the bridge
+// directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+
+    /// Resolve which store a §J quota-remediation command will act on,
+    /// on the `AppError` signature the sibling tests assert.
+    pub(super) fn remediation_target(
+        global: &rusqlite::Connection,
+        session_store_id: &str,
+        requested: Option<String>,
+    ) -> Result<String, AppError> {
+        kasirmu_bridge::workspaces::remediation_target(global, session_store_id, requested)
+            .map_err(AppError::from)
+    }
 }
+
+#[cfg(test)]
+use test_seams::remediation_target;
 
 /// List workspace instances for the pre-session workspace picker.
 ///

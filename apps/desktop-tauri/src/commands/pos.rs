@@ -14,14 +14,9 @@ next: none | perf: N/A
 //! Carts are persisted in the SQLite `active_carts` table so they
 //! survive application restarts.
 
-#[allow(unused_imports)] // sibling pos_tests.rs depends on it
-use serde_json::Value;
 use tauri::State;
 
-#[allow(unused_imports)] // sibling pos_tests.rs depends on it
-use kasirmu_core::db::Store;
-#[allow(unused_imports)] // sibling pos_tests.rs depends on these types
-use kasirmu_core::{Cart, CartId, CartLine, Currency, LineId, Money, PaymentSplitArg, Sku};
+use kasirmu_core::CartId;
 
 use crate::error::AppError;
 use crate::state::AppState;
@@ -42,25 +37,44 @@ pub use kasirmu_bridge::pos::{
     shortfall_line_unit_price, stamp_attempt_split_keys, tax_scope_now,
 };
 
-/// Resolve the unit price for an add_line request (FRONTEND-03) with the
-/// shell's error type - the body lives in kasirmu_bridge::pos::line_unit_price.
-#[allow(dead_code)] // sibling pos_tests.rs calls the shell-shaped helper
-fn line_unit_price(args: &AddLineArgs, cart_currency: Currency) -> Result<Money, AppError> {
-    kasirmu_bridge::pos::line_unit_price(args, cart_currency).map_err(Into::into)
+// Test-seam adapters: pos_tests.rs is their only caller, so they live
+// in a cfg(test) module instead of the production shell count (a lone
+// cfg(test) fn still counts); production doors reach the bridge
+// directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+    use kasirmu_core::{Currency, LineId, Money};
+
+    /// Resolve the unit price for an add_line request (FRONTEND-03),
+    /// on the `AppError` signature the sibling tests assert.
+    pub(super) fn line_unit_price(
+        args: &AddLineArgs,
+        cart_currency: Currency,
+    ) -> Result<Money, AppError> {
+        kasirmu_bridge::pos::line_unit_price(args, cart_currency).map_err(Into::into)
+    }
+
+    /// The cart/line mutation behind override_line_price_scoped, on
+    /// the `AppError` signature the sibling tests assert.
+    pub(super) fn run_override_line_price_unchecked(
+        db: &rusqlite::Connection,
+        cart_id: &CartId,
+        line_id: &LineId,
+        new_price_minor: i64,
+    ) -> Result<(), AppError> {
+        kasirmu_bridge::pos::run_override_line_price_unchecked(
+            db,
+            cart_id,
+            line_id,
+            new_price_minor,
+        )
+        .map_err(Into::into)
+    }
 }
 
-/// The cart/line mutation behind override_line_price_scoped, shell error type -
-/// the body lives in kasirmu_bridge::pos::run_override_line_price_unchecked.
-#[allow(dead_code)] // kept for the shell-shaped helper contract
-fn run_override_line_price_unchecked(
-    db: &rusqlite::Connection,
-    cart_id: &CartId,
-    line_id: &LineId,
-    new_price_minor: i64,
-) -> Result<(), AppError> {
-    kasirmu_bridge::pos::run_override_line_price_unchecked(db, cart_id, line_id, new_price_minor)
-        .map_err(Into::into)
-}
+#[cfg(test)]
+use test_seams::{line_unit_price, run_override_line_price_unchecked};
 
 /// Set a cart discount within the store resolved from a session token (ADR #7).
 #[tauri::command]
