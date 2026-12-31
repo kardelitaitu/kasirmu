@@ -30,8 +30,6 @@ next: none | perf: N/A
 //! (tenant_id, key), so the ledger must be too). Isolating which arm and which
 //! door is exercised: `sales_tenant_tests.rs`.
 
-use std::collections::HashMap;
-
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -491,14 +489,28 @@ pub async fn create_sale(
 /// until)`, `status` as a comma-separated list of RAW stored values
 /// to match, `limit` (default 100, clamped `1..=500`), and `after`,
 /// the opaque cursor a previous response returned as `next_after`.
-/// Malformed values answer 400. Status is served as the raw stored
+/// Malformed values answer 400, as does a repeated known parameter
+/// (never narrowed to one of its values). Status is served as the raw stored
 /// string, and the contract is at-least-once: overlap the watermark
 /// on each poll and upsert by `id`.
 pub async fn list_sales(
     State(state): State<AppState>,
     Extension(claims): Extension<ApiTokenClaims>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
+    let params = match crate::routes::validate::unique_query_params(
+        pairs,
+        &["since", "until", "status", "limit", "after"],
+    ) {
+        Ok(params) => params,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
     let query = match parse_list_query(&params, true) {
         Ok(q) => q,
         Err(message) => {

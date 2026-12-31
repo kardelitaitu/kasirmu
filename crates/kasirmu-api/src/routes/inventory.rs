@@ -314,8 +314,21 @@ pub(crate) fn stock_snapshot_sqlite(
 pub async fn stock_snapshot(
     State(state): State<AppState>,
     Extension(claims): Extension<ApiTokenClaims>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
+    let params = match crate::routes::validate::unique_query_params(
+        pairs,
+        &["limit", "after", "location_id"],
+    ) {
+        Ok(params) => params,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
     let query = match parse_stock_query(&params) {
         Ok(q) => q,
         Err(message) => {

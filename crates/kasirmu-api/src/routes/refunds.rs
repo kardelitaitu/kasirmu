@@ -15,8 +15,6 @@
 //! Gated by `sales:view`, PII-flagged like the sales list: reason
 //! and note are free text a cashier typed about a customer.
 
-use std::collections::HashMap;
-
 use axum::{
     Extension, Json,
     extract::{Query, State},
@@ -33,13 +31,27 @@ use crate::routes::integration_list::{list_refunds_sqlite, parse_list_query};
 /// Query: `since`/`until` RFC3339 on `created_at` as `[since,
 /// until)`, `limit` (default 100, clamped `1..=500`), and `after`,
 /// the opaque cursor a previous response returned as `next_after`.
-/// Malformed values answer 400. The contract is at-least-once:
+/// Malformed values answer 400, as does a repeated known parameter
+/// (never narrowed to one of its values). The contract is at-least-once:
 /// overlap the watermark on each poll and upsert by `id`.
 pub async fn list_refunds(
     State(state): State<AppState>,
     Extension(claims): Extension<ApiTokenClaims>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
+    let params = match crate::routes::validate::unique_query_params(
+        pairs,
+        &["since", "until", "status", "limit", "after"],
+    ) {
+        Ok(params) => params,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
     let query = match parse_list_query(&params, false) {
         Ok(q) => q,
         Err(message) => {

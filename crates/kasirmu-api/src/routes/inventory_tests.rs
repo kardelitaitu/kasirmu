@@ -397,3 +397,23 @@ async fn stock_snapshot_gate_dashboard_preset_and_mint_allowlist() {
         "inventory:view must be mintable once routed"
     );
 }
+
+/// A repeated known parameter is refused, never narrowed to one
+/// value: `?location_id=a&location_id=b` used to keep only the last
+/// breakdown filter, and a repeated `after` silently restarted the
+/// keyset walk from the wrong sku.
+#[tokio::test]
+async fn repeated_known_query_parameters_are_refused_not_narrowed() {
+    let ctx = ctx();
+    let token = legacy_token(TENANT_A);
+    for uri in [
+        "/api/v1/inventory/stock?location_id=loc-a&location_id=loc-b",
+        "/api/v1/inventory/stock?after=SKU-1&after=SKU-2",
+        "/api/v1/inventory/stock?limit=1&limit=2",
+    ] {
+        let (status, body) = get(&ctx.app, &token, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} -> {body}");
+    }
+    let (status, page) = get(&ctx.app, &token, "/api/v1/inventory/stock?limit=1").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}

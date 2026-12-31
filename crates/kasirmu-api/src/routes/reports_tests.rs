@@ -255,3 +255,21 @@ async fn daily_summary_is_absent_on_the_cloud_mount() {
     let (status, _) = get(&ctx.app, None, DAILY).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// A repeated range bound is refused, never narrowed to one value:
+/// `?from=2026-07-10&from=2026-07-11&to=...` used to keep only the
+/// last `from`, silently reporting a shorter window than asked.
+#[tokio::test]
+async fn repeated_range_bounds_are_refused_not_narrowed() {
+    let ctx = ctx();
+    let token = legacy_token();
+    for uri in [
+        "/api/v1/reports/daily?from=2026-07-10&from=2026-07-11&to=2026-07-12",
+        "/api/v1/reports/daily?from=2026-07-10&to=2026-07-12&to=2026-07-13",
+    ] {
+        let (status, body) = get(&ctx.app, Some(&token), uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} -> {body}");
+    }
+    let (status, body) = get(&ctx.app, Some(&token), DAILY).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
