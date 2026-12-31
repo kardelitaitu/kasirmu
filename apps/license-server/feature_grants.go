@@ -60,10 +60,18 @@ func isQuotaFeatureKey(key string) bool {
 }
 
 // featureGrantsForTenant returns the persisted per-feature grants for a
-// tenant's current active subscription (most recent by starts_at), or nil if
+// tenant's current live subscription (most recent by starts_at), or nil if
 // none are set. It is consulted at every signSubscription build site so an
 // admin-authored grant (D2 authoring endpoint) survives the next
 // renew/resume/webhook re-sign instead of being silently dropped.
+//
+// "Live" includes grace_period and paused, not only active: the graft
+// sites run while the row being re-signed is still in those states in
+// the DB (admin renew reactivates a grace row in memory and grafts
+// before Save; resume grafts while the row is still paused), so an
+// active-only lookup dropped the grants -- withholds included -- from
+// the freshly signed payload. Expired/revoked rows do not graft: their
+// grants must not resurrect onto a later purchase.
 //
 // The returned map is keyed ONLY by the boolean supports_* feature names (see
 // FeatureGrantKeys); quota-named features are never stored here.
@@ -105,7 +113,7 @@ func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 		return nil
 	}
 	subs, err := app.FindRecordsByFilter("subscriptions",
-		"tenant_id = {:tid} && status = 'active'", "-starts_at", 1, 0,
+		"tenant_id = {:tid} && (status = 'active' || status = 'grace_period' || status = 'paused')", "-starts_at", 1, 0,
 		map[string]any{"tid": tenantID})
 	if err != nil {
 		log.Printf("feature grants: subscription lookup failed, withholding all grantable features: %v", err)
@@ -251,6 +259,22 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "subscription not found"})
 		}
 		sub = fresh
+
+		// Fail closed on an unrecognised status (future schema
+		// value, legacy/imported row, empty): persisting grants and
+		// immediately re-signing would mint a fresh signed payload
+		// carrying those grants for a status nobody has mapped --
+		// the same resurrection-by-spelling the tier-override/renew
+		// default arms refuse (admin_dashboard.go), mirroring
+		// mapPaddleStatus. Known statuses keep their current
+		// behaviour (grants on grace_period are live through the
+		// grace window; a withhold on a known non-active status is
+		// a deliberate admin instruction).
+		switch sub.GetString("status") {
+		case "active", "grace_period", "paused", "expired", "revoked":
+		default:
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to set feature grants"})
+		}
 
 		// Persist the canonical source. Store exactly what was requested so a
 		// re-POST of the same map is idempotent (same persisted value).

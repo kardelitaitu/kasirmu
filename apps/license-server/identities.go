@@ -157,7 +157,7 @@ func recordIdentityEvent(app core.App, provider, subject, email string, outcome 
 	collection, err := app.FindCollectionByNameOrId(identityEventCollection)
 	if err != nil {
 		log.Printf("identity audit: %s collection missing, %q %s not recorded: %v",
-			identityEventCollection, email, outcome, err)
+			identityEventCollection, maskEmail(email), outcome, err)
 		return
 	}
 	record := core.NewRecord(collection)
@@ -169,7 +169,7 @@ func recordIdentityEvent(app core.App, provider, subject, email string, outcome 
 		record.Set("tenant", tenantID)
 	}
 	if err := app.Save(record); err != nil {
-		log.Printf("identity audit: could not record %s for %q: %v", outcome, email, err)
+		log.Printf("identity audit: could not record %s for %q: %v", outcome, maskEmail(email), err)
 	}
 }
 
@@ -316,7 +316,7 @@ func resolveIdentityOutcome(app core.App, provider, subject, email string, email
 	// always lands in the same account as the first.
 	if tenant, lookupErr := app.FindFirstRecordByData("tenants", "email", email); lookupErr == nil && tenant != nil {
 		if saveErr := markEmailVerified(app, tenant); saveErr != nil {
-			return nil, "", fmt.Errorf("failed to mark %q verified: %w", email, saveErr)
+			return nil, "", fmt.Errorf("failed to mark %q verified: %w", maskEmail(email), saveErr)
 		}
 		if _, err := linkIdentity(app, tenant.Id, provider, subject, email); err != nil {
 			if errors.Is(err, errIdentityBoundElsewhere) {
@@ -332,12 +332,12 @@ func resolveIdentityOutcome(app core.App, provider, subject, email string, email
 	// password, its own reservation guard) so both signup doors stay identical.
 	tenant, err := createTenantForEmail(app, email)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to create tenant for %q: %w", email, err)
+		return nil, "", fmt.Errorf("failed to create tenant for %q: %w", maskEmail(email), err)
 	}
 	// The provider proved the mailbox, so the OTP round-trip is redundant.
 	tenant.Set("email_verified", true)
 	if err := app.Save(tenant); err != nil {
-		return nil, "", fmt.Errorf("failed to verify created tenant %q: %w", email, err)
+		return nil, "", fmt.Errorf("failed to verify created tenant %q: %w", maskEmail(email), err)
 	}
 	if _, err := linkIdentity(app, tenant.Id, provider, subject, email); err != nil {
 		if errors.Is(err, errIdentityBoundElsewhere) {

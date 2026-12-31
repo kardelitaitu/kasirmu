@@ -6,6 +6,8 @@ package main
 // is called synchronously in each test with env vars.
 
 import (
+	"bytes"
+	"log"
 	"net"
 	"strings"
 	"testing"
@@ -754,4 +756,155 @@ func TestPasswordRotationHook_StampSaveFailure(t *testing.T) {
 	if got := state.GetString("password_hash_snap"); got != seedSnap {
 		t.Errorf("failed stamp must leave the snapshot untouched, got %q want %q", got, seedSnap)
 	}
+}
+
+// TestPasswordRotation_LogsMaskEmail: every password-rotation log line
+// that names the superuser/admin printed the raw email (hook seed/stamp
+// failures, stamp success, scanner checking/zero-date/send-failure/
+// state-update-failure/sent lines, and initial-state creation).
+// Sibling web/admin/contact lines already render addresses through
+// maskEmail; log aggregation needs only that form. Each arm drives one
+// reachable log line and asserts the raw local part never reaches the
+// log while the masked form does.
+func TestPasswordRotation_LogsMaskEmail(t *testing.T) {
+	capture := func(fn func()) string {
+		var buf bytes.Buffer
+		orig := log.Writer()
+		log.SetOutput(&buf)
+		defer log.SetOutput(orig)
+		fn()
+		return buf.String()
+	}
+	assertMasked := func(t *testing.T, email, out string) {
+		t.Helper()
+		local := strings.Split(email, "@")[0]
+		if strings.Contains(out, email) || strings.Contains(out, local) {
+			t.Errorf("log leaked raw email: %q", out)
+		}
+		if want := maskEmail(email); !strings.Contains(out, want) {
+			t.Errorf("log = %q, want masked email %q present", out, want)
+		}
+	}
+	newApp := func(t *testing.T, withCollection bool) *tests.TestApp {
+		t.Helper()
+		app, err := tests.NewTestApp()
+		if err != nil {
+			t.Fatalf("failed to create test app: %v", err)
+		}
+		t.Cleanup(app.Cleanup)
+		if withCollection {
+			if err := ensurePasswordRotationStateCollection(app); err != nil {
+				t.Fatalf("ensurePasswordRotationStateCollection: %v", err)
+			}
+		}
+		return app
+	}
+
+	t.Run("hook seed failure", func(t *testing.T) {
+		app := newApp(t, false)
+		bindPasswordRotationHook(app)
+		email := "secretseedfail001@example.com"
+		su := createRotationSuperuser(t, app, email, "InitialPassw0rd!")
+		out := capture(func() {
+			su.Set("verified", false)
+			if err := app.Save(su); err != nil {
+				t.Fatalf("superuser update failed: %v", err)
+			}
+		})
+		assertMasked(t, email, out)
+	})
+
+	t.Run("hook stamp success then failure", func(t *testing.T) {
+		app := newApp(t, true)
+		bindPasswordRotationHook(app)
+		email := "secretstamp001@example.com"
+		su := createRotationSuperuser(t, app, email, "InitialPassw0rd!")
+		su.Set("verified", false)
+		if err := app.Save(su); err != nil {
+			t.Fatalf("seeding update failed: %v", err)
+		}
+		out := capture(func() {
+			su.SetPassword("RotatedPassw0rd!2")
+			if err := app.Save(su); err != nil {
+				t.Fatalf("password change failed: %v", err)
+			}
+		})
+		assertMasked(t, email, out)
+
+		col, err := app.FindCollectionByNameOrId("password_rotation_state")
+		if err != nil {
+			t.Fatalf("collection lookup: %v", err)
+		}
+		col.Fields.Add(&core.TextField{Name: "zz_required_probe", Required: true})
+		if err := app.Save(col); err != nil {
+			t.Fatalf("failed to add required probe field: %v", err)
+		}
+		out = capture(func() {
+			su.SetPassword("RotatedPassw0rd!3")
+			if err := app.Save(su); err != nil {
+				t.Fatalf("password change must not be blocked by stamp failure: %v", err)
+			}
+		})
+		assertMasked(t, email, out)
+	})
+
+	t.Run("scanner checking and created initial state", func(t *testing.T) {
+		app := newApp(t, true)
+		email := "secretcreate001@example.com"
+		t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+		t.Setenv("OZ_ADMIN_EMAIL", email)
+		out := capture(func() { runPasswordRotationScanner(app) })
+		assertMasked(t, email, out)
+	})
+
+	t.Run("scanner zero password_changed_at", func(t *testing.T) {
+		app := newApp(t, true)
+		email := "secretzero001@example.com"
+		createPasswordState(t, app, email, 200)
+		if _, err := app.DB().NewQuery(
+			"UPDATE password_rotation_state SET password_changed_at = '' WHERE email = {:email}",
+		).Bind(map[string]any{"email": email}).Execute(); err != nil {
+			t.Fatalf("failed to zero password_changed_at: %v", err)
+		}
+		t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+		t.Setenv("OZ_ADMIN_EMAIL", email)
+		out := capture(func() { runPasswordRotationScanner(app) })
+		assertMasked(t, email, out)
+	})
+
+	t.Run("scanner send failure", func(t *testing.T) {
+		app := newApp(t, true)
+		email := "secretsendfail001@example.com"
+		createPasswordState(t, app, email, 200)
+		t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+		t.Setenv("OZ_SMTP_PORT", "1")
+		t.Setenv("OZ_SMTP_USER", "")
+		t.Setenv("OZ_SMTP_PASSWORD", "")
+		t.Setenv("OZ_ADMIN_EMAIL", email)
+		out := capture(func() { runPasswordRotationScanner(app) })
+		assertMasked(t, email, out)
+	})
+
+	t.Run("scanner sent but state update failed", func(t *testing.T) {
+		app := newApp(t, true)
+		email := "secretsent001@example.com"
+		createPasswordState(t, app, email, 200)
+		addr, _ := runSMTPServer(t, nil, false, testTLSCertPtr(t))
+		_, port, _ := net.SplitHostPort(addr)
+		col, err := app.FindCollectionByNameOrId("password_rotation_state")
+		if err != nil {
+			t.Fatalf("collection lookup: %v", err)
+		}
+		col.Fields.Add(&core.TextField{Name: "zz_required_probe", Required: true})
+		if err := app.Save(col); err != nil {
+			t.Fatalf("failed to add required probe field: %v", err)
+		}
+		t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+		t.Setenv("OZ_SMTP_PORT", port)
+		t.Setenv("OZ_SMTP_USER", "")
+		t.Setenv("OZ_SMTP_PASSWORD", "")
+		t.Setenv("OZ_ADMIN_EMAIL", email)
+		out := capture(func() { runPasswordRotationScanner(app) })
+		assertMasked(t, email, out)
+	})
 }

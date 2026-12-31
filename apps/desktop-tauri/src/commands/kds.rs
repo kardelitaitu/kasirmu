@@ -15,7 +15,7 @@
 //! kasirmu-lan, so the events are published here) and keep
 //! [`AppState::kds_queue_cache`](crate::state::AppState::kds_queue_cache) fresh for reconnecting peers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use tauri::{Emitter, State};
@@ -113,71 +113,16 @@ async fn refresh_kds_queue_cache(
         }
     };
 
-    // O-H16: Re-use cached line items and station routing for unchanged orders.
-    // Each status transition or line bump only fetches what actually changed,
-    // avoiding O(active tickets) awaited bridge round-trips on every keystroke.
-    // An ambiguous cache entry is a miss, never a reuse: the snapshot
-    // is shared with the setup_lan rebuild, which appends tickets
-    // across every open store, so the same ticket id can appear twice
-    // (a plain collect would silently keep the last store's lines and
-    // routing), a cached ticket can carry one line id twice, and a
-    // line can sit on a ticket it does not belong to (foreign
-    // kds_order_id, or the same line id resident on two tickets) --
-    // a peer bump/recall would name two rows or steal the line from
-    // its real ticket. Every such shape is dropped here (both
-    // carriers, for a resident-elsewhere line) and re-read from this
-    // store below, so the snapshot carries only live rows. An
-    // implausible cached ticket (malformed line/station identity,
-    // negative or duplicated line_position) is a miss for the same
-    // reason: reusing it would fail the final plausibility check,
-    // keep the poisoned snapshot, and refuse every later refresh
-    // for that unchanged order forever, while a live re-read heals
-    // it -- and a genuinely implausible live read still refuses.
-    // This refresh reads only the session's store and instance, but
-    // the snapshot it replaces is the setup_lan rebuild's: every
-    // active ticket in every open store, no instance filter. A
-    // cached ticket this session cannot see (another instance's
-    // target, another store's row) is foreign, not served, so it is
-    // carried over below instead of evicted -- a peer for that
-    // instance/store reconnecting after a local transition must
-    // still be served its ticket. Only this session's own tickets
-    // leave by leaving the scoped queue. An unresolvable session
-    // preserves nothing, exactly the old replace-whole behaviour.
-    let (session, mut foreign) = (ctx.resolve_session(session_token).ok(), Vec::new());
-    let mut cached_tickets: HashMap<_, _> = HashMap::new();
-    if let Ok(guard) = cache.read() {
-        let (mut ambiguous, mut owners) = (HashSet::new(), HashMap::new());
-        for ticket in &guard.tickets {
-            let oid = ticket.order.id.as_str();
-            let mut bad = ambiguous.contains(oid)
-                || cached_tickets.contains_key(oid)
-                || !crate::setup_lan::kds_snapshot_ticket_plausible(ticket);
-            for item in &ticket.line_items {
-                bad |= item.kds_order_id != oid;
-                if let Some(owner) = owners.insert(item.id.as_str(), oid) {
-                    cached_tickets.remove(owner);
-                    ambiguous.insert(owner);
-                    bad = true;
-                }
-            }
-            if bad {
-                cached_tickets.remove(oid);
-                ambiguous.insert(oid);
-            } else if session.as_ref().is_some_and(|s| {
-                matches!(&ticket.order.target_instance_id, Some(t) if t != &s.instance_id)
-                    || matches!(&ticket.order.store_id, Some(st) if st != &s.store_id)
-            }) {
-                // Foreign tickets are never a reuse source for this
-                // session's orders (a same-id foreign ticket would
-                // lend another store's lines), and one whose id this
-                // queue also carries is ambiguous, so it drops.
-                foreign.extend((!orders.iter().any(|o| o.id == oid)).then(|| ticket.clone()));
-            } else {
-                let rows = (ticket.line_items.clone(), ticket.stations.clone());
-                cached_tickets.insert(ticket.order.id.clone(), rows);
-            }
-        }
-    }
+    // O-H16: reuse cached line items and station routing for
+    // unchanged orders, carrying foreign tickets over: the scan in
+    // kds_cache classifies the shared snapshot (ambiguous or
+    // implausible entries are misses re-read live below, so a
+    // poisoned cache entry heals instead of wedging every later
+    // refresh, while a genuinely implausible live read still
+    // refuses at the plausibility check below).
+    let session = ctx.resolve_session(session_token).ok();
+    let (mut cached_tickets, mut foreign) =
+        crate::kds_cache::scan_cached_kds_snapshot(cache, session.as_ref(), &orders);
 
     let mut tickets = Vec::with_capacity(orders.len());
     for order in orders {
@@ -238,9 +183,8 @@ async fn refresh_kds_queue_cache(
     };
     // Recover a poisoned guard instead of discarding the rebuild: the
     // snapshot is replaced whole, so no half-written state survives,
-    // while discarding wedged the cache -- the LAN provider serves a
-    // poisoned read as an empty queue. Clearing the poison under the
-    // write guard heals that read path with the swap.
+    // while discarding wedged the cache for the session. Clearing the
+    // poison under the write guard heals the lock with the swap.
     let mut guard = cache.write().unwrap_or_else(|poisoned| {
         tracing::warn!("kds-sync cache refresh: snapshot lock poisoned; recovering guard");
         poisoned.into_inner()

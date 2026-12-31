@@ -1944,3 +1944,105 @@ fn open_refuses_fifo_and_directory_archive_paths() {
         );
     }
 }
+
+/// Entry-count cap boundary (mutation pin): exactly
+/// MAX_ARCHIVE_ENTRIES entries load, one more refuses. The over-cap
+/// test above uses 514 entries, which cannot distinguish `>=` from
+/// `>` in the parse loop — an off-by-one there would admit 513.
+#[test]
+fn archive_entry_count_cap_boundary() {
+    let manifest = br#"{"id": "cap", "name": "Cap", "version": "1.0.0"}"#;
+    let build = |scripts: usize| {
+        let mut files: Vec<(String, Vec<u8>)> = vec![("manifest.json".into(), manifest.to_vec())];
+        for i in 0..scripts {
+            files.push((format!("f{i:04}.lua"), b"-- x".to_vec()));
+        }
+        build_kasirpkg_owned(&files)
+    };
+    let at_cap = build(MAX_ARCHIVE_ENTRIES - 1);
+    let archive = KasirpkArchive::from_bytes(&at_cap, "cap.kasirpkg")
+        .expect("archive at the entry-count cap must load");
+    assert_eq!(archive.len(), MAX_ARCHIVE_ENTRIES);
+
+    let over_cap = build(MAX_ARCHIVE_ENTRIES);
+    let err = KasirpkArchive::from_bytes(&over_cap, "cap.kasirpkg")
+        .expect_err("archive one entry over the cap must refuse");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "refusal must be an archive error, got: {err}"
+    );
+}
+
+/// Compressed-size cap boundary (mutation pin): a stored entry whose
+/// compressed size is exactly MAX_ENTRY_COMPRESSED_SIZE loads, one
+/// byte more refuses. Stored entries make compressed == uncompressed,
+/// so neither the uncompressed cap nor the ratio cap can mask the
+/// compressed check's boundary.
+#[test]
+fn archive_entry_compressed_size_cap_boundary() {
+    let manifest = br#"{"id": "cap", "name": "Cap", "version": "1.0.0"}"#;
+    let build = |payload_len: usize| {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let stored =
+            zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file::<&str, ()>("manifest.json", stored).unwrap();
+        zip.write_all(manifest).unwrap();
+        zip.start_file::<&str, ()>("big.lua", stored).unwrap();
+        zip.write_all(&vec![0u8; payload_len]).unwrap();
+        zip.finish().unwrap();
+        buf.into_inner()
+    };
+    let at_cap = build(MAX_ENTRY_COMPRESSED_SIZE as usize);
+    let archive = KasirpkArchive::from_bytes(&at_cap, "cap.kasirpkg")
+        .expect("entry at the compressed-size cap must load");
+    assert_eq!(
+        archive.read_entry("big.lua").map(<[u8]>::len),
+        Some(MAX_ENTRY_COMPRESSED_SIZE as usize)
+    );
+
+    let over_cap = build(MAX_ENTRY_COMPRESSED_SIZE as usize + 1);
+    let err = KasirpkArchive::from_bytes(&over_cap, "cap.kasirpkg")
+        .expect_err("entry one byte over the compressed-size cap must refuse");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "refusal must be an archive error, got: {err}"
+    );
+}
+
+/// Total-uncompressed cap boundary (mutation pin): entries summing
+/// to exactly MAX_TOTAL_UNCOMPRESSED_SIZE (manifest included) load.
+/// The over-cap test above totals 65 MiB, which cannot distinguish
+/// `>` from `>=` in the aggregate check. Payload pattern mirrors
+/// that test: deflates to roughly 1/64, inside the ratio and
+/// compressed caps, so only the aggregate boundary is exercised.
+#[test]
+fn archive_total_uncompressed_at_exact_cap_is_accepted() {
+    fn patterned(size: usize, seed: &mut u64) -> Vec<u8> {
+        let mut entry: Vec<u8> = Vec::with_capacity(size);
+        while entry.len() < size {
+            for _ in 0..64 {
+                *seed ^= *seed << 13;
+                *seed ^= *seed >> 7;
+                *seed ^= *seed << 17;
+                entry.extend_from_slice(&seed.to_le_bytes());
+            }
+            entry.resize(entry.len() + (32 * 1024 - 512), 0);
+        }
+        entry.truncate(size);
+        entry
+    }
+    let manifest = br#"{"id": "total", "name": "Total", "version": "1.0.0"}"#;
+    let chunk = 13 * 1024 * 1024usize;
+    let remainder = MAX_TOTAL_UNCOMPRESSED_SIZE as usize - 4 * chunk - manifest.len();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut files: Vec<(String, Vec<u8>)> = vec![("manifest.json".to_string(), manifest.to_vec())];
+    for i in 0..4 {
+        files.push((format!("part{i}.lua"), patterned(chunk, &mut seed)));
+    }
+    files.push(("part4.lua".to_string(), patterned(remainder, &mut seed)));
+    let bytes = build_kasirpkg_owned(&files);
+    let archive = KasirpkArchive::from_bytes(&bytes, "total.kasirpkg")
+        .expect("archive at the total uncompressed cap must load");
+    assert_eq!(archive.len(), 6);
+}

@@ -274,7 +274,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		// Checked BEFORE the account lookup so fresh and existing
 		// addresses answer identically when delivery is down.
 		if strings.TrimSpace(os.Getenv("OZ_SMTP_HOST")) == "" {
-			log.Printf("/web/register: OZ_SMTP_HOST not configured — dropping signup for %q", email)
+			log.Printf("/web/register: OZ_SMTP_HOST not configured — dropping signup for %q", maskEmail(email))
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "email delivery is not configured",
 			})
@@ -293,7 +293,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		// ── Create the tenant with the password hash ─────────────
 		hash, err := hashPassword(req.Password)
 		if err != nil {
-			log.Printf("/web/register: hashing failed for %q: %v", email, err)
+			log.Printf("/web/register: hashing failed for %q: %v", maskEmail(email), err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "could not register an account, please try again",
 			})
@@ -316,7 +316,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 			if errors.Is(err, errReservedAdminEmail) {
 				return registerReservedAdmin(e, email)
 			}
-			log.Printf("/web/register: tenant registration failed for %q: %v", email, err)
+			log.Printf("/web/register: tenant registration failed for %q: %v", maskEmail(email), err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "could not register an account, please try again",
 			})
@@ -332,7 +332,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		log.Printf("/web/register: registered tenant %q (id=%s)", email, tenant.Id)
+		log.Printf("/web/register: registered tenant %q (id=%s)", maskEmail(email), tenant.Id)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 	}
 }
@@ -344,18 +344,18 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 // signup gets.
 func registerExistingAccount(e *core.RequestEvent, email, password string) error {
 	if _, err := hashPassword(password); err != nil {
-		log.Printf("/web/register: hashing failed for %q: %v", email, err)
+		log.Printf("/web/register: hashing failed for %q: %v", maskEmail(email), err)
 		return e.JSON(http.StatusInternalServerError, map[string]any{
 			"error": "could not register an account, please try again",
 		})
 	}
 	if err := sendExistingAccountEmail(email); err != nil {
-		log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
+		log.Printf("/web/register: existing-account notice failed for %q: %v", maskEmail(email), err)
 		return e.JSON(http.StatusInternalServerError, map[string]any{
 			"error": "could not deliver the confirmation code, please try again later",
 		})
 	}
-	log.Printf("/web/register: existing account %q notified (uniform response)", email)
+	log.Printf("/web/register: existing account %q notified (uniform response)", maskEmail(email))
 	return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 }
 
@@ -363,9 +363,9 @@ func registerExistingAccount(e *core.RequestEvent, email, password string) error
 // identity: nothing leaks, no row is created, and the mailbox owner gets
 // the notice (which doubles as a squat-attempt alert).
 func registerReservedAdmin(e *core.RequestEvent, email string) error {
-	log.Printf("/web/register: refusing signup for reserved admin identity %q", email)
+	log.Printf("/web/register: refusing signup for reserved admin identity %q", maskEmail(email))
 	if err := sendExistingAccountEmail(email); err != nil {
-		log.Printf("/web/register: existing-account notice failed for %q: %v", email, err)
+		log.Printf("/web/register: existing-account notice failed for %q: %v", maskEmail(email), err)
 		return e.JSON(http.StatusInternalServerError, map[string]any{
 			"error": "could not deliver the confirmation code, please try again later",
 		})
@@ -722,7 +722,7 @@ func handleRequestPasswordReset(app core.App) func(e *core.RequestEvent) error {
 
 		// ── SMTP configured? (503 = server config, never account state) ──
 		if strings.TrimSpace(os.Getenv("OZ_SMTP_HOST")) == "" {
-			log.Printf("/web/request-password-reset: OZ_SMTP_HOST not configured — dropping request for %q", email)
+			log.Printf("/web/request-password-reset: OZ_SMTP_HOST not configured — dropping request for %q", maskEmail(email))
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "email delivery is not configured",
 			})

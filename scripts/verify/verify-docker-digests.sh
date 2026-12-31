@@ -23,10 +23,12 @@
 #   "manual script", not "gate". Run it by hand before refreshing a pin.
 #
 # Usage:
-#   bash scripts/verify/verify-docker-digests.sh
+#   bash scripts/verify/verify-docker-digests.sh [--self-test]
 #
 # Requires a Docker daemon with BuildKit (docker buildx imagetools).
 # Exit 0 = all pins current. Exit 1 = drift detected (references listed).
+# Exit 2 = incomplete scan (a listed file missing or carrying no pin),
+#          usage error, or self-test failure -- never a clean verdict.
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -64,9 +66,43 @@ pin_verdict() {
     fi
 }
 
+# The per-file completeness decision, named once so the self-test grades the
+# SAME verdict the scan uses. A listed file that is missing, or present but
+# carrying no pin, makes the scan INCOMPLETE -- measured 2026-12-30, six of
+# the seven listed files missing (or present with no pin) still printed
+# "All pinned image digests are current." over the one remaining pin,
+# because the loop silently skipped missing files and never counted pins
+# per file. A partial scan must never read as a clean supply chain.
+listed_file_verdict() {
+    local exists="$1" pins="$2"
+    if [ "$exists" != "yes" ]; then
+        echo missing
+    elif [ "$pins" -eq 0 ]; then
+        echo zero-pins
+    else
+        echo ok
+    fi
+}
+
+# The argument decision, named once for the same reason. Unknown or extra
+# arguments are a usage error, never silently ignored: measured 2026-12-30,
+# --bogus fell through into a live scan and --self-test extra ran the
+# self-test as if the extra word was not there.
+arg_mode() {
+    if [ "$#" -eq 0 ]; then
+        echo scan
+    elif [ "$#" -eq 1 ] && [ "$1" = "--self-test" ]; then
+        echo self-test
+    else
+        echo usage-error
+    fi
+}
+
 drift=0
 pins_seen=0
 declare -a drift_lines=()
+scan_incomplete=0
+declare -a incomplete_lines=()
 
 # ── Self-test ─────────────────────────────────────────────────────────────────
 #
@@ -110,6 +146,19 @@ self_test() {
     chk "identical digests agree" same "$(pin_verdict "$d64" "$d64")"
     chk "different digests are drift" diff "$(pin_verdict "$d64" "$other")"
 
+    # Completeness: every listed file must exist and carry at least one pin,
+    # or the scan is partial and must fail closed instead of reporting the
+    # pins it happened to find as the whole supply chain.
+    chk "a missing listed file fails closed" missing "$(listed_file_verdict no 0)"
+    chk "a listed file with zero pins fails closed" zero-pins "$(listed_file_verdict yes 0)"
+    chk "a listed file with pins is scanned" ok "$(listed_file_verdict yes 3)"
+
+    # Arguments: only no argument (scan) or exactly --self-test are valid.
+    chk "no argument means scan" scan "$(arg_mode)"
+    chk "--self-test means self-test" self-test "$(arg_mode --self-test)"
+    chk "an unknown argument is a usage error" usage-error "$(arg_mode --bogus)"
+    chk "an extra argument is a usage error" usage-error "$(arg_mode --self-test extra)"
+
     if [ "$fails" -gt 0 ]; then
         printf 'SELF-TEST FAILED (%d of %d cases)\n' "$fails" "$total" >&2
         return 2
@@ -118,19 +167,48 @@ self_test() {
     return 0
 }
 
-if [ "${1:-}" = "--self-test" ]; then
-    self_test
-    exit $?
-fi
+case "$(arg_mode "$@")" in
+    self-test)
+        self_test
+        exit $?
+        ;;
+    usage-error)
+        echo "Usage: bash scripts/verify/verify-docker-digests.sh [--self-test]" >&2
+        exit 2
+        ;;
+esac
 
 self_test || { echo "DETECTOR WENT DEAF: not trusting the digest scan below." >&2; exit 2; }
 
 echo "── Resolving pinned image digests ──"
 for f in "${FILES[@]}"; do
-    [ -f "$f" ] || continue
-    # Match `repo:tag@sha256:hex` (also handles registry-hosted repos).
-    while IFS= read -r ref; do
-        [ -n "$ref" ] || continue
+    # Collect this file's pins first so completeness is decided BEFORE any
+    # resolution: a missing or pin-less listed file fails the scan closed
+    # (named below) instead of being silently skipped.
+    declare -a refs=()
+    if [ -f "$f" ]; then
+        exists=yes
+        # Match `repo:tag@sha256:hex` (also handles registry-hosted repos).
+        while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            refs+=("$ref")
+        done < <(grep -oE "$PIN_RE" "$f")
+    else
+        exists=no
+    fi
+    verdict="$(listed_file_verdict "$exists" "${#refs[@]}")"
+    if [ "$verdict" = "missing" ]; then
+        echo "  ✘ $f — listed pin file is MISSING; the scan cannot cover it"
+        incomplete_lines+=("$f: MISSING listed pin file")
+    elif [ "$verdict" = "zero-pins" ]; then
+        echo "  ✘ $f — listed pin file carries NO pinned image reference"
+        incomplete_lines+=("$f: NO pinned image reference found")
+    fi
+    if [ "$verdict" != "ok" ]; then
+        scan_incomplete=1
+        continue
+    fi
+    for ref in "${refs[@]}"; do
         pins_seen=$((pins_seen + 1))
         tag="${ref%@*}"
         pinned="${ref#*@sha256:}"
@@ -161,10 +239,25 @@ for f in "${FILES[@]}"; do
             drift=1
             drift_lines+=("$f: $tag  pinned=$pinned  current=$current")
         fi
-    done < <(grep -oE "$PIN_RE" "$f")
+    done
 done
 
 echo
+
+# INCOMPLETE SCAN. Any listed file missing or pin-less means the verdict
+# below would cover only part of the pinned surface. Name every such file
+# and refuse a clean verdict, even when the pins that were scanned are
+# current; drift found in the scanned files is reported too, not hidden.
+if [ "$scan_incomplete" -ne 0 ]; then
+    echo "✘ INCOMPLETE SCAN — a listed pin file was missing or carried no pin:"
+    printf '   %s\n' "${incomplete_lines[@]}"
+    if [ "$drift" -ne 0 ]; then
+        echo "  Drift was also detected in the files that were scanned:"
+        printf '   %s\n' "${drift_lines[@]}"
+    fi
+    echo "  Refusing to report a clean supply chain over a partial scan."
+    exit 2
+fi
 
 # THE FLOOR. "no drift" and "no pins" both print a clean line and exit 0. Measured
 # 2026-10-23: killing the pin pattern left this gate reporting "All pinned image

@@ -120,11 +120,11 @@ pub fn temp_conn() -> Connection {
 /// # The no-seam proof — read this before "fixing" a red licence fixture
 ///
 /// **No test in this crate can mint a signature that verifies.**
-/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:179`)
+/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:204`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
 /// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
-/// (`crates/kasirmu-license/src/lib.rs:61`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:286`) and the
-/// RSA verify at `crates/kasirmu-license/src/crl.rs:179`. That is the PUBLIC half of a keypair whose PRIVATE half is not
+/// (`crates/kasirmu-license/src/lib.rs:66`) through `get_embedded_verifying_key()` (`crates/kasirmu-license/src/crl.rs:291`) and the
+/// RSA verify at `crates/kasirmu-license/src/crl.rs:261`. That is the PUBLIC half of a keypair whose PRIVATE half is not
 /// in this checkout — `*.key` is git-ignored (`.gitignore:79`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key

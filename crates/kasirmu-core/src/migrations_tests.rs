@@ -896,7 +896,7 @@ fn init_sql_creates_complete_schema_surface() {
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        138,
+        139,
         "table surface drifted"
     );
     assert_eq!(
@@ -1025,7 +1025,7 @@ fn init_sql_creates_complete_schema_surface() {
         // idx_webhook_events_type_entity narrowed to the money
         // types and idx_webhook_events_occurred_id verbatim: this
         // pin moves by zero.
-        215,
+        216,
         "index surface drifted"
     );
     assert_eq!(
@@ -1628,7 +1628,7 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        138,
+        139,
         "table surface must be unchanged after upgrade"
     );
 }

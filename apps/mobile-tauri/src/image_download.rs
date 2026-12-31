@@ -576,10 +576,12 @@ impl ImageDownloadManager {
             .filter(|hash| is_valid_hash16(hash))
             .collect();
 
-        // Seed the LRU from disk on first cycle.
+        // Seed the LRU from disk on first cycle. Only a seed scan that
+        // actually ran marks seeded: a failed scan is retried next
+        // cycle instead of leaving pre-existing cache files outside
+        // the LRU (uncounted, never evicted) for the process's life.
         if !self.seeded {
-            self.seed_lru(cache_dir, &referenced_valid);
-            self.seeded = true;
+            self.seeded = self.seed_lru(cache_dir, &referenced_valid);
         }
 
         // Phase 2: compute missing set (referenced minus present on disk).
@@ -592,14 +594,43 @@ impl ImageDownloadManager {
         // re-downloaded instead of being counted present forever.
         let images_dir = cache_dir.join("images");
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
-        if let Ok(mut dir) = tokio::fs::read_dir(&images_dir).await {
-            while let Ok(Some(entry)) = dir.next_entry().await {
+        // A scan that cannot run proves nothing about what is
+        // present -- only NotFound proves an empty cache (the seed
+        // scan's rule, above). Reading any other failure as "nothing
+        // present" made every referenced image look missing: the
+        // cycle re-downloaded images it already held and reached the
+        // unprotected cycle-end eviction without the hit-refresh
+        // that protection relies on, evicting still-referenced
+        // images ahead of newer unreferenced ones. Abort and retry
+        // next cycle instead, downloading and evicting nothing; a
+        // mid-scan entry error is the same partial proof.
+        let mut dir = match tokio::fs::read_dir(&images_dir).await {
+            Ok(dir) => Some(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "image download: present scan failed, retrying next cycle"
+                );
+                return;
+            }
+        };
+        if let Some(dir) = dir.as_mut() {
+            loop {
+                let entry = match dir.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "image download: present scan failed mid-scan, retrying next cycle"
+                        );
+                        return;
+                    }
+                };
                 let Ok(ft) = entry.file_type().await else {
                     continue;
                 };
-                if !ft.is_file() {
-                    continue;
-                }
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
@@ -607,6 +638,26 @@ impl ImageDownloadManager {
                     continue;
                 };
                 if !referenced_valid.contains(hash) {
+                    continue;
+                }
+                if !ft.is_file() {
+                    // A directory (or other non-regular entry)
+                    // squatting on a referenced content-addressed
+                    // name wedged the cache forever: it read as
+                    // missing, the image was downloaded, and the
+                    // atomic rename onto a directory failed every
+                    // cycle. Nothing legitimate lives there, so
+                    // retire it and let the download land.
+                    tracing::warn!(
+                        hash,
+                        "image download: non-regular entry squatting on referenced hash, retiring it"
+                    );
+                    if ft.is_dir() {
+                        let _ = tokio::fs::remove_dir_all(entry.path()).await;
+                    } else {
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                    }
+                    self.lru.remove(hash);
                     continue;
                 }
                 if cached_image_verifies(&entry.path(), hash).await {
@@ -783,10 +834,20 @@ impl ImageDownloadManager {
         &mut self,
         cache_dir: &std::path::Path,
         protected: &std::collections::HashSet<&str>,
-    ) {
+    ) -> bool {
         let img_dir = cache_dir.join("images");
-        let Ok(entries) = std::fs::read_dir(&img_dir) else {
-            return;
+        let entries = match std::fs::read_dir(&img_dir) {
+            Ok(entries) => entries,
+            // A missing images directory is a fresh install's empty
+            // cache: the scan proved there is nothing to seed.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "image download: LRU seed scan failed, retrying next cycle"
+                );
+                return false;
+            }
         };
         let mut files: Vec<(u128, String, u64)> = Vec::new();
         for entry in entries.flatten() {
@@ -818,7 +879,12 @@ impl ImageDownloadManager {
                 Some(n) if is_valid_hash16(n) => n.to_owned(),
                 _ => continue,
             };
-            let meta = match std::fs::metadata(&path) {
+            // `symlink_metadata`, not `metadata`: the latter follows
+            // links, so a hash-named symlink entered the LRU at its
+            // target's size/mtime and eviction deleted real images
+            // for bytes outside the cache. The present scan already
+            // refuses links via `file_type`; judge the entry itself.
+            let meta = match std::fs::symlink_metadata(&path) {
                 Ok(m) if m.is_file() => m,
                 _ => continue,
             };
@@ -851,6 +917,7 @@ impl ImageDownloadManager {
         for hash in self.lru.evict_except(protected) {
             let _ = std::fs::remove_file(img_dir.join(format!("{hash}.webp")));
         }
+        true
     }
 }
 

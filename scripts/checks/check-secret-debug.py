@@ -12,8 +12,19 @@ derived Debug prints the secret exactly like a struct would. The remedy
 is a hand-written redacted Debug impl, as in the Wave 5 fix.
 
 Field-name matching is token-based (split on '_'): pin, password, passwd,
-secret, token, signature, credential, otp, apikey, plus the pairs
-api_key / private_key / session_key / access_key. Names that merely
+secret, token, signature, credential, otp, apikey, authorization,
+bearer, sealed, plus the pairs api_key / private_key / session_key /
+access_key. A bare `key` field of string/byte type also flags: the
+sealed LAN identity row and the legacy CRL cleartext licence key both
+hid behind that exact name (fixed 6a5518239 and the CRL twin), while
+qualified names (type_key, idempotency_key, public_key) do not. A bare
+`url` field of string type flags too: webhook/gateway URLs carry
+tokenised paths and queries (the local-API webhook twins redact
+theirs; the cloud twin lagged), while qualified names (base_url,
+download_url) do not. Tuple structs have no field names, so the type
+name is judged instead: a derived Debug on a secret-named tuple
+struct (`MetricsAdminKey(Option<String>)`, `MasterKeyBytes([u8; 32])`)
+with a string/byte inner type flags. Names that merely
 *describe* a secret are exempt: has_/is_/needs_ prefixes and
 _count/_present/_verified/_valid/_expired/_len/_length suffixes, and
 bool-typed fields (a flag cannot hold the secret). A numeric pin still
@@ -34,7 +45,8 @@ from pathlib import Path
 
 SECRET_TOKENS = {
     "pin", "password", "passwd", "secret", "token", "signature",
-    "credential", "credentials", "otp", "apikey",
+    "credential", "credentials", "otp", "apikey", "authorization",
+    "bearer", "sealed",
 }
 SECRET_PAIRS = {("api", "key"), ("private", "key"), ("session", "key"),
                 ("access", "key"), ("signing", "key"), ("master", "key")}
@@ -45,7 +57,59 @@ EXEMPT_SUFFIXES = ("_count", "_present", "_verified", "_valid",
 
 # (relative path, struct, field) -> reason. Keep empty unless a field is
 # proven non-secret; every entry needs a reason a reviewer can check.
-ALLOWLIST: dict[tuple[str, str, str], str] = {}
+# The bare-`key` entries below were each read at their definition: a
+# feature/workspace/settings/storage key NAME or a device PUBLIC key,
+# never key material.
+ALLOWLIST: dict[tuple[str, str, str], str] = {
+    ("crates/kasirmu-bridge/src/features.rs", "FeatureDto", "key"):
+        "feature-flag kebab key, e.g. simple-retail",
+    ("crates/kasirmu-bridge/src/features.rs", "SetFeatureArgs", "key"):
+        "feature-flag kebab key naming the toggle",
+    ("crates/kasirmu-bridge/src/lan_peers.rs", "PendingLanPeerDto", "key"):
+        "device static PUBLIC key, lowercase hex",
+    ("crates/kasirmu-bridge/src/lan_peers.rs", "LanPeerKeyArgs", "key"):
+        "device static PUBLIC key, hex",
+    ("platform/core/src/settings_dto.rs", "UserPrefEntry", "key"):
+        "user-preference name in a key-value pair",
+    ("crates/kasirmu-bridge/src/workspaces.rs", "WorkspaceTypeDto", "key"):
+        "workspace-type key name",
+    ("crates/kasirmu-cli/src/cli.rs", "SettingsAction", "key"):
+        "settings key name, e.g. store.name (value is the sibling field)",
+    ("crates/kasirmu-cli/src/commands/rekey.rs", "SweepTarget", "key"):
+        "stored settings key NAME; the type carries no value by design",
+    ("crates/kasirmu-core/src/db/workspaces.rs", "WorkspaceRow", "key"):
+        "workspace-type key name",
+    ("crates/kasirmu-core/src/db/workspaces.rs", "WorkspaceTypeRow", "key"):
+        "workspace-type key name, e.g. restaurant-pos",
+    ("crates/kasirmu-lan/src/enrolment.rs", "PendingLanPeer", "key"):
+        "device static PUBLIC key, lowercase hex",
+    ("crates/kasirmu-media/src/pipeline.rs", "MediaVariant", "key"):
+        "media storage path key",
+    ("crates/kasirmu-media/src/storage.rs", "StoredMedia", "key"):
+        "media storage path key",
+    # Bare-`url` entries read at their definitions: a canonicalised
+    # licence origin (normalize_origin refuses userinfo/query/fragment)
+    # and a public APK download URL from the update manifest.
+    ("crates/kasirmu-license/src/server_origin.rs",
+     "ResolvedServerOrigin", "url"):
+        "canonical origin, userinfo/query/fragment refused upstream",
+    ("apps/mobile-tauri/src/commands/updater.rs",
+     "AndroidPlatformAsset", "url"):
+        "public APK download URL, sha256-pinned in same manifest",
+}
+
+
+def string_like(type_text: str) -> bool:
+    """True when a type can hold runtime secret material as text/bytes.
+
+    A handle type or a &'static str literal (already in the source
+    tree) cannot leak a runtime secret.
+    """
+    t = type_text.strip()
+    if "'static str" in t:
+        return False
+    return ("String" in t or "Vec<u8>" in t or "[u8" in t
+            or re.search(r"(?<![A-Za-z])str(?![A-Za-z])", t) is not None)
 
 
 def secret_field(name: str, type_text: str) -> bool:
@@ -53,6 +117,10 @@ def secret_field(name: str, type_text: str) -> bool:
         return False
     if type_text.strip() == "bool":
         return False
+    if name in ("key", "url"):
+        # Bare `key` hid a sealed private-key row and a cleartext
+        # licence key; bare `url` hid tokenised webhook URLs.
+        return string_like(type_text)
     tokens = name.split("_")
     if any(t in SECRET_TOKENS for t in tokens):
         return True
@@ -189,15 +257,50 @@ def variant_fields(body: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
-    """(item, brace_offset, judged fields) for one derive match, or None.
+def camel_tokens(name: str) -> list[str]:
+    """`MetricsAdminKey` -> [metrics, admin, key]; `Hash16` -> [hash16]."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", spaced)
+    return [t.lower() for t in spaced.split()]
 
-    None covers every bail: not a Debug derive, no struct/enum after
-    the derive, another item kind in between, or a tuple/unit item
-    with no field names to judge.
-    """
-    if "Debug" not in [t.strip() for t in derive.group(1).split(",")]:
-        return None
+
+def secret_type_name(name: str) -> bool:
+    """True when a tuple struct's own name says it wraps a secret."""
+    tokens = camel_tokens(name)
+    if any(t in SECRET_TOKENS for t in tokens):
+        return True
+    if tokens and tokens[-1] == "key":
+        return True
+    return any(tuple(tokens[i:i + 2]) in SECRET_PAIRS
+               for i in range(len(tokens) - 1))
+
+
+def tuple_inner_types(body: str) -> list[str]:
+    """Top-level inner types of a tuple struct `(A, pub B)` body."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(body):
+        if ch in "{[(<":
+            depth += 1
+        elif ch in "}])>":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    parts.append(body[start:])
+    out = []
+    for part in parts:
+        part = re.sub(r"#\[[^\]]*\]", " ", part).strip()
+        part = re.sub(r"^pub(?:\([^)]*\))?\s+", "", part)
+        if part:
+            out.append(part)
+    return out
+
+
+def _is_debug_derive(derive) -> bool:
+    return "Debug" in [t.strip() for t in derive.group(1).split(",")]
+
+
+def _next_item(clean: str, derive):
     # The item the derive decorates: next struct/enum after any
     # intervening attributes. Bail if something else comes first.
     rest = clean[derive.end():derive.end() + 4000]
@@ -206,6 +309,21 @@ def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
         return None
     between = rest[:sm.start()]
     if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b", between):
+        return None
+    return sm
+
+
+def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
+    """(item, brace_offset, judged fields) for one derive match, or None.
+
+    None covers every bail: not a Debug derive, no struct/enum after
+    the derive, another item kind in between, or a tuple/unit item
+    with no field names to judge.
+    """
+    if not _is_debug_derive(derive):
+        return None
+    sm = _next_item(clean, derive)
+    if not sm:
         return None
     if sm.group(3) != "{":
         return None  # tuple/unit items: no field names to judge
@@ -221,24 +339,72 @@ def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
     return item, brace, judged
 
 
+def _matching_paren(clean: str, open_idx: int) -> int:
+    depth = 0
+    for i in range(open_idx, len(clean)):
+        if clean[i] == "(":
+            depth += 1
+        elif clean[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(clean)
+
+
+def _tuple_struct_finding(clean: str, derive, rel: str) -> str | None:
+    # Tuple structs have no field names to judge, so
+    # _judged_fields bails on them; judge the type name
+    # and inner types here instead.
+    if not _is_debug_derive(derive):
+        return None
+    sm = _next_item(clean, derive)
+    if not sm:
+        return None
+    kind, item = sm.group(1), sm.group(2)
+    if sm.group(3) != "(" or kind != "struct" \
+            or not secret_type_name(item):
+        return None
+    open_idx = derive.end() + sm.end() - 1
+    close_idx = _matching_paren(clean, open_idx)
+    inners = tuple_inner_types(clean[open_idx + 1:close_idx])
+    if not any(string_like(t) for t in inners):
+        return None
+    if (rel, item, "(tuple)") in ALLOWLIST:
+        return None
+    line = clean.count("\n", 0, open_idx) + 1
+    return (f"{rel}:{line}: struct {item} derives Debug as a "
+            f"secret-named tuple struct -- write a redacted Debug "
+            f"impl instead (see 068d9674f)")
+
+
+def _named_field_findings(clean: str, rel: str, item: str, brace: int,
+                          judged: list) -> list[str]:
+    findings = []
+    for owner, name, type_text in judged:
+        if not secret_field(name, type_text):
+            continue
+        if (rel, item, name) in ALLOWLIST:
+            continue
+        line = clean.count("\n", 0, brace) + 1
+        findings.append(
+            f"{rel}:{line}: {owner} derives Debug with "
+            f"secret-named field `{name}` -- write a redacted Debug "
+            f"impl instead (see 068d9674f)")
+    return findings
+
+
 def scan_source(src: str, rel: str) -> list[str]:
     clean = strip_comments_and_strings(src)
     findings = []
     for m in DERIVE_RE.finditer(clean):
         resolved = _judged_fields(clean, m)
         if resolved is None:
+            finding = _tuple_struct_finding(clean, m, rel)
+            if finding is not None:
+                findings.append(finding)
             continue
         item, brace, judged = resolved
-        for owner, name, type_text in judged:
-            if not secret_field(name, type_text):
-                continue
-            if (rel, item, name) in ALLOWLIST:
-                continue
-            line = clean.count("\n", 0, brace) + 1
-            findings.append(
-                f"{rel}:{line}: {owner} derives Debug with "
-                f"secret-named field `{name}` -- write a redacted Debug "
-                f"impl instead (see 068d9674f)")
+        findings += _named_field_findings(clean, rel, item, brace, judged)
     return findings
 
 
@@ -307,6 +473,35 @@ SELF_TEST_CASES = [
      " token_label: String }, Tuple(String), Unit }"), 0),
     ("#[cfg_attr(test, derive(Debug))]\nenum T { K { api_key: String } }", 1),
     ("#[derive(Clone)]\nenum NoDebug { K { secret: String } }", 0),
+    # Bare `key` of string/byte type flags (sealed identity row, legacy
+    # CRL cleartext key); qualified names and non-string handles do not.
+    ("#[derive(Debug)]\nstruct IdentityRows { cert: Option<String>,"
+     " key: Option<String> }", 1),
+    ("#[derive(Debug)]\nstruct CrlEntry { key: String, key_hash: String }", 1),
+    ("#[derive(Debug)]\nenum Act { Get { key: String } }", 1),
+    ("#[derive(Debug)]\nstruct Qualified { type_key: String,"
+     " idempotency_key: String, public_key: Vec<u8> }", 0),
+    ("#[derive(Debug)]\nstruct Handle { key: RegistryKey }", 0),
+    ("#[derive(Debug)]\nstruct Literal { key: &'static str }", 0),
+    ("#[derive(Debug)]\nstruct Hdr { authorization: String,"
+     " sealed: String }", 2),
+    # Bare `url` flags (tokenised webhook URL); qualified names and
+    # non-string handles do not.
+    ("#[derive(Debug)]\nstruct Endpoint { url: String }", 1),
+    ("#[derive(Debug)]\nstruct Hook { url: Option<String> }", 1),
+    ("#[derive(Debug)]\nstruct Qualified { base_url: String,"
+     " download_url: String }", 0),
+    ("#[derive(Debug)]\nstruct Handle { url: Url }", 0),
+    ("#[derive(Debug)]\nenum Act { Go { url: String } }", 1),
+    # Secret-named tuple structs flag on type name + string/byte inner;
+    # plain id/handle tuples and manual Debug do not.
+    ("#[derive(Clone, Debug)]\nstruct MetricsAdminKey(Option<String>);", 1),
+    ("#[derive(Debug)]\nstruct MasterKeyBytes([u8; 32]);", 1),
+    ("#[derive(Debug)]\nstruct ApiToken(String);", 1),
+    ("#[derive(Debug)]\nstruct UserId(String);", 0),
+    ("#[derive(Debug)]\nstruct Capability(String);", 0),
+    ("#[derive(Debug)]\nstruct SigningKeyHandle(u64);", 0),
+    ("#[derive(Clone)]\nstruct AdminKey(Option<String>);", 0),
     # The enum scan must not swallow a following struct's own derive.
     (("#[derive(Debug)]\nenum E { A { name: String } }\n"
      "#[derive(Debug)]\nstruct S { password: String }"), 1),
@@ -371,6 +566,14 @@ def self_test() -> int:
             failures += 1
             print(f"self-test case {idx}: expected {expected} finding(s), "
                   f"got {len(got)}: {got}")
+    # An allowlisted bare-`key` site scans clean under its real path.
+    allowed = scan_source(
+        "#[derive(Debug)]\nstruct PendingLanPeer { key: String }",
+        "crates/kasirmu-lan/src/enrolment.rs")
+    if allowed:
+        failures += 1
+        print(f"self-test allowlist case: expected 0 findings, "
+              f"got {allowed}")
     tree_failures = self_test_tree()
     for failure in tree_failures:
         print(f"self-test {failure}")

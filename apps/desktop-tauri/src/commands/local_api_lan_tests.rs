@@ -1364,3 +1364,55 @@ async fn discovery_toggle_is_independent_and_audited() {
     .unwrap();
     assert!(!status.running && !status.discovery_running);
 }
+
+/// A no-change enabling save must be recognised as same-as-running
+/// in every valid spelling of the running bind, or it falls into
+/// the bind test and collides with our own listener: an IPv6 ULA
+/// re-saved expanded or upper-case is the same address the
+/// listener already holds, not a new config to probe. A different
+/// address, a different port, a disabling save, and an
+/// unparseable bind are never same-as-running.
+#[test]
+fn same_as_running_compares_the_parsed_bind_not_its_spelling() {
+    let running = Some(LanConfig {
+        bind: "fd07:b51a:cc66::1".parse().unwrap(),
+        port: 3101,
+    });
+    for spelling in [
+        "fd07:b51a:cc66::1",
+        "fd07:b51a:cc66:0:0:0:0:1",
+        "FD07:B51A:CC66::1",
+        " fd07:b51a:cc66::1 ",
+    ] {
+        assert!(
+            same_as_running(true, Some(spelling), 3101, running),
+            "{spelling:?} is the running bind and must skip the bind test"
+        );
+    }
+    assert!(!same_as_running(
+        true,
+        Some("fd07:b51a:cc66::2"),
+        3101,
+        running
+    ));
+    assert!(!same_as_running(
+        true,
+        Some("fd07:b51a:cc66::1"),
+        3102,
+        running
+    ));
+    assert!(!same_as_running(
+        false,
+        Some("fd07:b51a:cc66::1"),
+        3101,
+        running
+    ));
+    assert!(!same_as_running(true, Some("not-an-ip"), 3101, running));
+    assert!(!same_as_running(true, None, 3101, running));
+    assert!(!same_as_running(
+        true,
+        Some("fd07:b51a:cc66::1"),
+        3101,
+        None
+    ));
+}

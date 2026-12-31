@@ -211,8 +211,12 @@ fn is_wallet_top_up(lower_text: &str) -> bool {
 /// Rp 50.000 ke BUDI berhasil", the owner paying a merchant by
 /// QRIS scan), spend with no destination ("Pembayaran PLN
 /// Rp 50.000 berhasil", "Belanja QRIS ...", "Isi ulang ..."),
-/// and anda/kamu with an auxiliary ("Anda sudah membayar ...",
-/// "Anda telah melakukan pembayaran ...") all carry the
+/// anda/kamu with an auxiliary ("Anda sudah membayar ...",
+/// "Anda telah melakukan pembayaran ..."), and owner-as-payer
+/// forms with no destination at all (English "You paid ...",
+/// "Your QRIS payment ..."; Indonesian possessives "Pembayaran
+/// QRIS Anda ...", "pembayaranmu ...", where anda/kamu follows
+/// the noun instead of preceding the verb) all carry the
 /// pembayaran/berhasil/qris payment keywords and match no reject
 /// phrase, so without this refusal money that left reads as
 /// money arriving and can auto-confirm a pending sale. The
@@ -232,6 +236,12 @@ fn is_outgoing_payment(lower_text: &str) -> bool {
     let patterns = [
         r"\b(?:dana|uang|saldo) keluar\b|\bpayment sent\b",
         r"\b(?:berbelanja|withdraw(?:al|n)?|cash[ -]?out|isi ulang|cicilan|angsuran)\b|\bbelanja (?:qris|online|di|rp\.?)(?:[^a-z]|$)|\bpembayaran (?:pln|listrik|bpjs|pdam|telkom|indihome|internet|telepon|pascabayar|pajak|kartu kredit)\b",
+        // Owner-as-payer with no destination: you/your forms and
+        // Indonesian possessives. You/your receiving and
+        // destinations naming the owner's own account ("ke
+        // rekening anda", "credited to your account") do not
+        // match and still parse.
+        r"\byou (?:(?:have|just|successfully) ){0,2}(?:paid|pay|sent|send|transferred|transfer)\b|\byour (?:qris )?(?:payment|transfer)\b|\b(?:pembayaran|transfer|pengiriman)(?: qris)? (?:anda|kamu)\b|\b(?:pembayaran|transfer|pengiriman)mu\b",
     ];
     if patterns
         .iter()
@@ -965,12 +975,25 @@ impl QrisMatchEngine {
     /// and timestamp: two distinct payments of the same amount in the
     /// same millisecond (different sender) must not dedupe into one,
     /// while the identical notification re-delivered by the OS must.
+    /// The sender is normalized the same way as the raw text (case
+    /// and Unicode whitespace, twin of the Android bus): extraction
+    /// preserves the spelling it found, so hashing it verbatim let a
+    /// re-delivery respaced with NBSP/NEL -- or merely recased --
+    /// carry a different sender identity and confirm twice even
+    /// though its normalized raw text was identical.
     pub fn compute_hash(notif: &BankNotification) -> u64 {
         let mut hasher = DefaultHasher::new();
         notif.package_name.hash(&mut hasher);
         notif.amount_minor.hash(&mut hasher);
         notif.timestamp_ms.hash(&mut hasher);
-        notif.sender_name.hash(&mut hasher);
+        let normalized_sender: Option<String> = notif.sender_name.as_ref().map(|sender| {
+            sender
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        });
+        normalized_sender.hash(&mut hasher);
         let normalized: String = notif
             .raw_text
             .split_whitespace()

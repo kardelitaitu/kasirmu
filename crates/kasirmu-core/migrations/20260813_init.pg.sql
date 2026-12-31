@@ -1141,6 +1141,15 @@ BEGIN
             ('held_carts', 'bill_type', 'TEXT', '''hold''', true),
             ('held_carts', 'customer_name', 'TEXT', NULL::text, false),
             ('held_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
+            ('ledger_account_mappings', 'id', 'TEXT', NULL::text, true),
+            ('ledger_account_mappings', 'tenant_id', 'TEXT', NULL::text, true),
+            ('ledger_account_mappings', 'currency', 'TEXT', NULL::text, true),
+            ('ledger_account_mappings', 'purpose', 'TEXT', NULL::text, true),
+            ('ledger_account_mappings', 'method', 'TEXT', '''''', true),
+            ('ledger_account_mappings', 'account_id', 'TEXT', NULL::text, true),
+            ('ledger_account_mappings', 'active', 'BIGINT', '1', true),
+            ('ledger_account_mappings', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('ledger_account_mappings', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('ledger_lines', 'id', 'TEXT', NULL::text, true),
             ('ledger_lines', 'journal_id', 'TEXT', NULL::text, true),
             ('ledger_lines', 'account_id', 'TEXT', NULL::text, true),
@@ -2052,6 +2061,42 @@ BEGIN
         UPDATE public.kds_routing_rules SET is_active = 0 WHERE is_active NOT IN (0, 1);
         ALTER TABLE public.kds_routing_rules
             ADD CONSTRAINT chk_kds_routing_rules_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- ledger_account_mappings.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.ledger_account_mappings') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'ledger_account_mappings'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'ledger_account_mappings'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.ledger_account_mappings WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: ledger_account_mappings.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.ledger_account_mappings SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.ledger_account_mappings
+            ADD CONSTRAINT chk_ledger_account_mappings_active_boolean CHECK (active IN (0, 1));
     END IF;
 END
 $oz_bool_chk$;
@@ -3968,6 +4013,23 @@ CREATE TABLE IF NOT EXISTS held_carts (
 , bill_type TEXT NOT NULL DEFAULT 'hold', customer_name TEXT, deduction_location_id TEXT
     REFERENCES inventory_locations(id) ON DELETE RESTRICT);
 
+CREATE TABLE IF NOT EXISTS ledger_account_mappings (
+    id            TEXT PRIMARY KEY,
+    tenant_id     TEXT NOT NULL,
+    currency      TEXT NOT NULL CHECK (length(trim(currency)) > 0),
+    purpose       TEXT NOT NULL CHECK (purpose IN ('revenue', 'returns', 'tender')),
+    method        TEXT NOT NULL DEFAULT '',
+    account_id    TEXT NOT NULL REFERENCES ledger_accounts(id),
+    active        BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    CHECK (
+        (purpose = 'tender' AND length(trim(method)) > 0)
+        OR (purpose IN ('revenue', 'returns') AND method = '')
+    ),
+    UNIQUE (tenant_id, currency, purpose, method)
+);
+
 CREATE TABLE IF NOT EXISTS ledger_lines (
     id            TEXT PRIMARY KEY,
     journal_id    TEXT NOT NULL REFERENCES ledger_journals(id),
@@ -5119,6 +5181,9 @@ CREATE INDEX IF NOT EXISTS idx_kds_orders_status_received
 CREATE INDEX IF NOT EXISTS idx_kds_orders_target_instance
     ON kds_orders(target_instance_id);
 
+CREATE INDEX IF NOT EXISTS idx_ledger_account_mappings_lookup
+    ON ledger_account_mappings(tenant_id, currency, purpose, method, active);
+
 CREATE INDEX IF NOT EXISTS idx_ledger_accounts_tenant ON ledger_accounts(tenant_id, code);
 
 CREATE INDEX IF NOT EXISTS idx_ledger_journals_tenant_posted ON ledger_journals(tenant_id, posted_at, id);
@@ -5571,6 +5636,7 @@ ON CONFLICT DO NOTHING;
 -- generator):
 --   document_number_sequences — regional slice 5; desktop-local write paths only (Store CRUD + the checkout claim) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision, and covering a child while the parent is uncovered would be incoherent
 --   fiscal_schemes — regional slice 5; desktop-local write paths only (Store CRUD) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision
+--   ledger_account_mappings — Phase 8 ledger configuration is terminal-local until account mapping CRUD and transactional sync are implemented; every local write stamps tenant_id and resolver queries exact tenant and currency
 --   ledger_accounts — Phase 8 ledger foundation; no cloud write path exists yet. The terminal schema reserves tenant_id, but ledger account CRUD and posting sync must land before enabling PG RLS; cover when those write paths stamp tenant_id
 --   ledger_journals — Phase 8 ledger foundation; no cloud write path exists yet. Journal posting is terminal-local until the transactional sync path is implemented; cover when journal writes and sync stamp tenant_id
 --   legal_entities — §G slice pending the cloud-sync decision; local CRUD paths exist but no PG write path is audited yet
@@ -5638,7 +5704,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'ledger_accounts', 'ledger_journals', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
+    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'ledger_account_mappings', 'ledger_accounts', 'ledger_journals', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
         EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t);

@@ -429,3 +429,58 @@ fn statvfs_positive_return_is_an_error_not_a_measurement() {
         "a positive statvfs return must not fabricate a measurement, got {verdict:?}"
     );
 }
+
+// The platform query must read the statvfs fields it claims to: total is
+// f_blocks and available is f_bavail (blocks available to an unprivileged
+// caller), both scaled by f_frsize. The neighbouring fields are plausible
+// wrong answers no live assertion above can tell apart -- f_bfree counts
+// reserved blocks the caller cannot use, so a backup preflight reading it
+// green-lights a write the volume will refuse, and f_bsize is the
+// preferred I/O size, not the block unit (on the development Mac it is
+// 256x f_frsize, which would report a total 256 times the real volume
+// while still satisfying available <= total). Comparing against a direct
+// statvfs of the same directory pins the wiring: total is exact, and
+// available is bracketed by samples taken either side of the call, with
+// slack for concurrent writers, far below any reserved-block margin.
+#[cfg(unix)]
+#[test]
+fn get_disk_space_reports_statvfs_fields_not_neighbouring_ones() {
+    let dir = tempfile::Builder::new()
+        .prefix("kasirmu_storage_")
+        .tempdir()
+        .expect("create scratch dir");
+
+    let raw = || {
+        let c_path = std::ffi::CString::new(dir.path().as_os_str().as_encoded_bytes())
+            .expect("scratch path has no NUL byte");
+        // SAFETY: stat is an all-zeroed buffer passed to statvfs; c_path
+        // is a live NUL-terminated string for the duration of the call.
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        let ret = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+        assert_eq!(ret, 0, "statvfs on the scratch dir must succeed");
+        (
+            (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64),
+            (stat.f_blocks as u64).saturating_mul(stat.f_frsize as u64),
+        )
+    };
+
+    let (available_before, total_before) = raw();
+    let space = get_disk_space(dir.path()).expect("the scratch volume measures");
+    let (available_after, total_after) = raw();
+
+    assert_eq!(
+        space.total_bytes, total_before,
+        "total must be f_blocks scaled by f_frsize"
+    );
+    assert_eq!(space.total_bytes, total_after);
+
+    let slack = 256 * 1024 * 1024;
+    let low = available_before.min(available_after).saturating_sub(slack);
+    let high = available_before.max(available_after).saturating_add(slack);
+    assert!(
+        (low..=high).contains(&space.available_bytes),
+        "available {} must be f_bavail scaled by f_frsize, bracketed by \
+         {available_before} and {available_after}",
+        space.available_bytes
+    );
+}

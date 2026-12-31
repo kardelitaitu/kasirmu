@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 9c6016ff2c1228b6f640720cb0d460e74e0c331a691aea9830ad9c900edf0082 # shrinks to earned = 1, sale_total = 1, pieces = [2]
+cc bf64634e983545086d90bf43537ba6acbf260262213b2ebe3e9541f43d2f9c0e # shrinks to base = 554, sale_total = 86814, pieces = [4153]

@@ -544,3 +544,148 @@ fn device_lock_path_reports_unusable_not_acquired() {
         Ok(_lock) => panic!("a device lock path must not be acquired"),
     }
 }
+
+/// Concurrent acquires of one lock path have exactly one winner: every
+/// other racer reports Held, none reports Unusable, and the winner's lock
+/// stays held until the winner itself drops it. What the sequential tests
+/// above cannot catch is a lock whose exclusivity depends on timing, e.g.
+/// a check-then-create marker race where two racers both observe "free"
+/// before either claims: sequentially that marker looks exclusive, and
+/// only a genuine race exposes it. The barrier makes
+/// all racers attempt at once, and the outcome is deterministic however
+/// they are scheduled: the winning guard is kept alive until every racer
+/// has reported, so exactly one Ok and the rest Held is the only correct
+/// tally. This is the boot-time restore claim under a double launch: two
+/// winners would both consume the pending restore request.
+#[test]
+fn concurrent_acquires_have_exactly_one_winner() {
+    const RACERS: usize = 8;
+
+    let dir = scratch();
+    let path = std::sync::Arc::new(dir.path().join("kasir.lock"));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(RACERS));
+
+    let handles: Vec<_> = (0..RACERS)
+        .map(|_| {
+            let path = std::sync::Arc::clone(&path);
+            let barrier = std::sync::Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                try_lock_exclusive(&path)
+            })
+        })
+        .collect();
+
+    let mut winners = Vec::new();
+    let mut held = 0usize;
+    for handle in handles {
+        match handle.join().expect("racer thread must not panic") {
+            Ok(lock) => winners.push(lock),
+            Err(FileLockError::Held) => held += 1,
+            Err(FileLockError::Unusable(reason)) => {
+                panic!("a concurrent acquire must not report Unusable: {reason}")
+            }
+        }
+    }
+
+    assert_eq!(
+        winners.len(),
+        1,
+        "exactly one concurrent racer may hold the lock, got {} winners and {held} held",
+        winners.len()
+    );
+    assert_eq!(held, RACERS - 1, "every losing racer must report Held");
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "the winner lock must still be held after the race"
+    );
+
+    drop(winners); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let after = try_lock_exclusive(&path).expect("lock once the winner releases");
+    drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+/// Helper process body for the crash-release test below: when the parent
+/// test re-executes this test binary with the holder environment set, this
+/// test takes the lock, signals readiness through a file, and parks until
+/// the parent kills the process. In a normal run the environment is absent
+/// and it returns at once; the behaviour it exists for is asserted by the
+/// parent, not here.
+#[test]
+fn lock_holder_child_helper() {
+    let Ok(lock_path) = std::env::var("KASIRMU_FILE_LOCK_HOLDER_PATH") else {
+        return;
+    };
+    let ready_path = std::env::var("KASIRMU_FILE_LOCK_HOLDER_READY")
+        .expect("holder ready path must accompany the holder lock path");
+    let _held = try_lock_exclusive(Path::new(&lock_path)).expect("child takes the lock");
+    std::fs::write(&ready_path, b"held").expect("child signals readiness");
+    loop {
+        std::thread::park_timeout(std::time::Duration::from_secs(60));
+    }
+}
+
+/// A lock held by another PROCESS reports Held here, and when that process
+/// is killed outright -- no destructor runs, the crash shape -- the kernel
+/// releases the lock and the next acquire succeeds on the leftover file.
+/// The same-process tests above cannot pin either half: a marker-file
+/// implementation passes every one of them (drop removes the marker) yet
+/// wedges the boot-time restore claim forever after a crash, which is the
+/// exact failure the advisory lock replaced. Readiness is signalled
+/// through a file and waited for with a generous bound, so the verdict
+/// does not depend on scheduling; the child is killed on drop so a failed
+/// assertion cannot leak a holder process.
+#[test]
+fn killed_holder_process_releases_the_lock() {
+    struct HolderChild(std::process::Child);
+
+    impl Drop for HolderChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let ready = dir.path().join("holder.ready");
+
+    let exe = std::env::current_exe().expect("test binary path");
+    let mut child = HolderChild(
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "file_lock::tests::lock_holder_child_helper",
+                "--nocapture",
+            ])
+            .env("KASIRMU_FILE_LOCK_HOLDER_PATH", &path)
+            .env("KASIRMU_FILE_LOCK_HOLDER_READY", &ready)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn holder child"),
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !ready.exists() {
+        if let Some(status) = child.0.try_wait().expect("poll holder child") {
+            panic!("holder child exited before signalling readiness: {status}");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "holder child did not signal readiness within 30s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "a lock held by a live other process must report Held"
+    );
+
+    child.0.kill().expect("kill holder child");
+    child.0.wait().expect("reap holder child");
+
+    let after = try_lock_exclusive(&path)
+        .expect("the kernel must release a killed holder lock for the next acquire");
+    drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}

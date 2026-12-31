@@ -35,6 +35,10 @@ startup crate that had to allow its own deny would misstate its stance, so the
   under `platform/` that may carry `unsafe`, and the reason is documented in its
   module doc.
 - The storage threshold is a constant here, so both shells agree on "low".
+- **The Windows mutex name is a cross-version contract.**
+  `Local\mu.kasir.app-primary-instance` must never be renamed casually: a
+  renamed build would run beside an older build instead of standing down.
+  It is pinned by test on every platform.
 
 ## How to test
 

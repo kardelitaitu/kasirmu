@@ -257,15 +257,22 @@ fn sweep_expired_sessions_prunes_only_the_expired_ones() {
 }
 
 #[test]
-fn sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle() {
-    // The daemon outlives one bad holder: a panicking writer leaves the
-    // lock poisoned, and the next cycle must log and skip rather than
-    // panic the task (or unwrap the guard and take the shell's cleanup
-    // out for the life of the process).
+fn sweep_expired_sessions_recovers_a_poisoned_store_to_prune() {
+    // Pruning is a removal path, and removal recovers from poison
+    // (state.rs session_store_write_for_removal): skipping every cycle
+    // left expired sessions in the map for the life of the process
+    // after one panicking writer, because nothing ever clears the
+    // poison. Recovery cannot grant access -- it only drops expired
+    // entries -- and the poison itself must NOT be cleared, so
+    // resolve_session keeps failing closed on the same store.
     use std::sync::{Arc, RwLock};
+    let now = chrono::Utc::now().timestamp();
     let store: Arc<
         RwLock<std::collections::HashMap<String, kasirmu_core::session::SessionContext>>,
-    > = Arc::new(RwLock::new(std::collections::HashMap::new()));
+    > = Arc::new(RwLock::new(std::collections::HashMap::from([
+        ("expired".to_string(), session(Some(now - 5), now - 60)),
+        ("live".to_string(), session(Some(now + 60), now - 60)),
+    ])));
     let writer = store.clone();
     let handle = std::thread::spawn(move || {
         let _guard = writer.write().expect("a fresh lock is unpoisoned");
@@ -280,7 +287,25 @@ fn sweep_expired_sessions_treats_a_poisoned_store_as_a_skipped_cycle() {
         "a panic under the write guard must poison the lock"
     );
 
-    assert_eq!(sweep_expired_sessions(&store), 0);
+    assert_eq!(
+        sweep_expired_sessions(&store),
+        1,
+        "a poisoned store must still prune its expired sessions"
+    );
+    assert_eq!(
+        sweep_expired_sessions(&store),
+        0,
+        "the live session must survive the recovered sweep"
+    );
+    assert!(
+        store.read().is_err(),
+        "recovery must not clear the poison: resolution stays closed"
+    );
+    let guard = store
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(guard.len(), 1);
+    assert!(guard.contains_key("live"));
 }
 
 #[test]
@@ -569,6 +594,9 @@ fn image_push_starts_only_on_an_absolute_cache_dir() {
 /// them to fire.
 #[test]
 fn configure_spawns_every_daemon_over_a_mock_runtime() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
     let mut app = tauri::test::mock_builder()
         .manage(state)
@@ -580,6 +608,51 @@ fn configure_spawns_every_daemon_over_a_mock_runtime() {
     assert!(
         app.try_state::<AppState>().is_some(),
         "the state must still be managed after the daemons are wired"
+    );
+}
+
+/// The prune launcher is a one-shot, not a daemon: `start_prune_task`
+/// spawns its own loop and returns, so the future handed to the
+/// spawner resolves immediately. Registering that launcher as a
+/// daemon makes the watchdog report `prune daemon exited
+/// unexpectedly` on every boot and puts a healthy prune loop in the
+/// registry's dead set -- the false alarm that trains operators to
+/// ignore the one warning that matters, and it masks a real prune
+/// death behind an already-exited entry.
+/// The daemon registry is PROCESS-GLOBAL, so every test that calls
+/// `configure` writes the same entries: two of them running at once make
+/// "prune daemon" flip between Running and Completed under each other and
+/// a healthy launcher reads as a dead daemon. Serialise the spawners.
+static DAEMON_REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn configure_does_not_report_the_prune_launcher_as_a_dead_daemon() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    configure(&mut app);
+
+    let registry = platform_startup::daemon_registry();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while registry.state("prune daemon") == platform_startup::DaemonState::Running
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        registry.state("prune daemon"),
+        platform_startup::DaemonState::Completed,
+        "the prune launcher finished its work; it must not read as a dead daemon"
+    );
+    assert!(
+        !registry.dead().iter().any(|name| name == "prune daemon"),
+        "a healthy prune loop must not sit in the dead set"
     );
 }
 
@@ -775,4 +848,312 @@ async fn memo_phase_two_surfaces_a_rejected_push() {
         "a rejected push must be reported, not swallowed"
     );
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn audit_retention_tick_skips_every_tier_decision_it_cannot_trust() {
+    // No subscription row at all: the tick must purge nothing.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, _dir) = daemon_store_manager("audit-tick");
+
+    assert_eq!(
+        audit_retention_tick(&db, &manager, NOW).await,
+        None,
+        "an untrusted tier must skip the tick entirely"
+    );
+}
+
+#[tokio::test]
+async fn audit_retention_tick_sweeps_the_global_db_and_every_open_store() {
+    let db = tokio::sync::Mutex::new(provisioned_db());
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["a-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired audit row");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["a-new", "u-1", "sale.void", NOW],
+        )
+        .expect("a fresh audit row");
+    }
+
+    let (manager, _dir) = daemon_store_manager("audit-tick-2");
+    let store_conn = manager.open_store("store-audit").expect("open a store");
+    {
+        let conn = store_conn.lock().expect("lock the store");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["s-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired store audit row");
+    }
+
+    let (global, stores) = audit_retention_tick(&db, &manager, NOW)
+        .await
+        .expect("a trusted tier sweeps");
+    // The provisioned baseline carries a signed active Free row, and Free
+    // purges everything: both rows go, which is the schedule, not a bug.
+    assert_eq!(global, 2, "Free purges every global audit row");
+    assert_eq!(stores, 1, "the open store is swept too");
+
+    let conn = db.lock().await;
+    let remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(remaining, 0, "Free leaves nothing behind");
+}
+
+#[tokio::test]
+async fn audit_retention_tick_survives_a_poisoned_store_lock() {
+    let db = tokio::sync::Mutex::new(provisioned_db());
+    let (manager, _dir) = daemon_store_manager("audit-tick-3");
+    let store_conn = manager.open_store("store-audit").expect("open a store");
+
+    // Poison the per-store guard: the tick must warn and carry on with the
+    // global database rather than skipping the whole sweep.
+    let poisoned = std::sync::Arc::clone(&store_conn);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock");
+        panic!("poison the store lock");
+    })
+    .join();
+
+    let (global, stores) = audit_retention_tick(&db, &manager, NOW)
+        .await
+        .expect("the sweep still runs");
+    assert_eq!((global, stores), (0, 0));
+}
+
+#[tokio::test]
+async fn audit_chain_verify_tick_reports_what_it_actually_checked() {
+    // An empty install: nothing to check and nothing broken.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, _dir) = daemon_store_manager("chain-tick");
+    assert_eq!(audit_chain_verify_tick(&db, &manager).await, (0, 0));
+
+    // The global database holds a row whose stored hash cannot match its
+    // recomputed canonical hash, so the chain is BROKEN: the tick still
+    // reports how many rows it walked rather than swallowing the finding.
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params!["aud-1", "user-1", "audit.write", NOW, "deadbeef"],
+        )
+        .expect("seed a tampered row");
+    }
+    // The walk stops at the first row it cannot verify: a tampered head
+    // yields an INVALID verdict with no walked rows, and the tick reports
+    // that instead of inventing a count. What matters here is that the
+    // arm runs and the tick still returns.
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(global_checked, 0, "a tampered head walks no rows");
+    assert_eq!(broken_stores, 0, "no stores are open yet");
+}
+
+#[tokio::test]
+async fn audit_chain_verify_tick_counts_a_broken_store_and_survives_a_missing_one() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, dir) = daemon_store_manager("chain-stores");
+
+    // One open store with a tampered row counts as broken...
+    let conn = manager.open_store("store-pos").expect("open a store");
+    {
+        let store_db = conn.lock().expect("lock the store");
+        store_db
+            .execute(
+                "INSERT INTO audit_log (id, user_id, action, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params!["aud-s1", "user-1", "audit.write", NOW, "deadbeef"],
+            )
+            .expect("seed a tampered store row");
+    }
+    // ...and one whose database cannot be opened at all is skipped, not
+    // counted: the tick must not turn an unavailable store into a finding.
+    let ghost_dir = dir.join("store-ghost.sqlite");
+    std::fs::create_dir_all(&ghost_dir).expect("occupy the store path");
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(global_checked, 0, "the global database is empty");
+    assert_eq!(
+        broken_stores, 1,
+        "only the store with the broken chain counts"
+    );
+}
+
+#[tokio::test]
+async fn audit_chain_verify_tick_reports_a_sound_store_and_a_poisoned_guard() {
+    // A healthy open store answers with a valid chain: the tick walks it and
+    // counts nothing broken. This is the arm that says "verified and fine",
+    // as opposed to the tampered-store case which counts the store.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let (manager, _dir) = daemon_store_manager("chain-sound");
+    manager.open_store("store-sound").expect("open a store");
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(global_checked, 0, "the scratch global db has no rows");
+    assert_eq!(broken_stores, 0, "a sound store is never counted as broken");
+
+    // A poisoned per-store guard is skipped with a warning: one bad store
+    // must not abort the sweep over the others.
+    let (poisoned_manager, _pdir) = daemon_store_manager("chain-poison");
+    let conn = poisoned_manager
+        .open_store("store-poison")
+        .expect("open a store");
+    let poisoner = std::thread::spawn(move || {
+        let _guard = conn.lock().expect("lock once");
+        panic!("poison the store guard");
+    });
+    assert!(poisoner.join().is_err(), "the writer panicked on purpose");
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &poisoned_manager).await;
+    assert_eq!(global_checked, 0);
+    assert_eq!(broken_stores, 0, "a poisoned guard is skipped, not counted");
+}
+
+#[tokio::test]
+async fn memo_expiry_tick_is_idle_without_a_configured_server() {
+    let db = memo_db_with(&memo_row("memo-idle", "published", "", ""));
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::Idle,
+        "with no cloud server there is nothing to push, only the local sweep"
+    );
+}
+
+#[tokio::test]
+async fn memo_expiry_tick_pushes_an_empty_snapshot_so_deletions_propagate() {
+    // The snapshot is the truth and the server deletes by omission:
+    // when the last memo is gone locally, only an empty push tells the
+    // cloud to drop its copy. Skipping an empty snapshot as "nothing
+    // to push" would leave the deleted memo live on the server (and
+    // on every terminal that fetches it) forever.
+    let db = memo_db_with("");
+    let (url, server) = one_shot_http("200 OK", r#"{"upserted":0,"deleted":1}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::Pushed {
+            upserted: 0,
+            deleted: 1
+        },
+        "an empty snapshot must still push, not idle"
+    );
+    let request = server.await.expect("server task");
+    assert!(
+        request.contains(r#""memos":[]"#),
+        "the push must carry the empty snapshot: {request}"
+    );
+}
+
+#[tokio::test]
+async fn memo_expiry_tick_reports_what_the_push_acknowledged() {
+    let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+    let (url, server) = one_shot_http("200 OK", r#"{"upserted":2,"deleted":1}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::Pushed {
+            upserted: 2,
+            deleted: 1
+        },
+        "the acknowledgement is carried out of the tick, not just logged"
+    );
+    let request = server.await.expect("server task");
+    assert!(
+        request.contains("POST /api/v1/memos/sync"),
+        "the tick must push to the memo sync endpoint: {request}"
+    );
+}
+
+#[tokio::test]
+async fn memo_expiry_tick_survives_a_rejected_push_and_retries_next_tick() {
+    let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+    let (url, server) = one_shot_http("500 Internal Server Error", r#"{"error":"boom"}"#).await;
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+    }
+
+    let outcome = memo_expiry_tick(&db, NOW).await;
+    assert_eq!(
+        outcome,
+        MemoTickOutcome::PushFailed,
+        "a rejected push is a tick outcome, not a panic and not a silent success"
+    );
+    let _ = server.await;
+
+    // The row is still there for the next tick to retry.
+    let conn = db.lock().await;
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memos WHERE id = ?1",
+            ["memo-push"],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(remaining, 1, "a failed push must not consume the row");
+}
+
+#[tokio::test]
+async fn topology_revision_tick_is_quiet_when_nothing_needs_deflating() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let deflated = topology_revision_tick(&db)
+        .await
+        .expect("a fresh database needs no deflating");
+    assert_eq!(deflated, 0, "no branch has revisions yet");
+}
+
+#[tokio::test]
+async fn topology_revision_tick_reports_a_missing_table() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE topology_revisions")
+            .expect("drop the revisions table");
+    }
+    let err = topology_revision_tick(&db)
+        .await
+        .expect_err("a missing table is an error, not a silent zero");
+    assert!(
+        !err.is_empty(),
+        "the loop logs this text; it must not be empty"
+    );
+}
+
+#[tokio::test]
+async fn trash_purge_tick_is_quiet_on_an_empty_trash_and_reports_a_missing_table() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    assert_eq!(
+        trash_purge_tick(&db)
+            .await
+            .expect("an empty trash purges nothing"),
+        (0, 0),
+        "nothing expired is erased, and that is a success"
+    );
+
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE roles").expect("drop roles");
+    }
+    assert!(
+        trash_purge_tick(&db).await.is_err(),
+        "a missing table is reported so the loop can log and retry"
+    );
 }

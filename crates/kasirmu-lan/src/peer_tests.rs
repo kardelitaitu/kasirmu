@@ -1290,6 +1290,209 @@ async fn peer_phase1_plain_discovery_eof_still_streams_broadcast() {
         .unwrap();
 }
 
+/// Phase 2 replay order across both queues: one reconnecting peer
+/// claims its address queue AND its device queue, and the two can
+/// hold interleaved slices of one event stream (a session that bound
+/// no device_id buffers under the address; the next, bound, buffers
+/// under the device). Draining address-then-device delivered that
+/// stream out of order -- a table lock released in the address queue
+/// could replay before the acquire in the device queue, resurrecting
+/// a phantom lock. The merged replay must follow global insertion
+/// order, which the buffer's `seq` already records.
+#[tokio::test]
+async fn peer_phase2_replay_merges_addr_and_device_queues_in_insertion_order() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let buffer = OfflineReplayBuffer::new();
+    let device = ReplayKey::Device("term-1".to_string());
+    let address = ReplayKey::Addr("order-peer".to_string());
+    buffer.push(&device, "order-peer", "event-1".into()).await;
+    buffer.push(&address, "order-peer", "event-2".into()).await;
+    buffer.push(&device, "order-peer", "event-3".into()).await;
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "order-peer".into(),
+            rx,
+            buffer,
+            None,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"{\"op\":\"discover\",\"device_id\":\"term-1\"}\n",
+    )
+    .await
+    .unwrap();
+
+    let mut reader = tokio::io::BufReader::new(&mut client);
+    let mut lines = Vec::new();
+    for _ in 0..4 {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("discovery response plus three replayed events must arrive")
+        .unwrap();
+        lines.push(line.trim().to_string());
+    }
+    assert_eq!(
+        lines[1..],
+        ["event-1", "event-2", "event-3"],
+        "replay must merge both queues in insertion order, got {lines:?}"
+    );
+    drop(tx);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end on broadcast close")
+        .unwrap();
+}
+
+/// Same-device double-buffer: a tablet reconnects (fresh session,
+/// same `device_id`) before the server notices the old socket is a
+/// zombie. Both sessions sit in phase 3 subscribed to the same
+/// broadcast, so the fresh session receives each event live -- and
+/// when the zombie's write finally fails, it must NOT buffer its
+/// copy under the shared device queue, or the next reconnect
+/// replays an event the device already received (duplicate KDS /
+/// table-lease / CRDT delivery). The newest session owns buffering
+/// for the identity; a superseded session's failed live write is
+/// dropped, not parked.
+#[allow(deprecated)]
+#[tokio::test]
+async fn peer_superseded_same_device_session_does_not_double_buffer() {
+    let (tx, _rx) = tokio::sync::broadcast::channel(16);
+    let buffer = OfflineReplayBuffer::new();
+
+    async fn spawn_device_peer(
+        tx: &tokio::sync::broadcast::Sender<String>,
+        buffer: &OfflineReplayBuffer,
+        peer_addr: &str,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::io::BufReader<tokio::net::TcpStream>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rx = tx.subscribe();
+        let server_buffer = buffer.clone();
+        let peer_addr = peer_addr.to_string();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_peer(
+                stream,
+                peer_addr,
+                rx,
+                server_buffer,
+                None,
+                Some(Arc::new(
+                    "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+                )),
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(
+            &mut client,
+            b"{\"op\":\"discover\",\"device_id\":\"term-1\"}\n",
+        )
+        .await
+        .unwrap();
+        let mut reader = tokio::io::BufReader::new(client);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("discovery response must arrive")
+        .unwrap();
+        assert!(
+            !line.trim().is_empty(),
+            "discovery response must not be empty"
+        );
+        (server, reader)
+    }
+
+    async fn read_event(reader: &mut tokio::io::BufReader<tokio::net::TcpStream>) -> String {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(reader, &mut line),
+        )
+        .await
+        .expect("live event must arrive")
+        .unwrap();
+        line.trim().to_string()
+    }
+
+    // Zombie first, then the fresh reconnect of the same device.
+    let (zombie_server, mut zombie) = spawn_device_peer(&tx, &buffer, "10.0.0.5:41000").await;
+    let (fresh_server, mut fresh) = spawn_device_peer(&tx, &buffer, "10.0.0.5:42000").await;
+
+    // Both sessions in phase 3: both receive the live event.
+    tx.send("live-0".to_string()).unwrap();
+    assert_eq!(read_event(&mut zombie).await, "live-0");
+    assert_eq!(read_event(&mut fresh).await, "live-0");
+
+    // The zombie socket dies with a RST (tablet dropped off Wi-Fi).
+    // Its next broadcast write fails; the fresh session keeps
+    // receiving every event live, so nothing may be parked for
+    // replay -- a parked copy would duplicate-deliver on the next
+    // reconnect.
+    zombie
+        .get_ref()
+        .set_linger(Some(std::time::Duration::ZERO))
+        .ok();
+    drop(zombie);
+    for i in 1..=10 {
+        if zombie_server.is_finished() {
+            break;
+        }
+        tx.send(format!("live-{i}")).unwrap();
+        assert_eq!(read_event(&mut fresh).await, format!("live-{i}"));
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(10), zombie_server)
+        .await
+        .expect("zombie peer task must end on its failed write")
+        .unwrap();
+    assert_eq!(
+        buffer.event_count().await,
+        0,
+        "superseded session must not buffer an event the fresh session received live"
+    );
+    assert_eq!(
+        buffer
+            .len_for(&ReplayKey::Device("term-1".to_string()))
+            .await,
+        0,
+        "device queue must hold no duplicate for the next reconnect"
+    );
+
+    drop(tx);
+    tokio::time::timeout(std::time::Duration::from_secs(10), fresh_server)
+        .await
+        .expect("fresh peer task must end on broadcast close")
+        .unwrap();
+}
+
 /// Phase 1 plain deadline: a peer that connects, sends no discovery
 /// request and stays silent is not dropped at the discovery deadline
 /// — it proceeds to the event stream, and a broadcast queued during

@@ -436,6 +436,14 @@ fn get_product_refuses_a_blank_padded_or_control_bearing_id() {
     // id is still Ok(None), not an error.
     assert_eq!(repo.get_product("p-1").unwrap().unwrap().id, "p-1");
     assert!(repo.get_product("no-such-id").unwrap().is_none());
+
+    // Interior plain space is deliberately allowed (see the guard's
+    // doc): a stored legacy id carrying one must still exact-match.
+    // Mutation pin (2026-12-30, Coding Agent #3): adding a blanket
+    // `id.contains(' ')` refusal survived the suite because no
+    // fixture ever stored such an id.
+    seed_product(&conn, "p 1", "SKU-SPACE", "Spaced", 100, "USD");
+    assert_eq!(repo.get_product("p 1").unwrap().unwrap().id, "p 1");
 }
 
 /// Mutation pin (2026-12-28, Coding Agent #3): the positional row mapper

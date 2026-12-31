@@ -33,7 +33,9 @@
 //! fail closed (bound store preflighted before mutating; an audit
 //! failure deletes the created endpoint / restores the prior row),
 //! enable fails closed with a revert to parked when it
-//! transitioned, and disable/delete/rotate/ping audit best-effort
+//! transitioned (a failed compensating delete/revert is reported
+//! as such, never claimed done), and disable/delete/rotate/ping
+//! audit best-effort
 //! and are never blocked by an audit failure.
 
 use std::sync::Arc;
@@ -132,7 +134,12 @@ async fn authorize_endpoint(
         permissions::SETTINGS_EDIT,
     )
     .await
-    .map_err(|_| not_found())?;
+    .map_err(|e| match e {
+        // Only a branch refusal is masked as not-found; an internal
+        // authorization failure must surface as itself.
+        AppError::PermissionDenied(_) => not_found(),
+        other => other,
+    })?;
     Ok(endpoint)
 }
 
@@ -271,10 +278,12 @@ async fn create_webhook_door(
     .await
     {
         let db = state.db.lock().await;
-        let _ = webhook_doors::delete_webhook(&db, &target, &created.endpoint.id);
-        return Err(AppError::Internal(format!(
-            "webhook creation audit failed; endpoint deleted: {e}"
-        )));
+        let msg = match webhook_doors::delete_webhook(&db, &target, &created.endpoint.id) {
+            Ok(true) => format!("webhook creation audit failed; endpoint deleted: {e}"),
+            Ok(false) => format!("webhook creation audit failed ({e}); endpoint already gone"),
+            Err(d) => format!("webhook creation audit failed ({e}) and delete failed: {d}"),
+        };
+        return Err(AppError::Internal(msg));
     }
     Ok(created)
 }
@@ -414,9 +423,10 @@ async fn set_webhook_active_door(
     )
     .await
     {
+        let mut revert = None;
         if !prior.active {
             let db = state.db.lock().await;
-            let _ = webhook_doors::set_webhook_active(
+            revert = Some(webhook_doors::set_webhook_active(
                 &db,
                 &prior.store_id,
                 id,
@@ -424,11 +434,12 @@ async fn set_webhook_active_door(
                 prior.pause_reason.as_deref(),
                 None,
                 chrono::Utc::now(),
-            );
+            ));
         }
-        return Err(AppError::Internal(format!(
-            "webhook enable audit failed; endpoint left as it was: {e}"
-        )));
+        return Err(AppError::Internal(match revert {
+            Some(Err(r)) => format!("webhook enable audit failed ({e}) and revert failed: {r}"),
+            _ => format!("webhook enable audit failed; endpoint left as it was: {e}"),
+        }));
     }
     Ok(updated)
 }
@@ -568,23 +579,40 @@ async fn requeue_webhook_delivery_door(
         webhook_doors::registered_store_ids(&db).map_err(door_err)?
     };
     let mut stores = Vec::new();
+    let mut unavailable = 0usize;
     for store_id in &store_ids {
-        if authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT)
-            .await
-            .is_err()
-        {
-            continue;
+        match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await {
+            Ok(_) => {}
+            // Another branch's store is outside the scan set; an
+            // internal authorization failure is not a branch refusal.
+            Err(AppError::PermissionDenied(_)) => continue,
+            Err(e) => return Err(e),
         }
         match local_api::open_store_connection(&state.db_manager, store_id) {
             Ok((conn, _path)) => stores.push((store_id.clone(), conn)),
             Err(e) => {
+                unavailable += 1;
                 tracing::warn!(error = %e, store_id, "webhook requeue: store db unavailable")
             }
         }
     }
-    let (_store_id, requeued, store_conn) =
-        webhook_doors::requeue_delivery_across_stores(stores, delivery_id, chrono::Utc::now())
-            .map_err(door_err)?;
+    let (_store_id, requeued, store_conn) = match webhook_doors::requeue_delivery_across_stores(
+        stores,
+        delivery_id,
+        chrono::Utc::now(),
+    )
+    .map_err(door_err)
+    {
+        // An empty scan cannot claim not-found while a store it was
+        // entitled to search could not be opened: the delivery may
+        // sit in exactly that store.
+        Err(AppError::Invalid(m)) if m == webhook_doors::DELIVERY_NOT_FOUND && unavailable > 0 => {
+            return Err(AppError::Internal(format!(
+                "webhook delivery lookup incomplete: {unavailable} store database(s) unavailable"
+            )));
+        }
+        other => other?,
+    };
     let endpoint = {
         let db = state.db.lock().await;
         webhook_doors::get_webhook(&db, &requeued.endpoint_id).map_err(door_err)?

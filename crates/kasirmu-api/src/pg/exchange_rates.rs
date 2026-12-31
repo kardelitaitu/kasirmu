@@ -94,17 +94,18 @@ pub fn validate_exchange_rate_request(
     if to_currency.trim().is_empty() {
         return Err(PgError::Validation("to_currency must not be empty".into()));
     }
-    if from_currency.parse::<Currency>().is_err() {
-        return Err(PgError::Validation(format!(
-            "invalid ISO-4217 from_currency: {from_currency}"
-        )));
-    }
-    if to_currency.parse::<Currency>().is_err() {
-        return Err(PgError::Validation(format!(
-            "invalid ISO-4217 to_currency: {to_currency}"
-        )));
-    }
-    if from_currency == to_currency {
+    let from = from_currency.parse::<Currency>().map_err(|_| {
+        PgError::Validation(format!("invalid ISO-4217 from_currency: {from_currency}"))
+    })?;
+    let to = to_currency
+        .parse::<Currency>()
+        .map_err(|_| PgError::Validation(format!("invalid ISO-4217 to_currency: {to_currency}")))?;
+    // Compare the parsed codes, not the raw spellings: parsing
+    // normalises case and storage keeps the canonical uppercase pair,
+    // so "usd" -> "USD" is the same-currency pair this refuses, not a
+    // distinct rate (the SQLite repository already refuses it after
+    // normalisation; the PG insert has no second guard).
+    if from == to {
         return Err(PgError::Validation(
             "from_currency and to_currency must differ".into(),
         ));

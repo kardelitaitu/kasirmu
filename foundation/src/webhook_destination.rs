@@ -143,25 +143,35 @@ fn classify_v6(ip: Ipv6Addr) -> IpClass {
     IpClass::Public
 }
 
-/// Prefixes that are never a webhook destination in any class:
-/// link-local, multicast, documentation, benchmarking, local-use
-/// NAT64, IPv4-compatible and Teredo.
+/// Always-blocked IPv6 ranges as `(network, prefix length)`, mirroring
+/// [`ALWAYS_BLOCKED_V4_RANGES`]: link-local, multicast, documentation,
+/// benchmarking, local-use NAT64, IPv4-compatible and Teredo.
+const ALWAYS_BLOCKED_V6_RANGES: &[(u128, u8)] = &[
+    (0xfe80_u128 << 112, 10),          // fe80::/10 link-local
+    (0xff00_u128 << 112, 8),           // ff00::/8 multicast
+    (0x2001_0db8_u128 << 96, 32),      // 2001:db8::/32 documentation
+    (0x3fff_u128 << 112, 20),          // 3fff::/20 documentation (RFC 9637)
+    (0x2001_0002_0000_u128 << 80, 48), // 2001:2::/48 benchmarking
+    // 64:ff9b:1::/48 local-use NAT64 (RFC 8215): embedding format
+    // depends on the translator, so no address in it can be vetted.
+    (0x0064_ff9b_0001_u128 << 80, 48),
+    // ::/96 deprecated IPv4-compatible range, blocked whole exactly
+    // as the cloud classifier blocks it. ::1 (loopback) and ::
+    // (unspecified) are classified before this check.
+    (0, 96),
+    // Teredo 2001:0000::/32 tunnelling prefix: the embedded IPv4 is
+    // XOR-obfuscated, so it cannot be judged by its tail.
+    (0x2001_u128 << 112, 32),
+];
+
+/// True when `s` falls in a prefix that is never a webhook
+/// destination in any class (see [`ALWAYS_BLOCKED_V6_RANGES`]).
 fn v6_always_blocked_prefix(s: &[u16; 8]) -> bool {
-    (s[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-        || (s[0] & 0xff00) == 0xff00 // ff00::/8 multicast
-        || (s[0] == 0x2001 && s[1] == 0x0db8) // 2001:db8::/32 documentation
-        || (s[0] == 0x3fff && s[1] < 0x1000) // 3fff::/20 documentation (RFC 9637)
-        || (s[0] == 0x2001 && s[1] == 0x0002) // 2001:2::/48 benchmarking
-        // 64:ff9b:1::/48 local-use NAT64 (RFC 8215): embedding format
-        // depends on the translator, so no address in it can be vetted.
-        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1)
-        // ::/96 deprecated IPv4-compatible range, blocked whole exactly
-        // as the cloud classifier blocks it. ::1 (loopback) and ::
-        // (unspecified) are classified before this check.
-        || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
-        // Teredo 2001:0000::/32 tunnelling prefix: the embedded IPv4 is
-        // XOR-obfuscated, so it cannot be judged by its tail.
-        || (s[0] == 0x2001 && s[1] == 0)
+    let addr = u128::from(Ipv6Addr::from(*s));
+    ALWAYS_BLOCKED_V6_RANGES.iter().any(|&(network, prefix)| {
+        let mask = u128::MAX << (128 - u32::from(prefix));
+        addr & mask == network
+    })
 }
 
 /// Transition prefixes carrying an embedded IPv4 target: 6to4

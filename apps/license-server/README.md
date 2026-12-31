@@ -87,7 +87,28 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   then fails.
 - **Tenant creation adopts a race winner.** If a concurrent first purchase, trial claim, self-signup, or activation commits the tenant row between lookup and insert, the unique-email rejection adopts the winner — in webhook upsert and in activation alike — instead of failing a paid flow; a save failure with no winner row stays an honest error. The activation loser discards its never-stored minted `api_key`, re-locks tenant→key, and passes the same existing-tenant gates, so the race cannot bypass the `api_key` requirement.
 - **Revenue amounts are bounded before booking.** Revenue events and adjustments refuse amounts outside `1..=1_000_000_000_000` minor units before booking and before consuming the `event_id` dedup key. The webhook callers are best-effort: a refused capture books nothing, triggers no provider retry by itself, and is not a webhook error response — but it is no longer silent; every capture site (Midtrans/Paddle, revenue and adjustment) logs the refusal with the provider transaction/event id, so an over-ceiling amount is operator-visible in the server log.
-- **Expired subscriptions are never resurrected by side doors.** Pause refuses a subscription whose `expires_at` is at/before now (409 on both doors), resume credits elapsed pause only when the pause began before expiry, a period-less Paddle `subscription.resumed` keeps the persisted billing window instead of inventing a fresh cycle, and admin tier-override refuses an `expired` latest subscription with 409. Only renew/grant (which move expiry into the future) or a period-bearing provider snapshot revive a lapsed row.
+- **Expired subscriptions are never resurrected by side doors.** Pause refuses a subscription whose `expires_at` is at/before now (409 on both doors), resume credits elapsed pause only when the pause began before expiry, a period-less Paddle `subscription.resumed` keeps the persisted billing window instead of inventing a fresh cycle, and admin tier-override refuses `expired` and `grace_period` latest subscriptions with 409, and also any row whose `expires_at` is at/before now (active-but-lapsed and missing/zero expiry included) or whose status is unrecognised — renew first, then change tier; renew likewise refuses an unrecognised status instead of forcing it active. Only renew/grant (which move expiry into the future) or a period-bearing provider snapshot revive a lapsed row.
+- **Log masks neutralise attacker text.** `maskLicenseKey` keeps only an
+  8-rune tail (`***` at ≤16 runes) and renders any non-graphic rune in it —
+  controls, U+2028/U+2029, bidi/format runes — as `?`; `maskEmail` keeps
+  first local rune plus domain and masks entirely (`***`) on malformed
+  shape, any space/non-graphic rune, or invalid UTF-8. Tenant-list/stats
+  key masking uses the same function. The same masks cover the enterprise
+  approval code in the minted key's stored `notes` and the trial success log
+  (generated `ENT-…` codes mask fully to `***`; the notes no longer identify
+  which code minted the key), and tenant email in the web
+  register/OTP/password-reset, enterprise-trial, and contact log lines (the
+  contact forwarded line no longer logs the submitter name; the Discord
+  payload is unchanged), the superuser/admin email in password-rotation
+  hook and scanner log lines, and buyer/tenant email in Paddle and
+  Midtrans webhook/checkout log lines (receipt-failure, revenue
+  tenant-not-found, Midtrans Snap intent/token failures, and the shared
+  webhook tenant upsert — created/concurrent-adopt/phone-backfill, also
+  serving trial), plus the masked emails in the upsert save/reload errors
+  and the Midtrans `custom_field2` mismatch error. This is not yet every
+  email-bearing log line; remaining raw sites are tracked in findings. `safePrefix` (admin reason, PEM-decode error) escapes
+  CR/LF literally and renders every other non-graphic rune or invalid UTF-8
+  byte as `?`, never splitting a rune.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.
 - **No secrets in the repository.** Keys come from the environment.

@@ -945,6 +945,45 @@ func TestSafePrefix_Empty(t *testing.T) {
 	}
 }
 
+// safePrefix is the log-sanitizing twin of the mask.go helpers: its
+// contract is "escaping non-printable chars for safe inclusion in log
+// messages", and callers interpolate admin-supplied reason text and the
+// license-key env value through it. Escaping only LF left CR (terminal
+// line overwrite), the U+2028/U+2029 line/paragraph separators (Zl/Zp,
+// which log viewers can break lines on), Cf format runes such as the
+// bidi override U+202E and zero-width space U+200B (which can reorder
+// or hide rendered log text), and other controls verbatim -- the same
+// class maskLicenseKey/maskEmail were hardened against. Byte-wise
+// truncation could also split a multi-byte rune and emit invalid UTF-8,
+// and a raw invalid byte passed through untouched.
+func TestSafePrefix_EscapesNonGraphicRunes(t *testing.T) {
+	in := "a\rb\u2028c\u2029d\u202ee\u200bf\tg\x1bh\ni"
+	want := `a\rb?c?d?e?f?g?h\ni`
+	if got := safePrefix(in, 100); got != want {
+		t.Errorf("safePrefix non-graphic = %q, want %q", got, want)
+	}
+}
+
+func TestSafePrefix_InvalidUTF8AndRuneBoundary(t *testing.T) {
+	if got, want := safePrefix("a\xffb", 100), "a?b"; got != want {
+		t.Errorf("safePrefix invalid UTF-8 = %q, want %q", got, want)
+	}
+	// Truncation is a byte budget but must not split a rune: the
+	// 2-byte e-acute does not fit in the remaining 1 byte.
+	if got, want := safePrefix("ab\u00e9cd", 3), "ab"; got != want {
+		t.Errorf("safePrefix split rune = %q, want %q", got, want)
+	}
+	if got, want := safePrefix("ab\u00e9", 4), "ab\u00e9"; got != want {
+		t.Errorf("safePrefix whole rune = %q, want %q", got, want)
+	}
+	if got := safePrefix("\u00e9", 1); got != "" {
+		t.Errorf("safePrefix first rune over budget = %q, want empty", got)
+	}
+	if got := safePrefix("hello", -1); got != "" {
+		t.Errorf("safePrefix negative budget = %q, want empty", got)
+	}
+}
+
 // ── Tests: normalizePEM Edge Cases ────────────────────────────────
 
 func TestNormalizePEM_EmptyInput(t *testing.T) {

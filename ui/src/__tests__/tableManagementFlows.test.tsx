@@ -1259,6 +1259,32 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     expect((document.getElementById('table-modal-name') as HTMLInputElement).value).toBe('Table 9');
   });
 
+  it('reports an edit save whose table was deleted on another terminal, keeping the typed name', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1' });
+    await openDetail(table);
+    await settleListeners();
+
+    await userEvent.click(await screen.findByTestId('tables-edit-table-btn'));
+    await waitFor(() => expect(document.getElementById('table-modal-name')).not.toBeNull());
+    fireEvent.change(document.getElementById('table-modal-name')!, {
+      target: { value: 'Table 1 Renamed' },
+    });
+
+    // Another terminal deletes the table under the open edit form. The plan
+    // drops it, so the save has nothing to update — pressing Save must say
+    // so inside the form instead of silently doing nothing on every retry.
+    await emitEvent('tables:deleted', { id: 't-1' });
+    await userEvent.click(within(topDialog()).getByText('Save Table'));
+
+    await waitFor(() =>
+      expect(document.querySelector('.tables-action-error-detail')).not.toBeNull(),
+    );
+    expect(mockUpdateTable).not.toHaveBeenCalled();
+    expect((document.getElementById('table-modal-name') as HTMLInputElement).value).toBe(
+      'Table 1 Renamed',
+    );
+  });
+
   it('reports a refused delete and keeps the table on the plan', async () => {
     const table = makeTable({ id: 't-1', name: 'Table 1' });
     mockListTables.mockResolvedValue([table]);
@@ -1379,6 +1405,48 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
       expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
     });
     await waitFor(() => expect(document.body.textContent).toContain('Merged Table'));
+  });
+
+  it('carries both tabs exclusive-tax stamps into the merged tab', async () => {
+    // Each parked tab stamps the exclusive tax already inside its total
+    // (`includedTaxMinor`); the printed bill only shows its tax row when the
+    // derived breakdown reconciles to the stored total. The merge summed the
+    // totals but kept only the destination stamp, so the source tax vanished
+    // from the record and the combined bill could never reconcile.
+    const source = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
+    const other = makeTable({ id: 't-2', name: 'Table 2', status: 'occupied', sort_order: 2 });
+    mockListTables.mockResolvedValue([source, other]);
+    mockListOpenBills.mockResolvedValue([
+      makeBill({ id: 'bill-1', label: 'Table 1' }),
+      makeBill({ id: 'bill-2', label: 'Table 2', total_minor: 10000 }),
+    ]);
+    mockGetHeldCart.mockImplementation((id: string) =>
+      Promise.resolve({
+        id,
+        label: id === 'bill-1' ? 'Table 1' : 'Table 2',
+        cart_data: JSON.stringify({
+          lines: [],
+          includedTaxMinor: id === 'bill-1' ? 1800 : 1200,
+        }),
+        item_count: 1,
+        total_minor: id === 'bill-1' ? 25000 : 10000,
+        currency: 'IDR',
+        created_at: '2026-10-12T00:00:00Z',
+        bill_type: 'open_bill',
+        customer_name: null,
+        deduction_location_id: null,
+      }),
+    );
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
+    await userEvent.click(screen.getByText('Table 1').closest('button')!);
+    await userEvent.click(await screen.findByTestId('tables-merge-table-btn'));
+    await userEvent.click(await screen.findByTestId('tables-merge-confirm-btn'));
+
+    await waitFor(() => expect(mockHoldCart).toHaveBeenCalledTimes(1));
+    const held = mockHoldCart.mock.calls[0]?.[0] as { cart_data: string; total_minor: number };
+    expect(held.total_minor).toBe(35000);
+    expect(JSON.parse(held.cart_data).includedTaxMinor).toBe(3000);
   });
 
 // ── Round 151: arrange shapes, section chips and the cancel twin ─────────

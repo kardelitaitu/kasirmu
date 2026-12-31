@@ -136,8 +136,16 @@ object QrisNotificationParser {
         """\b(?:rp\.?|idr)[\s\p{Z}]*$"""
     )
 
+    // The whitespace here is the Unicode set ([\s\p{Z}\u0085], the
+    // Rust twin's \s), not the ASCII-only Java \s: a notification
+    // spelling "dari" + NBSP/NEL + name, or a two-word name joined
+    // by NBSP, extracted no sender at all while the Rust twin
+    // extracted it, so the same payment re-delivered in the other
+    // spelling carried a different sender identity and could
+    // confirm twice. Format characters stay excluded, as in the
+    // twin: "dari" + ZWSP + name is not a sender.
     private val SENDER_REGEX = Regex(
-        """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
+        """\bdari[\s\p{Z}\u0085]+([A-Za-z0-9\s\p{Z}\u0085.\-_]+?)(?:[\s\p{Z}\u0085]+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|[\s\p{Z}\u0085]*$)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -354,8 +362,19 @@ object QrisNotificationParser {
     // membayar ..., dana masuk") and owner-receiving text ("anda
     // sudah menerima pembayaran", "sudah masuk ke akun kamu")
     // still parse; passive forms (dibayar/dikirim) are excluded
-    // because they describe money arriving. A pattern, not
-    // REJECT_KEYWORDS entries, for the same parity reason as
+    // because they describe money arriving. The same gap existed
+    // for owner-as-payer forms with no destination at all: the
+    // English you/your forms ("You paid Rp 50.000 via QRIS",
+    // "Your QRIS payment of Rp 50.000 was successful") and the
+    // Indonesian possessive forms ("Pembayaran QRIS Anda sebesar
+    // Rp 50.000 berhasil", "pembayaranmu ..."), where anda/kamu
+    // follows the noun instead of preceding the verb. Those are
+    // refused below too; you/your receiving and destinations
+    // naming the owner's own account (ke rekening anda, credited
+    // to your account) do not match and still parse. The Rust
+    // twin does not carry these alternatives yet -- port owed
+    // there; never relax this side to match it. A pattern,
+    // not REJECT_KEYWORDS entries, for the same parity reason as
     // TOP_UP_REGEX: that list is graded phrase for phrase against
     // the Rust twin, which carries these same patterns in code
     // (is_outgoing_payment). Refusing is fail-safe -- a settled
@@ -366,7 +385,13 @@ object QrisNotificationParser {
             """(?:(?:telah|sudah|baru\s+saja|berhasil)\s+){0,2}""" +
             """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
             """membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|""" +
-            """mentransfer|transfer(?!\s+masuk))\b"""
+            """mentransfer|transfer(?!\s+masuk))\b""" +
+            """|\byou\s+(?:(?:have|just|successfully)\s+){0,2}""" +
+            """(?:paid|pay|sent|send|transferred|transfer)\b""" +
+            """|\byour\s+(?:qris\s+)?(?:payment|transfer)\b""" +
+            """|\b(?:pembayaran|transfer|pengiriman)(?:\s+qris)?\s+""" +
+            """(?:anda|kamu)\b""" +
+            """|\b(?:pembayaran|transfer|pengiriman)mu\b"""
     )
 
     /**
@@ -718,9 +743,11 @@ object QrisNotificationParser {
 
     /** Extract sender / payer name from notification body if present. */
     fun extractSenderName(text: String): String? {
-        val candidate = SENDER_REGEX.find(text)?.groups?.get(1)?.value?.trim()
+        val candidate = SENDER_REGEX.find(text)?.groups?.get(1)?.value
+            ?.trim { it.isWhitespace() || it == '\u0085' }
             ?: return null
-        val tokens = candidate.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val tokens = candidate.split(Regex("""[\s\p{Z}\u0085]+"""))
+            .filter { it.isNotEmpty() }
         val firstToken = tokens.firstOrNull()?.lowercase() ?: ""
         val notAName = firstToken in NON_SENDER_FIRST_TOKENS ||
             tokens.any { it.equals("rp", ignoreCase = true) || it.equals("idr", ignoreCase = true) }

@@ -166,19 +166,8 @@ def scan(root: Path) -> tuple[list[str], int]:
     return findings, seen
 
 
-def self_test() -> int:
-    """Prove both directions on synthetic sources.
-
-    A gate proven only in the pass direction is decoration: without case (2)
-    this script would exit 0 on a tree it never actually checked.
-    """
-    failures: list[str] = []
-
-    def expect(label: str, cond: bool) -> None:
-        print(f"  {'ok  ' if cond else 'FAIL'}  {label}")
-        if not cond:
-            failures.append(label)
-
+def _self_test_marker_cases(expect) -> None:
+    """Cases (1)-(5): marker placement and the finite lookback window."""
     # (1) a marked construct is clean.
     marked = [
         "// SAFETY: the pointer is non-null because the API contract says so.",
@@ -216,6 +205,9 @@ def self_test() -> int:
     expect("crate-level `deny`/`allow(unsafe_code)` are not constructs",
            not _matches(decl[0]) and not _matches(decl[1]))
 
+
+def _self_test_construct_forms(expect) -> None:
+    """Cases (6)-(7d): which spellings are constructs and which are prose."""
     # (6) the attribute form of a real construct IS matched.
     for form in ('#[unsafe(no_mangle)]', '#[unsafe(link_section = ".drectve")]'):
         expect(f"`{form}` is recognised as a construct", bool(CONSTRUCT_RE.search(form)))
@@ -271,6 +263,9 @@ def self_test() -> int:
     ):
         expect(f"qualified prose is not a construct: {prose[:38]!r}", not _matches(prose))
 
+
+def _self_test_scan_pipeline(expect) -> None:
+    """Case (8): the whole scan() pipeline over a scratch repository."""
     # (8) THE WHOLE PIPELINE, over a scratch repository. The sabotage sweep found `scan`
     # SURVIVED on 2026-11-06: replacing its body with `return [], 0` left this self-test
     # green, because every case above grades _matches()/_has_finding() and none graded the
@@ -295,15 +290,10 @@ def self_test() -> int:
         expect("scan() over a scratch repo reports the unmarked construct only",
                len(found) == 1 and "probe.rs:2" in found[0] and seen_constructs == 2)
 
-    print()
-    if failures:
-        print(f"self-test: FAIL ({len(failures)})")
-        return 1
-    # r193: main()'s shell -- argv and root graded against tempdir GIT
-    # repositories (scan() uses git grep, so plain directories will not do),
-    # the r166..r192 pattern. The prose-only and unmarked cases both kill a
-    # root-dropping main: the real tree has justified constructs everywhere,
-    # so it returns 0 against want 1.
+
+def _self_test_shell_cases():
+    """main()'s shell over tempdir git repositories; the case count, or
+    None when a case failed (the failure line is already printed)."""
     import contextlib as _ctx
     import io as _io
     shell = 0
@@ -332,17 +322,17 @@ def self_test() -> int:
     rc, text = _shell({"probe.rs": MARKED})
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
         print(f"  x a justified construct must read OK with its census (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
-        return 1
+        return None
     shell += 1
     rc, text = _shell({"probe.rs": UNMARKED})
     if rc != 1 or "probe.rs:2" not in text or "lack a " not in text:
         print(f"  x an unmarked construct must fail naming file:line (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
-        return 1
+        return None
     shell += 1
     rc, text = _shell({"probe.rs": PROSE})
     if rc != 1 or "no unsafe constructs found anywhere" not in text:
         print(f"  x prose-only matches give an EMPTY population, rc 1 (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
-        return 1
+        return None
     shell += 1
     # the /target/ skip is graded through main: an unmarked construct under a
     # NESTED target/ must vanish, while the marked one at the root still counts.
@@ -352,7 +342,7 @@ def self_test() -> int:
     rc, text = _shell({"probe.rs": MARKED, "crates/demo/target/skip.rs": UNMARKED})
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
         print(f"  x a construct under /target/ must be skipped (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
-        return 1
+        return None
     shell += 1
     # A qualified item through main(): the marked block keeps the population
     # non-empty, the padding puts the SAFETY marker outside the lookback, and
@@ -362,12 +352,44 @@ def self_test() -> int:
                        + "pub unsafe fn raw_entry(p: *mut u8) {}" + chr(10)})
     if rc != 1 or "1 of 2 unsafe construct(s)" not in text or "probe.rs:17" not in text:
         print(f"  x an unmarked pub unsafe fn must fail naming file:line (rc={rc!r} text={text[-120:]!r})", file=sys.stderr)
-        return 1
+        return None
     shell += 1
     rc, text = _shell({"probe.rs": "// SAFETY: the API contract guarantees non-null."
                        + chr(10) + "pub unsafe fn raw_entry(p: *mut u8) {}" + chr(10)})
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
         print(f"  x a marked pub unsafe fn must read OK with its census (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
+        return None
+    return shell
+
+
+def self_test() -> int:
+    """Prove both directions on synthetic sources.
+
+    A gate proven only in the pass direction is decoration: without case (2)
+    this script would exit 0 on a tree it never actually checked.
+    """
+    failures: list[str] = []
+
+    def expect(label: str, cond: bool) -> None:
+        print(f"  {'ok  ' if cond else 'FAIL'}  {label}")
+        if not cond:
+            failures.append(label)
+
+    _self_test_marker_cases(expect)
+    _self_test_construct_forms(expect)
+    _self_test_scan_pipeline(expect)
+
+    print()
+    if failures:
+        print(f"self-test: FAIL ({len(failures)})")
+        return 1
+    # r193: main()'s shell -- argv and root graded against tempdir GIT
+    # repositories (scan() uses git grep, so plain directories will not do),
+    # the r166..r192 pattern. The prose-only and unmarked cases both kill a
+    # root-dropping main: the real tree has justified constructs everywhere,
+    # so it returns 0 against want 1.
+    shell = _self_test_shell_cases()
+    if shell is None:
         return 1
     print("self-test: all cases passed -- reports an unmarked construct, "
           "accepts a documented group, does not count prose, and grades its "
@@ -376,7 +398,6 @@ def self_test() -> int:
     # this line prevents -- a ladder that existed, was counted by the census, and
     # never ran, so "--self-test" printed the case line and nothing else.
     return shell_ladder()
-
 
 #: The re-entry guard (the r228 pattern): rung 5 drives --self-test through argv from
 #: inside the ladder, and self_test() ends in the call below.

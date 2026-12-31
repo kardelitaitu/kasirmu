@@ -41,11 +41,43 @@ pub const LAST_SENT_KEY: &str = "last_report_sent_at";
 
 // ── Shared SMTP transport builder ────────────────────────────────────
 
+/// How the SMTP transport secures the connection, decided by
+/// [`smtp_tls_mode`] from the port and the `use_tls` flag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SmtpTlsMode {
+    /// No TLS: the unauthenticated local-relay shape only.
+    Plaintext,
+    /// STARTTLS upgrade required before any credential or mail is
+    /// sent (`use_tls` on a non-465 port, e.g. 587 submission).
+    StartTls,
+    /// Implicit TLS from the first byte (port 465, SMTPS).
+    Implicit,
+}
+
+/// Decide the TLS mode for an SMTP config.
+///
+/// Port 465 is implicit TLS whatever `use_tls` says. `use_tls` on
+/// any other port is STARTTLS — the documented meaning of the flag —
+/// and must NOT be built with lettre `relay()`, which wraps the
+/// connection in implicit TLS on whatever port it is then given:
+/// a STARTTLS submission server (587) cannot answer an implicit-TLS
+/// ClientHello, so every send failed at handshake. Neither flag nor
+/// 465 is the plaintext local relay.
+const fn smtp_tls_mode(port: u16, use_tls: bool) -> SmtpTlsMode {
+    if port == 465 {
+        SmtpTlsMode::Implicit
+    } else if use_tls {
+        SmtpTlsMode::StartTls
+    } else {
+        SmtpTlsMode::Plaintext
+    }
+}
+
 /// Build an async SMTP transport from the configuration.
 ///
-/// Uses STARTTLS via [`lettre::AsyncSmtpTransport::relay`] when
-/// `use_tls` is enabled or port is 465. Falls back to plaintext
-/// via `builder_dangerous` otherwise.
+/// Port 465 uses implicit TLS, `use_tls` on any other port uses
+/// required STARTTLS, and neither falls back to plaintext via
+/// `builder_dangerous` (see `smtp_tls_mode`).
 ///
 /// # Errors
 ///
@@ -102,9 +134,18 @@ pub fn build_smtp_transport(
         }
     };
 
-    if config.use_tls || config.port == 465 {
-        let relay = lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(host)
-            .map_err(|e| format!("Failed to build TLS SMTP transport to {host}: {e}"))?;
+    let tls_mode = smtp_tls_mode(config.port, config.use_tls);
+    if tls_mode != SmtpTlsMode::Plaintext {
+        // relay() is implicit TLS (Tls::Wrapper); starttls_relay() is
+        // the required-STARTTLS upgrade. Picking relay() for a 587
+        // submission config speaks TLS to a server expecting a
+        // plaintext greeting first, and no mail ever leaves.
+        let relay = if tls_mode == SmtpTlsMode::Implicit {
+            lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::relay(host)
+        } else {
+            lettre::AsyncSmtpTransport::<lettre::Tokio1Executor>::starttls_relay(host)
+        }
+        .map_err(|e| format!("Failed to build TLS SMTP transport to {host}: {e}"))?;
         let relay = if let Some(c) = creds {
             relay.credentials(c)
         } else {

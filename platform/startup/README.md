@@ -53,7 +53,13 @@ The background sync daemon stays in each shell because it depends on that shell'
   rates are per-unit) and `base` must match the configured base currency
   (trimmed, case-insensitive); otherwise the whole response is refused,
   nothing is stored, and the daemon status records the mismatch with
-  `rates_updated` 0.
+  `rates_updated` 0. The same refusal shape covers a non-2xx answer (body
+  never parsed as rates), a response body over 1 MiB
+  (`MAX_RATE_RESPONSE_BYTES`, read in chunks), and an effective date more
+  than one day past the current UTC date (a future row would win latest-rate
+  selection indefinitely). A cycle that stores zero rates — empty map,
+  every rate rejected, or every upsert refused — records `last_error`
+  rather than reporting success; partial storage is success.
 - **Optional features stay off by default.** The WhatsApp handlers are behind
   `whatsapp-notifications`, and no shell enables it.
 - `#![deny(unsafe_code)]` at the crate root. An earlier crate-level lint allow was

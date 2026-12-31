@@ -21,7 +21,8 @@ import terminalsFtl from '@/locales/terminals.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import type { TerminalDto } from '@/api/terminals';
 
-const { api, workspaces, capsRef } = vi.hoisted(() => ({
+const { api, workspaces, workspaceState, capsRef } = vi.hoisted(() => ({
+  workspaceState: { token: 'tok-1' },
   api: {
     list: vi.fn(),
     register: vi.fn(),
@@ -58,7 +59,7 @@ vi.mock('@/api/workspaces', () => ({
   listWorkspacesForStoreScoped: (...a: unknown[]) => workspaces(...a),
 }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-1' }),
+  useWorkspace: () => ({ sessionToken: workspaceState.token }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ session: { user_id: 'user-1' } }),
@@ -77,14 +78,15 @@ bundle.addResource(new FluentResource(sharedFtl));
 if (errs.length) throw new Error('terminals.ftl did not parse: ' + errs.join(', '));
 const l10n = new ReactLocalization([bundle]);
 
-const renderScreen = () =>
-  render(
-    <LocalizationProvider l10n={l10n}>
-      <ToastProvider>
-        <TerminalManagementScreen />
-      </ToastProvider>
-    </LocalizationProvider>,
-  );
+const screenElement = () => (
+  <LocalizationProvider l10n={l10n}>
+    <ToastProvider>
+      <TerminalManagementScreen />
+    </ToastProvider>
+  </LocalizationProvider>
+);
+
+const renderScreen = () => render(screenElement());
 
 const terminal = (over: Partial<TerminalDto> = {}): TerminalDto =>
   ({
@@ -125,6 +127,7 @@ function rowOf(name: string): HTMLElement {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  workspaceState.token = 'tok-1';
   api.list.mockResolvedValue([terminal()]);
   api.register.mockResolvedValue({ id: 'new-t' });
   api.update.mockResolvedValue({ id: 't-1' });
@@ -142,6 +145,64 @@ beforeEach(() => {
 });
 
 describe('TerminalManagementScreen writes', () => {
+  it('ignores a superseded load that answers after a session switch', async () => {
+    // A store/cashier switch changes the session token while the first load
+    // is still in flight, so a second load starts for the new session. If
+    // the slower FIRST load lands last it must not resurrect the previous
+    // session's terminals: their Edit/Delete/Bind actions would then run
+    // under the new session's token against terminal ids it does not own.
+    // Same stale-read class the shifts screen guards with a sequence ref.
+    let resolveFirst: ((v: TerminalDto[]) => void) | undefined;
+    api.list.mockImplementation((token: string) =>
+      token === 'tok-2'
+        ? Promise.resolve([
+            terminal({ id: 't-2', name: 'New Session Terminal', deviceId: 'dev-002' }),
+          ])
+        : new Promise<TerminalDto[]>((resolve) => { resolveFirst = resolve; }),
+    );
+
+    const result = renderScreen();
+    await waitFor(() => expect(api.list).toHaveBeenCalledWith('tok-1'));
+
+    workspaceState.token = 'tok-2';
+    result.rerender(screenElement());
+    expect(await screen.findByText('New Session Terminal')).toBeInTheDocument();
+    expect(api.list).toHaveBeenCalledWith('tok-2');
+
+    // The superseded first load finally answers, carrying the old list.
+    await act(async () => { resolveFirst?.([terminal()]); });
+
+    expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
+    expect(screen.queryByText('Front Counter')).toBeNull();
+  });
+
+  it('does not let a superseded load failure blank the new session list', async () => {
+    // The error arm of the same race: the old session's read fails after
+    // the new session's list already landed. Reporting that failure would
+    // replace a good table with the load-error card (and its Retry would
+    // re-read under whichever token is current, not the one that failed).
+    let rejectFirst: ((e: Error) => void) | undefined;
+    api.list.mockImplementation((token: string) =>
+      token === 'tok-2'
+        ? Promise.resolve([
+            terminal({ id: 't-2', name: 'New Session Terminal', deviceId: 'dev-002' }),
+          ])
+        : new Promise<TerminalDto[]>((_, reject) => { rejectFirst = reject; }),
+    );
+
+    const result = renderScreen();
+    await waitFor(() => expect(api.list).toHaveBeenCalledWith('tok-1'));
+
+    workspaceState.token = 'tok-2';
+    result.rerender(screenElement());
+    expect(await screen.findByText('New Session Terminal')).toBeInTheDocument();
+
+    await act(async () => { rejectFirst?.(new Error('old session read failed')); });
+
+    expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
+    expect(screen.queryByText('Failed to load terminals. Please try again.')).toBeNull();
+  });
+
   it('registers a terminal with the typed values and re-reads the table', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());

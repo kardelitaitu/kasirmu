@@ -128,6 +128,53 @@ fn loopback_auto_provision_is_stable_across_reload() {
 }
 
 #[test]
+fn blank_sealed_rows_are_unset_and_regenerate_stable_identities() {
+    // A blank stored value is "unset" everywhere else in the LAN
+    // identity stack (LAN-PSK-BLANK-01), and the mobile twin
+    // regenerates. Here a blank sealed row fell into the corrupt
+    // arm: unseal/decrypt fails, so the desktop refused LAN peers
+    // on every restart forever with no operator remedy, since no
+    // UI exposes these settings. A blank row carries no salt or
+    // identity to protect (unlike corrupt non-blank material,
+    // which stays refused and untouched above), so it must take
+    // the first-use path for both sealed slots.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, NOISE_V2_SETTING, "  \n").unwrap();
+    let first = load_or_create_psk_v2(&db, "operator-passphrase").expect("blank row regenerates");
+    assert!(!setting(&db, NOISE_V2_SETTING).unwrap().trim().is_empty());
+    let second = load_or_create_psk_v2(&db, "operator-passphrase").expect("reload opens");
+    assert_eq!(first.salt_hex(), second.salt_hex(), "salt must be stable");
+
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, " \t").unwrap();
+    let first = load_or_create_loopback_psk_v2(&db).expect("blank row auto-provisions");
+    let second = load_or_create_loopback_psk_v2(&db).expect("reload opens");
+    assert_eq!(first.salt_hex(), second.salt_hex(), "salt must be stable");
+}
+
+#[test]
+fn padded_sealed_rows_load_the_same_identity() {
+    // A sealed row with surrounding whitespace (legacy
+    // provisioning/restore padding) must not read as corrupt and
+    // refuse a pinnable desktop identity forever: trim before
+    // opening, for both the v2 material and the loopback
+    // passphrase slots.
+    let db = kasirmu_core::migrations::fresh_db();
+    let first = load_or_create_psk_v2(&db, "operator-passphrase").expect("first load mints");
+    let sealed = setting(&db, NOISE_V2_SETTING).expect("material persisted");
+    kasirmu_core::Settings::set(&db, NOISE_V2_SETTING, &format!("  {sealed}\n")).unwrap();
+    let second = load_or_create_psk_v2(&db, "operator-passphrase").expect("padded row opens");
+    assert_eq!(first.salt_hex(), second.salt_hex());
+
+    let db = kasirmu_core::migrations::fresh_db();
+    let first = load_or_create_loopback_psk_v2(&db).expect("auto-provisions");
+    let sealed = setting(&db, LOOPBACK_PSK_SETTING).expect("passphrase persisted");
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, &format!("\t{sealed}  ")).unwrap();
+    let second = load_or_create_loopback_psk_v2(&db).expect("padded row opens");
+    assert_eq!(first.salt_hex(), second.salt_hex());
+}
+
+#[test]
 fn padded_tenant_ids_match_after_trimming() {
     // The CRDT tenant gate compares exactly; a padded stored
     // license.tenant_id (or padded wire tenant) mismatched the same

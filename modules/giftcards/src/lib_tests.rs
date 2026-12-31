@@ -407,3 +407,326 @@ fn redemption_replay_honours_only_the_exact_original_amount() {
         other => panic!("expected amount_minor refusal for corrupt delta, got {other:?}"),
     }
 }
+
+fn refusal_field(result: Result<(), GiftCardRefusal>) -> &'static str {
+    match result {
+        Err(GiftCardRefusal::Validation { field, .. }) => field,
+        other => panic!("expected Validation refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn error_display_formats_are_exact() {
+    // Display is the operator-facing contract of this error type; a
+    // swapped field/message or entity/id would survive substring
+    // assertions, so pin the whole rendering.
+    assert_eq!(
+        GiftCardsError::validation("balance_minor", "must not be negative").to_string(),
+        "validation error on balance_minor: must not be negative"
+    );
+    assert_eq!(
+        GiftCardsError::NotFound {
+            entity: "gift_card",
+            id: "card-42".into(),
+        }
+        .to_string(),
+        "not found: gift_card card-42"
+    );
+    assert_eq!(
+        GiftCardsError::from(rusqlite::Error::QueryReturnedNoRows).to_string(),
+        format!("database error: {}", rusqlite::Error::QueryReturnedNoRows)
+    );
+}
+
+#[test]
+fn issue_and_top_up_amount_boundaries() {
+    // Minting doors: zero/negative stored value must never be created,
+    // and the money ceiling (1e12 minor units) is inclusive at the top.
+    let issue = |amount: i64, number: &str, currency: &str| IssueGiftCardInput {
+        card_number: number.into(),
+        initial_amount_minor: amount,
+        currency: currency.into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    for amount in [0, -1, i64::MIN] {
+        match models::validate_issue_input(&issue(amount, "GC-1", "IDR")) {
+            Err(GiftCardRefusal::Validation { field, .. }) => {
+                assert_eq!(field, "initial_amount_minor", "amount {amount}");
+            }
+            other => panic!("expected refusal for issue amount {amount}, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        models::validate_issue_input(&issue(1, "GC-1", "idr")).unwrap(),
+        "IDR"
+    );
+    assert!(models::validate_issue_input(&issue(1_000_000_000_000, "GC-1", "IDR")).is_ok());
+    match models::validate_issue_input(&issue(1_000_000_000_001, "GC-1", "IDR")) {
+        Err(GiftCardRefusal::Validation { field, .. }) => {
+            assert_eq!(field, "initial_amount_minor");
+        }
+        other => panic!("expected ceiling refusal, got {other:?}"),
+    }
+    match models::validate_issue_input(&issue(100, "  ", "IDR")) {
+        Err(GiftCardRefusal::Validation { field, .. }) => assert_eq!(field, "card_number"),
+        other => panic!("expected card_number refusal, got {other:?}"),
+    }
+    match models::validate_issue_input(&issue(100, "GC-1", "ID")) {
+        Err(GiftCardRefusal::Validation { field, .. }) => assert_eq!(field, "currency"),
+        other => panic!("expected currency refusal, got {other:?}"),
+    }
+
+    for amount in [0, -1] {
+        assert_eq!(
+            refusal_field(models::validate_top_up_amount(amount)),
+            "amount_minor"
+        );
+    }
+    assert!(models::validate_top_up_amount(1).is_ok());
+    assert!(models::validate_top_up_amount(1_000_000_000_000).is_ok());
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(1_000_000_000_001)),
+        "amount_minor"
+    );
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(i64::MAX)),
+        "amount_minor"
+    );
+}
+
+#[test]
+fn freeze_unfreeze_transition_matrix() {
+    assert!(models::validate_freeze_status("active").is_ok());
+    for status in ["frozen", "expired", "redeemed", ""] {
+        assert_eq!(
+            refusal_field(models::validate_freeze_status(status)),
+            "status",
+            "freeze from {status:?}"
+        );
+    }
+    assert!(models::validate_unfreeze_status("frozen").is_ok());
+    for status in ["active", "expired", "redeemed", ""] {
+        assert_eq!(
+            refusal_field(models::validate_unfreeze_status(status)),
+            "status",
+            "unfreeze from {status:?}"
+        );
+    }
+}
+
+#[test]
+fn top_up_card_door_order_expiry_and_currency() {
+    // A frozen card may top up (it reactivates), but expiry and
+    // denomination still refuse, in status -> expiry -> currency order:
+    // crediting an expired card would mint value redemption can never
+    // release (GIFT-CARD-TOPUP-IGNORES-EXPIRY-01 class).
+    let frozen = gift_card(5_000, "frozen", None);
+    assert!(models::validate_card_for_top_up(&frozen, Some("IDR")).is_ok());
+    assert!(models::validate_card_for_top_up(&frozen, None).is_ok());
+
+    let frozen_expired = gift_card(5_000, "frozen", Some("2020-01-01T00:00:00Z"));
+    assert_eq!(
+        refusal_field(models::validate_card_for_top_up(
+            &frozen_expired,
+            Some("USD")
+        )),
+        "expiry_date",
+        "expiry is reported before currency"
+    );
+
+    let active = gift_card(5_000, "active", None);
+    assert_eq!(
+        models::validate_card_for_top_up(&active, Some("USD")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into())
+    );
+
+    let redeemed_expired = gift_card(0, "redeemed", Some("2020-01-01T00:00:00Z"));
+    assert_eq!(
+        refusal_field(models::validate_card_for_top_up(
+            &redeemed_expired,
+            Some("USD")
+        )),
+        "status",
+        "status is reported before expiry and currency"
+    );
+}
+
+#[test]
+fn sale_for_redemption_scope_doors() {
+    let mut sale = settlement_row(10_000);
+    assert!(models::validate_sale_for_redemption(&sale, "sale-1", "IDR", None).is_ok());
+    sale.status = "active".into();
+    assert!(models::validate_sale_for_redemption(&sale, "sale-1", "IDR", None).is_ok());
+
+    sale.tenant_id = "other-tenant".into();
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale, "sale-1", "IDR", None
+        )),
+        "tenant_id"
+    );
+    sale.tenant_id = models::LOCAL_TENANT_ID.into();
+
+    sale.store_id = Some("store-2".into());
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale,
+            "sale-1",
+            "IDR",
+            Some("store-1")
+        )),
+        "store_id"
+    );
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale, "sale-1", "IDR", None
+        )),
+        "store_id",
+        "a stamped sale with no primary store to verify against refuses"
+    );
+    assert!(models::validate_sale_for_redemption(&sale, "sale-1", "IDR", Some("store-2")).is_ok());
+    sale.store_id = None;
+
+    for status in ["completed", "voided", "refunded"] {
+        sale.status = status.into();
+        assert_eq!(
+            refusal_field(models::validate_sale_for_redemption(
+                &sale, "sale-1", "IDR", None
+            )),
+            "sale_id",
+            "closed sale status {status}"
+        );
+    }
+    sale.status = "pending".into();
+    assert_eq!(
+        models::validate_sale_for_redemption(&sale, "sale-1", "USD", None).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("USD".into(), "IDR".into()),
+        "mismatch names card denomination first, sale currency second"
+    );
+}
+
+#[test]
+fn currency_and_expiry_refusal_doors() {
+    assert!(models::refuse_currency_mismatch(None, "IDR").is_ok());
+    assert!(models::refuse_currency_mismatch(Some("IDR"), "IDR").is_ok());
+    assert_eq!(
+        models::refuse_currency_mismatch(Some("USD"), "IDR").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into())
+    );
+
+    assert!(models::refuse_expired_card(None).is_ok());
+    assert!(models::refuse_expired_card(Some("2999-01-01T00:00:00Z")).is_ok());
+    assert_eq!(
+        refusal_field(models::refuse_expired_card(Some("2020-01-01T00:00:00Z"))),
+        "expiry_date"
+    );
+    // An unparseable stored expiry fails safe as expired, never open.
+    assert_eq!(
+        refusal_field(models::refuse_expired_card(Some("not-a-date"))),
+        "expiry_date"
+    );
+    // The at-a-given-instant door is part of this surface; its exact
+    // boundary is pinned in foundation, where chrono is available.
+    let _at_door = models::refuse_expired_card_at;
+}
+
+#[test]
+fn ledger_notes_carry_amount_and_currency_fallback() {
+    assert_eq!(models::parse_currency_or_usd("IDR").to_string(), "IDR");
+    assert_eq!(models::parse_currency_or_usd("garbage!").to_string(), "USD");
+    assert_eq!(models::parse_currency_or_usd("").to_string(), "USD");
+
+    let issue = models::issue_ledger_note(" GC-1 ", 5_000, "IDR");
+    assert!(issue.starts_with("Issued gift card GC-1 with "), "{issue}");
+    assert_ne!(
+        issue,
+        models::issue_ledger_note(" GC-1 ", 6_000, "IDR"),
+        "note must carry the issued amount"
+    );
+    let redeem = models::redeem_ledger_note(5_000, "IDR", "sale-1");
+    assert!(redeem.starts_with("Redeemed "), "{redeem}");
+    assert!(redeem.ends_with(" on sale sale-1"), "{redeem}");
+    assert_ne!(redeem, models::redeem_ledger_note(6_000, "IDR", "sale-1"));
+    let top_up = models::top_up_ledger_note(5_000, "IDR", "GC-1");
+    assert!(top_up.starts_with("Top-up of "), "{top_up}");
+    assert!(top_up.ends_with(" on card GC-1"), "{top_up}");
+    assert_ne!(top_up, models::top_up_ledger_note(6_000, "IDR", "GC-1"));
+}
+
+#[test]
+fn list_query_full_filter_params_and_escaping() {
+    let full: models::GiftCardListQuery = models::gift_card_list_query(&GiftCardFilter {
+        search: Some("50%_\\".into()),
+        status: Some("active".into()),
+        issued_to: Some("cust".into()),
+        min_balance: Some(5_000),
+    });
+    assert!(full.sql.contains("g.card_number LIKE ?1"), "{}", full.sql);
+    assert!(full.sql.contains("g.status = ?2"), "{}", full.sql);
+    assert!(full.sql.contains("g.issued_to LIKE ?3"), "{}", full.sql);
+    assert!(
+        full.sql.contains("g.current_balance_minor >= ?4"),
+        "{}",
+        full.sql
+    );
+    assert_eq!(
+        full.params,
+        vec![
+            models::GiftCardListParam::Text("%50\\%\\_\\\\%".into()),
+            models::GiftCardListParam::Text("active".into()),
+            models::GiftCardListParam::Text("%cust%".into()),
+            models::GiftCardListParam::MinBalance(5_000),
+        ],
+        "LIKE wildcards in user input are escaped, params in placeholder order"
+    );
+
+    // A lone balance floor is placeholder ?1 and a lower bound.
+    let floor_only = models::gift_card_list_query(&GiftCardFilter {
+        min_balance: Some(0),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        floor_only.sql.contains("g.current_balance_minor >= ?1"),
+        "{}",
+        floor_only.sql
+    );
+    assert_eq!(
+        floor_only.params,
+        vec![models::GiftCardListParam::MinBalance(0)]
+    );
+}
+
+#[test]
+fn redemption_result_types_carry_balance_after() {
+    let card = gift_card(3_000, "active", None);
+    let transaction = GiftCardTransaction {
+        id: "txn-1".into(),
+        gift_card_id: card.id.clone(),
+        sale_id: Some("sale-1".into()),
+        txn_type: "redeem".into(),
+        amount_minor: -2_000,
+        balance_after_minor: 3_000,
+        notes: models::redeem_ledger_note(2_000, "IDR", "sale-1"),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+    let result = RedeemGiftCardResult {
+        card: card.clone(),
+        transaction: transaction.clone(),
+    };
+    assert_eq!(result.card.current_balance_minor, 3_000);
+    assert_eq!(
+        result.transaction.balance_after_minor,
+        5_000 + result.transaction.amount_minor,
+        "balance-after is opening balance plus the signed delta"
+    );
+    assert_eq!(result.transaction.sale_id.as_deref(), Some("sale-1"));
+
+    let with_transactions = GiftCardWithTransactions {
+        card,
+        transactions: vec![transaction],
+    };
+    assert_eq!(with_transactions.transactions.len(), 1);
+    assert_eq!(with_transactions.transactions[0].txn_type, "redeem");
+}

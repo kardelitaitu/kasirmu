@@ -3956,6 +3956,317 @@ fn operator_coercion_loop_aborts_at_the_hook_deadline() {
     );
 }
 
+/// Twin of the sort comparator refusal: a non-Lua `string.gsub`
+/// replacement function is called once per match inside one C
+/// call, executing no Lua instructions, so neither the counting
+/// hook nor the deadline door check at `gsub` entry can interrupt
+/// it. A plugin holding a host binding (e.g. a two-capture pattern
+/// feeding `oz.log(level, message)`) could therefore fire that
+/// binding once per match -- orders of magnitude past the
+/// per-invocation instruction budget that caps a Lua loop calling
+/// the same binding -- and run far past the hook deadline in a
+/// single call. The replacement must be deadline-checked per
+/// match, the same wrapping the `gmatch` iterator already gets.
+/// The host sink sleeps 1 ms per call so the overshoot is
+/// deterministic: 2 000 matches against a 50 ms budget.
+#[test]
+fn gsub_host_replacement_checks_the_hook_deadline_per_match() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = LuaRuntime::with_hook_budget(Duration::from_millis(50)).unwrap();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: (mlua::Value, mlua::Value)| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+            Ok(mlua::Value::Nil)
+        })
+        .unwrap();
+    lua.inner().globals().set("host_sink", sink).unwrap();
+    lua.load_str(
+        "subject = string.rep('ab', 2000) \
+         function validate_order(_, _, _) \
+           local out = string.gsub(subject, '(a)(b)', host_sink) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    let elapsed = started.elapsed();
+    assert!(
+        result.is_err(),
+        "gsub host replacement past the hook deadline must abort, got {result:?} \
+         after {} host calls",
+        calls.load(Ordering::SeqCst)
+    );
+    assert!(
+        calls.load(Ordering::SeqCst) < 500,
+        "host replacement must stop near the deadline, ran {} of 2000 matches",
+        calls.load(Ordering::SeqCst)
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "gsub host replacement must abort near the hook budget, took {elapsed:?}"
+    );
+
+    // A host replacement inside budget still runs per match, and
+    // its nil return keeps the original match text.
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: (mlua::Value, mlua::Value)| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(mlua::Value::Nil)
+        })
+        .unwrap();
+    lua.inner().globals().set("host_sink", sink).unwrap();
+    lua.load_str("assert(string.gsub('ababab', '(a)(b)', host_sink) == 'ababab')")
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+}
+
+/// Invariant pin from the `gsub` replacement twin audit:
+/// `table.concat` must never call an element's `__tostring`
+/// metamethod per element inside its one C call (that would fire
+/// a host binding once per element with no instruction counting
+/// or deadline check between elements, the shape the sort guard
+/// refuses for a non-Lua element `__lt`). This Lua build refuses
+/// non-string/number elements outright; pin that the host sink
+/// is never called, so a future Lua/mlua change that starts
+/// honouring `__tostring` in concat fails here instead of
+/// silently opening the per-element host-call door.
+#[test]
+fn concat_never_calls_element_tostring_metamethod() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("x")
+        })
+        .unwrap();
+    lua.inner().globals().set("host_tostring", sink).unwrap();
+    lua.load_str(
+        "evil = setmetatable({}, {__tostring = host_tostring}) \
+         t = {} \
+         for i = 1, 2000 do t[i] = evil end \
+         function validate_order(_, _, _) \
+           local out = table.concat(t) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "concat over non-string elements must refuse, got {result:?}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "concat must not call element __tostring metamethods"
+    );
+
+    // Ordinary string/number concat, including an explicit range,
+    // is unaffected.
+    lua.load_str(
+        "assert(table.concat({'a', 2, 'c'}, '-') == 'a-2-c') \
+         assert(table.concat({'a', 'b', 'c'}, '-', 2, 3) == 'b-c') \
+         assert(table.concat({}, '-') == '')",
+    )
+    .unwrap();
+}
+
+/// Mutation pin: `string.find(s, p, init, plain)` treats only a
+/// truthy fourth argument as a literal search. `plain = false`
+/// (and an absent/nil plain) is pattern mode and must pay the
+/// pattern work budget -- reading `false` as plain would charge
+/// the literal scan term for an exponential pattern and admit
+/// the backtracking call the budget exists to refuse. The
+/// subject/pattern pair estimates far over budget while its
+/// true matcher work is small, so a regression fails fast
+/// instead of hanging.
+#[test]
+fn plain_find_false_still_pays_the_pattern_budget() {
+    let lua = runtime();
+    lua.load_str(
+        "local s = string.rep('a', 20) \
+         local ok = pcall(string.find, s, '.*.*.*.*.*x', 1, false) \
+         assert(not ok, 'plain=false must budget the pattern') \
+         local ok_nil = pcall(string.find, s, '.*.*.*.*.*x', 1, nil) \
+         assert(not ok_nil, 'plain=nil must budget the pattern') \
+         assert(string.find(s, '.*.*.*.*.*x', 1, true) == nil) \
+         assert(string.find('xaab', 'a+', 1, false) == 2) \
+         assert(string.find('xa+b', 'a+', 1, 1) == 2)",
+    )
+    .unwrap();
+}
+
+/// A Lua element `__lt` is not a stable shape for the sort
+/// estimate: the first comparison can swap the shared metatable's
+/// `__lt` to a host (non-Lua) function, after which every
+/// remaining comparison runs in C/host code with no Lua
+/// instructions for the counting hook and no deadline check --
+/// the `gsub` host-replacement shape, per comparison. A large
+/// default-comparison sort over Lua-`__lt` elements must
+/// therefore refuse before the first comparison, as a catchable
+/// error, instead of admitting the swap. Small `__lt` sorts stay
+/// admitted: their comparison count bounds any swapped-in host
+/// work to a handful of calls.
+#[test]
+fn sandbox_refuses_large_sort_whose_lua_lt_can_swap_to_host_mid_sort() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(
+            move |_, (a, b): (mlua::Table, mlua::Table)| -> mlua::Result<bool> {
+                sink_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(a.get::<i64>("v")? < b.get::<i64>("v")?)
+            },
+        )
+        .unwrap();
+    lua.inner().globals().set("host_lt", sink).unwrap();
+    let result = lua.load_str(
+        "local mt = {} \
+         mt.__lt = function(a, b) mt.__lt = host_lt return a.v < b.v end \
+         local t = {} \
+         for i = 1, 4096 do t[i] = setmetatable({v = 4097 - i}, mt) end \
+         table.sort(t)",
+    );
+    let err = result.expect_err("large Lua-__lt sort must refuse before the swap");
+    assert!(
+        err.to_string().contains("sorting refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no host comparison may run once the sort is refused"
+    );
+
+    // With a Lua comparator every comparison re-enters counted
+    // Lua code, so a larger __lt-element sort stays admitted.
+    lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {} \
+         for i = 1, 64 do t[i] = setmetatable({v = 65 - i}, mt) end \
+         table.sort(t, function(a, b) return a < b end) \
+         assert(t[1].v == 1 and t[64].v == 64)",
+    )
+    .unwrap();
+
+    // A small Lua-__lt sort is still admitted and sorts.
+    lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {} \
+         for i = 1, 8 do t[i] = setmetatable({v = 9 - i}, mt) end \
+         table.sort(t) \
+         assert(t[1].v == 1 and t[8].v == 8)",
+    )
+    .unwrap();
+}
+
+/// A `__gc` finalizer runs outside every sandbox budget: Lua
+/// disables the counting hook while a finalizer executes, and a
+/// finalizer triggered host-side (a GC step during a host
+/// allocation between invocations) also has no invocation
+/// deadline for the guarded doors to check. Measured before the
+/// refusal: a finalizer looping 5,000 admitted `string.find`
+/// calls ran about 9.4 s host-side, and a pure host-call loop
+/// completed all 100,000 calls past the instruction limit; a
+/// `while true` finalizer would hang the terminal outright.
+/// Marking for finalization happens when `setmetatable` sees a
+/// raw `__gc` in the metatable, so that call is the choke point:
+/// it must refuse, as a catchable error, before any finalizer
+/// exists. `__close` needs no refusal -- it executes as ordinary
+/// counted Lua (measured aborting at the instruction limit, and
+/// running zero iterations when the unwind follows a deadline
+/// poison).
+#[test]
+fn sandbox_refuses_gc_finalizers_that_escape_the_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _v: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    lua.inner().globals().set("host_sink", sink).unwrap();
+
+    // A Lua finalizer looping over a guarded door and a host
+    // binding must be refused at setmetatable time.
+    let result = lua.load_str(
+        "local subject = string.rep(\"a\", 100) \
+         victim = setmetatable({}, {__gc = function() \
+           for i = 1, 5000 do string.find(subject, \"a*a*b\") host_sink() end \
+         end}) \
+         victim = nil",
+    );
+    let err = result.expect_err("__gc finalizer must be refused");
+    assert!(
+        err.to_string().contains("__gc"),
+        "refusal must name __gc, got: {err}"
+    );
+
+    // A host function as the finalizer is refused the same way.
+    let result = lua.load_str("victim = setmetatable({}, {__gc = host_sink})");
+    assert!(result.is_err(), "host __gc finalizer must be refused");
+
+    // The refusal is catchable and the runtime stays usable.
+    lua.load_str(
+        "local ok = pcall(setmetatable, {}, {__gc = function() end}) \
+         assert(ok == false) \
+         function validate_order() return {} end",
+    )
+    .unwrap();
+
+    // Ordinary metatables and __close keep working.
+    lua.load_str(
+        "local mt = {__index = {greeting = \"hi\"}} \
+         local t = setmetatable({}, mt) \
+         assert(t.greeting == \"hi\") \
+         do local x <close> = setmetatable({}, {__close = host_sink}) end",
+    )
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "__close still runs once");
+
+    // Adding __gc after an unmarked setmetatable does not mark
+    // the table for finalization (the semantics the refusal
+    // relies on): a host-side collection runs nothing.
+    lua.load_str(
+        "local mt = {} \
+         victim = setmetatable({}, mt) \
+         mt.__gc = function() host_sink() end \
+         victim = nil",
+    )
+    .unwrap();
+    lua.inner().gc_collect().unwrap();
+    lua.inner().gc_collect().unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "no finalizer may run host-side"
+    );
+}
+
 // ── Non-string rollback keys, poisoned-guard retry, frontier ──────
 
 /// Rollback identity for the key types a plugin env can hold beyond

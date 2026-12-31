@@ -272,6 +272,75 @@ fn set_default_currency_cleans_up_old_key() {
     );
 }
 
+#[test]
+fn set_default_currency_canonicalizes_case_and_whitespace() {
+    // Twin of the modules-currency repository boundary: producers that
+    // validate a trimmed parse (provisioning) or accept lowercase hand
+    // this setter " idr ", and exact-match money consumers then miss
+    // the store's own bucket. The stored row itself must be canonical,
+    // not only the read.
+    let conn = fresh();
+    Settings::set_default_currency(&conn, " idr ").unwrap();
+    assert_eq!(
+        Settings::get(&conn, keys::DEFAULT_CURRENCY).unwrap(),
+        Some("IDR".into())
+    );
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("IDR".into())
+    );
+}
+
+#[test]
+fn set_default_currency_refuses_malformed_code_and_keeps_previous() {
+    // A malformed stored default surfaces far from the write (checkout
+    // "invalid default currency code", product-create fallback).
+    // Refuse here, naming the field, previous value untouched.
+    let conn = fresh();
+    Settings::set_default_currency(&conn, "IDR").unwrap();
+    for bad in ["", "  ", "ID", "IDRX", "ID1"] {
+        let err = Settings::set_default_currency(&conn, bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::error::PlatformError::Validation { field: "code", .. }
+            ),
+            "expected Validation naming code for {bad:?}, got {err:?}"
+        );
+        assert_eq!(
+            Settings::get(&conn, keys::DEFAULT_CURRENCY).unwrap(),
+            Some("IDR".into()),
+            "refused write {bad:?} must not replace the previous default"
+        );
+    }
+}
+
+#[test]
+fn get_default_currency_canonicalizes_legacy_stored_value() {
+    // Rows written before canonicalisation (either key) can hold
+    // " idr "; readers get the canonical code without a migration.
+    // A value that is not a three-letter code at all stays verbatim:
+    // substituting a fallback would silently re-denominate the store,
+    // so the malformed value remains visible to caller validation.
+    let conn = fresh();
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, " idr ").unwrap();
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("IDR".into())
+    );
+    Settings::remove(&conn, keys::DEFAULT_CURRENCY).unwrap();
+    Settings::set(&conn, keys::OLD_DEFAULT_CURRENCY, " eur ").unwrap();
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("EUR".into())
+    );
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, "NOPE").unwrap();
+    assert_eq!(
+        Settings::get_default_currency(&conn).unwrap(),
+        Some("NOPE".into())
+    );
+}
+
 // ── Receipt settings ─────────────────────────────────────────
 
 #[test]
@@ -1646,14 +1715,14 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // Five typed getters in `typed.rs` read a secret as
 // `decrypt(value).unwrap_or(value)`:
 //
-//   typed.rs:469  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:517  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:611  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:770  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:869  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:501  get_sync_api_key          -> decrypt_sync_api_key
+//   typed.rs:549  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:643  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:802  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:901  get_lan_server_psk        -> decrypt_lan_psk
 //
 // (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
-// typed.rs:67 and :893; the map is by function name so a reader can re-derive
+// typed.rs:67 and :925; the map is by function name so a reader can re-derive
 // it with a grep rather than trusting the numbers.)
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row
@@ -1827,7 +1896,7 @@ fn legacy_plaintext_lan_server_psk_reads_back_unchanged() {
 }
 
 // Half two — the same tolerance, seen from the other side, as of C1 slice S1.5
-// (typed.rs:334/361/437/553/639). A value that IS ciphertext-shaped and merely
+// (getters now at typed.rs:501/549/643/802/901). A value that IS ciphertext-shaped and merely
 // FAILS authentication is no longer handed back as if it were the secret: the
 // five getters now fail closed, because that value is not the credential and
 // passing it on put base64 in an SMTP client, a sync request or a PostgreSQL

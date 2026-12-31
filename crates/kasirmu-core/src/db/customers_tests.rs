@@ -1202,7 +1202,14 @@ fn reverse_lifetime_spend_subtracts_exactly_the_refunded_amount() {
 #[test]
 fn create_customer_falls_back_to_usd_when_stored_default_currency_is_garbage() {
     let conn = fresh();
-    crate::Settings::set_default_currency(&conn, "not-a-currency").unwrap();
+    // Seed the garbage row directly: the typed setter now refuses
+    // malformed codes, so only a legacy/hand-edited row can hold one.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', 'not-a-currency') \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
     let c = store(&conn)
         .create_customer("Dewi", None, None, None)
         .unwrap();

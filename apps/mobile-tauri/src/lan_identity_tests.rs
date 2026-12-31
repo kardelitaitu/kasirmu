@@ -102,3 +102,34 @@ fn sealed_all_zero_secret_falls_back_to_ephemeral() {
     seal(&db, &"0".repeat(64));
     assert!(load_or_create_noise_static(&db).is_none());
 }
+
+#[test]
+fn blank_sealed_row_is_unset_and_regenerates_a_stable_identity() {
+    // A blank stored value is "unset" everywhere else in the LAN
+    // identity stack (LAN-PSK-BLANK-01: lan_psk_state classifies a
+    // blank row as Unset, trimmed_identity reads blank as absent).
+    // Here it fell into the corrupt-material arm: decrypt fails, so
+    // the tablet presented a fresh ephemeral identity on every
+    // restart forever -- never pinnable, enrolment churn -- with no
+    // operator remedy, since no UI exposes this setting. A blank row
+    // carries no identity to protect or recover (unlike corrupt
+    // non-blank material), so it must take the first-use path.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, NOISE_STATIC_SETTING, "  \n").unwrap();
+    let first = load_or_create_noise_static(&db).expect("identity regenerated");
+    assert!(is_static_secret_hex(&first));
+    assert_eq!(load_or_create_noise_static(&db).unwrap(), first);
+}
+
+#[test]
+fn padded_sealed_row_loads_the_same_identity() {
+    // The plaintext is already trimmed before use; a sealed row with
+    // surrounding whitespace (legacy provisioning/restore padding)
+    // must not read as corrupt and demote a pinnable tablet to an
+    // ephemeral identity.
+    let db = kasirmu_core::migrations::fresh_db();
+    let secret = "ab".repeat(32);
+    let sealed = kasirmu_core::crypto::encrypt_lan_psk(&secret).unwrap();
+    kasirmu_core::Settings::set(&db, NOISE_STATIC_SETTING, &format!("  {sealed}\n")).unwrap();
+    assert_eq!(load_or_create_noise_static(&db).unwrap(), secret);
+}

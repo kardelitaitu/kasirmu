@@ -328,6 +328,11 @@ fn failure_next_attempt_never_before_backoff_at_sub_ms_now() {
         ts(now() + chrono::Duration::milliseconds(60_124))
     );
     // Exact millisecond now: no rounding up beyond the deadline.
+    // A fresh claim first: record_outcome only transitions a
+    // row still in `delivering`.
+    f.store
+        .execute("UPDATE webhook_deliveries SET status='delivering'", [])
+        .unwrap();
     let t = now() + chrono::Duration::milliseconds(123);
     record_outcome(&f.global, &f.store, "store-1", &claimed, &outcome, t).unwrap();
     assert_eq!(
@@ -1299,6 +1304,9 @@ async fn record_outcome_aged_failure_dead_letters_with_code() {
         .unwrap();
     let mut claimed = fabricated_claim(&f, now() - chrono::Duration::days(8));
     claimed.delivery_id = delivery_id;
+    f.store
+        .execute("UPDATE webhook_deliveries SET status='delivering'", [])
+        .unwrap();
     let outcome = SendOutcome::Transport { code: "timeout" };
     let (d, failed, dead) =
         record_outcome(&f.global, &f.store, "store-1", &claimed, &outcome, now()).unwrap();
@@ -1402,6 +1410,9 @@ async fn gone_410_for_deleted_endpoint_still_dead_letters() {
         .unwrap();
     let mut claimed = fabricated_claim(&f, now());
     claimed.delivery_id = delivery_id;
+    f.store
+        .execute("UPDATE webhook_deliveries SET status='delivering'", [])
+        .unwrap();
     crate::webhooks::delete_on(&f.global, "store-1", &f.endpoint_id).unwrap();
     let outcome = SendOutcome::HttpFailure {
         status: 410,
@@ -1778,6 +1789,16 @@ async fn send_claimed_defaults_corrupt_class_to_public_https() {
     // still defaults to the stricter public class rather than
     // trusting the stored spelling.
     let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    insert_delivery(
+        &f,
+        "del_fabricated",
+        "evt_1",
+        "delivering",
+        now(),
+        now(),
+        now(),
+    );
     let mut claimed = fabricated_claim(&f, now());
     claimed.endpoint.destination_class = "bogus".to_string();
     let sender = Arc::new(RecordingSender::default());
@@ -1817,4 +1838,63 @@ async fn ping_with_panicking_sender_reports_no_attempt() {
     assert!(!out.delivered);
     assert_eq!(out.reason, "no_attempt");
     assert!(out.delivery_id.is_some());
+}
+
+#[test]
+fn stale_outcome_never_resurrects_a_row_another_worker_finished() {
+    // Claim-race failure injection: worker A claims and sends
+    // slowly (lease expires, machine sleeps); worker B reclaims,
+    // redelivers and records `delivered`. Worker A's late failure
+    // outcome must not resurrect the row to `pending` for a third
+    // send, nor count as a fresh failure.
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    fan_out(&f.global, &f.store, "store-1", now()).unwrap();
+    let claimed = claim(&f.global, &f.store, "store-1", &cfg(), now(), None).unwrap();
+    assert_eq!(claimed.len(), 1);
+    // Worker B finishes the row while A is still in flight.
+    f.store
+        .execute(
+            "UPDATE webhook_deliveries SET status='delivered', lease_until=NULL, \
+             delivered_at=?1, updated_at=?1 WHERE id=?2",
+            rusqlite::params![ts(now()), claimed[0].delivery_id],
+        )
+        .unwrap();
+    let (delivered, failed, dead) = record_outcome(
+        &f.global,
+        &f.store,
+        "store-1",
+        &claimed[0],
+        &SendOutcome::HttpFailure {
+            status: 500,
+            retry_after: None,
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!((delivered, failed, dead), (0, 0, 0));
+    assert_eq!(delivery_status(&f.store).0, "delivered");
+
+    // Twin: a row cancelled in flight (endpoint deleted) stays
+    // cancelled when the in-flight attempt later reports success.
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    fan_out(&f.global, &f.store, "store-1", now()).unwrap();
+    let claimed = claim(&f.global, &f.store, "store-1", &cfg(), now(), None).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(
+        cancel_endpoint_deliveries(&f.store, &f.endpoint_id, now()).unwrap(),
+        1
+    );
+    let (delivered, failed, dead) = record_outcome(
+        &f.global,
+        &f.store,
+        "store-1",
+        &claimed[0],
+        &SendOutcome::Delivered { status: 200 },
+        now(),
+    )
+    .unwrap();
+    assert_eq!((delivered, failed, dead), (0, 0, 0));
+    assert_eq!(delivery_status(&f.store).0, "cancelled");
 }

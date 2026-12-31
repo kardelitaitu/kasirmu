@@ -102,6 +102,7 @@ interface HeldCartData {
   customerName?: string;
   tableNumber?: string;
   guestCount?: string;
+  includedTaxMinor?: number;
   partySize?: number;
   notes?: string;
   phone?: string;
@@ -286,6 +287,20 @@ function mergedBillHold(
   ];
   destParsed.tableNumber = destTable.name;
   destParsed.lines = combinedLines;
+  // The exclusive tax inside the combined total is the SUM of both tabs'
+  // stamps, like the total itself. Keeping only the destination stamp
+  // dropped the source tax from the record, so the merged bill's printed
+  // breakdown could never reconcile to its stored total. Writers stamp
+  // only a positive amount, so a zero sum removes the key rather than
+  // recording a tax that was never charged.
+  const combinedIncludedTaxMinor =
+    Math.max(0, readHeldCartPriceSettings(destFull.cart_data).includedTaxMinor) +
+    Math.max(0, readHeldCartPriceSettings(srcFull.cart_data).includedTaxMinor);
+  if (combinedIncludedTaxMinor > 0) {
+    destParsed.includedTaxMinor = combinedIncludedTaxMinor;
+  } else {
+    delete destParsed.includedTaxMinor;
+  }
   const guestCount = mergedGuestCount(srcParsed, destParsed);
   if (guestCount !== undefined) destParsed.guestCount = guestCount;
   const originalCustomer = destParsed.customerName;
@@ -2466,12 +2481,23 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [l10n],
   );
 
+  // Sequence guard for the sections load, same shape as loadSeqRef (TBL-02):
+  // loadSections re-runs on every session-token change, so a store/cashier
+  // switch starts a second load while the first is in flight, and a slower
+  // earlier answer landing last would resurrect the previous session
+  // sections -- whose chips filter the new session tables, and which
+  // handleAddSection would then persist into the new session
+  // restaurant.table_sections setting. The catch arm is guarded too: a
+  // superseded failure must not collapse a good list to [Main].
+  const sectionsSeqRef = useRef(0);
+
   // TBL-09: sections are stable metadata loaded independently of the table
   // page, so selecting a section never makes the other filters disappear and
   // empty sections stay representable. Non-fatal — the floor plan still works
   // if section loading fails.
   const loadSections = useCallback(async () => {
     if (!sessionToken) return;
+    const seq = ++sectionsSeqRef.current;
     try {
       const [data, customRaw] = await Promise.all([
         listSectionsScoped(sessionToken).catch(() => []),
@@ -2491,10 +2517,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // ignore invalid json in custom sections
         }
       }
+      if (seq !== sectionsSeqRef.current) return;
       const combined = Array.from(new Set(['Main', ...customSections, ...dbSections]));
       setSections(combined);
     } catch {
-      setSections(['Main']);
+      if (seq === sectionsSeqRef.current) setSections(['Main']);
     }
   }, [sessionToken]);
 
@@ -2714,7 +2741,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       if (tableModal.id) {
         const existing = tables.find((t) => t.id === tableModal.id);
-        if (!existing) return;
+        if (!existing) {
+          // Deleted on another terminal while this form was open: the plan
+          // has already dropped the table, so there is nothing to update.
+          // Report it inside the form (keeping the typed values) instead of
+          // returning silently, which left Save looking broken on retry.
+          setTableModalError(l10n.getString('tables-action-error'));
+          return;
+        }
         const updated = await updateTableScoped(sessionToken, editedTableDraft(existing, fields));
         setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
         setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));

@@ -1875,3 +1875,20 @@ async fn fanout_one_failed_enqueue_does_not_starve_later_endpoints() {
     events.sort();
     assert_eq!(events, ["complete_sale", "void_sale"]);
 }
+
+#[test]
+fn webhook_endpoint_and_row_debug_never_print_tokenised_url() {
+    let mut r = row(&["complete_sale"], true);
+    r.url = "https://e.com/hook?token=do-not-print-me".into();
+    let row_printed = format!("{r:?}");
+    assert!(!row_printed.contains("do-not-print-me"), "{row_printed}");
+    assert!(!row_printed.contains("e.com/hook"), "{row_printed}");
+    let public_printed = format!("{:?}", r.public());
+    assert!(
+        !public_printed.contains("do-not-print-me"),
+        "{public_printed}"
+    );
+    assert!(!public_printed.contains("e.com/hook"), "{public_printed}");
+    assert!(public_printed.contains("<redacted>"), "{public_printed}");
+    assert!(public_printed.contains("complete_sale"), "{public_printed}");
+}

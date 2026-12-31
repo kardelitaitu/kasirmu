@@ -320,21 +320,18 @@ async fn resolve_terminal_credentials(
             }
         };
         if let (Some(id), Some(secret)) = (stored_id, stored_secret) {
-            let still_resolves = {
-                let store = kasirmu_core::Store::new(&conn);
-                store
-                    .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &id)
-                    .ok()
-                    .flatten()
-                    .is_some()
-            };
-            if still_resolves {
+            // Exact row equality, not mere resolvability:
+            // `resolve_terminal_row_id` matches ANY row's id or device_id
+            // in the tenant, so a pairing copied from another till (or
+            // stored as this device's hostname) resolves while naming
+            // the wrong terminal in every minted claim.
+            if resolved_row.as_deref() == Some(id.as_str()) {
                 return Some((id, secret));
             }
             tracing::info!(
                 paired = %id,
                 device = %device_id,
-                "sync bootstrap: stored pairing no longer resolves — re-pairing under the current terminal row"
+                "sync bootstrap: stored pairing does not name this device's terminal row — re-pairing under the current terminal row"
             );
         }
     }

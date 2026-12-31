@@ -155,3 +155,42 @@ func TestMaskLicenseKeySurvivesRandomBytes(t *testing.T) {
 		_ = maskLicenseKey(string(buf))
 	}
 }
+
+func TestMaskLicenseKeySanitizesLineSeparatorsAndFormatRunes(t *testing.T) {
+	// The tail is attacker-controlled (req.Key). CR/LF are already
+	// neutralised, but U+2028/U+2029 are line/paragraph separators
+	// (Zl/Zp, not Cc) that log viewers and JSON-lines parsers can
+	// break lines on, and Cf runes (bidi override U+202E, zero-width
+	// space U+200B) can visually reorder or hide log text. None of
+	// them can appear in a generated key tail, so each must render
+	// as "?" exactly like a control rune.
+	in := strings.Repeat("A", 20) + "AB\u2028CD\u202eEF"
+	if got, want := maskLicenseKey(in), "...AB?CD?EF"; got != want {
+		t.Errorf("maskLicenseKey with U+2028/U+202E tail = %q, want %q", got, want)
+	}
+	in = strings.Repeat("A", 20) + "AB\u2029CD\u200bEF"
+	if got, want := maskLicenseKey(in), "...AB?CD?EF"; got != want {
+		t.Errorf("maskLicenseKey with U+2029/U+200B tail = %q, want %q", got, want)
+	}
+}
+
+func TestMaskEmailRefusesFormatRunesAndInvalidUTF8(t *testing.T) {
+	// The domain is echoed verbatim, so anything in it that is not
+	// plain graphic text reaches the log stream as-is: a bidi
+	// override can reorder the rendered line, and invalid UTF-8
+	// bytes are written raw. Both must mask entirely, like the
+	// control/space cases already refused.
+	for _, email := range []string{
+		"lead@exa\u202emple.com",
+		"le\u200bad@example.com",
+		"lead@example.com\xff",
+		"\xfflead@example.com",
+	} {
+		if got := maskEmail(email); got != "***" {
+			t.Errorf("maskEmail(%q) = %q, want ***", email, got)
+		}
+	}
+	if got := maskEmail("lead@example.com"); got != "l***@example.com" {
+		t.Errorf("maskEmail normal = %q, want l***@example.com", got)
+	}
+}

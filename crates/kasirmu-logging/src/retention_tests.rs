@@ -1284,3 +1284,165 @@ fn continuous_report_names_the_first_failure() {
     assert!(line.contains("first reason"), "{line}");
     assert!(!line.contains("second"), "{line}");
 }
+
+// ── Mutation pins (2026-12-30, Coding Agent #3 slice B) ─────────────
+// A 40-mutant manual batch over retention/visitor (20 killed) found
+// the shape/calendar edges, the suppressed-count reset, and the
+// writer's partial-write/flush-error behaviour below executing
+// without assertions. These tests kill those survivors.
+
+#[test]
+fn sweep_shape_and_calendar_edges_are_exact() {
+    let (_scratch, dir) = temp_dir("shape-edges");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    // Kept: a suffix after the stamp, a wrong separator at each of
+    // the three separator positions, 31st of 30-day months, and
+    // Feb 29 in an even non-leap year.
+    let kept: Vec<PathBuf> = [
+        "kasirmu.2026-09-01-00.log",
+        "kasirmu.2026x09-01-00",
+        "kasirmu.2026-09x01-00",
+        "kasirmu.2026-09-01x00",
+        "kasirmu.2026-09-31-00",
+        "kasirmu.2026-06-31-00",
+        "kasirmu.2026-11-31-00",
+        "kasirmu.2026-02-29-00",
+    ]
+    .iter()
+    .map(|name| backdated(&dir, name, 90))
+    .collect();
+    // Swept: Dec 31, Aug 31, and hour 23 are all real hourly stamps.
+    let swept: Vec<PathBuf> = [
+        "kasirmu.2026-12-31-00",
+        "kasirmu.2026-08-31-00",
+        "kasirmu.2026-09-01-23",
+    ]
+    .iter()
+    .map(|name| backdated(&dir, name, 90))
+    .collect();
+
+    let report = retainer.run_now();
+    assert_eq!(report.removed, 3, "only the real stamps: {report:?}");
+    for path in &kept {
+        assert!(path.exists(), "{path:?} is not an appender log file");
+    }
+    for path in &swept {
+        assert!(!path.exists(), "{path:?} is a real old log");
+    }
+}
+
+#[test]
+fn continuous_report_suppressed_count_resets_after_reporting() {
+    let (_scratch, dir) = temp_dir("suppressed-reset");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let failed = SweepReport {
+        removed: 0,
+        failed: vec![(dir.clone(), "read_dir: permission denied".to_owned())],
+    };
+    let t0 = Instant::now();
+    assert!(retainer.continuous_report_line(&failed, t0).is_some());
+    assert!(
+        retainer
+            .continuous_report_line(&failed, t0 + Duration::from_secs(1))
+            .is_none()
+    );
+    let second = retainer
+        .continuous_report_line(&failed, t0 + CONTINUOUS_REPORT_INTERVAL)
+        .expect("report after the window");
+    assert!(
+        second.contains("1 earlier failure report(s) suppressed"),
+        "{second}"
+    );
+    // The count was consumed by that report: one more suppression in
+    // the next window reports as one, not as a running total.
+    assert!(
+        retainer
+            .continuous_report_line(
+                &failed,
+                t0 + CONTINUOUS_REPORT_INTERVAL + Duration::from_secs(1)
+            )
+            .is_none()
+    );
+    let third = retainer
+        .continuous_report_line(&failed, t0 + CONTINUOUS_REPORT_INTERVAL * 2)
+        .expect("report after the second window");
+    assert!(
+        third.contains("1 earlier failure report(s) suppressed"),
+        "{third}"
+    );
+    assert!(!third.contains("2 earlier"), "{third}");
+}
+
+// A partial inner write must be reported as partial (so `write_all`
+// retries the rest instead of silently dropping bytes), a flush
+// error must propagate, and a failed flush -- disk full is the
+// realistic case -- must still run the due sweep, as a failed
+// write already does.
+#[test]
+fn writer_reports_partial_writes_and_flush_errors_and_still_sweeps() {
+    struct PartialFailWriter;
+    impl std::io::Write for PartialFailWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Ok(1)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "disk full",
+            ))
+        }
+    }
+
+    let (_scratch, dir) = temp_dir("partial-flush-fail");
+    let old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+    let (clock, _secs) = Clock::start();
+    let interval = Duration::from_millis(10);
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        interval,
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    await_interval(interval);
+
+    let mut writer = RetainerWriter::new(PartialFailWriter, Arc::clone(&retainer));
+    let written = std::io::Write::write(&mut writer, b"hello").unwrap();
+    assert_eq!(
+        written, 1,
+        "a partial write must not claim the whole buffer"
+    );
+    assert!(!old.exists(), "the due sweep runs on write");
+
+    let older = backdated(&dir, "kasirmu.2026-09-02-00", 90);
+    await_interval(interval);
+    let flushed = std::io::Write::flush(&mut writer);
+    assert!(
+        flushed.is_err(),
+        "the flush error must propagate: {flushed:?}"
+    );
+    assert!(
+        !older.exists(),
+        "a failed flush must still run the due sweep"
+    );
+}

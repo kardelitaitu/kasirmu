@@ -67,10 +67,16 @@ pub(crate) async fn daemon_interval(
     interval
 }
 
-/// One session-cleanup sweep over the in-memory session store: prune
-/// every session whose TTL has passed and report how many were removed.
-/// A poisoned store lock is logged and treated as a skipped cycle
-/// (0 pruned), never a panic: the daemon must outlive one bad holder.
+/// One session-cleanup sweep over the in-memory session store.
+///
+/// Drops every session whose TTL has passed and reports how many it pruned.
+/// A poisoned store lock is recovered, not skipped: pruning is a removal
+/// path, and removal recovers from poison (see
+/// `AppState::session_store_write_for_removal`) because skipping every
+/// cycle would leave expired sessions in the map for the life of the
+/// process -- nothing ever clears the poison. Recovery only drops expired
+/// entries, so it cannot grant access, and the poison is deliberately not
+/// cleared: `resolve_session` keeps failing closed on the same store.
 /// Extracted from the daemon loop so the sweep is drivable without a
 /// Tauri app.
 pub(crate) fn sweep_expired_sessions(
@@ -78,9 +84,14 @@ pub(crate) fn sweep_expired_sessions(
         std::collections::HashMap<String, kasirmu_core::session::SessionContext>,
     >,
 ) -> usize {
-    let Ok(mut store) = session_store.write() else {
-        tracing::warn!("session store lock poisoned — skipping cleanup cycle");
-        return 0;
+    let mut store = match session_store.write() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            tracing::warn!(
+                "session store lock poisoned; recovering guard to prune expired sessions"
+            );
+            poisoned.into_inner()
+        }
     };
     let before = store.len();
     store.retain(|token, ctx| {
@@ -156,6 +167,57 @@ pub(crate) async fn memo_push_phase_two(
     rows: &[kasirmu_core::sync_client::MemoPushRow],
 ) -> Result<kasirmu_core::sync_client::MemoSyncAck, kasirmu_core::sync_client::SyncHttpError> {
     kasirmu_core::sync_client::push_memos_to_server(config, rows).await
+}
+
+/// What one memo-expiry tick did, for the daemon log and for tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemoTickOutcome {
+    /// No cloud sync configured: the sweep ran alone. (An empty snapshot still pushes.)
+    Idle,
+    /// Phase one swept and phase two pushed this many rows.
+    Pushed { upserted: usize, deleted: usize },
+    /// Phase one swept; phase two could not reach the server.
+    PushFailed,
+}
+
+/// One memo-expiry tick: local retention, then the cloud push.
+///
+/// Split out of the daemon loop for the same reason as the retention and
+/// chain ticks - the rule is testable, the cadence is the caller's. The lock
+/// acquisition and the HTTP await stay in this order: phase one takes the
+/// guard and lets it die before phase two awaits, because the Store borrow is
+/// not Send.
+pub(crate) async fn memo_expiry_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    now: &str,
+) -> MemoTickOutcome {
+    let Some((config, snapshot)) = memo_sweep_phase_one(db, now).await else {
+        return MemoTickOutcome::Idle;
+    };
+    match memo_push_phase_two(&config, &snapshot).await {
+        Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
+            tracing::info!(
+                "memo cloud push: {} upserted, {} deleted",
+                ack.upserted,
+                ack.deleted
+            );
+            MemoTickOutcome::Pushed {
+                upserted: ack.upserted as usize,
+                deleted: ack.deleted as usize,
+            }
+        }
+        Ok(_) => MemoTickOutcome::Pushed {
+            upserted: 0,
+            deleted: 0,
+        },
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "memo cloud push failed (retries next tick)"
+            );
+            MemoTickOutcome::PushFailed
+        }
+    }
 }
 
 /// Phase 1 of the memo daemon: the three local sweeps plus the outbound
@@ -260,8 +322,12 @@ pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
 
 fn spawn_prune_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
+    // `start_prune_task` spawns its own loop and returns, so this
+    // launcher is a one-shot: registering it as a daemon reported
+    // "prune daemon exited unexpectedly" on every boot and put the
+    // healthy loop in the registry's dead set.
     let prune_db = app.state::<AppState>().db.clone();
-    platform_startup::spawn_daemon("prune daemon", async move {
+    platform_startup::spawn_once("prune daemon", async move {
         platform_sync::daemon::SyncDaemon::start_prune_task(prune_db);
     });
 }
@@ -363,29 +429,7 @@ fn spawn_memo_expiry_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                // Phase 1 — local sweeps + snapshot, under one lock
-                // acquisition with NO awaits inside the block: the
-                // `Store` borrow of the guard is not `Send`, so the
-                // guard must die here, lexically, before the HTTP
-                // await below.
-                let push_state = memo_sweep_phase_one(&db, &now).await;
-                // Phase 2 — HTTP push, no lock or borrow held.
-                if let Some((config, snapshot)) = push_state {
-                    match memo_push_phase_two(&config, &snapshot).await {
-                        Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
-                            tracing::info!(
-                                "memo cloud push: {} upserted, {} deleted",
-                                ack.upserted,
-                                ack.deleted
-                            )
-                        }
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "memo cloud push failed (retries next tick)"
-                        ),
-                    }
-                }
+                memo_expiry_tick(&db, &now).await;
             }
         });
     }
@@ -412,11 +456,7 @@ fn spawn_topology_retention_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
                 daemon_interval(std::time::Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let conn = db.lock().await;
-                match commands::topology::cleanup_old_topology_revisions(
-                    &conn,
-                    commands::topology::TOPOLOGY_REVISION_RESTORABLE_KEEP,
-                ) {
+                match topology_revision_tick(&db).await {
                     Ok(n) if n > 0 => {
                         tracing::info!("topology revision retention: deflated {n} snapshot(s)")
                     }
@@ -456,61 +496,7 @@ fn spawn_audit_retention_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                // Resolve the tier ONCE per tick from the global DB,
-                // the same read model the caps command projects from.
-                // `audit_retention_tier` owns the inverted
-                // fail-closed rule: no valid row, no sweep.
-                let tier = {
-                    let conn = db.lock().await;
-                    audit_retention_tier_for(&conn)
-                };
-                let Some(tier) = tier else {
-                    tracing::warn!(
-                        "audit retention sweep: no valid subscription row — skipping tick (fail-closed)"
-                    );
-                    continue;
-                };
-                // Global DB first…
-                {
-                    let conn = db.lock().await;
-                    match audit_sweep_with_tier(&conn, &tier, &now) {
-                        Ok(n) if n > 0 => tracing::info!(
-                            "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
-                            tier.name()
-                        ),
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            error = %e,
-                            "audit retention sweep (global) failed"
-                        ),
-                    }
-                }
-                // …then every open per-store DB (the audit screen's
-                // rows live there; closed stores are swept on open by
-                // the next tick after re-open).
-                for store_id in db_manager.open_store_ids() {
-                    let Ok(conn) = db_manager.open_store(&store_id) else {
-                        tracing::warn!(store_id, "audit retention sweep: store db unavailable");
-                        continue;
-                    };
-                    let Ok(db) = conn.lock() else {
-                        tracing::warn!(store_id, "audit retention sweep: store db lock poisoned");
-                        continue;
-                    };
-                    let store = kasirmu_core::db::Store::new(&db);
-                    match store.sweep_audit_retention(&tier, &now) {
-                        Ok(n) if n > 0 => tracing::info!(
-                            store_id,
-                            "audit retention sweep: deleted {n} expired audit row(s) (tier: {})",
-                            tier.name()
-                        ),
-                        Ok(_) => {}
-                        Err(e) => tracing::warn!(
-                            error = %e, store_id,
-                            "audit retention sweep failed"
-                        ),
-                    }
-                }
+                audit_retention_tick(&db, &db_manager, &now).await;
             }
         });
     }
@@ -535,12 +521,10 @@ fn spawn_trash_purge_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
             // First tick fires immediately: startup sweep, then hourly.
             loop {
                 interval.tick().await;
-                let conn = db.lock().await;
-                let store = kasirmu_core::db::Store::new(&conn);
-                match store.purge_expired_trash() {
-                    Ok(counts) if counts.users > 0 || counts.roles > 0 => tracing::info!(
-                        users = counts.users,
-                        roles = counts.roles,
+                match trash_purge_tick(&db).await {
+                    Ok((users, roles)) if users > 0 || roles > 0 => tracing::info!(
+                        users,
+                        roles,
                         "trash purge sweep: erased expired staff/role trash entries"
                     ),
                     Ok(_) => {}
@@ -571,78 +555,194 @@ fn spawn_audit_chain_verification_daemon<R: tauri::Runtime>(app: &tauri::App<R>)
             // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;
-                // Verify the global DB first.
-                {
-                    let conn = chain_db.lock().await;
-                    let store = kasirmu_core::db::Store::new(&conn);
-                    match store.verify_audit_chain() {
-                        Ok(result) if result.is_valid => {
-                            tracing::debug!(
-                                checked = result.total_checked,
-                                "audit chain verification (global): hash chain is valid"
-                            );
-                        }
-                        Ok(result) => {
-                            tracing::error!(
-                                checked = result.total_checked,
-                                broken_at_id = ?result.broken_at_id,
-                                failure = ?result.failure,
-                                checkpoint_present = result.checkpoint_present,
-                                "CRITICAL: audit log (global) hash chain integrity check FAILED — audit tampering detected"
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                error = %e,
-                                "audit chain verification (global) query failed"
-                            );
-                        }
-                    }
-                }
-                // Then verify every open per-store DB.
-                for store_id in chain_db_manager.open_store_ids() {
-                    let Ok(conn) = chain_db_manager.open_store(&store_id) else {
-                        tracing::warn!(store_id, "audit chain verification: store db unavailable");
-                        continue;
-                    };
-                    let Ok(db) = conn.lock() else {
-                        tracing::warn!(
-                            store_id,
-                            "audit chain verification: store db lock poisoned"
-                        );
-                        continue;
-                    };
-                    let store = kasirmu_core::db::Store::new(&db);
-                    match store.verify_audit_chain() {
-                        Ok(result) if result.is_valid => {
-                            tracing::debug!(
-                                store_id,
-                                checked = result.total_checked,
-                                "audit chain verification: hash chain is valid"
-                            );
-                        }
-                        Ok(result) => {
-                            tracing::error!(
-                                store_id,
-                                checked = result.total_checked,
-                                broken_at_id = ?result.broken_at_id,
-                                failure = ?result.failure,
-                                checkpoint_present = result.checkpoint_present,
-                                "CRITICAL: audit log hash chain integrity check FAILED — audit tampering detected"
-                            );
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                store_id,
-                                error = %e,
-                                "audit chain verification query failed"
-                            );
-                        }
-                    }
-                }
+                audit_chain_verify_tick(&chain_db, &chain_db_manager).await;
             }
         });
     }
+}
+
+/// One topology-retention tick: deflate restorable snapshots beyond the newest
+/// `keep` per branch, leaving every row's who/when/why intact.
+///
+/// Split out of the daemon loop so the rule can be driven directly; the loop
+/// keeps the cadence. Returns how many snapshots were deflated, or the error
+/// text the loop logs and moves on from.
+pub(crate) async fn topology_revision_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+) -> Result<usize, String> {
+    let conn = db.lock().await;
+    commands::topology::cleanup_old_topology_revisions(
+        &conn,
+        commands::topology::TOPOLOGY_REVISION_RESTORABLE_KEEP,
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// One staff/role trash-purge tick: erase trash entries whose retention window
+/// closed. Returns `(users, roles)` erased, or the error text the loop logs.
+///
+/// Split out of the daemon loop for the same reason as the other ticks: the
+/// sweep is the rule, the hourly cadence is the caller's.
+pub(crate) async fn trash_purge_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+) -> Result<(usize, usize), String> {
+    let conn = db.lock().await;
+    let store = kasirmu_core::db::Store::new(&conn);
+    match store.purge_expired_trash() {
+        Ok(counts) => Ok((counts.users, counts.roles)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// One audit-chain verification tick over the global database and every open store.
+///
+/// Split out of the daemon loop for the same reason as the retention tick: the
+/// rule is what matters, the cadence is the caller's. Returns how many chain
+/// rows the global database checked and how many open stores answered with a
+/// BROKEN chain, so a test can tell "verified and fine" from "never looked".
+pub(crate) async fn audit_chain_verify_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    db_manager: &platform_core::StoreDatabaseManager,
+) -> (usize, usize) {
+    let mut global_checked: usize = 0;
+    {
+        let conn = db.lock().await;
+        let store = kasirmu_core::db::Store::new(&conn);
+        match store.verify_audit_chain() {
+            Ok(result) => {
+                global_checked = result.total_checked as usize;
+                if result.is_valid {
+                    tracing::debug!(
+                        checked = result.total_checked,
+                        "audit chain verification (global): hash chain is valid"
+                    );
+                } else {
+                    tracing::error!(
+                        checked = result.total_checked,
+                        broken_at_id = ?result.broken_at_id,
+                        failure = ?result.failure,
+                        checkpoint_present = result.checkpoint_present,
+                        "CRITICAL: audit log (global) hash chain integrity check FAILED -- audit tampering detected"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "audit chain verification (global) query failed"
+                );
+            }
+        }
+    }
+    let mut broken_stores = 0;
+    for store_id in db_manager.open_store_ids() {
+        let Ok(conn) = db_manager.open_store(&store_id) else {
+            tracing::warn!(store_id, "audit chain verification: store db unavailable");
+            continue;
+        };
+        let Ok(guard) = conn.lock() else {
+            tracing::warn!(store_id, "audit chain verification: store db lock poisoned");
+            continue;
+        };
+        let store = kasirmu_core::db::Store::new(&guard);
+        match store.verify_audit_chain() {
+            Ok(result) if result.is_valid => {
+                tracing::debug!(
+                    store_id,
+                    checked = result.total_checked,
+                    "audit chain verification: hash chain is valid"
+                );
+            }
+            Ok(result) => {
+                broken_stores += 1;
+                tracing::error!(
+                    store_id,
+                    checked = result.total_checked,
+                    broken_at_id = ?result.broken_at_id,
+                    failure = ?result.failure,
+                    checkpoint_present = result.checkpoint_present,
+                    "CRITICAL: audit log hash chain integrity check FAILED -- audit tampering detected"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    store_id,
+                    error = %e,
+                    "audit chain verification query failed"
+                );
+            }
+        }
+    }
+    (global_checked, broken_stores)
+}
+/// One audit-retention tick across the global database and every open store.
+///
+/// Split out of the daemon loop so the fail-closed decision and the two sweep
+/// arms are reachable without waiting fifteen minutes: the caller owns the
+/// cadence, this owns the rule. Returns `None` when no valid subscription row
+/// could be read — a tick that must not purge anything — and otherwise the
+/// rows deleted from the global database and from every open store.
+pub(crate) async fn audit_retention_tick(
+    db: &tokio::sync::Mutex<rusqlite::Connection>,
+    db_manager: &platform_core::StoreDatabaseManager,
+    now: &str,
+) -> Option<(usize, usize)> {
+    let tier = {
+        let conn = db.lock().await;
+        audit_retention_tier_for(&conn)
+    };
+    let Some(tier) = tier else {
+        tracing::warn!(
+            "audit retention sweep: no valid subscription row -- skipping tick (fail-closed)"
+        );
+        return None;
+    };
+    let mut global_deleted = 0;
+    {
+        let conn = db.lock().await;
+        match audit_sweep_with_tier(&conn, &tier, now) {
+            Ok(n) if n > 0 => {
+                tracing::info!(
+                    "audit retention sweep (global): deleted {n} expired audit row(s) (tier: {})",
+                    tier.name()
+                );
+                global_deleted = n;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                error = %e,
+                "audit retention sweep (global) failed"
+            ),
+        }
+    }
+    let mut store_deleted = 0;
+    for store_id in db_manager.open_store_ids() {
+        let Ok(conn) = db_manager.open_store(&store_id) else {
+            tracing::warn!(store_id, "audit retention sweep: store db unavailable");
+            continue;
+        };
+        let Ok(guard) = conn.lock() else {
+            tracing::warn!(store_id, "audit retention sweep: store db lock poisoned");
+            continue;
+        };
+        let store = kasirmu_core::db::Store::new(&guard);
+        match store.sweep_audit_retention(&tier, now) {
+            Ok(n) if n > 0 => {
+                tracing::info!(
+                    store_id,
+                    "audit retention sweep: deleted {n} expired audit row(s) (tier: {})",
+                    tier.name()
+                );
+                store_deleted += n;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                error = %e, store_id,
+                "audit retention sweep failed"
+            ),
+        }
+    }
+    Some((global_deleted, store_deleted))
 }
 
 /// Resolve the tier the audit retention sweep may purge under, or

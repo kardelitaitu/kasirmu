@@ -131,7 +131,7 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 		keyRec.Set("max_pos_instances", maxPOS)
 		keyRec.Set("allowed_types", allowedTypes)
 		keyRec.Set("notes", fmt.Sprintf("Enterprise self-serve trial; approval code %s; tenant %s",
-			req.ApprovalCode[:4]+"****", tenant.Id))
+			maskLicenseKey(req.ApprovalCode), tenant.Id))
 
 		if saveErr := app.Save(keyRec); saveErr != nil {
 			log.Printf("enterprise-trial: failed to save license key: %v", saveErr)
@@ -158,7 +158,7 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		log.Printf("enterprise-trial: code %s accepted, minted key %s for %s (30-day Enterprise trial)",
-			req.ApprovalCode[:4]+"****", maskLicenseKey(licenseKey), req.Email)
+			maskLicenseKey(req.ApprovalCode), maskLicenseKey(licenseKey), maskEmail(req.Email))
 
 		return e.JSON(http.StatusOK, EnterpriseTrialResponse{
 			Status:     "trial_key_minted",

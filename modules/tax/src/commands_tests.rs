@@ -1759,3 +1759,162 @@ fn legacy_update_preserve_triggers_each_stand_alone() {
         );
     }
 }
+
+// ── Archived-rate and batch-edge mutation pins ──────────────────────
+
+/// An archived (soft-deleted) rate stays hidden from every command
+/// door, not just the list: dependency counts answer the typed
+/// `NotFound` the door documents for "unknown (or archived)" instead
+/// of reading the archived row's real counts, neither update arm
+/// resurrects it, and assigning it to a category refuses while
+/// leaving the category's live assignment untouched.
+/// Mutation-proven: an existence check that counts archived rows
+/// (`SELECT COUNT(*) ... WHERE id = ?1` without the active filter)
+/// in `run_tax_rate_dependency_counts` previously survived the
+/// whole crate — the unknown-id pin cannot see it, because a
+/// never-existing id is absent under both checks.
+#[test]
+fn archived_rate_stays_hidden_from_counts_update_and_assignment() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let live = run_create_tax_rate(&conn, &create_args("Live", 500)).unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+    run_delete_tax_rate(&conn, &rate.id).unwrap();
+
+    match run_tax_rate_dependency_counts(&conn, &rate.id) {
+        Err(CoreError::NotFound { entity, id }) => {
+            assert_eq!(entity, "tax_rate");
+            assert_eq!(id, rate.id);
+        }
+        other => panic!("archived counts must refuse as NotFound, got {other:?}"),
+    }
+
+    // Neither update arm resurrects the archived row.
+    let mut scoped = update_args(&rate.id, "Zombie", 500);
+    scoped.location_id = Some("default".into());
+    for args in [update_args(&rate.id, "Zombie", 500), scoped] {
+        assert!(
+            matches!(
+                run_update_tax_rate(&conn, &args),
+                Err(CoreError::NotFound {
+                    entity: "tax_rate",
+                    ..
+                })
+            ),
+            "updating an archived rate must refuse as NotFound"
+        );
+    }
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "the archived rate was not resurrected");
+    assert_eq!(rows[0].id, live.id);
+
+    // Assigning the archived rate refuses and preserves the live
+    // assignment seeded after the archive.
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![live.id.clone()],
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            run_set_category_tax_rates(
+                &conn,
+                &SetCategoryTaxRatesArgs {
+                    category_id: "cat-1".into(),
+                    tax_rate_ids: vec![rate.id.clone()],
+                },
+            ),
+            Err(CoreError::NotFound {
+                entity: "tax_rate",
+                ..
+            })
+        ),
+        "assigning an archived rate must refuse as NotFound"
+    );
+    assert_eq!(
+        run_list_category_tax_rates(&conn).unwrap()[0].tax_rate_ids,
+        vec![live.id],
+        "the refused assignment left the live assignment untouched"
+    );
+}
+
+/// The rounding-mode batch read is total over its input shape: an
+/// empty batch is an empty map (not a refusal — a caller with no
+/// rates to resolve has nothing to fault), and duplicate or unknown
+/// ids collapse to one `None` entry each instead of erroring or
+/// dropping the known neighbours. Mutation-proven: refusing an
+/// empty batch in `run_list_tax_rate_rounding_modes` previously
+/// survived the whole crate.
+#[test]
+fn rounding_mode_batch_empty_duplicate_and_unknown_ids_are_total() {
+    let conn = temp_conn();
+    assert!(
+        run_list_tax_rate_rounding_modes(&conn, &[])
+            .unwrap()
+            .is_empty(),
+        "an empty batch reads as an empty map"
+    );
+
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    let modes =
+        run_list_tax_rate_rounding_modes(&conn, &[&rate.id, &rate.id, "ghost-rate"]).unwrap();
+    assert_eq!(modes.len(), 2, "duplicates collapse to one entry");
+    assert_eq!(modes.get(&rate.id), Some(&None));
+    assert_eq!(modes.get("ghost-rate"), Some(&None));
+}
+
+/// A category assignment set is a set: naming the same rate twice
+/// stores one junction row, and clearing the set removes the
+/// category from the listing entirely rather than leaving an
+/// empty-ids row a consumer would read as "assigned to nothing
+/// yet still configured".
+#[test]
+fn category_assignment_dedupes_and_clear_omits_the_row() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone(), rate.id.clone()],
+        },
+    )
+    .unwrap();
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].tax_rate_ids,
+        vec![rate.id],
+        "a duplicated rate id stores exactly one assignment"
+    );
+
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(
+        run_list_category_tax_rates(&conn).unwrap().is_empty(),
+        "a cleared category is omitted, not listed with empty ids"
+    );
+}

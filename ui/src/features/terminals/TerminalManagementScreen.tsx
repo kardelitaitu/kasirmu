@@ -399,16 +399,28 @@ function useTerminalList(sessionToken: string, l10n: L10n) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  // Sequence guard, same shape as the shifts screen: a session switch (or
+  // a write's re-read racing an earlier one) starts a second load while the
+  // first is in flight, and a slower earlier answer landing last would
+  // resurrect the previous session's terminals -- whose Edit/Delete/Bind
+  // actions would then run under the new session's token against terminal
+  // ids it does not own. The error and spinner arms are guarded too: a
+  // superseded failure must not blank a good list, and a superseded load
+  // must not clear the spinner while the current load is still reading.
+  const loadSeq = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const stale = () => loadSeq.current !== seq;
     setLoading(true);
     setError(null);
     try {
       const data = await listTerminalsScoped(sessionToken);
-      setTerminals(asArray<typeof data[number]>(data));
+      if (!stale()) setTerminals(asArray<typeof data[number]>(data));
     } catch {
-      setError(l10n.getString('terminal-error-load'));
+      if (!stale()) setError(l10n.getString('terminal-error-load'));
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }, [l10n, sessionToken]);
 

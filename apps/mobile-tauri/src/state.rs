@@ -594,15 +594,19 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
 }
 
 /// The one terminal-identity classifier: surrounding whitespace is
-/// paste/legacy noise, and a blank identity is an absent one (unpaired),
-/// never a device id peers can share. Boot seeding (`read_terminal_id`)
-/// and the LAN daemon both go through here, because the cached field is
-/// not only seeded at boot — the health flow can adopt a legacy
-/// provisioning row into the cache verbatim after boot, so a consumer
-/// that trusts the cache verbatim can present a blank/padded identity
-/// that the next boot would read back trimmed or absent.
+/// paste/legacy noise, a blank identity is an absent one (unpaired),
+/// never a device id peers can share, and a control-carrying value is
+/// garbled material refused outright — the same strict judgement the
+/// health and stock doors apply, so boot seeding cannot present LAN
+/// peers or table leases an identity those doors refuse (one tablet,
+/// two bindings). Boot seeding (`read_terminal_id`) and the LAN daemon
+/// both go through here, because the cached field is not only seeded
+/// at boot — the health flow can adopt a legacy provisioning row into
+/// the cache verbatim after boot, so a consumer that trusts the cache
+/// verbatim can present a blank/padded/garbled identity that the next
+/// boot would read back trimmed or absent.
 pub(crate) fn normalize_terminal_id(id: Option<String>) -> Option<String> {
-    foundation::identity::trimmed_identity(id)
+    foundation::identity::trimmed_identity_strict_control(id)
 }
 
 /// The persisted terminal identity (`device.terminal_id`, written by the

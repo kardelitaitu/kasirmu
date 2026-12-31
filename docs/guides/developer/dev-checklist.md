@@ -111,7 +111,7 @@ Re-verified 2026-12-25. The prior version's third row named `StaffManagementScre
 
 | Screen | Gate check | Unlocked when |
 |--------|-----------|---------------|
-| `terminals/TerminalManagementScreen.tsx:164` | `caps !== null && caps.maxPosInstances !== null && caps.terminalCount >= caps.maxPosInstances` | `maxPosInstances: null` (unlimited) |
+| `terminals/TerminalManagementScreen.tsx:169` | `caps !== null && caps.maxPosInstances !== null && caps.terminalCount >= caps.maxPosInstances` | `maxPosInstances: null` (unlimited) |
 | `locations/TopologyScreen.tsx:627` | `caps !== null && caps.maxLocations !== null && caps.locationCount >= caps.maxLocations` | `maxLocations: null` (unlimited) |
 
 > Whether the **staff** quota is surfaced in a screen at all is left open rather than invented here: `maxStaffUsers` exists on the generated caps DTO in `ui/src/api/generated/tablet.ts` (grep `maxStaffUsers`; no line pin — the generated file moves with every specta landing), aliased by `ui/src/api/subscription.ts` and is exercised by `StaffManagementScreen.test.tsx`, but no production screen reads it in this tree. Flagged for the owner — do not re-add a row without a file:line.

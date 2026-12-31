@@ -58,6 +58,12 @@ pub type DbConnection = Arc<std::sync::Mutex<rusqlite::Connection>>;
 /// including the `0.00025` (JPY→KWD) extreme.
 const RATE_SCALE: f64 = 1_000_000.0;
 
+/// Upper bound on the Frankfurter response body. A real answer is a
+/// few kilobytes (~30 rates); the cap stops a broken or hostile
+/// endpoint streaming arbitrary bytes into memory inside the client
+/// timeout, which bounds time but not size.
+const MAX_RATE_RESPONSE_BYTES: usize = 1024 * 1024;
+
 /// Convert an untrusted `f64` API rate to fixed-point `rate_millionths`.
 ///
 /// Returns `None` for values that must never reach the repository:
@@ -347,7 +353,7 @@ impl RateSyncDaemon {
 
         // Fetch rates from the API (Frankfurter in production).
         let url = format!("{api_base_url}/latest?from={base_currency}");
-        let resp = match client.get(&url).send().await {
+        let mut resp = match client.get(&url).send().await {
             Ok(r) => r,
             Err(e) => {
                 let err_msg = format!("HTTP request failed: {e}");
@@ -361,7 +367,52 @@ impl RateSyncDaemon {
             }
         };
 
-        let parsed: FrankfurterResponse = match resp.json().await {
+        // A non-2xx answer is a failed fetch, whatever its body holds:
+        // a 500 from a caching layer can serve a stale rates-shaped
+        // body, and the no-redirect client surfaces a 3xx with its
+        // body intact. Parsing either as rates would overwrite good
+        // stored rates and clear the recorded error, reporting a healthy
+        // sync that never happened. Refuse before parsing.
+        if !resp.status().is_success() {
+            let err_msg = format!("HTTP request failed: status {}", resp.status());
+            tracing::error!(error = ?err_msg, "rate sync fetch refused");
+            let mut s = daemon_status.write().await;
+            s.last_sync_at =
+                Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            s.last_error = Some(err_msg);
+            s.rates_updated = 0;
+            return;
+        }
+
+        // Bounded body read: `resp.json()` would buffer however many
+        // bytes the endpoint streams. Read in chunks and refuse past
+        // the cap before any of it is parsed or stored.
+        let mut body: Vec<u8> = Vec::new();
+        let body_result: Result<(), String> = loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body.len() + chunk.len() > MAX_RATE_RESPONSE_BYTES {
+                        break Err(format!(
+                            "rate sync response too large: exceeds {MAX_RATE_RESPONSE_BYTES} bytes"
+                        ));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => break Ok(()),
+                Err(e) => break Err(format!("HTTP request failed: {e}")),
+            }
+        };
+        if let Err(err_msg) = body_result {
+            tracing::error!(error = ?err_msg, "rate sync fetch refused");
+            let mut s = daemon_status.write().await;
+            s.last_sync_at =
+                Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            s.last_error = Some(err_msg);
+            s.rates_updated = 0;
+            return;
+        }
+
+        let parsed: FrankfurterResponse = match serde_json::from_slice(&body) {
             Ok(p) => p,
             Err(e) => {
                 let err_msg = format!("JSON parse failed: {e}");
@@ -400,6 +451,33 @@ impl RateSyncDaemon {
             s.last_error = Some(msg);
             s.rates_updated = 0;
             return;
+        }
+
+        // A future-dated response must never be stored: latest-rate
+        // selection orders by effective_date descending, so one
+        // future row becomes the effective rate indefinitely and
+        // every later legitimate sync inserts earlier dates that
+        // never win again — rates frozen at the bad values while
+        // each cycle reports success. The Frankfurter date is the
+        // ECB reference date and is never in the future; one day of
+        // slack covers timezone edges. An unparsable date is left to
+        // the repository, whose per-rate refusals surface through
+        // the zero-stored error below.
+        if let Ok(effective) = chrono::NaiveDate::parse_from_str(parsed.date.trim(), "%Y-%m-%d") {
+            let latest_legitimate = chrono::Utc::now().date_naive() + chrono::Duration::days(1);
+            if effective > latest_legitimate {
+                let msg = format!(
+                    "Frankfurter response refused: future effective date {}",
+                    parsed.date
+                );
+                tracing::error!(error = %msg, "rate sync response refused");
+                let mut s = daemon_status.write().await;
+                s.last_sync_at =
+                    Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                s.last_error = Some(msg);
+                s.rates_updated = 0;
+                return;
+            }
         }
 
         // All rates returned are FROM base_currency TO target_currency
@@ -475,7 +553,19 @@ impl RateSyncDaemon {
         s.last_sync_at =
             Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         s.rates_updated = result;
-        s.last_error = None;
+        // Storing nothing is not a success: an empty rates map, every
+        // rate rejected as out-of-range, or every upsert refused
+        // (garbage date, unknown codes) leaves stored rates exactly
+        // as stale as before the cycle. Clearing the error there
+        // reports a healthy sync that never happened. Partial
+        // storage stays a success — the valid rates did land.
+        s.last_error = if result == 0 {
+            Some(format!(
+                "rate sync stored no rates ({count} returned for {effective_date})"
+            ))
+        } else {
+            None
+        };
     }
 
     /// Gracefully stop the background rate sync daemon.

@@ -315,3 +315,109 @@ fn deleting_a_product_does_not_erase_a_sold_lines_margin() {
     assert_eq!(rows[0].unit_cost_minor, 300);
     assert_eq!(rows[0].margin_minor, 700);
 }
+
+/// Mutation pin: the sale filter must isolate one sale from another, and
+/// the row identity fields must come from their own columns (a name that
+/// differs from the SKU, and the persisted sale-line id).
+#[test]
+fn margin_query_isolates_one_sale_and_reports_line_identity() {
+    let conn = fresh();
+    seed_product(&conn, "ISO-A", 1000, 300);
+    conn.execute(
+        "UPDATE products SET name = 'Alpha Widget' WHERE sku = 'ISO-A'",
+        [],
+    )
+    .unwrap();
+    seed_product(&conn, "ISO-B", 2000, 500);
+    let first = complete_sale(&conn, &[("ISO-A", 1, 1000)]);
+    let _second = complete_sale(&conn, &[("ISO-B", 1, 2000)]);
+
+    let rows = query_sale_lines_with_margin(&conn, &first).unwrap();
+    assert_eq!(rows.len(), 1, "only the requested sale's lines");
+    assert_eq!(rows[0].sku, "ISO-A");
+    assert_eq!(rows[0].name, "Alpha Widget");
+    let persisted_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            params![first],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows[0].sale_line_id, persisted_id);
+}
+
+/// Mutation pin: rows follow `line_position`, not insertion order.
+#[test]
+fn margin_query_orders_by_line_position_not_insertion() {
+    let conn = fresh();
+    seed_product(&conn, "ORD-A", 1000, 300);
+    seed_product(&conn, "ORD-B", 2000, 500);
+    let sale_id = complete_sale(&conn, &[("ORD-A", 1, 1000), ("ORD-B", 1, 2000)]);
+    conn.execute(
+        "UPDATE sale_lines SET line_position = CASE sku \
+         WHEN 'ORD-A' THEN 20 WHEN 'ORD-B' THEN 10 END \
+         WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    let skus: Vec<&str> = rows.iter().map(|row| row.sku.as_str()).collect();
+    assert_eq!(skus, ["ORD-B", "ORD-A"]);
+}
+
+/// Mutation pin: a legacy line with no name/cost snapshot and no product
+/// row falls back to the SKU for its name and 0 for its cost, so the
+/// margin is the whole line total rather than NULL/error.
+#[test]
+fn margin_query_legacy_line_without_product_falls_back_to_sku_and_zero_cost() {
+    let conn = fresh();
+    seed_product(&conn, "LEG-M", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("LEG-M", 2, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'LEG-M'", [])
+        .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "LEG-M");
+    assert_eq!(rows[0].unit_cost_minor, 0);
+    assert_eq!(rows[0].margin_minor, 2000);
+    assert_eq!(rows[0].margin_percent, 100.0);
+}
+
+/// Mutation pin: a legacy line (no product_id) whose SKU now exists in
+/// two tenants resolves to exactly one product — the first by id — so
+/// the line is neither duplicated nor priced from the other tenant.
+#[test]
+fn margin_query_legacy_line_with_duplicate_sku_picks_first_product_once() {
+    let conn = fresh();
+    seed_product(&conn, "LEG-DUP", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("LEG-DUP", 1, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'LEG-DUP'", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('a-tenant', 'LEG-DUP', 'Alpha', 1000, 'USD', 't1', 300), \
+                ('z-tenant', 'LEG-DUP', 'Zeta', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(rows[0].name, "Alpha");
+    assert_eq!(rows[0].unit_cost_minor, 300);
+    assert_eq!(rows[0].margin_minor, 700);
+}

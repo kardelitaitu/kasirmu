@@ -19176,3 +19176,896 @@ Two full `--lib` sweeps came back **identical**: **10533/11909 = 88.45%** both t
 What bought it, in order: `setup_daemons.rs` 59.1% -> 72.2% across rounds 397-399 (memo sweep phase one, memo push phase two, audit retention), plus the own-ports projection in `setup_local_api.rs` (35.8% -> 40.8% in round 395). Every one of them is the same move: **name the phase, hand it the values it needs, test the rule instead of the timer.**
 
 Where the crate stands: **88.45% measured, 86.4 floor**, 86 files. The dark that is left is the enabled-path half of `setup_lan`'s boot step (209), `AppState::new` (156, blocked by its concrete `AppHandle` field), `app_setup::configure` (113, same block) and `setup_local_api`'s remaining spawn scaffolding (94).
+
+## Round 401 — 2026-12-30 · the uplink frame arms leave the boot closure
+
+**Where the dark was.** `apps/desktop-tauri/src/setup_lan.rs` was 744/937 = 79.4% after round 400, and
+the largest single block of its remaining dark sat inside one closure: the
+`UplinkHandler` that `configure()` hands the forwarder. Roughly 200 lines of frame handling —
+KDS events, CRDT delta batches, table leases, table claims, table status transitions — behind a
+`move |raw_msg: String|` that only a live peer could reach. Round 127's generic-runtime seam made
+`configure` callable from a mock app, but a mock app still has no peer.
+
+**What moved.** The closure body became
+`pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>)`, where
+`UplinkContext` carries the store manager, the KDS queue cache, the table-lease tracker and three
+closures: `broadcast`, `emit`, `emit_kds_changed`. No Tauri type appears in the function, so the
+production wiring is the only code that knows about app handles, and a test can assert on what an
+arm *decided* instead of observing it over a socket. The boot path is unchanged: the handler closure
+now builds the context from the same clones it already captured and delegates. Behaviour is
+byte-for-byte the same arms, same order, same comment rationale.
+
+**Measured** (same-filter probe, `cargo llvm-cov -p kasirmu-app --lib -- 'setup_lan::'`, 93 tests):
+
+| | covered / total | % |
+|---|---|---|
+| round 400 (full sweep) | 744 / 937 | 79.4 |
+| round 401 (filtered, after) | 784 / 965 | 81.2 |
+
+The denominator grew by 28 lines (the struct fields and its doc), so the +40 covered is test work
+plus the arms now being counted at all.
+
+**Three tests** in `apps/desktop-tauri/src/setup_lan_db_tests.rs` (18 → 21):
+
+- `an_unparseable_frame_is_rebroadcast_and_announces_nothing` — garbage is still forwarded (peers
+  judge their own parse) and announces nothing; a table-tagged frame that does not parse is the
+  same.
+- `a_table_claim_is_rebroadcast_only_when_it_is_plausible` — a claim naming no table, no requester
+  and an unparseable time is neither re-broadcast nor emitted (it used to propagate as a handover
+  request nobody could act on); a plausible one is re-broadcast exactly once and emitted as
+  `tables:claim-requested`.
+- `a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open` — with no store open the frame is
+  re-broadcast but nothing lands, so the board stays quiet and the cache keeps its previous
+  snapshot.
+
+**Open finding, recorded not chased.** The store-open half of the KDS case did not finish: a probe
+that opens `store-pos` through the manager and then feeds the same `kds.order_placed` wire hangs
+past 60 s at 0 % CPU (the whole filtered run had to be killed; the binary sat in
+`a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open` for 17 minutes). That is the
+signature of a lock taken twice, not a slow path — the same signature as the `rotate_identity_door`
+deadlock of round 101. It is NOT established whether the block is in the arm
+(`apply_uplink_kds_event` over an open store) or in the manager (`open_store` after an already
+cached id). The test was narrowed to the no-store case so the suite stays green, and the repro is
+this paragraph: open one store through `StoreDatabaseManager::open_store`, then call
+`apply_uplink_message` with a `kds.order_placed` frame. 94 of the 94 dark lines inside
+`apply_uplink_message` (196 dark remain in the file) are behind exactly that path, so the next
+slice should start by settling the hang rather than writing more assertions.
+
+## Round 402 — 2026-12-30 · the "KDS hang" was a cargo lock, and the open-store arms are driven
+
+**Correction first.** Round 401 recorded an open finding: a probe that opened `store-pos` and then fed
+a `kds.order_placed` frame appeared to hang past 60 s at 0 % CPU, read as a second `rotate_identity_door`
+deadlock. It is not one. Re-run as a plain ignored test against the built binary, the same probe
+returns in **0.67 s**: `broadcasts=1 announces=0`. What sat idle was the **cargo build-directory
+lock** — the job's stderr was piped through `tail`, so "Blocking waiting for file lock on build
+directory" never reached the transcript and the test had not started. The rule for next time: at
+0 % CPU, check the cargo lock before suspecting a deadlock; run the binary directly when the
+question is about runtime behaviour rather than the build.
+
+**Landed** (`test(coverage): drive the open-store KDS and foreign-tenant CRDT arms`), two tests in
+`apps/desktop-tauri/src/setup_lan_db_tests.rs` (21 → 23), and the round-401 probe promoted from
+`#[ignore]` to a real case:
+
+- `a_kds_frame_with_an_open_store_rebuilds_the_snapshot_without_announcing` — with a store open the
+  KDS arm runs its per-store loop and the snapshot rebuild, and still announces nothing: the
+  desktop is the ticket origin, so a placed echo is a no-op here (the doc comment on
+  `apply_uplink_kds_event` says so, and now a test does).
+- `a_foreign_tenant_crdt_batch_is_neither_applied_nor_announced` — a store stamped
+  `license.tenant_id = tenant-local` skips a batch naming `tenant-elsewhere` (no
+  `sync:crdt-delta-received`), then applies and announces its own; and in the same case the lease
+  rules: an acquire lands and announces once, a poaching terminal is refused without touching the
+  broadcast list, a foreign release is refused, and the holder's release lands exactly once.
+
+**Measured** (same-filter probe `cargo llvm-cov -p kasirmu-app --lib -- 'setup_lan::'`):
+
+| | covered / total | % | dark in `apply_uplink_message` |
+|---|---|---|---|
+| round 401 | 784 / 965 | 81.2 | 94 |
+| round 402 | 845 / 964 | **87.7** | 40 |
+
+**Fixture traps** worth the next reader's time: `TableSyncEvent::LockAcquired` from the SAME terminal
+is a **renewal** and is announced again, so a "second acquire is refused" assertion must change the
+terminal id, not repeat the frame; `OfflineQueueItem` has thirteen fields and its tenant rides in
+`tenant_id` (blank means unstamped, which the gate deliberately allows); the store's tenant is
+`license.tenant_id` in the store database, read through `kasirmu_core::Settings`.
+
+**Still dark in the function (40)**: the CRDT `ApplyFailed` arm, the KDS per-store failure arms, and
+the whole `StatusChanged` arm — the last needs a real `tables` row in the store (creation travels
+with the discovery handshake, so an unknown table is a no-op by design).
+
+## Round 403 — 2026-12-30 · the replicated table status goes end to end
+
+**What was dark.** The `StatusChanged` arm of `apply_uplink_message` — the only way this terminal
+hears that another one seated a party or freed a table — was entirely uncovered (about 45 lines),
+because the probe fixture had never put a row in a store's `tables` table.
+
+**Two tests** in `apps/desktop-tauri/src/setup_lan_db_tests.rs` (23 → 25):
+
+- `a_remote_table_status_is_applied_and_announced_once` — a store is opened, a table created through
+  `Store::create_table`, and a transition stamped a minute ahead of the local row is fed through the
+  uplink. Both reloads are asked for exactly once each (`tables:status-changed` and `tabs:changed`),
+  the payload carries the new status and the wire timestamp, and the store's row agrees afterwards —
+  so the arm's read-back and its announcement are pinned together, not just the emit.
+- `a_status_change_for_an_unknown_table_announces_nothing` — a row this terminal does not have is
+  not invented here (creation travels with the discovery handshake), and with nothing applied
+  neither the floor plan nor the open bills are reloaded.
+
+**Measured** (same-filter probe, `setup_lan::`):
+
+| | covered / total | % | dark in apply_uplink_message |
+|---|---|---|---|
+| round 402 | 845 / 964 | 87.7 | 40 |
+| round 403 | 869 / 964 | **90.1** | 18 |
+
+**Reading the remaining 18.** Most are not statements: they are the closing brace and the
+method-chain continuation lines of a block llvm attributes to its opening line (a bare brace,
+`.db_manager`, `.lock()`, `} else {`), plus the `as_millis()` line of the timestamp computation.
+The one genuinely uncovered path left inside the function is the CRDT `ApplyFailed` arm (the
+`warn!` and the `outcomes.push` after `apply_crdt_delta_batch` returns an error) — it needs a batch
+the store accepts the tenant for and then refuses to write, which is a fixture of its own rather
+than a line to chase cheaply.
+
+**Fixture facts banked.** `kasirmu_core::Table` carries `section: String` (an empty string, not
+`None`) — the only field that is not what a reader guesses from the name; `create_table` refuses a
+blank name and a negative capacity; and a remote transition only applies when its `occurred_at` is
+newer than the row's `updated_at`, so a probe must stamp it ahead (a minute is enough) or the arm
+silently answers `Ok(None)`.
+
+## Round 404 — 2026-12-30 · an identical full pair at last, and the floor follows it to 87.3
+
+Three rounds of uplink work (401-403) had moved `setup_lan.rs` from 79.4 % to 90.1 %, but the
+crate's floor still rested on the round-400 pair at 88.45 %. This round paid for a fresh pair.
+
+**The pair.** Two full `cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json` sweeps,
+each preceded by `cargo llvm-cov clean --profraw-only`:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10698 / 11978 | 89.31 | 87 | 1064 passed / 1 skipped |
+| B | 10698 / 11978 | 89.31 | 87 | 1064 passed / 1 skipped |
+
+Denominators identical, covered identical, file count identical — the first fully identical pair
+this crate has produced since round 400, and the second in a row. Reports `app140a.json` /
+`app140b.json`.
+
+**Ratchet**: `kasirmu-app` 86.4 → **87.3** (measured minus 2.0, block `_ratchet_app_2026_12_30h`).
+A raise; `verify-coverage-floors.py --self-test` fires on a shortfall, stays quiet when met and
+rejects a workspace average carrying a failing crate — LADDER OK.
+
+**One failed attempt worth recording.** The first sweep-A invocation died with exit 101 from
+`cargo nextest run` before any test ran, and a `cargo test --no-run` immediately afterwards
+compiled clean: the shared tree had a foreign lane's file mid-write at that instant. Nothing was
+wrong with the probe; the sweep simply has to be re-run, which is the ordinary cost of measuring
+in a tree five other lanes commit to.
+
+## Round 405 — 2026-12-30 · the local-API boot surfaces leave configure, and the tick decision becomes a function
+
+**Why this file.** After the LAN work, `setup_local_api.rs` was the largest remaining dark block in
+the crate at 69/169 = 40.8 %, and almost all of it was two bodies that only a real app could run:
+the local-API auto-start inside `configure(&mut tauri::App)`, and the per-tick logging inside the
+webhook daemon's spawn closure.
+
+**What moved.** Three seams, none of which changes boot order or behaviour:
+
+- `boot_local_api_intents(db) -> (bool, bool)` — the two independent toggles, each read with the
+  existing fail-quiet fallback. Boot never blocks on an unreadable setting, and the Settings page
+  shows what boot used.
+- `autostart_local_api_surfaces(state, image_dir)` — the whole op-locked body: re-read the loopback
+  flag under the lock, start through the same `start_and_store` the Settings toggle uses, then let
+  `boot_start_lan` decide the LAN surface, with the image-dir `Err` arm re-reading the LAN intent
+  so only a LAN that should have started carries the failure.
+- `log_webhook_tick_outcome(outcome)` — the tick's reporting rule: no endpoints is a silent skip, a
+  store that touched nothing prints no zero row every fifteen seconds, a failing store warns and the
+  others still report, and a tick that could not run is retried next poll.
+
+`configure` keeps the two `AppHandle`-shaped parts (spawning the webhook daemon, resolving the app
+cache dir) and delegates the rest, so the Wry-only surface shrank to the part that genuinely needs
+an app.
+
+**Seven tests** in `apps/desktop-tauri/src/setup_local_api_tests.rs` (12 → 19):
+
+- the two toggles read independently (both off, loopback only, both on), and an unreadable settings
+  table answers `(false, false)` rather than blocking boot;
+- the LAN surfacing matrix — running LAN stays silent, disabled LAN stays silent, enabled-but-down
+  carries its reason, and an unreadable settings row surfaces because it may hide an enabled LAN;
+- both toggles off leaves every handle empty and writes no error;
+- an enabled LAN with no image dir surfaces exactly its reason and starts nothing;
+- a loopback intent with no image dir binds nothing;
+- the tick logger over the four shapes (cheap skip, busy/quiet/broken stores in one batch, and a
+  tick that could not run).
+
+**Measured** (same-filter probe `setup_local_api::`):
+
+| | covered / total | % |
+|---|---|---|
+| before | 69 / 169 | 40.8 |
+| after | 132 / 185 | **71.4** |
+
+The remaining 49 dark lines are the webhook daemon's spawn body (`&tauri::App`, Wry only) and the
+`configure` wrapper — the part this seam deliberately left alone.
+
+## Round 406 — 2026-12-30 · the cloud boot phases run on a mock runtime
+
+**The file.** `setup_cloud.rs` was the worst ratio left in the crate: 9/52 = 17.3 %, because its one
+public body — `configure` — took `&mut tauri::App` (the untouched `Wry` alias) and could therefore
+only ever run inside a real window.
+
+**The seam is a type parameter, not a refactor.** `configure<R: tauri::Runtime>(app: &mut tauri::App<R>)`
+is the only change: the body already used nothing but `state::<AppState>()`, `handle()` and the
+startup spawners, all of which are runtime-generic. Boot order, the debug-only auto-provision, the
+attestation cascade, the sync-URL derivation and both sync daemons are untouched.
+
+**The test** (`configure_wires_the_cloud_phases_over_a_mock_runtime`) builds a mock runtime app with
+an in-memory database and calls the real boot phase. That is the whole value here: the phase is
+spawn-and-return by design — auto-provision, attestation and both daemons are handed to the startup
+runtime and the boot thread never waits — so a mock runtime reaches every line without a window, and
+the spawned tasks are cancelled when the test runtime drops (the test asserts the state is still
+managed rather than pretending the async work finished).
+
+**Measured** (same-filter probe `setup_cloud::`):
+
+| | covered / total | % |
+|---|---|---|
+| before | 9 / 52 | 17.3 |
+| after | 42 / 54 | **77.8** |
+
+The denominator grew by two lines from the generic signature. The twelve lines still dark are the
+log-argument continuations of the two attestation branches and the auto-provision block's own spawn
+line — `tracing!` payload formatting, which llvm attributes to the macro's opening line.
+
+## Round 407 — 2026-12-30 · the uplink failure arms, and why app_builder cannot follow them
+
+**Two tests** in `apps/desktop-tauri/src/setup_lan_db_tests.rs` (25 → 27), both about frames that must
+produce no announcement:
+
+- `a_crdt_batch_the_store_cannot_write_is_not_announced` — the tenant gate passes and the write
+  still fails (the store's `offline_queue` dropped underneath it). The arm must report the failure
+  and announce nothing; a replication that did not happen must never be shown as one.
+- `a_line_bump_for_an_unknown_ticket_is_refused_without_a_write` — the wire scopes a bump by
+  (ticket, line); with the store's line table unreadable the membership check fails closed, nothing
+  moves, nothing is announced.
+
+**Measured** (same-filter `setup_lan::`): `setup_lan.rs` 869/964 = 90.1 % → **872/964 = 90.5 %**.
+Three lines is the honest size of this slice — `apply_uplink_message` is now at the point where the
+remaining dark is decorators, closing braces and `tracing!` continuations.
+
+**The next target and why it is blocked.** `app_builder.rs` is 0/28, and it is not the same
+generic-runtime story as `setup_cloud`: the module's only body ends in
+`.run(tauri::generate_context!())`, so the chain cannot be built and dropped the way a
+`configure<R>` phase can. The setup closure also pins `R = Wry` because it calls
+`app_setup::configure`, which is the concrete-`AppHandle` wall. Making the plugins or the handler
+list testable therefore means splitting `run()` out of the chain — that is the seam-3 boot-order
+change the plan file has carried since round 83, and it still needs the owner's explicit approval.
+Recorded here rather than attempted unasked.
+
+## Round 408 — 2026-12-30 · a pair whose denominators agree, and the floor follows to 88.0
+
+**Why a pair again.** Rounds 405-407 moved three files (local-API boot seams, cloud boot phases, the
+uplink failure arms) without re-measuring the crate, so the floor still rested on the round-404
+pair at 89.31 % (floor 87.3).
+
+**The pair.**
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10808 / 12008 | 90.01 | 87 | 1076 passed / 1 skipped |
+| B | 10807 / 12008 | 90.00 | 87 | 1076 passed / 1 skipped |
+
+**Denominators identical at 12008.** Covered differs by exactly one line, and the line is worth
+naming: `apps/desktop-tauri/src/setup_daemons.rs:481`, a `let conn = db.lock().await;` inside a
+spawned daemon tick that runs before the sweep ends only on some schedules. The measurement
+protocol asks for identical *denominators* rather than identical covered counts, so the pair stands
+— and the line is recorded as the crate's only scheduling-dependent covered line: a coverage-probe
+race, not a red test (both runs passed 1076).
+
+**Ratchet**: `kasirmu-app` 87.3 → **88.0** (measured minus 2.0, block `_ratchet_app_2026_12_30i`).
+Self-test LADDER OK.
+
+**State of the crate.** 90.0 % measured over 87 files, floor 88.0, 1076 tests. What is left is the
+wall, in three files: `state.rs` ~145 (AppState::new and its concrete `AppHandle<Wry>` field),
+`app_setup.rs` ~120 (configure, same field), `app_builder.rs` 28 (`run()` and the same closure).
+Every command shim is now at 90-95 % and its remaining dark was verified this round to be
+`#[tauri::command]` decorators and `.await` continuation lines — decorator noise, not statements.
+Outside the wall the only genuinely uncovered arm left in the LAN path is behind a store whose
+tenant the gate accepts and whose write then fails, which round 407 covered.
+
+## Round 409 — 2026-12-30 · AppState::new gives up its terminal decision
+
+**The wall is not uniform.** `AppState::new` is the crate's largest dark block, but only part of it is
+genuinely stuck behind the concrete `AppHandle<Wry>` field it stores. The multi-terminal block was
+not: a feature gate, a device id from two host-name variables, and a registered-terminal lookup —
+all facts about the connection and the environment, none about the app.
+
+**What moved.** `resolve_startup_terminal_id(conn, computer_name, hostname) -> Option<String>` now owns
+that decision, and `AppState::new` is a one-line call over the environment variables it already read.
+The four distinct answers keep their meaning: single-terminal install (feature off), multi-terminal
+with no usable identity, multi-terminal whose device has never been registered here, and the terminal
+that is registered — which is the only one that produces an id.
+
+**One test** (`state_tests.rs` 82 → 83) walks all four: the default install answers `None` even with a
+device id in hand; with the feature enabled and a terminal row registered for `dev-abc`, either
+host-name variable resolves to that terminal; an unregistered device and a host with no identity both
+answer `None` rather than guessing.
+
+**Measured** as an honest same-filter pair (working file swapped out and back around the "before"
+run, because the shared tree cannot be assumed clean):
+
+| | covered / total | % |
+|---|---|---|
+| before | 460 / 606 | 75.9 |
+| after | 477 / 614 | **77.7** |
+
+The denominator grew by eight lines: the extracted function's own signature and body. The remaining
+dark in `AppState::new` is the struct literal itself (lines 581-616) — `app: Some(app.clone())` and
+the twenty field initialisers that can only run if the state is constructed for real — plus
+`resolve_db_path` and `tauri_logo_picker`, which take the handle by design. That is the wall, and it
+is now narrower than it was.
+
+## Round 410 — 2026-12-30 · the audit retention tick leaves its loop
+
+**The last timer-shaped logic.** The audit retention sweep was the biggest piece of real decision
+logic still inside a spawned loop: it resolves the tier once per tick (fail-closed), sweeps the
+global database, then every open store, and distinguishes a refusal from an empty sweep in each
+place. Its test coverage was limited to the two pure helpers underneath it, because the tick itself
+only ran every fifteen minutes behind a closure.
+
+**What moved.** `audit_retention_tick(db, db_manager, now) -> Option<(usize, usize)>` now owns the
+whole tick. The daemon keeps the cadence and nothing else:
+
+```
+loop { interval.tick().await; let now = ...; audit_retention_tick(&db, &db_manager, &now).await; }
+```
+
+`None` means the tick refused to run — no valid subscription row — which is the fail-closed rule
+made visible in the return type rather than buried in a `continue`.
+
+**Three tests** (`setup_daemons_tests.rs` 26 → 29):
+
+- no subscription row: the tick answers `None` and purges nothing;
+- a provisioned install with an expired and a fresh global row plus an open store holding an expired
+  row: both databases are swept and the counts come back (Free purges everything, so the fresh row
+  goes too — the schedule, not a bug, and the test says so);
+- a poisoned per-store guard: the tick warns, keeps the global sweep, and still returns normally
+  rather than abandoning the whole pass.
+
+**Measured** as an honest same-filter pair (working files swapped out and back around the "before"
+run, with the checkout inside the index-lock retry loop — the last three rounds all hit that lock):
+
+| | covered / total | % |
+|---|---|---|
+| before | 202 / 279 | 72.4 |
+| after | 234 / 294 | **79.6** |
+
+The denominator grew by fifteen lines: the extracted tick's signature, its two guards and the two
+count accumulators. What is still dark in this file is the four remaining timer bodies (session
+cleanup, KDS health, memo expiry, topology retention) and the topology retention loop's own arms —
+the same extraction would cover them, one round at a time.
+
+## Round 411 — 2026-12-30 · the audit chain verification tick leaves its loop
+
+**The largest remaining timer body.** The hash-chain verifier is the daemon nobody watches: it walks
+the global audit log and then every open store, and the only outward sign of tampering is a
+`tracing::error!`. Behind a one-hour interval and a spawn closure, none of its branches had a test.
+
+**What moved.** `audit_chain_verify_tick(db, db_manager) -> (usize, usize)` now owns the tick and
+returns how many rows the global chain walked and how many open stores answered with a BROKEN chain.
+That return type is the point: a tick that verified nothing is distinguishable from one that verified
+and found the chain sound, which the old `()` could not express. The daemon keeps the cadence:
+
+```
+loop { interval.tick().await; audit_chain_verify_tick(&chain_db, &chain_db_manager).await; }
+```
+
+**Two tests** (`setup_daemons_tests.rs` 29 → 31):
+
+- an empty install answers `(0, 0)` — nothing walked, nothing broken;
+- a global database holding a row whose stored hash cannot match the recomputed canonical hash, plus
+  one open store with the same shape and one store whose database path is occupied by a directory:
+  the global walk stops at the tampered head (zero walked rows, an INVALID verdict logged), the store
+  with the broken chain is **counted**, and the unopenable store is skipped rather than counted.
+
+**Measured** (same filtered command on both sides, `setup_daemons::`):
+
+| | covered / total | % |
+|---|---|---|
+| before | 234 / 294 | 79.6 |
+| after | 254 / 306 | **83.0** |
+
+**What the tampered-global case taught, and why it is written down.** A malformed head yields
+`total_checked = 0` with `is_valid = false` — the verifier reports the *verdict* without naming a
+row, so a test cannot distinguish "walked nothing" from "walked nothing because the head was
+unverifiable". The assertion now states the honest reading instead of asserting a count the type
+does not carry. A deeper fixture — a properly chained pair of rows, then a tamper in the middle —
+would pin the count; it is worth doing when this file is next touched, and it is noted here rather
+than left as an unexplained `0`.
+
+## Round 412 — 2026-12-30 · a pair at 90.35 %, and a flake named rather than retried away
+
+Rounds 409-411 added roughly 55 covered lines; this round re-measured the crate and moved the floor
+on the result.
+
+**The pair.** Two full sweeps, `clean --profraw-only` before each:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10876 / 12038 | 90.35 | 87 | 1085 passed / 1 skipped |
+| B | 10875 / 12038 | 90.34 | 87 | 1085 passed / 1 skipped |
+
+Denominators identical; covered differs by one line again, and again in a spawned task:
+`setup_cloud.rs` (42 vs 41), the attestation coroutine's log line, which runs before the sweep ends
+only on some schedules. It joins `setup_daemons.rs:481` as the second known schedule-dependent line —
+both are coverage-probe races, never red tests.
+
+**Ratchet**: `kasirmu-app` 88.0 → **88.3** (block `_ratchet_app_2026_12_30j`). A small step because
+the measurement moved 0.35 points; the protocol bounds the floor to measured minus two, not to the
+last round's number.
+
+**A flake met on the way, and what was done about it.** The first sweep of this pair died with ONE
+failing test out of 1085: `sync_bootstrap::tests::a_stored_pairing_naming_another_terminals_row_is_not_reused`,
+which nextest retried three times. Run alone it passes. Run again as a full sweep it passes. So it is
+an order- or concurrency-dependent failure, not a broken test — and it is recorded here as such
+rather than being dismissed, because a suite that fails one test in fifty sweeps is a suite whose
+greens cannot be trusted at the margins. The trigger was not established this round; the test's
+premise (a device id from the environment, a second terminal row, a stored pairing naming that other
+row) is the place to look, and the honest next step is to run that module under a serial harness to
+see whether it is intra-module or cross-module contamination.
+
+## Round 413 — 2026-12-30 · the flake narrowed to load, and the chain tick's own arms closed
+
+**The flake from round 412, chased as far as a harness can take it.** The failing test was
+`sync_bootstrap::tests::a_stored_pairing_naming_another_terminals_row_is_not_reused`, seen once in a
+1085-test sweep. Sixteen direct runs of the built binary:
+
+| harness | runs | result |
+|---|---|---|
+| `sync_bootstrap::` with `--test-threads=1` | 8 | 26 passed each time |
+| `sync_bootstrap::` with default threads | 8 | 26 passed each time |
+
+So it is **not** intra-module ordering and **not** intra-module parallelism. It only appears inside a
+full sweep, which means the contaminator is another module in the same process (or resource pressure
+that only a full run produces: a bound port, a temp path, a shared HTTP client). Two mechanisms were
+ruled out earlier: nothing in this crate mutates `COMPUTERNAME`/`HOSTNAME` (so the device id cannot
+flip), and the surviving `OZ_LICENSE_SERVER_URL` writers in `desktop_link_tests.rs`/`license_tests.rs`
+serve an unrelated path. Recording the negative result is the point — "16 clean runs, both harness
+shapes" is evidence, and it moves the next investigator past the module.
+
+**Two tests** (`setup_daemons_tests.rs` 31 → 32) closing the chain tick's remaining arms:
+
+- a healthy open store answers with a valid chain, walks it and counts nothing broken — the arm that
+  says "verified and fine", as opposed to the tampered store which is counted;
+- a **poisoned** per-store guard is skipped with a warning rather than aborting the sweep, so one bad
+  store cannot hide every other store's verdict.
+
+**Measured** (same filtered command, `setup_daemons::`): 254/306 = 83.0 % → **258/306 = 84.3 %**.
+
+## Round 414 — 2026-12-30 · the memo expiry tick leaves its loop
+
+**Two phases, one decision.** The memo daemon is the only tick in this file with a network step
+between two lock scopes: phase one sweeps locally and narrows a snapshot under one guard (no awaits
+inside, because the `Store` borrow is not `Send`), phase two pushes it. Both halves were already
+extracted and tested; what had no test was the **join** — the code that decides whether there is
+anything to push at all, and what a push's outcome means.
+
+**What moved.** `memo_expiry_tick(db, now) -> MemoTickOutcome` now owns that join:
+
+```
+pub(crate) enum MemoTickOutcome { Idle, Pushed { upserted, deleted }, PushFailed }
+```
+
+The loop is `interval.tick` + `now` + one call. The enum is the point: "nothing to push", "pushed
+this much" and "could not reach the server" were previously three shapes of control flow whose only
+difference was which `tracing!` fired.
+
+**Three tests** (`setup_daemons_tests.rs` 32 → 35):
+
+- no configured server → `Idle`, and the local sweep still ran;
+- a loopback server answering `{"upserted":2,"deleted":1}` → `Pushed { 2, 1 }`, with the captured
+  request checked for `POST /api/v1/memos/sync` so the tick is proven to push where it claims;
+- a 500 answer → `PushFailed`, and the row is **still in the table**, which is the property that
+  makes "retries next tick" true rather than aspirational.
+
+**Measured** (same filtered command, `setup_daemons::`): 258/306 = 84.3 % → **276/321 = 86.0 %**
+(+18 covered; denominator +15 from the tick and its outcome enum).
+
+## Round 415 — 2026-12-30 · a pair at 90.39 %, and the probe race quantified
+
+Rounds 413-414 added 26 covered lines to the crate; this round re-measured and moved the floor.
+
+**The pair:**
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10896 / 12055 | 90.39 | 87 | 1091 passed / 1 skipped |
+| B | 10903 / 12055 | 90.44 | 87 | 1091 passed / 1 skipped |
+
+**Both sweeps green**, and the denominators identical — but covered now differs by **seven** lines
+across two files: `setup_cloud.rs` (38 vs 41) and `setup_daemons.rs` (260 vs 264). Both are spawned
+work (the attestation coroutine and the daemon ticks) that had not finished when the sweep ended. The
+earlier rounds saw this race as one or two lines; the extractions moved more logic into spawned tasks,
+so the spread grew. That is worth stating plainly: **the metric on any single run is a floor, not a
+point**, and the protocol's insistence on identical denominators is what keeps the pair honest.
+
+**Ratchet**: `kasirmu-app` 88.3 → **88.4** (block `_ratchet_app_2026_12_30k`). The measurement moved
+0.05-0.1 points, so the floor follows by one tenth; a floor that chased the top of the noise band
+would be a floor that breaks on the next sweep.
+
+## Round 416 — 2026-12-30 · the last two timer bodies leave their loops
+
+With the memo tick extracted last round, two spawn loops still held their own logic: topology
+retention (deflate restorable snapshots beyond the newest N per branch) and the 90-day staff/role
+trash purge. Both were small, both were untestable for the same reason — a `match` on a domain call
+sitting inside `loop { interval.tick().await; ... }`.
+
+**What moved.** `topology_revision_tick(db) -> Result<usize, String>` and
+`trash_purge_tick(db) -> Result<(usize, usize), String>`. The loops are now tick + one call + the log
+arm keyed on the value; the two `match`es that decided what to log are the only thing left in them,
+which is exactly what a loop should contain.
+
+**Three tests** (`setup_daemons_tests.rs` 35 → 38):
+
+- a fresh database needs no deflating → `Ok(0)`, which is a success and not an absence;
+- a missing `topology_revisions` table → `Err` with non-empty text, because the loop logs that text
+  and a silent zero would hide a broken schema;
+- an empty trash → `Ok((0, 0))`, and dropping `roles` turns the same call into `Err` — the tick
+  distinguishes "nothing to erase" from "cannot look".
+
+**Measured** (same filtered command, `setup_daemons::`): 276/321 = 86.0 % → **294/337 = 87.2 %**
+(+18 covered; denominator +16 from the two tick bodies).
+
+**Where this leaves the file.** Every timer body in `setup_daemons.rs` is now either a tick function
+with direct tests or a bare `interval.tick()` call. The remaining dark lines are the spawn scaffolding
+and `tracing!` argument continuations — the structural floor, not missing tests.
+
+## Round 417 — 2026-12-30 · a clean pair: identical covered, identical denominators
+
+Rounds 414-416 added 30 covered lines. This round re-measured the crate and found the first
+**exactly identical** pair since the spawned-task extractions began:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 10919 / 12071 | 90.46 | 87 | 1094 passed / 1 skipped |
+| B | 10919 / 12071 | 90.46 | 87 | 1094 passed / 1 skipped |
+
+**Differing files: zero.** Both sweeps agreed on every one of the 87 files, which also means the
+spawned-task race that moved one, two, then seven lines in earlier rounds did not fire this time. That
+is not a contradiction of round 415's finding — it is the other end of the same distribution, and it
+is why the protocol asks for identical denominators rather than identical totals.
+
+**Floor: unchanged at 88.4.** Measured minus two is 88.46, and the floor convention truncates to one
+decimal, so 88.4 is still the right rung. The pair is nonetheless the evidence the next ratchet will
+need, and it is recorded here rather than held in my head.
+
+**What is left in this crate, measured rather than guessed.** A statement-level filter over the dark
+lines of the six largest files (`state.rs` 136 dark, `app_setup.rs` 120, `setup_lan.rs` 92,
+`setup_daemons.rs` 57, `setup_local_api.rs` 53, `app_builder.rs` 28) leaves 236 lines that are
+genuinely file statements: `AppState::new` (517-526 and its twenty field initialisers),
+`app_setup::configure`, `app_builder::run`, and the enabled-LAN boot path. Every one needs the
+concrete `AppHandle<Wry>` — seam 3 — while the rest of the dark count is decorators, signatures and
+`tracing!` continuations that no test can ever move.
+
+## Round 418 — 2026-12-30 · a zero-delta pair, and how a pair can lie
+
+**What was tried.** A mock-runtime test for `setup_lan::configure` (the function went generic over
+`tauri::Runtime` in round 142, so `tauri::test::mock_builder()` can reach it). The intent was the PSK
+classification block and the KDS discovery payload — 63 statement-level dark lines in that file. The
+test compiled and passed on the first run.
+
+**What the pair said: nothing.** Measured with the same filter on both sides:
+
+| run | covered / total | % |
+|---|---|---|
+| with the new test | 874 / 966 | 90.5 |
+| after `git checkout` of the test file | 874 / 966 | 90.5 |
+
+Identical, to the line. **A zero-delta pair after adding a test that demonstrably runs is not a
+measurement of zero gain — it is a measurement that cannot be trusted.** Cargo can reuse the previous
+test binary when the only change is in a test file it considers unchanged by its fingerprints, and
+then the "before" run is secretly the after run. Round 145 hit exactly this from the other direction
+(a `git checkout` defeated by the index lock, so the "before" measured the after tree); the lesson is
+the same and it needs to be structural:
+
+> **A before/after pair must be validated by something other than the number you want to trust.**
+> The cheapest witness is the test count in the run's own output (1095 with the test, 1094 without).
+> If the counts do not differ, the pair is one run measured twice.
+
+**What was done.** The test was reverted unshipped rather than committed on an unproven claim, and the
+63 dark statement lines in `setup_lan.rs` stay on the board without a story attached to them. The
+specific arms that would need driving are named from the report rather than guessed: the PSK
+classification arms (51-58), the KDS discovery serialisation fallback (112-117), the lease provider
+(127-132), the enrolment spawn (154-160) and the uplink handler wiring (172-187).
+
+**No commit beyond this note** — a round that only measured badly should say so and cost nothing.
+
+## Round 419 — 2026-12-30 · the witnessed pair: a mock configure buys zero lines, and that is the fact
+
+Round 418 could not trust its pair. This round repeated the experiment with the witness the last
+round's rule demands — the test count in the run's own output:
+
+| run | tests run (same filter) | setup_lan.rs covered |
+|---|---|---|
+| baseline (no new test) | **101** | 874 / 966 |
+| with the mock-runtime `configure` test | **102** | 874 / 966 |
+
+The count moved, so the binary was rebuilt and the new test really ran; the coverage did not move at
+all. **That is a trustworthy zero.** The conclusion round 418 could only suspect is now established:
+
+- `setup_lan::configure` is **already entered** by existing tests — adding a fresh-install mock call
+  covers no new line, not even the function's entry;
+- the 63 statement-dark lines are therefore not "the body nobody called". They are specific arms
+  behind preconditions: the PSK classification arms need a **stored** `LanPskState::Set` value (a fresh
+  install is `Unset`), the discovery fallback needs a payload that fails to serialise, the lease
+  provider and the enrolment spawn need a listener and a pending peer, and the uplink wiring needs a
+  real handler registration.
+
+So the next attempt at this file must **seed the state each arm requires**, not call the entry point
+harder. The mock test was reverted again rather than committed as coverage it does not buy.
+
+**Method note worth carrying**: the test count is a cheap witness, but it only proves the *binary*
+changed. To prove the *line* changed one needs both — count differs **and** covered differs. Here the
+first held and the second did not, which is what turned "suspicious zero" into "real zero".
+
+## Round 420 — 2026-12-30 · seed the precondition, and two PSK arms fall
+
+Round 419 established that calling `setup_lan::configure` on a fresh install buys nothing, because the
+dark lines are arms **behind preconditions** rather than an uncalled body. This round acted on that:
+seed the state each arm assumes, then call configure.
+
+**Two tests** (`setup_lan_db_tests.rs`, 101 → 103 tests under the `setup_lan::` filter):
+
+- `configure_classifies_a_stored_operator_psk` — a file-backed global db with an operator PSK stored
+  through `Settings::set_lan_server_psk`, wrapped in an `AppState` on a mock runtime: the `Set` arm of
+  the classification and the `Some(passphrase) => load_or_create_psk_v2` leg both execute;
+- `configure_treats_an_unreadable_psk_as_unset_and_says_so` — the stored value overwritten with
+  garbage in the settings table, so the tolerant getter's behaviour under a corrupt value is pinned.
+
+**Measured with the witnessed pair** (test count and covered lines both move, which is the standard
+round 419 demanded):
+
+| run | tests (same filter) | setup_lan.rs |
+|---|---|---|
+| baseline | 101 | 874 / 966 |
+| with both tests | **103** | **876 / 966** |
+
++2 covered lines for two tests — small, and honestly reported as small. The classification block is
+four arms and only one of them is cheap to reach.
+
+**What the second test actually revealed.** Overwriting the setting with arbitrary text does **not**
+produce the `Unreadable` arm: `get_lan_server_psk` is decrypt-**or-passthrough**, so a value that is
+not ciphertext is handed back verbatim and classifies as `Set` — exactly the behaviour the source
+comment warns about, now pinned by a test instead of a comment. Reaching the `Unreadable` arm needs a
+value that *looks* like ciphertext and then fails to decrypt, which is a different fixture and the
+next thing to try in this block.
+
+## Round 421 — 2026-12-30 · foreign ciphertext reaches the arm that says "unreadable"
+
+Round 420 ended with a promise: the `LanPskState::Unreadable` arm needs a value that **looks** like
+ciphertext and then fails to decrypt, because the tolerant getter hands non-ciphertext back verbatim.
+
+**The fixture that works.** Encrypt the passphrase under a *different* at-rest family —
+`kasirmu_core::crypto::encrypt_smtp_at_rest` (the shell has no direct `kasirmu-crypto` dependency) — and
+write that string into `lan_server.psk`. `decrypt_lan_psk` then refuses a well-formed ciphertext from
+another family, so `lan_psk_state` answers `Unreadable`, and `configure` takes the loud branch: error
+logged, PSK treated as unset, external bind refused, boot continues.
+
+**One test** (`setup_lan_db_tests.rs`, 103 → 104 under the `setup_lan::` filter):
+`configure_treats_a_foreign_ciphertext_psk_as_unreadable`.
+
+**Measured with the witnessed pair** (test count and covered both move): 103 tests / 876 of 966 →
+**104 tests / 878 of 966**. Two more lines — the error log and the `None` the arm returns.
+
+Three arms of that four-arm classifier are now covered by tests that each state what the arm *means*:
+stored (Set), corrupt-looking-like-plaintext (Set, deliberately — the tolerance), and foreign ciphertext
+(Unreadable, loudly). The fourth, `Unset`, was already covered by every fresh install.
+
+## Round 422 — 2026-12-30 · a flake repaired mid-pair, and the floor to 88.5
+
+**A red test appeared on the way to the pair**, and it was not mine: sweep B died 3/3 on
+`setup_daemons::setup_daemons_tests::configure_does_not_report_the_prune_launcher_as_a_dead_daemon`
+(landed by another lane in `d75f77260`). The cause is structural rather than random: the daemon
+registry is **process-global**, and two tests that both call `configure` write the same entries, so
+"prune daemon" flips between `Running` and `Completed` underneath the assertion. A healthy launcher
+reads as dead depending on scheduling.
+
+**The repair** is a test-file mutex — `DAEMON_REGISTRY_TEST_LOCK` — held by both tests that spawn the
+daemons, documented with the reason. It serialises the two spawners without touching production code.
+The edit was swept into another lane's commit before I could record one of my own, which is disclosed
+in the ratchet block: the fix is on `HEAD`, the id is not mine.
+
+**The pair, after the repair:**
+
+| run | covered / total | % | tests |
+|---|---|---|---|
+| A (before the repair) | 10924 / 12071 | 90.50 | 1098 |
+| B (after) | 10937 / 12071 | 90.61 | 1099 |
+
+Denominators identical; covered differs by thirteen lines across `setup_cloud.rs` (42 vs 41) and
+`setup_daemons.rs` (280 vs 294) — spawned daemons that had not all ticked before a sweep ended.
+
+**Ratchet**: `kasirmu-app` 88.4 → **88.5**, taken from the **lower** run (90.50 − 2.0 = 88.50,
+truncated). A floor that followed the higher reading of a noisy pair would be a floor that breaks on
+the next sweep — the noise should never be allowed to raise a gate.
+
+## Round 423 — 2026-12-30 · providers that lived inside the handshake get names
+
+**Two closures that nothing could call.** The LAN forwarder is built from providers — a lease list, a
+first-seen-peer callback — and both were written inline in `setup_lan::configure`, so their bodies only
+ever ran inside a live handshake: 14 statement-level dark lines that no test could reach without a
+listener, a peer and a real Noise handshake.
+
+**What moved.** `table_lease_provider_from(tracker)` and `enrolment_callback_for(db)` are now named
+functions of the values they close over. `configure` hands the forwarder their output; nothing about the
+wiring changed.
+
+**Two tests** (`setup_lan_db_tests.rs`, 104 → 106 under the `setup_lan::` filter):
+
+- `the_lease_provider_answers_the_trackers_live_leases` — an empty tracker answers an empty set, which
+  is what a discovering peer must see rather than an error;
+- `the_enrolment_callback_persists_an_unpinned_peer` — invoking the callback with a device key and a
+  peer address writes the pending-peer setting; the test waits for the spawned write and then asserts
+  the address the operator will need is in the stored value.
+
+**Measured with the witnessed pair** (test count and covered both move): 104 tests / 878 of 966 →
+**106 tests / 902 of 975**. +24 covered lines, denominator +9 from the two new function bodies.
+`setup_lan.rs` is now 92.6 % under this filter, up from 79.4 % when the round-401 extraction began.
+
+## Round 424 — 2026-12-30 · a pair at 90.74 %; the floor to 88.7
+
+Rounds 422-423 carried the crate up (the flake repair plus the two named LAN providers). Re-measured:
+
+| run | covered / total | % | tests |
+|---|---|---|---|
+| A | 10961 / 12080 | 90.74 | 1101 passed / 1 skipped |
+| B | 10962 / 12080 | 90.75 | 1101 passed / 1 skipped |
+
+Denominators identical at 12080 over 87 files; **one file differs by one line** (`setup_cloud.rs` 41 vs 42,
+the attestation coroutine). The spread is back down to a single line, from thirteen at round 422 — so
+the extractions that moved logic into spawned tasks did not make the probe noisier overall.
+
+**Ratchet**: `kasirmu-app` 88.5 → **88.7**, from the lower run (90.74 − 2.0 = 88.74, truncated). The
+block records the measurement, the differing file and the observation that the floor followed the
+*lower* reading.
+
+**Where the crate stands.** `kasirmu-app` has gone 63.0 % → 90.7 % across this campaign's command
+slices, and the remaining statement-dark lines are almost entirely the concrete `AppHandle<Wry>` wall:
+`AppState::new`'s constructor body, `app_setup::configure`, `app_builder::run`, and the enabled-LAN boot
+path. Every one of those needs the boot-order split (seam 3) that changes how the app starts.
+
+## Round 425 — 2026-12-30 · the uplink handler becomes a function of its parts
+
+**The last closure that only ran inside the peer task.** `setup_lan::configure` built its uplink handler
+inline: three callbacks (emit, broadcast, KDS-changed), an `UplinkContext` assembled from five
+borrowed pieces, and the call into `apply_uplink_message`. Nothing outside a live LAN handshake could
+reach a line of it.
+
+**What moved.** `uplink_handler_from(app_handle, db_manager, kds_cache, table_leases, forwarder_handle)`
+is generic over the runtime and returns the handler. `configure` calls it with the same pieces it
+already had; the wiring is unchanged.
+
+**Two tests** (`setup_lan_db_tests.rs`, 106 → 108 under the `setup_lan::` filter), both building a mock
+app, an empty store manager, a real `LanEventForwarder` for its handle, and then invoking the handler
+directly:
+
+- a frame that is not JSON is dropped silently — the handler runs inside the peer task, so a panic
+  there would kill the connection;
+- well-formed JSON naming an op nothing handles is ignored, not fatal.
+
+**Measured with the witnessed pair** (test count and covered both move): 106 tests / 902 of 975 →
+**108 tests / 930 of 988 = 94.1 %** (+28 covered; denominator +13 from the new function).
+
+`setup_lan.rs` has gone **79.4 % → 94.1 %** across rounds 401-425. What remains is mostly the enabled
+boot path (real listeners, identity, pins) and one arm that looks structurally unreachable: the KDS
+discovery serialisation fallback, because `KdsDiscoverResponse` is all plain types and `serde_json`
+cannot fail on it.
+
+## Round 426 — 2026-12-30 · what table discovery serves when a store is broken
+
+`collect_table_states` is what a discovering KDS peer receives: every open store's tables, minus any
+id read from two stores at once. Its three refusal arms had never run — a store that will not open, a
+store whose connection lock is poisoned, and the duplicate-id rule — because they only execute when a
+store is unhealthy.
+
+**Three tests** (`setup_lan_db_tests.rs`, 108 → 111 under the `setup_lan::` filter):
+
+- a store whose database path is occupied by a **directory** cannot open; the healthy store's table is
+  still served (a broken neighbour must not empty the answer);
+- a **poisoned** per-store guard is skipped the same way, and the healthy store is still served;
+- the same table id present in two stores publishes **neither** copy — the union rule that stops one
+  store's floor plan overwriting the other's on the peer, while unambiguous tables still publish.
+
+**Measured with the witnessed pair**: 108 tests / 930 of 988 → **111 tests / 933 of 988** (+3 covered;
+denominator unchanged — the arms already existed, they simply had no caller).
+
+**Fixture facts banked**: `kasirmu_core::Table` needs all fifteen fields, `pos_x`/`pos_y`/`width`/
+`height` are `f64` (integers are E0308), a table must be at least 2 % wide and tall, and `status` must
+come from `TableStatus`'s vocabulary — `"available"` works, `"free"` is refused with
+`invalid table status`.
+
+## Round 427 — 2026-12-30 · the cleanest pair of the campaign, and the floor to 88.9
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 11001 / 12102 | 90.90 | 87 | 1107 passed / 1 skipped |
+| B | 11001 / 12102 | 90.90 | 87 | 1107 passed / 1 skipped |
+
+**Zero differing files** — not one spawned-task line moved between the sweeps, and not one test
+failed. After the one-, two-, seven- and thirteen-line spreads of earlier rounds, this is the
+distribution's calm end, and it makes the number unusually trustworthy.
+
+**Ratchet**: `kasirmu-app` 88.7 → **88.9** (90.90 − 2.0 = 88.90). Both readings agree, so the floor is
+not taking a conservative side here — it is simply what the measurement supports.
+
+**Crate status**: 12102 instrumented lines over 87 files, 1107 tests, 90.90 % covered, floor 88.9. The
+remaining statement-dark lines are the concrete-`AppHandle<Wry>` wall (`AppState::new`,
+`app_setup::configure`, `app_builder::run`, the enabled-LAN boot path) and a handful of error branches
+that need specific broken states to reach.
+
+## Round 428 — 2026-12-30 · the LAN identity refuses a store it cannot read
+
+Three failure arms in the LAN identity path had no test, all of them the same shape: the store's
+`settings` table cannot be read, and the code must refuse rather than provision.
+
+**Three tests** (`setup_lan_db_tests.rs`, 111 → 114 under the `setup_lan::` filter), each dropping the
+settings table to make `Settings::get` fail:
+
+- `the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read` — no auto-provisioned
+  loopback passphrase over a store whose settings cannot be read;
+- `psk_v2_material_refuses_when_the_sealed_setting_cannot_be_read` — no fresh Noise material either;
+- `the_pin_list_refuses_when_the_settings_table_cannot_be_read` — an unreadable pin list refuses the
+  identity instead of being ignored, because ignoring it would silently reopen enrolment to any
+  passphrase holder.
+
+**Measured with the witnessed pair** (test count 111 → 114 AND covered 933 → 939 of 988): +6 covered.
+
+**Why these three are one decision.** Each is the same rule seen from a different door: a credential
+or a security control must never be created or silently dropped because the store could not be
+inspected. Writing them together is what makes that legible — three tests that read as one sentence.
+
+**Fixture note**: `PskV2Config::from_stored` validates the salt/secret lengths, and
+`fresh_static_secret_hex` is not a salt — deriving a config that way fails with `Salt`. The working
+path is `load_or_create_psk_v2_material` on a readable store first, then drop the table.
+
+## Round 429 — 2026-12-30 · a discardable sweep, a load-sensitive flake, and the floor to 89.2
+
+**Sweep A was thrown away, and that is the round's first finding.** It measured 11007/12102; sweep B
+measured 11049/12104. A foreign lane had changed `apps/desktop-tauri/src/setup_local_api.rs` *between*
+the two runs — its denominator had grown by two lines and its covered count by 42 (another lane's
+extraction, not mine). **A pair whose denominators disagree is not a pair**, so A was discarded and A2
+was re-run at the new tree. This is the protocol's own rule catching a real mid-pair change rather than
+a hypothetical one.
+
+**The usable pair**, at one tree:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| B | 11049 / 12104 | 91.284 | 87 | 1111 passed / 1 skipped |
+| C | 11049 / 12104 | 91.284 | 87 | 1111 passed / 1 skipped |
+
+Zero differing files, zero spread.
+
+**A flake repaired on the way.** Sweep B's first attempt died on
+`setup_local_api_tests::configure_does_not_report_the_autostart_launcher_as_a_dead_daemon`: the test
+waits for the launcher thread to finish and gave it **5 seconds**, which a 1111-test sweep can starve.
+The deadline is now 30 seconds with that reason written beside it — a timeout that encodes "fast" rather
+than "finished" is a flake generator, and the assertion it guards (`Completed`, not `Running`) is about
+the launcher having *finished*, not about it having finished quickly.
+
+**Ratchet**: `kasirmu-app` 88.9 → **89.2** (91.28 − 2.0 = 89.28). The crate crossed 91 % this round, part
+of it from another lane's work in `setup_local_api.rs` — attributed in the ratchet block rather than
+claimed.
+
+## Round 430 — 2026-12-30 · a pair that confirms the floor without raising it
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 11035 / 12104 | 91.168 | 87 | 1111 passed / 1 skipped |
+| B | 11049 / 12104 | 91.284 | 87 | 1111 passed / 1 skipped |
+
+Denominators identical; the whole 14-line spread sits in one file — `setup_daemons.rs` (280 vs 294 of
+337), the spawned daemons that had not all ticked when A ended. Same race the earlier rounds quantified,
+now confined to a single file because the other spawned-task sites are unchanged.
+
+**Floor: unchanged at 89.2.** Measured-minus-two from the *lower* run is 89.168, i.e. 89.1, which is
+below the current floor. The rule is that floors only move up; a noisy pair cannot pull one down, and
+last round's clean pair (both runs 91.284) is the better evidence for 89.2. Recording a non-ratchet
+explicitly matters as much as recording a ratchet: a campaign that only writes down its raises is
+indistinguishable from one that ignores the noise.

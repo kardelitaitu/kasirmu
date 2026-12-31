@@ -205,7 +205,10 @@ mandates against it):
   evicts unreferenced files first and may leave the cache temporarily over
   budget rather than delete a referenced image the tablet already holds;
   the cycle-end eviction, after the present scan refreshed referenced
-  recency, enforces the budget without that protection. Offline-first holds: missing image degrades to the
+  recency, enforces the budget without that protection. If the present scan itself fails — opening
+  `images/` for any reason other than NotFound, or an entry error mid-scan — the whole cycle aborts
+  with a warning and retries next cycle, downloading and evicting nothing on partial proof of
+  presence; only NotFound counts as an empty cache. Offline-first holds: missing image degrades to the
   existing colored-initial tile. POS tiles only ever need slot 1; the
   manager downloads primary images first, alternatives opportunistically.
 

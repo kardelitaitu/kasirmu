@@ -156,12 +156,34 @@ static TEST_MANIFEST_DIRECTIVES: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win
 #[cfg(not(test))]
 use crate::error::AppError;
 
-/// Global hook for Android WorkManager to nudge the tablet sync daemon.
-/// Compiled in test builds because `setup_daemons` is; only the
-/// Android JNI entry points below read it.
-#[cfg_attr(test, allow(dead_code))]
-static SYNC_WAKEUP_HOOK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
-    std::sync::OnceLock::new();
+/// WorkManager wakeup hook for the tablet sync daemon (read only by
+/// the Android JNI entry points below). Replaceable, not `OnceLock`:
+/// a second `configure` installs a new daemon and the hook must
+/// follow it, not silently nudge the replaced daemon forever.
+static SYNC_WAKEUP_HOOK: std::sync::RwLock<Option<std::sync::Arc<tokio::sync::Notify>>> =
+    std::sync::RwLock::new(None);
+
+/// Install `notify` as the wakeup target, replacing any previous
+/// daemon. Poison is recovered: the stored `Arc` cannot be torn.
+pub(crate) fn install_sync_wakeup_hook(notify: std::sync::Arc<tokio::sync::Notify>) {
+    let mut hook = SYNC_WAKEUP_HOOK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *hook = Some(notify);
+}
+
+/// Nudge the installed daemon; absence (WorkManager fired before
+/// setup) is a no-op.
+#[cfg_attr(not(all(not(test), target_os = "android")), allow(dead_code))]
+pub(crate) fn nudge_sync_daemon() {
+    let notify = SYNC_WAKEUP_HOOK
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    if let Some(notify) = notify {
+        notify.notify_one();
+    }
+}
 
 /// Global handle for the LAN client connection to send uplink messages to the server.
 pub static LAN_CLIENT_HANDLE: std::sync::RwLock<Option<kasirmu_lan::LanClientHandle>> =
@@ -195,9 +217,7 @@ pub unsafe extern "system" fn Java_mu_kasir_mobile_SyncWorker_00024Companion_nat
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
 ) {
-    if let Some(notify) = SYNC_WAKEUP_HOOK.get() {
-        notify.notify_one();
-    }
+    nudge_sync_daemon();
 }
 
 /// Fallback JNI symbol for direct static invocation.
@@ -211,9 +231,7 @@ pub unsafe extern "system" fn Java_mu_kasir_mobile_SyncWorker_nativeNudgeSync(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
 ) {
-    if let Some(notify) = SYNC_WAKEUP_HOOK.get() {
-        notify.notify_one();
-    }
+    nudge_sync_daemon();
 }
 
 /// Application entry point, called by `main.rs`.

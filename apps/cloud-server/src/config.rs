@@ -629,6 +629,16 @@ impl CloudServerConfig {
     }
 
     /// Return an `SmtpConfig` if `smtp_host` is configured.
+    ///
+    /// TLS derivation: port 465 is implicit TLS, and a credentialed
+    /// relay is a TLS relay on any other port too (587 submission is
+    /// STARTTLS) — deriving `use_tls` from the port alone read the
+    /// documented credentialed-587 shape as credentialed plaintext,
+    /// which send-time validation refuses (COR-34), so every alert
+    /// failed while the boot looked healthy. Only an unauthenticated
+    /// relay on a non-465 port stays plaintext (the local-relay shape).
+    /// A half credential pair still derives TLS here and is refused
+    /// by name at send time, never downgraded to plaintext.
     pub fn alert_smtp_config(&self) -> Option<kasirmu_core::export::email_report::SmtpConfig> {
         self.smtp_host
             .as_ref()
@@ -638,7 +648,9 @@ impl CloudServerConfig {
                 username: self.smtp_user.clone(),
                 password: self.smtp_password.clone(),
                 from: self.smtp_from.clone(),
-                use_tls: self.smtp_port == 465,
+                use_tls: self.smtp_port == 465
+                    || self.smtp_user.is_some()
+                    || self.smtp_password.is_some(),
             })
     }
 }

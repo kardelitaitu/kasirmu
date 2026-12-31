@@ -456,13 +456,17 @@ impl StripePaymentProcessor {
     /// another intent, or carrying an unrecognised status still
     /// reported success and booked the echoed amount. A stated refund
     /// amount must echo exactly; a full refund (`None`) has no stated
-    /// amount to echo (Stripe refunds the remaining balance), so it
-    /// is checked for a positive amount, a known status, a non-empty
+    /// amount to echo (Stripe refunds the remaining balance), so the
+    /// echo is bounded by the original captured amount instead —
+    /// above it, or in another currency, it books money that was
+    /// never taken (the QRIS full-refund twin). Both shapes are
+    /// checked for a positive amount, a known status, a non-empty
     /// refund id, and intent linkage when echoed.
     fn verify_refund(
         refund: &RefundResponse,
         transaction_id: &str,
         expected_amount: Option<&Money>,
+        original: &Money,
     ) -> Result<(), PaymentError> {
         if refund.id.trim().is_empty() {
             return Err(PaymentError::InvalidResponse(
@@ -491,14 +495,26 @@ impl StripePaymentProcessor {
                 foundation::money::MAX_MINOR_UNITS
             )));
         }
-        if let Some(expected) = expected_amount {
-            let currency = Self::to_currency(&refund.currency)?;
-            if refund.amount != expected.minor_units || currency != expected.currency {
-                return Err(PaymentError::InvalidResponse(format!(
-                    "refund amount {} {} differs from requested {} {}",
-                    refund.amount, currency, expected.minor_units, expected.currency
-                )));
-            }
+        let currency = Self::to_currency(&refund.currency)?;
+        if currency != original.currency {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund currency {currency} differs from the original charge currency {} for {transaction_id}",
+                original.currency
+            )));
+        }
+        if refund.amount > original.minor_units {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {} exceeds the original captured amount {} for {transaction_id}",
+                refund.amount, original.minor_units
+            )));
+        }
+        if let Some(expected) = expected_amount
+            && refund.amount != expected.minor_units
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {} {} differs from requested {} {}",
+                refund.amount, currency, expected.minor_units, expected.currency
+            )));
         }
         Ok(())
     }
@@ -608,35 +624,43 @@ impl PaymentProcessor for StripePaymentProcessor {
     ) -> Result<PaymentResult, PaymentError> {
         if let Some(ref a) = amount {
             require_bounded_amount(a, "refund")?;
-            // The refund form carries bare minor units, which Stripe
-            // interprets in the CHARGE currency — a refund stated in
-            // another currency would move the wrong value. The original
-            // currency is only known from the intent, so fetch it and
-            // refuse a mismatch before submitting anything.
-            let (status, body) = self
-                .get(&format!("/payment_intents/{transaction_id}"))
-                .await?;
-            if !(200..300).contains(&status) {
-                return Err(Self::parse_error(status, &body));
-            }
-            let intent = Self::parse_intent(&body)?;
-            Self::verify_intent(&intent, Some(transaction_id), None)?;
-            let original_currency = Self::to_currency(&intent.currency)?;
+        }
+        // The original intent is fetched for both refund shapes. A
+        // stated amount is bare minor units Stripe interprets in the
+        // CHARGE currency, so a currency mismatch would move the
+        // wrong value; a full refund states no amount, so the
+        // original captured amount is the only ceiling its echo can
+        // be checked against (the QRIS full-refund twin).
+        let (status, body) = self
+            .get(&format!("/payment_intents/{transaction_id}"))
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(Self::parse_error(status, &body));
+        }
+        let intent = Self::parse_intent(&body)?;
+        Self::verify_intent(&intent, Some(transaction_id), None)?;
+        let original_currency = Self::to_currency(&intent.currency)?;
+        // Refundable ceiling is what was captured: amount_received
+        // once non-zero (partial capture), else the authorized
+        // amount. Above it, refuse locally rather than submit a
+        // refund the gateway can only reject — or worse, honour
+        // against a different balance.
+        let refundable = intent
+            .amount_received
+            .filter(|v| *v > 0)
+            .unwrap_or(intent.amount);
+        if refundable <= 0 {
+            return Err(PaymentError::InvalidAmount(format!(
+                "refund for {transaction_id} has no captured amount to refund"
+            )));
+        }
+        if let Some(ref a) = amount {
             if original_currency != a.currency {
                 return Err(PaymentError::InvalidAmount(format!(
                     "refund currency {} differs from the original charge currency {}",
                     a.currency, original_currency
                 )));
             }
-            // Refundable ceiling is what was captured: amount_received
-            // once non-zero (partial capture), else the authorized
-            // amount. Above it, refuse locally rather than submit a
-            // refund the gateway can only reject — or worse, honour
-            // against a different balance.
-            let refundable = intent
-                .amount_received
-                .filter(|v| *v > 0)
-                .unwrap_or(intent.amount);
             if a.minor_units > refundable {
                 return Err(PaymentError::InvalidAmount(format!(
                     "refund amount {} exceeds the original captured amount {refundable}",
@@ -644,6 +668,10 @@ impl PaymentProcessor for StripePaymentProcessor {
                 )));
             }
         }
+        let original = Money {
+            minor_units: refundable,
+            currency: original_currency,
+        };
         let mut form: Vec<(&str, String)> = vec![("payment_intent", transaction_id.to_string())];
         if let Some(ref a) = amount {
             // PAY-3: honor a partial refund amount. Stripe accepts an
@@ -671,7 +699,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body)?;
-        Self::verify_refund(&refund, transaction_id, amount.as_ref())?;
+        Self::verify_refund(&refund, transaction_id, amount.as_ref(), &original)?;
         let refunded = Self::to_money(refund.amount, &refund.currency)?;
 
         // Only a succeeded refund is money returned (Square twin): an

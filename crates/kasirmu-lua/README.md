@@ -49,8 +49,8 @@ end
 
 - Native memory limit enforced at **10 MiB** via `lua.set_memory_limit`.
 - Instruction limit enforced at **100,000 instructions** via `lua.set_hook`.
-- Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) is work-budgeted: a guard estimates matcher work from subject length and pattern quantifier/back-reference count and refuses pairs estimated over **4,000,000** matcher steps as a catchable Lua error, since one pattern C call cannot be interrupted by the instruction hook or deadline. The guard also checks the invocation deadline before each call. Ordinary patterns (anchored prefixes, captures, plain find) are unaffected.
-- `table.sort` is work-budgeted the same way: a guard estimates comparison work from the array length and longest string element (default string comparison memcmps the common prefix, so alternating two strings that differ only after a 1 MB prefix measured about 2.3 s in one uninterruptible C call) and refuses sorts estimated over **512,000,000** comparison-work units as a catchable Lua error, checking the invocation deadline first. An array metatable, or a non-Lua comparator or element `__lt`, refuses the same way because the estimate cannot be honest about those shapes. Ordinary sorts of plain arrays are unaffected.
+- Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) is work-budgeted: a guard estimates matcher work from subject length and pattern quantifier/back-reference count and refuses pairs estimated over **4,000,000** matcher steps as a catchable Lua error, since one pattern C call cannot be interrupted by the instruction hook or deadline. The guard also checks the invocation deadline before each call. A non-Lua `gsub` replacement function is additionally deadline-checked per match (it executes no Lua instructions, so neither budget would otherwise bound it); a Lua replacement is instruction-counted and needs no wrap. Ordinary patterns (anchored prefixes, captures, plain find) are unaffected.
+- `table.sort` is work-budgeted the same way: a guard estimates comparison work from the array length and longest string element (default string comparison memcmps the common prefix, so alternating two strings that differ only after a 1 MB prefix measured about 2.3 s in one uninterruptible C call) and refuses sorts estimated over **512,000,000** comparison-work units as a catchable Lua error, checking the invocation deadline first. An array metatable, or a non-Lua comparator or element `__lt`, refuses the same way because the estimate cannot be honest about those shapes. A Lua element `__lt` in a default-comparison sort is charged the 10 MiB memory cap per comparison — it can swap itself to a host function on the first comparison, after which comparisons run uncounted — so such a sort of more than 12 elements always refuses before the first comparison; small `__lt` sorts stay admitted, and with a Lua comparator (every comparison re-enters counted Lua) no such charge applies. Ordinary sorts of plain arrays are unaffected.
 - Every stdlib C call whose cost scales with a plugin-controlled input size is deadline-checked at its door: `string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/`byte`/`pack`/`packsize`/`unpack`/`dump`/`char`, `table.concat`/`insert`/`remove`/`unpack`, `utf8.len`/`codepoint`/`offset`/`char`, `os.date`, and the numeric-string coercion doors `tonumber`, `select`, and `math.*` (their C argument parser scans a plugin-sized digit string; a 200-call `tonumber` loop over a 1 MB digit string measured about 650 ms past a zero budget). Each is linear in an input or output the memory cap bounds (Lua caps `format` width/precision itself), so none carries a work budget except `os.date`, whose format is additionally budgeted at **65,536 conversion directives** per call (one call measured past the hook budget before the memory cap stopped it; literal text is not counted). The door check bounds deadline overshoot to the single call in flight, since a loop of cheap-to-start C calls otherwise outruns the instruction hook (an unguarded `os.date` loop measured about 2.1 s past a zero budget). Scalar-cost doors (`os.time`/`clock`/`difftime`, `string.len`) and argument-count-bounded doors (`table.pack`) need no check. Arithmetic operators coerce numeric strings the same way inside the VM and have no door to wrap, so the counting hook fires every **10 instructions**: a 200-iteration negation loop over a 1 MB digit string measured about 1.1 s past a zero budget at the old 1,000-instruction interval (it never tripped the hook) and aborts in about 14 ms now, at a measured worst-case callback cost of about 1.5 ms per near-cap invocation against the 250 ms hook budget. The table doors in that list, `table.move` (both sides), and the `string.gsub` replacement table additionally refuse metatable-bearing tables outright, for the same honesty reason `table.sort` does: a lying `__len` or an `__index`/`__newindex` chain makes every element access uncounted C work.
 - `table.move` is range-budgeted: it copies element by element in C, nils included, over a range no memory cap bounds (about 310 ms for 10M nils measured), so ranges over **1,000,000 elements** refuse as a catchable Lua error, with the invocation deadline checked first. Indices are read with Lua's own coercion, so numeric-string indices (`"10000000"`, `"1e7"`, hex) count toward the range exactly as integer indices do; numeric pattern subjects/patterns are likewise measured as Lua renders them.
 - Sixteen globals are set to **nil** by the sandbox: `io`, `loadfile`, `dofile`, `require`,
@@ -63,7 +63,7 @@ end
 - Shared library tables (`string`, `table`, `math`, `utf8`, restricted `os`) are read-only
   proxies and the string/plugin-env metatables are protected, so one plugin cannot rewrite
   another plugin's standard library or hooks through shared tables (PLG-04);
-  `getmetatable`/`setmetatable` remain available for plugin-local tables.
+  `getmetatable`/`setmetatable` remain available for plugin-local tables, except that `setmetatable` refuses a metatable carrying a raw `__gc` as a catchable Lua error: finalizers run outside the instruction and deadline budgets (Lua disables the counting hook inside one), so no budget bounds them. Use `__close` instead — it runs as ordinary counted Lua. Adding `__gc` to a metatable after `setmetatable` does not mark the table for finalization.
 - Loads are atomic w.r.t. top-level definitions: a script (or `load_dir` batch) that errors
   leaves globals / the plugin env exactly as before — hooks defined before the error do not
   stay live and a failed reload restores prior definitions. Mutating pre-existing nested
@@ -89,18 +89,18 @@ below is the 2026-12-09 one.
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
-`crates/kasirmu-lua/src/lib.rs:890` and `:891`, between `rawset` and `collectgarbage`. A reader
+`crates/kasirmu-lua/src/lib.rs:1009` and `:1010`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
 (`mlua` at `Cargo.toml:180`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
-`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:767`, applied via
-`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:869`; the instruction cap is still
-`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:144`, applied through
-`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:223`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1202`, and the signature table still matches the
-`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:117`; the seven example
+`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:886`, applied via
+`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:988`; the instruction cap is still
+`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:166`, applied through
+`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:245`; the three hook names are still
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1326`, and the signature table still matches the
+`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:139`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
 `loyalty_bonus.lua`, `min_order.lua`, `tax_overrides.lua`, `validate_order.lua`) beside the nested

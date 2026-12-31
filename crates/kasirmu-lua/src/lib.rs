@@ -54,8 +54,13 @@ next: none — crate stable | perf: N/A
 //!   around 40), freezing checkout despite the budgets above. The
 //!   guard also checks the invocation deadline before delegating,
 //!   so repeated admitted calls cannot outrun it between
-//!   counting-hook firings. Ordinary patterns (anchored prefixes,
-//!   captures, plain find) are unaffected.
+//!   counting-hook firings, and a non-Lua `gsub` replacement
+//!   function is wrapped with the same check per match (it runs
+//!   once per match inside the one C call, executing no Lua
+//!   instructions, so a host binding fed by captures would
+//!   otherwise fire unbounded by either budget). Ordinary
+//!   patterns (anchored prefixes, captures, plain find) are
+//!   unaffected.
 //! - **Sort work budget**: `table.sort` is likewise one C call
 //!   executing no Lua instructions, and its cost is comparisons
 //!   times a memcmp of the compared strings' common prefix — a
@@ -67,8 +72,12 @@ next: none — crate stable | perf: N/A
 //!   invocation deadline first. Shapes the estimate cannot be
 //!   honest about — an array metatable that can lie about length
 //!   or elements, a non-Lua comparator or element `__lt` running
-//!   per comparison uncounted — refuse the same way. Ordinary
-//!   sorts of plain arrays are unaffected.
+//!   per comparison uncounted — refuse the same way. A Lua
+//!   element `__lt` can swap itself to a host function on the
+//!   first comparison, so a default-comparison sort over such
+//!   elements is charged the memory cap per comparison: small
+//!   `__lt` sorts stay admitted, large ones refuse before the
+//!   swap. Ordinary sorts of plain arrays are unaffected.
 //! - **Deadline-checked size-scaled calls**: every stdlib C call
 //!   whose cost scales with a plugin-controlled input size
 //!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
@@ -109,6 +118,19 @@ next: none — crate stable | perf: N/A
 //!   by the memory, stack, range, and pattern budgets above.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
+//! - **No `__gc` finalizers**: `setmetatable` refuses a metatable
+//!   carrying a raw `__gc`, as a catchable Lua error. Lua disables
+//!   the counting hook while a finalizer executes, and a finalizer
+//!   triggered by a host-side GC step between invocations has no
+//!   invocation deadline for the guarded doors to check either --
+//!   measured, a finalizer looping admitted pattern calls ran
+//!   about 9.4 s host-side and a pure host-call loop completed
+//!   100,000 calls past the instruction limit, so no budget above
+//!   bounds one. Marking for finalization happens at
+//!   `setmetatable` time (adding `__gc` to the metatable later
+//!   does not mark the table), which makes that call the choke
+//!   point. `__close` stays available: it runs as ordinary counted
+//!   Lua under both budgets.
 //!
 //! # Hooks
 //!
@@ -461,6 +483,7 @@ fn install_pattern_guards(
             .create_function(
                 move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
                     check_invocation_deadline(&state)?;
+                    let mut args: Vec<mlua::Value> = args.into_iter().collect();
                     // A metatable replacement table is looked up
                     // once per match in C: a deep `__index` table
                     // chain multiplies that lookup by the chain
@@ -479,6 +502,34 @@ fn install_pattern_guards(
                                 .to_string(),
                         ));
                     }
+                    // A non-Lua replacement function is called once
+                    // per match inside the one C call, executing no
+                    // Lua instructions: the entry deadline check
+                    // cannot interrupt it, and a host binding fed
+                    // by captures (a two-capture pattern into
+                    // `oz.log(level, message)`) would fire once per
+                    // match, far past the instruction budget that
+                    // caps a Lua loop calling the same binding and
+                    // far past the deadline. Wrap it with the
+                    // per-call deadline check the `gmatch` iterator
+                    // already gets; a Lua replacement is
+                    // instruction-counted and needs no wrap. This
+                    // is the `table.sort` comparator rule applied
+                    // by wrapping instead of refusing, so host
+                    // replacements inside budget keep working.
+                    if is_gsub
+                        && let Some(mlua::Value::Function(replacement)) = args.get(2).cloned()
+                        && replacement.info().what != "Lua"
+                    {
+                        let state = Arc::clone(&state);
+                        let guarded = lua.create_function(
+                            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                                check_invocation_deadline(&state)?;
+                                replacement.call(args)
+                            },
+                        )?;
+                        args[2] = mlua::Value::Function(guarded);
+                    }
                     if let (Some(subject_len), Some(pattern)) = (
                         args.first().and_then(|v| coercible_string_len(lua, v)),
                         args.get(1).and_then(|v| coercible_string_bytes(lua, v)),
@@ -491,8 +542,10 @@ fn install_pattern_guards(
                             });
                         check_pattern_budget(subject_len, &pattern, plain)?;
                     }
-                    let mut results: Vec<mlua::Value> =
-                        original.call::<mlua::Variadic<mlua::Value>>(args)?.into_iter().collect();
+                    let mut results: Vec<mlua::Value> = original
+                        .call::<mlua::Variadic<mlua::Value>>(mlua::Variadic::from(args))?
+                        .into_iter()
+                        .collect();
                     if is_gmatch
                         && let Some(mlua::Value::Function(iterator)) = results.first().cloned()
                     {
@@ -556,26 +609,36 @@ fn sort_work_estimate(n: usize, max_string_len: usize) -> u64 {
 /// elements between this scan and the sort (stateful
 /// `__len`/`__index`), and a C comparator or C `__lt` runs per
 /// comparison executing no Lua instructions for the hook to
-/// count, so those shapes refuse outright. A Lua comparator or
-/// Lua `__lt` is instruction-counted and deadline-checked by the
-/// hook, so it needs no estimate beyond the deadline check the
-/// wrapper already did.
+/// count, so those shapes refuse outright. A Lua comparator is
+/// instruction-counted and deadline-checked by the hook on every
+/// comparison, so it needs no estimate beyond the deadline check
+/// the wrapper already did. A Lua element `__lt` in a
+/// default-comparison sort is counted only until it swaps the
+/// shared metatable's `__lt` to a host function (or swaps in
+/// long-string elements): from the first comparison on, the
+/// remaining comparisons can run entirely in C/host code, so
+/// the estimate charges such a sort the memory cap per
+/// comparison instead of the scanned string length. That admits
+/// small `__lt` sorts, whose comparison count bounds any
+/// swapped-in host work, and refuses large ones before the
+/// first comparison can perform the swap.
 fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> mlua::Result<()> {
     let refuse = |why: &str| {
         Err(mlua::Error::RuntimeError(format!(
             "sorting refused: {why}; sort a plain array of fewer or shorter elements"
         )))
     };
-    match comparator {
-        None | Some(mlua::Value::Nil) => {}
-        Some(mlua::Value::Function(f)) if f.info().what == "Lua" => {}
+    let has_lua_comparator = match comparator {
+        None | Some(mlua::Value::Nil) => false,
+        Some(mlua::Value::Function(f)) if f.info().what == "Lua" => true,
         Some(_) => return refuse("the comparator is not a Lua function"),
-    }
+    };
     if table.metatable().is_some() {
         return refuse("the array has a metatable");
     }
     let n = table.raw_len();
     let mut max_string_len = 0usize;
+    let mut has_lua_lt = false;
     for i in 1..=n {
         match table.raw_get::<mlua::Value>(i)? {
             mlua::Value::String(s) => {
@@ -588,7 +651,9 @@ fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> m
                 if let Some(metatable) = element.metatable() {
                     match metatable.raw_get::<mlua::Value>("__lt")? {
                         mlua::Value::Nil => {}
-                        mlua::Value::Function(f) if f.info().what == "Lua" => {}
+                        mlua::Value::Function(f) if f.info().what == "Lua" => {
+                            has_lua_lt = true;
+                        }
                         _ => return refuse("an element comparison is not a Lua function"),
                     }
                 }
@@ -596,7 +661,16 @@ fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> m
             _ => {}
         }
     }
-    if sort_work_estimate(n, max_string_len) > MAX_SORT_WORK {
+    // With a Lua comparator every comparison re-enters counted
+    // Lua code, so a mid-sort swap stays deadline-checked; in a
+    // default-comparison sort it does not (see the doc comment),
+    // so charge the worst case a swap can install.
+    let effective_max_string_len = if has_lua_lt && !has_lua_comparator {
+        max_string_len.max(MEMORY_LIMIT)
+    } else {
+        max_string_len
+    };
+    if sort_work_estimate(n, effective_max_string_len) > MAX_SORT_WORK {
         return refuse("estimated comparison work exceeds the sandbox budget");
     }
     Ok(())
@@ -642,6 +716,51 @@ fn install_sort_guard(
         .map_err(|e| LuaError::Init(e.to_string()))?;
     table_tbl
         .set("sort", wrapper)
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    Ok(())
+}
+
+/// Wrap the global `setmetatable` so a plugin cannot mark a
+/// table for finalization: a metatable carrying a raw `__gc` is
+/// refused as a catchable Lua error, everything else delegates
+/// untouched (including the real function's own type and
+/// protected-metatable errors). Lua disables the counting hook
+/// while a finalizer runs, and a finalizer triggered host-side
+/// between invocations also escapes the deadline the guarded
+/// doors check -- measured about 9.4 s for a finalizer looping
+/// 5,000 admitted `string.find` calls and 100,000 completed host
+/// calls for a pure host-call loop, where the identical loops
+/// inside an invocation abort at the budgets. Marking happens
+/// when `setmetatable` sees the raw `__gc`: adding `__gc` to the
+/// metatable afterwards does not mark the table, and an
+/// `__index`-provided `__gc` never finalizes (metamethod lookup
+/// is raw), so refusing here leaves no plugin finalizer to run.
+/// Installed after the read-only proxy setup, which uses the
+/// real `setmetatable` on trusted metatables; no plugin code has
+/// run yet, so no unwrapped original is reachable.
+fn install_setmetatable_guard(lua: &mlua::Lua) -> Result<(), LuaError> {
+    let original: mlua::Function = lua
+        .globals()
+        .get("setmetatable")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let wrapper = lua
+        .create_function(
+            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                if let Some(mlua::Value::Table(metatable)) = args.get(1) {
+                    let gc: mlua::Value = metatable.raw_get("__gc")?;
+                    if !matches!(gc, mlua::Value::Nil) {
+                        return Err(mlua::Error::RuntimeError(
+                            "setmetatable refused: __gc finalizers are not available in the sandbox (a finalizer runs outside the instruction and deadline budgets)"
+                                .to_string(),
+                        ));
+                    }
+                }
+                original.call(args)
+            },
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    lua.globals()
+        .set("setmetatable", wrapper)
         .map_err(|e| LuaError::Init(e.to_string()))?;
     Ok(())
 }
@@ -1000,6 +1119,11 @@ impl LuaRuntime {
             )
             .exec()
             .map_err(|e| LuaError::Init(e.to_string()))?;
+
+            // No plugin __gc finalizers (see
+            // install_setmetatable_guard); after the trusted
+            // read-only setup above, before any plugin code runs.
+            install_setmetatable_guard(&lua)?;
         }
 
         install_budget_hook(&lua, &state).map_err(|e| LuaError::Init(e.to_string()))?;

@@ -2846,3 +2846,226 @@ fn standard_base64_license_row_is_readable_but_not_current_and_reseals() {
         "oz-live-standard-dialect"
     );
 }
+
+/// Mutation survivor (key-id check in `decrypt` removed): the AAD binding
+/// alone does not make the key-id check redundant. A row crafted under
+/// key A with a header naming key B (and that header bound as AAD, so the
+/// tag verifies under A) must still refuse under BOTH keys: the envelope
+/// claims B wrote it, and a reader that opens it under A has accepted a
+/// transplanted label as survey truth for a rotation sweep.
+#[test]
+fn envelope_key_id_must_name_the_opening_key_even_when_aad_matches() {
+    let key_a = [0xa1u8; 32];
+    let key_b = [0xb2u8; 32];
+    let header = format!("kasirmu.v2.{}", key_id_for(&key_b));
+    let cipher = Aes256Gcm::new(&Array::from(key_a));
+    let nonce_bytes = [9u8; 12];
+    let ciphertext = cipher
+        .encrypt(
+            &Array::from(nonce_bytes),
+            Payload {
+                msg: b"transplant-secret",
+                aad: header.as_bytes(),
+            },
+        )
+        .expect("craft relabelled envelope");
+    let mut combined = nonce_bytes.to_vec();
+    combined.extend_from_slice(&ciphertext);
+    let value = format!("{header}.{}", base64_encode(&combined));
+
+    assert_eq!(
+        survey_envelope(&value),
+        EnvelopeSurvey::V2 {
+            key_id: key_id_for(&key_b)
+        },
+        "fixture must survey as a v2 row naming key B"
+    );
+    assert!(
+        decrypt(&value, &key_a).is_err(),
+        "a row naming key B must not open under key A, tag notwithstanding"
+    );
+    assert!(
+        decrypt(&value, &key_b).is_err(),
+        "the named key did not seal this row, so it must not open either"
+    );
+    assert!(
+        decrypt_with_candidates(&value, &[key_a, key_b]).is_err(),
+        "no candidate may open a row whose label names a different key"
+    );
+}
+
+/// Mutation survivor (ciphertext-shape floor lowered to 27 bytes): the
+/// floor is exactly nonce (12) + tag (16). A 27-byte bare value cannot be
+/// a row this crate wrote (even an empty plaintext seals to 28), so it is
+/// legacy plaintext a passthrough family returns; a 28-byte value is
+/// ciphertext-shaped and fails closed. Inside a v2 envelope the same
+/// boundary separates Malformed from V2 survey.
+#[test]
+fn ciphertext_shape_floor_is_exactly_nonce_plus_tag() {
+    let bare_27 = base64_encode(&[0u8; 27]);
+    assert_eq!(survey_envelope(&bare_27), EnvelopeSurvey::LegacyPlaintext);
+    assert!(!has_ciphertext_shape(&bare_27));
+    assert_eq!(
+        decrypt_smtp_at_rest(&bare_27).expect("27-byte value is legacy plaintext"),
+        bare_27
+    );
+
+    let bare_28 = base64_encode(&[0u8; 28]);
+    assert_eq!(survey_envelope(&bare_28), EnvelopeSurvey::V1);
+    assert!(has_ciphertext_shape(&bare_28));
+    assert!(
+        decrypt_smtp_at_rest(&bare_28).is_err(),
+        "28-byte ciphertext-shaped value that fails authentication must refuse"
+    );
+
+    let v2_27 = format!("kasirmu.v2.0123456789abcdef.{}", base64_encode(&[0u8; 27]));
+    assert_eq!(survey_envelope(&v2_27), EnvelopeSurvey::Malformed);
+    assert!(has_ciphertext_shape(&v2_27));
+    assert!(decrypt_smtp_at_rest(&v2_27).is_err());
+    assert!(decrypt_sync_api_key(&v2_27).is_err());
+
+    let v2_28 = format!("kasirmu.v2.0123456789abcdef.{}", base64_encode(&[0u8; 28]));
+    assert_eq!(
+        survey_envelope(&v2_28),
+        EnvelopeSurvey::V2 {
+            key_id: "0123456789abcdef".to_string()
+        }
+    );
+}
+
+/// Mutation survivor (version fold wrapping instead of saturating): a
+/// version label of 2^32 + 2 must not wrap around to v2. The namespace is
+/// reserved, so an overflowing version is an unknown version — surveyed
+/// as such, refused by readers, and left unreadable by a sweep — never
+/// parsed as the current envelope generation.
+#[test]
+fn overflowing_envelope_version_never_wraps_to_v2() {
+    let sealed = encrypt("future-secret", &[7u8; 32]).expect("seal");
+    for digits in ["4294967298", "8589934594", "99999999999999999999"] {
+        let relabelled = sealed.replacen("kasirmu.v2.", &format!("kasirmu.v{digits}."), 1);
+        assert_eq!(
+            survey_envelope(&relabelled),
+            EnvelopeSurvey::UnknownVersion { version: u32::MAX },
+            "v{digits} must survey as an unknown version, not wrap to v2"
+        );
+        assert!(has_ciphertext_shape(&relabelled));
+        assert!(decrypt(&relabelled, &[7u8; 32]).is_err());
+        assert!(
+            decrypt_smtp_at_rest(&relabelled).is_err(),
+            "passthrough family must refuse v{digits}, not return it"
+        );
+        if master_key_from_env_checked().is_ok() {
+            assert_eq!(
+                rewrap_resumable(AtRestFamily::SyncApiKey, &relabelled).unwrap(),
+                RewrapOutcome::Unreadable,
+                "a sweep must leave a v{digits} row untouched"
+            );
+        }
+    }
+}
+
+/// Mutation survivor (merged-brand stem floor raised): when the
+/// brand/version separator is corrupted away, the merged head
+/// (`<stem>v<digits>`) is recognised as a damaged envelope from a
+/// three-character stem, exactly like the window form's brand floor.
+/// Below that floor the same shape stays a legacy lookalike.
+#[test]
+fn merged_corrupted_envelope_stem_length_boundary() {
+    let payload = "A".repeat(43);
+    let key_id = "0123456789abcdef";
+
+    let corrupted = format!("abcv2.{key_id}.{payload}");
+    assert_eq!(survey_envelope(&corrupted), EnvelopeSurvey::Malformed);
+    assert!(has_ciphertext_shape(&corrupted));
+    assert!(
+        decrypt_smtp_at_rest(&corrupted).is_err(),
+        "merged corrupted envelope must refuse, not pass through as plaintext"
+    );
+
+    let lookalike = format!("abv2.{key_id}.{payload}");
+    assert_eq!(survey_envelope(&lookalike), EnvelopeSurvey::LegacyPlaintext);
+    assert_eq!(decrypt_smtp_at_rest(&lookalike).unwrap(), lookalike);
+}
+
+/// Mutation survivors (two base64 decoder fallback arms removed): the
+/// reader deliberately tolerates every dialect a pre-v2 row may have been
+/// transcoded through — standard alphabet without padding, and URL-safe
+/// alphabet with padding, each carrying characters only that dialect
+/// admits so no other arm can decode the fixture. The existing case pins
+/// standard-with-padding; these pin the remaining two arms.
+#[test]
+fn base64_reader_accepts_standard_nopad_and_urlsafe_padded_rows() {
+    use base64::Engine;
+    let key = derive_static_key(SMTP_AT_REST_DOMAIN);
+    let cipher = Aes256Gcm::new(&Array::from(key));
+    // 15-byte plaintext: combined is 43 bytes, so padded encodings end
+    // in '=' and the padded/unpadded dialects are distinguishable.
+    let plaintext = b"dialect-secret!";
+    let mut standard_nopad = None;
+    let mut urlsafe_padded = None;
+    for i in 0..=255u8 {
+        let nonce_bytes = [i; 12];
+        let ciphertext = cipher
+            .encrypt(
+                &Array::from(nonce_bytes),
+                Payload {
+                    msg: plaintext,
+                    aad: b"",
+                },
+            )
+            .expect("craft v1 payload");
+        let mut combined = nonce_bytes.to_vec();
+        combined.extend_from_slice(&ciphertext);
+        if standard_nopad.is_none() {
+            let candidate = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&combined);
+            if candidate.contains('+') || candidate.contains('/') {
+                standard_nopad = Some(candidate);
+            }
+        }
+        if urlsafe_padded.is_none() {
+            let candidate = base64::engine::general_purpose::URL_SAFE.encode(&combined);
+            if (candidate.contains('-') || candidate.contains('_')) && candidate.ends_with('=') {
+                urlsafe_padded = Some(candidate);
+            }
+        }
+        if standard_nopad.is_some() && urlsafe_padded.is_some() {
+            break;
+        }
+    }
+
+    let standard_nopad = standard_nopad.expect("some nonce yields + or / in standard base64");
+    assert!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&standard_nopad)
+            .is_err()
+            && base64::engine::general_purpose::URL_SAFE
+                .decode(&standard_nopad)
+                .is_err()
+            && base64::engine::general_purpose::STANDARD
+                .decode(&standard_nopad)
+                .is_err(),
+        "fixture must decode only via the standard-no-pad arm"
+    );
+    assert_eq!(
+        decrypt(&standard_nopad, &key).expect("standard-no-pad v1 row must read"),
+        "dialect-secret!"
+    );
+
+    let urlsafe_padded = urlsafe_padded.expect("some nonce yields - or _ in urlsafe base64");
+    assert!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(&urlsafe_padded)
+            .is_err()
+            && base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(&urlsafe_padded)
+                .is_err()
+            && base64::engine::general_purpose::STANDARD
+                .decode(&urlsafe_padded)
+                .is_err(),
+        "fixture must decode only via the urlsafe-padded arm"
+    );
+    assert_eq!(
+        decrypt(&urlsafe_padded, &key).expect("urlsafe-padded v1 row must read"),
+        "dialect-secret!"
+    );
+}

@@ -347,3 +347,57 @@ fn lib_validation_mutation_boundaries_are_exact() {
         "{err:?}"
     );
 }
+
+#[test]
+fn webhook_overlong_signature_with_valid_prefix_is_invalid() {
+    // Mutation survivor (2026-12-30): relaxing the signature length
+    // gate from `!= 64` to `< 64` changed no test outcome, because an
+    // overlong hex signature still fails HMAC verification. That makes
+    // the mutant equivalent today, but the invariant it relies on —
+    // a correct HMAC followed by extra hex must NOT verify, i.e. no
+    // truncation acceptance — was itself unpinned. Pin it directly:
+    // the exact signature verifies, every lengthened or shortened
+    // variant is Ok(false), never an error.
+    use hmac::{Hmac, KeyInit, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"test-secret").unwrap();
+    mac.update(b"payload");
+    let valid = hex::encode(mac.finalize().into_bytes());
+    assert_eq!(valid.len(), 64);
+    assert!(
+        verify_webhook_hmac(Some("test-secret"), b"payload", &format!("sha256={valid}")).unwrap()
+    );
+    for sig in [
+        format!("{valid}00"),
+        format!("{valid}0"),
+        valid[..63].to_string(),
+        valid[..62].to_string(),
+    ] {
+        assert!(
+            !verify_webhook_hmac(Some("test-secret"), b"payload", &format!("sha256={sig}"))
+                .unwrap(),
+            "signature length {} must not verify",
+            sig.len()
+        );
+    }
+}
+
+#[test]
+fn currency_parameter_with_overlong_code_is_refused() {
+    // Mutation survivor (2026-12-30): relaxing the currency-code
+    // length gate from `!= 3` to `< 3` changed no test outcome. Pin
+    // the refusal itself so an overlong code can never reach Meta
+    // verbatim, whatever the ISO-4217 parser does with it.
+    for code in ["IDRX", "ID", "IDR "] {
+        let param = TemplateParameter {
+            param_type: "currency".into(),
+            text: Some("50000 IDR".into()),
+            currency_code: Some(code.into()),
+            amount_1000: Some(50_000_000),
+        };
+        let err = validate_template_request("order_confirmed", &[param], Some("id")).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "code {code:?}: {err:?}"
+        );
+    }
+}

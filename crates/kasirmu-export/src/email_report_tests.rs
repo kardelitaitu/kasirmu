@@ -957,6 +957,23 @@ fn smtp_config_from_without_dot_fails() {
 }
 
 #[test]
+fn smtp_config_from_without_at_sign_fails() {
+    // Mutation survivor: the dot half of the from-address check was
+    // pinned (user@localhost above) but the '@' half was not — dropping
+    // it let a bare domain through validate(), so the save door stored
+    // a from-address lettre can only refuse at send time.
+    let cfg = SmtpConfig {
+        host: "smtp.test.com".into(),
+        from: "reports.store.com".into(),
+        ..SmtpConfig::default()
+    };
+    match cfg.validate().unwrap_err() {
+        ExportError::Validation { field, .. } => assert_eq!(field, "smtp_from"),
+        other => panic!("expected Validation error, got {other:?}"),
+    }
+}
+
+#[test]
 fn smtp_config_port_max_valid() {
     let cfg = SmtpConfig {
         host: "smtp.test.com".into(),

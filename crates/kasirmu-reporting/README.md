@@ -14,10 +14,12 @@ Implemented — three report engines live in `src/`:
 - `margin.rs` — margin computation
 - `eod.rs` — end-of-day sheet types and builder (moved from the bridge
   history module 2026-12-28; the bridge re-exports and delegates); the
-  headline currency is the largest slice carrying money — a zero-total
+  the headline is the first slice in descending-total order (currency
+  code breaks ties) that rang sales with a non-zero total — a zero-total
   sale slice (fully discounted/free) does not headline over receivable
-  collections in another currency, a negative-total slice does, and with
-  no collections the largest slice headlines as before
+  collections in another currency, a negative-total slice does, and only
+  when no slice qualifies does the largest collection currency (or, with
+  no collections, the largest slice) headline
 - `history.rs` — sales-history list/detail DTOs and sale mapping (same move)
 
 `ReportingError` is defined in `error.rs`.

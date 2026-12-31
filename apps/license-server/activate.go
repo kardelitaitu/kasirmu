@@ -477,7 +477,7 @@ func handleReactivation(
 	subRecord := subs[0]
 
 	log.Printf("Re-activation: key=%q already activated by tenant=%q (email=%q), returning existing subscription",
-		maskLicenseKey(req.Key), tenant.Id, req.Email)
+		maskLicenseKey(req.Key), tenant.Id, maskEmail(req.Email))
 
 	// ── Machine count enforcement on re-activation ─────────
 	// Without this check, a Free-tier key holder could install
@@ -1215,7 +1215,7 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 						"error": "failed to create tenant",
 					})
 				}
-				log.Printf("activate: tenant %q created concurrently (id=%s); adopting winner", req.Email, winner.Id)
+				log.Printf("activate: tenant %q created concurrently (id=%s); adopting winner", maskEmail(req.Email), winner.Id)
 				// The api_key minted above was never stored; it must
 				// never reach the client. Only a key minted-and-
 				// stored by the existing-tenant flow may be returned.
@@ -1234,7 +1234,7 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 				unlockKey = activationLocks.lock(req.Key)
 				fresh, ferr := app.FindRecordById("tenants", tenant.Id)
 				if ferr != nil {
-					log.Printf("Failed to reload race-winner tenant %q: %v", req.Email, ferr)
+					log.Printf("Failed to reload race-winner tenant %q: %v", maskEmail(req.Email), ferr)
 					return e.JSON(http.StatusInternalServerError, map[string]any{
 						"error": "failed to create tenant",
 					})

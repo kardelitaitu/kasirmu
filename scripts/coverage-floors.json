@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 86.4,
+    "kasirmu-app": 89.2,
     "kasirmu-mobile": 60.9
   },
   "_measured_kitchen_2026_12_30": {
@@ -1641,6 +1641,61 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30o": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.9 -> 89.2 (measured minus 2.0, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "B and C BOTH 11049/12104 = 91.284%, 87 files, 1111 passed / 1 skipped, ZERO differing files. An earlier sweep A (11007/12102) was DISCARDED: a foreign lane changed apps/desktop-tauri/src/setup_local_api.rs mid-pair, so its denominator differed from B's by two lines and 42 covered lines - a pair whose denominators disagree is not a pair.",
+    "gained_by": "rounds 428-429: the LAN identity refusals (+6 in setup_lan.rs) and a foreign lane's setup_local_api work (covered 132 -> 174 in that file).",
+    "open_observation": "A load-sensitive flake was repaired this round: setup_local_api_tests::configure_does_not_report_the_autostart_launcher_as_a_dead_daemon waited 5s for a launcher thread that a 1111-test sweep can starve; the deadline is now 30s with the reason in the comment."
+  },
+  "_ratchet_app_2026_12_30n": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.7 -> 88.9 (measured minus 2.0, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full sweeps: A and B BOTH 11001/12102 = 90.90%, 87 files, 1107 passed / 1 skipped, ZERO differing files. Denominators and covered identical - the cleanest pair of the campaign, taken after rounds 425-426 named the uplink handler and covered the table-discovery skip arms.",
+    "gained_by": "rounds 425-426: the uplink handler seam (+28 in setup_lan.rs) and the table discovery refusal arms.",
+    "open_observation": "setup_lan.rs is at 94.1% under its own filter; the remaining dark there is the enabled boot path and one arm believed structurally unreachable (KDS discovery serialisation fallback)."
+  },
+  "_ratchet_app_2026_12_30m": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.5 -> 88.7 (measured minus 2.0 from the LOWER run, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full sweeps: A 10961/12080 = 90.74%, B 10962/12080 = 90.75%, both 1101 passed / 1 skipped over 87 files, denominators IDENTICAL at 12080. One file differs by one line (setup_cloud.rs 41 vs 42) - the attestation coroutine again.",
+    "gained_by": "round 423: the lease and enrolment providers named out of the LAN handshake (+24 in setup_lan.rs), plus the earlier PSK arms.",
+    "open_observation": "The spawned-task spread narrowed back to ONE line this pair, so the extractions did not worsen it; the floor still takes the lower reading."
+  },
+  "_ratchet_app_2026_12_30l": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.4 -> 88.5 (measured minus 2.0 from the LOWER run of the pair, truncated to one decimal). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full sweeps: A 10924/12071 = 90.50%, B 10937/12071 = 90.61% (B after a flake repair landed). Denominators IDENTICAL at 12071 over 87 files; 1098 and 1099 tests passed with 1 skipped. Covered differs by THIRTEEN lines across setup_cloud.rs (42 vs 41) and setup_daemons.rs (280 vs 294) - spawned daemons that had not all ticked when a sweep ended. The floor takes the LOWER reading, so the noise cannot raise it.",
+    "gained_by": "rounds 419-421: the seeded operator PSK, the passthrough classifier, and the foreign-ciphertext Unreadable arm.",
+    "open_observation": "A foreign-lane test (configure_does_not_report_the_prune_launcher_as_a_dead_daemon, d75f77260) failed 3/3 inside sweep B: the daemon registry is PROCESS-GLOBAL, so two tests calling configure() overwrite each other's entries. Repaired with a test-file mutex (DAEMON_REGISTRY_TEST_LOCK) around both configure tests; the edit was swept into another lane's commit, so it carries no id of mine."
+  },
+  "_ratchet_app_2026_12_30k": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.3 -> 88.4 (measured minus 2.0, rounded down). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json sweeps (clean --profraw-only before each): A 10896/12055 = 90.39%, B 10903/12055 = 90.44%, both 1091 passed / 1 skipped over 87 files. Denominators IDENTICAL at 12055; covered differs by SEVEN lines across two spawned-task files (setup_cloud.rs 38 vs 41, setup_daemons.rs 260 vs 264) - daemon and attestation work that had not run when the sweep ended.",
+    "gained_by": "rounds 413-414: the chain tick's sound-store and poisoned-guard arms, and the memo expiry tick (with its MemoTickOutcome enum).",
+    "open_observation": "The coverage-probe race is now quantified: three spawned-task files (setup_cloud.rs, setup_daemons.rs, and the previously noted line at setup_daemons.rs:481) can move by up to seven covered lines between identical sweeps. Denominators never move; that is why the pair protocol uses them."
+  },
+  "_ratchet_app_2026_12_30j": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 88.0 -> 88.3 (measured minus 2.0, rounded down). A RAISE, recorded per _moving_a_floor.",
+    "measured": "two full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json sweeps (clean --profraw-only before each): A 10876/12038 = 90.35%, B 10875/12038 = 90.34%. Denominators IDENTICAL at 12038 over 87 files, 1085 passed / 1 skipped both runs; covered differs by ONE line, apps/desktop-tauri/src/setup_cloud.rs (42 vs 41) - the attestation spawn task's log line, which runs before the sweep ends only on some schedules.",
+    "gained_by": "rounds 409-411: the startup-terminal seam out of AppState::new, the audit retention tick, and the audit chain verification tick.",
+    "open_observation": "Two spawned-task lines are now known to be schedule-dependent (setup_daemons.rs:481 and setup_cloud.rs); both are coverage-probe races, never red tests."
+  },
+  "_ratchet_app_2026_12_30i": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 87.3 -> 88.0 (measured minus 2.0). A RAISE, recorded per _moving_a_floor; a ratchet below the measurement, never a target.",
+    "measured": "two full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json sweeps (cargo llvm-cov clean --profraw-only before each): A 10808/12008 = 90.01%, B 10807/12008 = 90.00%. Denominators IDENTICAL at 12008 over 87 files and 1076 passed / 1 skipped both runs; covered differs by ONE line, apps/desktop-tauri/src/setup_daemons.rs:481 (a `let conn = db.lock().await;` inside a spawned daemon tick that fires before the run ends only on some schedules). The measurement protocol asks for identical denominators, not identical covered, so the pair stands.",
+    "gained_by": "rounds 405-407: the local-API boot seams, the cloud boot phases over a mock runtime, and the last quiet uplink failure arms.",
+    "open_observation": "setup_daemons.rs:481 is the crate's only scheduling-dependent covered line; it is a coverage-probe race, not a red test (both runs passed 1076)."
+  },
+  "_ratchet_app_2026_12_30h": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 86.4 -> 87.3 (measured minus 2.0). A RAISE, recorded per _moving_a_floor; a ratchet below the measurement, never a target.",
+    "measured": "two consecutive full cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --json sweeps, cargo llvm-cov clean --profraw-only before each: 10698/11978 = 89.31% both runs, 87 files, denominators identical, 1064 passed / 1 skipped both times. Reports /Volumes/External/kasirmu-tmp/app140a.json and app140b.json.",
+    "gained_by": "rounds 401-403: the uplink frame arms lifted out of the boot closure and then driven (setup_lan.rs 79.4% -> 90.1%), on top of the seam and daemon work of rounds 127-139."
   },
   "_ratchet_app_2026_12_30g": {
     "date": "2026-12-30",

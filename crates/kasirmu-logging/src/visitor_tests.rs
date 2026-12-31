@@ -447,3 +447,108 @@ fn dotted_and_hyphenated_credential_fields_are_redacted() {
         assert!(!is_credential_field(name), "{name} must not redact");
     }
 }
+
+// ── Mutation pins + credential segments (2026-12-30, slice B) ───────
+// The segment list lacked the auth/payment credential names below
+// (a recorded residual), so `auth`, `otp_code`, `cvv`, `cookie`,
+// `bearer`, the one-word `privatekey`, and the reversed pairs
+// `key_api`/`key_private` printed in plain text. Multi-digit
+// numbering, printable Unicode, and a capitalised `Message` field
+// were mutation survivors in the same batch.
+
+#[test]
+fn auth_and_payment_credential_segments_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            auth = "leak-auth",
+            authCode = "leak-auth-code",
+            otp_code = "leak-otp",
+            cvv = "leak-cvv",
+            cookie = "leak-cookie",
+            cookies = "leak-cookies",
+            bearer = "leak-bearer",
+            privatekey = "leak-privatekey",
+            key_api = "leak-key-api",
+            key_private = "leak-key-private",
+            user = "cashier-6"
+        );
+    });
+    for leaked in [
+        "leak-auth",
+        "leak-auth-code",
+        "leak-otp",
+        "leak-cvv",
+        "leak-cookie",
+        "leak-cookies",
+        "leak-bearer",
+        "leak-privatekey",
+        "leak-key-api",
+        "leak-key-private",
+    ] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in [
+        "auth",
+        "authCode",
+        "otp_code",
+        "cvv",
+        "cookie",
+        "cookies",
+        "bearer",
+        "privatekey",
+        "key_api",
+        "key_private",
+    ] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    assert!(
+        output.contains("cashier-6"),
+        "ordinary fields stay: {output:?}"
+    );
+}
+
+#[test]
+fn multi_digit_numbered_credential_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            password12 = "leak-password-12",
+            api_key12 = "leak-api-key-12",
+            private_key2 = "leak-private-key-2",
+            user = "cashier-7"
+        );
+    });
+    for leaked in ["leak-password-12", "leak-api-key-12", "leak-private-key-2"] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in ["password12", "api_key12", "private_key2"] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    assert!(
+        output.contains("cashier-7"),
+        "ordinary fields stay: {output:?}"
+    );
+}
+
+#[test]
+fn printable_unicode_message_passes_through() {
+    let output = capture_event(|| {
+        event!(Level::INFO, message = "kopi \u{e9} \u{2615} siap");
+    });
+    assert_eq!(output, "kopi \u{e9} \u{2615} siap");
+}
+
+#[test]
+fn capitalised_message_is_an_ordinary_field() {
+    let output = capture_event(|| {
+        event!(Level::INFO, Message = "hi");
+    });
+    assert_eq!(output, " Message=\"hi\"");
+}

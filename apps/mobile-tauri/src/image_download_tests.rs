@@ -212,6 +212,67 @@ fn seed_lru_retires_crash_leftover_download_temps_and_nothing_else() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A `{hash}.webp` symlink is not a cached image: the present scan
+/// already refuses it (`file_type` does not follow links), but
+/// `seed_lru` measured it with `fs::metadata`, which DOES follow --
+/// so the link entered the LRU at its target's size and mtime. A
+/// link to a large file outside the cache therefore inflated the
+/// tracked total by bytes the cache does not hold, and seed-time
+/// eviction deleted real cached images to compensate, while the
+/// link itself (newest, by its target's mtime) survived. Seeding
+/// must judge the entry itself, not what it points at.
+#[cfg(unix)]
+#[test]
+fn seed_lru_does_not_count_a_symlinked_image_at_its_targets_size() {
+    let tmp = crate::state::test_scratch_root().join(format!("oz-imgsym-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    // A real cached image, older, and a symlink under a hash name
+    // pointing at a large file outside the cache, newer.
+    let cached = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&cached, vec![0u8; 80]).unwrap();
+    let outside = tmp.join("outside.bin");
+    std::fs::write(&outside, vec![0u8; 1000]).unwrap();
+    let link = img_dir.join("aaaaaaaaaaaaaaaa.webp");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&cached, base);
+    set_mtime(&outside, base + std::time::Duration::from_secs(60));
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "fixture: the hash-named entry must be a symlink"
+    );
+
+    // Budget holds the real image many times over, but not the
+    // symlink target's 1000 bytes plus the image.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(1000);
+    assert!(mgr.seed_lru(&tmp, &std::collections::HashSet::new()));
+
+    assert!(
+        cached.exists(),
+        "a real cached image must not be evicted for bytes held only by a symlink target"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        1,
+        "only the real cached image enters the LRU"
+    );
+    assert_eq!(
+        mgr.lru.total_bytes(),
+        80,
+        "the symlink target's size must not count against the cache budget"
+    );
+    assert!(link.exists(), "seeding leaves the foreign entry alone");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 // ── Missing-set / run_cycle ──────────────────────────────────────────
 
 /// Insert a minimal product row so `set_product_image` finds it.
@@ -1260,5 +1321,185 @@ async fn run_cycle_seed_eviction_never_deletes_a_referenced_image() {
         mgr.lru.total_bytes(),
         mgr.lru.budget_bytes()
     );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_retries_lru_seeding_after_a_failed_seed_scan() {
+    // Seeding marked itself done even when the seed scan could not read
+    // the images directory at all: `seed_lru` swallowed the `read_dir`
+    // error and the caller set `seeded = true` unconditionally. One
+    // transient failure (or an `images` path that is not a directory)
+    // therefore left every pre-existing cache file outside the LRU for
+    // the life of the process -- never counted against the budget and
+    // never evicted, so the cache could grow past its budget forever.
+    // A failed scan must be retried next cycle; only a scan that
+    // actually ran (or proved the cache empty, below) may mark seeded.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    // `images` as a regular file: read_dir fails NotADirectory, which is
+    // not proof of an empty cache.
+    std::fs::write(tmp.join("images"), b"not a directory").unwrap();
+    configure_sync_and_one_image(&db, "http://127.0.0.1:1").await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(10);
+    mgr.run_cycle(&db, &tmp).await;
+    assert!(
+        !mgr.seeded,
+        "a failed seed scan must be retried next cycle, not marked seeded"
+    );
+
+    // Repair the path and plant an unreferenced over-budget cache file:
+    // the retried seed must actually run and evict it.
+    std::fs::remove_file(tmp.join("images")).unwrap();
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let stale = tmp.join("images").join("aaaaaaaaaaaaaaaa.webp");
+    std::fs::write(&stale, vec![0u8; 80]).unwrap();
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(mgr.seeded, "a seed scan that ran marks the LRU seeded");
+    assert!(
+        !stale.exists(),
+        "the retried seed must count and evict the pre-existing cache file"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_missing_images_dir_seeds_as_empty_cache() {
+    // The other side of the retry rule: a missing images directory is
+    // a fresh install's empty cache, proven empty by the scan itself.
+    // It must mark seeded, or every cycle would re-seed and re-rank
+    // the LRU by mtime over the recency downloads had established.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    configure_sync_and_one_image(&db, "http://127.0.0.1:1").await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(
+        mgr.seeded,
+        "a missing images dir is an empty cache and must seed as such"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_present_scan_failure_neither_downloads_nor_evicts() {
+    // The present scan swallowed every `read_dir` error as "nothing
+    // present": `if let Ok(dir) = read_dir(..)` left `present` empty,
+    // so every referenced image looked missing. The cycle then
+    // re-downloaded images it already held and, worse, reached the
+    // cycle-end eviction -- which is unprotected precisely because
+    // the present scan is supposed to have refreshed referenced
+    // recency first -- with no refresh having happened, so a
+    // still-referenced image at the LRU front was evicted while a
+    // newer unreferenced entry survived. A scan that cannot run
+    // proves nothing about what is present (only NotFound proves an
+    // empty cache, as in the seed scan): the cycle must abort and
+    // retry next cycle, downloading and evicting nothing.
+    let hit_body = valid_webp_body();
+    let hit_hash = hash16_of(&hit_body);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    // `images` as a regular file: read_dir fails NotADirectory, which
+    // is not proof that nothing is present.
+    std::fs::write(tmp.join("images"), b"not a directory").unwrap();
+    // Dead server: nothing can be re-downloaded this cycle either.
+    configure_sync_and_image(&db, "http://127.0.0.1:1", &hit_hash).await;
+
+    // Already seeded, over budget, referenced image least-recently
+    // used: only the present scan's hit-refresh (or aborting the
+    // cycle) can save it from the cycle-end eviction.
+    let untouched_hash = "aaaaaaaaaaaaaaaa";
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(hit_body.len() as u64);
+    mgr.lru.touch(&hit_hash, hit_body.len() as u64);
+    mgr.lru.touch(untouched_hash, hit_body.len() as u64);
+    mgr.seeded = true;
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert_eq!(
+        mgr.lru.len(),
+        2,
+        "a failed present scan must not evict: it proved nothing present or missing"
+    );
+    assert_eq!(
+        mgr.lru.total_bytes(),
+        2 * hit_body.len() as u64,
+        "both entries stay tracked until a scan actually runs"
+    );
+
+    // Repair the path and plant both files: the retried cycle's scan
+    // refreshes the referenced image, so the budget is then enforced
+    // against the unreferenced entry instead.
+    std::fs::remove_file(tmp.join("images")).unwrap();
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let hit_path = tmp.join("images").join(format!("{hit_hash}.webp"));
+    std::fs::write(&hit_path, &hit_body).unwrap();
+    let untouched_path = tmp.join("images").join(format!("{untouched_hash}.webp"));
+    std::fs::write(&untouched_path, vec![0u8; hit_body.len()]).unwrap();
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert_eq!(
+        std::fs::read(&hit_path).unwrap(),
+        hit_body,
+        "the referenced image survives once the scan can run"
+    );
+    assert!(
+        !untouched_path.exists(),
+        "the unreferenced entry is the eviction victim after the retry"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        1,
+        "only the referenced image remains tracked"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_retires_a_directory_squatting_on_a_referenced_hash() {
+    // A directory named `{hash}.webp` wedged the cache forever: the
+    // seed scan skips non-files, the present scan skipped it too, so
+    // the hash read as missing and was downloaded -- but the atomic
+    // rename of the temp file onto a directory fails, the temp was
+    // deleted, and every later cycle repeated the same doomed GET,
+    // burning a cycle-cap slot while the image never landed. A
+    // non-regular entry squatting on a referenced content-addressed
+    // name is poison (nothing legitimate lives there): retire it in
+    // the present scan so the download can land in the same cycle.
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body.clone()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("junk"), b"not an image").unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    let served = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    assert!(
+        served.is_ok(),
+        "the cycle never asked the server for the squatted hash"
+    );
+
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        body,
+        "the squatting directory must be retired and the image cached in its place"
+    );
+    assert_eq!(mgr.lru.len(), 1, "the landed image enters the LRU");
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -27,6 +27,10 @@ use tauri::Manager;
 /// is bounded by this interval; missed ticks skip, never burst.
 pub(crate) const WEBHOOK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// One webhook tick outcome: per-store drain reports, None on cheap skip.
+pub(crate) type WebhookTickOutcome =
+    Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String>;
+
 /// One webhook daemon tick, drivable without Tauri. Opens a
 /// dedicated global connection (never the shell's `state.db`
 /// lock, which must not be held across a network send), cheap-
@@ -41,7 +45,7 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
     db_manager: &platform_core::StoreDatabaseManager,
     sender: Arc<S>,
     extra_own_ports: Vec<u16>,
-) -> Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String> {
+) -> WebhookTickOutcome {
     let global = crate::local_api::open_global_connection(global_db_path)?;
     if !webhook_doors::webhook_registry_has_endpoints(&global).map_err(|e| e.to_string())? {
         return Ok(None);
@@ -106,7 +110,7 @@ async fn webhook_running_ports(state: &AppState) -> Vec<u16> {
     ports
 }
 
-fn spawn_webhook_daemon(app: &tauri::App) {
+fn spawn_webhook_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {
     let state = app.state::<AppState>();
     let db_path = state.db_path.clone();
     let db_manager = state.db_manager.clone();
@@ -121,46 +125,59 @@ fn spawn_webhook_daemon(app: &tauri::App) {
         loop {
             interval.tick().await;
             let extra_ports = webhook_running_ports(&app_handle.state::<AppState>()).await;
-            match webhook_daemon_tick(&db_path, &db_manager, Arc::clone(&sender), extra_ports).await
-            {
-                Ok(None) => {}
-                Ok(Some(reports)) => {
-                    for (store_id, report) in reports {
-                        match report {
-                            Ok(report)
-                                if report.materialised > 0
-                                    || report.claimed > 0
-                                    || report.dead_lettered > 0
-                                    || report.cancelled > 0 =>
-                            {
-                                tracing::info!(
-                                    store_id,
-                                    materialised = report.materialised,
-                                    claimed = report.claimed,
-                                    delivered = report.delivered,
-                                    failed = report.failed,
-                                    dead_lettered = report.dead_lettered,
-                                    cancelled = report.cancelled,
-                                    "webhook delivery tick"
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    store_id,
-                                    "webhook delivery tick failed for store; others continue"
-                                );
-                            }
-                        }
+            let outcome =
+                webhook_daemon_tick(&db_path, &db_manager, Arc::clone(&sender), extra_ports).await;
+            log_webhook_tick_outcome(outcome);
+        }
+    });
+}
+
+/// Log one webhook daemon tick.
+///
+/// Split from the spawn so the quiet paths are visible in a test: a
+/// tick with no registered endpoints logs nothing (the cheap skip is
+/// the common case on a till that never configured a webhook), a
+/// store that failed logs a warning and the others still report, and
+/// a store whose drain touched nothing stays quiet rather than
+/// printing a zero row every fifteen seconds.
+fn log_webhook_tick_outcome(outcome: WebhookTickOutcome) {
+    match outcome {
+        Ok(None) => {}
+        Ok(Some(reports)) => {
+            for (store_id, report) in reports {
+                match report {
+                    Ok(report)
+                        if report.materialised > 0
+                            || report.claimed > 0
+                            || report.dead_lettered > 0
+                            || report.cancelled > 0 =>
+                    {
+                        tracing::info!(
+                            store_id,
+                            materialised = report.materialised,
+                            claimed = report.claimed,
+                            delivered = report.delivered,
+                            failed = report.failed,
+                            dead_lettered = report.dead_lettered,
+                            cancelled = report.cancelled,
+                            "webhook delivery tick"
+                        );
                     }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "webhook delivery tick failed; retrying next poll");
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            store_id,
+                            "webhook delivery tick failed for store; others continue"
+                        );
+                    }
                 }
             }
         }
-    });
+        Err(e) => {
+            tracing::warn!(error = %e, "webhook delivery tick failed; retrying next poll");
+        }
+    }
 }
 
 /// Decide which image directory the local API server may serve and
@@ -207,7 +224,9 @@ fn lan_boot_error_to_surface(
 /// Infallible by construction: a bind failure is logged and
 /// surfaced in Settings status, never failing the boot -- so
 /// this returns `()` instead of a `Result` that is always `Ok`.
-pub(crate) fn configure(app: &mut tauri::App) {
+/// Generic over the runtime so tests can drive the real body
+/// on a mock app.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     // ── Outbound webhook delivery daemon (ADR-89 D7) ──
     // Unconditional: independent of both listener toggles.
     spawn_webhook_daemon(app);
@@ -222,99 +241,119 @@ pub(crate) fn configure(app: &mut tauri::App) {
         let (loopback_at_boot, lan_at_boot) = {
             let state = app.state::<AppState>();
             let db_guard = state.db.blocking_lock();
-            let loopback = crate::local_api::is_enabled(&db_guard).unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "local API auto-start: cannot read local_api.enabled");
-                false
-            });
-            let lan = crate::local_api::lan::read_lan_settings(&db_guard)
-                .map(|s| s.enabled)
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "LAN auto-start: cannot read LAN settings");
-                    false
-                });
-            (loopback, lan)
+            boot_local_api_intents(&db_guard)
         };
         if loopback_at_boot || lan_at_boot {
             let app_handle = app.handle().clone();
-            platform_startup::spawn_daemon("local API server", async move {
+            // One-shot launcher, not a daemon: it binds the enabled
+            // surfaces, stores their handles on the state, and
+            // returns -- the servers live in those handles. As a
+            // daemon it reported "local API server exited
+            // unexpectedly" on every auto-starting boot and put a
+            // healthy listener in the registry dead set.
+            platform_startup::spawn_once("local API server", async move {
                 let state = app_handle.state::<AppState>();
-                // Serialize with the Settings toggles (review
-                // HIGH-2) and re-read settings UNDER the op lock:
-                // a disable that landed while we queued must win,
-                // and a concurrent enable that already bound must
-                // not be raced. One lock acquisition covers both
-                // surfaces.
-                let _op = state.local_api_op.lock().await;
                 let image_dir = resolve_local_api_image_dir(app_handle.path().app_cache_dir());
+                autostart_local_api_surfaces(&state, image_dir).await;
+            });
+        }
+    }
+}
 
-                // Loopback surface.
-                if state.local_api.lock().await.is_none() {
-                    let still_enabled = {
-                        let db = state.db.lock().await;
-                        crate::local_api::is_enabled(&db).unwrap_or_else(|e| {
-                            tracing::warn!(
-                                error = %e,
-                                "local API auto-start: cannot re-read the enabled flag"
-                            );
-                            false
-                        })
-                    };
-                    if still_enabled {
-                        match &image_dir {
-                            Ok(dir) => {
-                                // Same code path as the Settings
-                                // toggle — no parallel logic.
-                                if let Err(e) = crate::commands::local_api::start_and_store(
-                                    &state,
-                                    dir.clone(),
-                                    0,
-                                )
-                                .await
-                                {
-                                    tracing::warn!(
-                                        error = %e,
-                                        "local API auto-start failed — enable it again in Settings"
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    "local API auto-start: cannot resolve app cache dir"
-                                );
-                            }
-                        }
-                    }
-                }
+/// Read the two independent auto-start intents off the global
+/// database. A settings read that fails is logged and answers
+/// `false`: boot never blocks on an unreadable toggle, and the
+/// Settings page shows the same state the boot used.
+pub(crate) fn boot_local_api_intents(db: &rusqlite::Connection) -> (bool, bool) {
+    let loopback = crate::local_api::is_enabled(db).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "local API auto-start: cannot read local_api.enabled");
+        false
+    });
+    let lan = crate::local_api::lan::read_lan_settings(db)
+        .map(|s| s.enabled)
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "LAN auto-start: cannot read LAN settings");
+            false
+        });
+    (loopback, lan)
+}
 
-                // LAN surface (ADR-88): decision + failure
-                // surfacing live in the LAN lifecycle module.
-                match image_dir {
-                    Ok(dir) => {
-                        crate::commands::local_api_lan::boot_start_lan(&state, dir).await;
-                    }
-                    Err(e) => {
+/// Auto-start whichever surface the merchant left enabled.
+///
+/// Serializes with the Settings toggles (review HIGH-2) and re-reads
+/// the settings UNDER the op lock: a disable that landed while the
+/// boot task queued must win, and a concurrent enable that already
+/// bound must not be raced. One acquisition covers both surfaces.
+/// `image_dir` is the already-resolved app cache; its `Err` arm is
+/// the only way a boot failure reaches Settings without
+/// `boot_start_lan` deciding first, so that arm re-reads the LAN
+/// intent and mirrors the door's silent skips.
+pub(crate) async fn autostart_local_api_surfaces(
+    state: &AppState,
+    image_dir: Result<std::path::PathBuf, String>,
+) {
+    let _op = state.local_api_op.lock().await;
+
+    // Loopback surface.
+    if state.local_api.lock().await.is_none() {
+        let still_enabled = {
+            let db = state.db.lock().await;
+            crate::local_api::is_enabled(&db).unwrap_or_else(|e| {
+                tracing::warn!(
+                    error = %e,
+                    "local API auto-start: cannot re-read the enabled flag"
+                );
+                false
+            })
+        };
+        if still_enabled {
+            match &image_dir {
+                Ok(dir) => {
+                    // Same code path as the Settings toggle — no
+                    // parallel logic.
+                    if let Err(e) =
+                        crate::commands::local_api::start_and_store(state, dir.clone(), 0).await
+                    {
                         tracing::warn!(
                             error = %e,
-                            "LAN auto-start: cannot resolve app cache dir"
+                            "local API auto-start failed — enable it again in Settings"
                         );
-                        // Re-read intent under the op lock, like
-                        // the loopback arm and `boot_start_lan`:
-                        // only a LAN that should have started may
-                        // carry this failure in Settings.
-                        let lan_enabled = {
-                            let db = state.db.lock().await;
-                            crate::local_api::lan::read_lan_settings(&db)
-                                .map(|s| s.enabled)
-                                .ok()
-                        };
-                        let lan_running = state.local_api_lan.lock().await.is_some();
-                        if let Some(e) = lan_boot_error_to_surface(lan_enabled, lan_running, e) {
-                            *state.local_api_lan_last_error.lock().await = Some(e);
-                        }
                     }
                 }
-            });
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "local API auto-start: cannot resolve app cache dir"
+                    );
+                }
+            }
+        }
+    }
+
+    // LAN surface (ADR-88): decision + failure surfacing live in
+    // the LAN lifecycle module.
+    match image_dir {
+        Ok(dir) => {
+            crate::commands::local_api_lan::boot_start_lan(state, dir).await;
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "LAN auto-start: cannot resolve app cache dir"
+            );
+            // Re-read intent under the op lock, like the loopback
+            // arm and boot_start_lan: only a LAN that should have
+            // started may carry this failure in Settings.
+            let lan_enabled = {
+                let db = state.db.lock().await;
+                crate::local_api::lan::read_lan_settings(&db)
+                    .map(|s| s.enabled)
+                    .ok()
+            };
+            let lan_running = state.local_api_lan.lock().await.is_some();
+            if let Some(e) = lan_boot_error_to_surface(lan_enabled, lan_running, e) {
+                *state.local_api_lan_last_error.lock().await = Some(e);
+            }
         }
     }
 }

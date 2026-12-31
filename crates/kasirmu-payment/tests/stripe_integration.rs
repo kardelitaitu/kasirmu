@@ -217,6 +217,19 @@ async fn capture_not_found() {
 async fn refund_happy_path() {
     let mock_server = MockServer::start().await;
 
+    // The original intent is fetched first: its captured amount is
+    // the ceiling the full-refund echo is checked against.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_to_refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_to_refund",
+            "amount": 5000,
+            "amount_received": 5000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -240,6 +253,17 @@ async fn refund_happy_path() {
 async fn refund_declined() {
     let mock_server = MockServer::start().await;
 
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_uncaptured"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_uncaptured",
+            "amount": 5000,
+            "amount_received": 5000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
@@ -371,6 +395,17 @@ async fn authorize_sends_correct_form_body() {
 async fn refund_sends_correct_form_body() {
     let mock_server = MockServer::start().await;
 
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_to_refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_to_refund",
+            "amount": 5000,
+            "amount_received": 5000,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -387,9 +422,9 @@ async fn refund_sends_correct_form_body() {
     let _ = proc.refund("pi_to_refund", None, None).await.unwrap();
 
     let received = mock_server.received_requests().await.unwrap_or_default();
-    assert_eq!(received.len(), 1);
+    assert_eq!(received.len(), 2, "lookup first, then the refund");
 
-    let body = std::str::from_utf8(&received[0].body).unwrap();
+    let body = std::str::from_utf8(&received[1].body).unwrap();
     assert!(body.contains("payment_intent=pi_to_refund"), "body: {body}");
 }
 

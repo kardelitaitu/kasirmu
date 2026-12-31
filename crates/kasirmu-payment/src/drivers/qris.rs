@@ -135,7 +135,7 @@ impl Clone for QrisPaymentProcessor {
 }
 
 /// QRIS charge response from Midtrans.
-#[derive(serde::Deserialize, Debug, Clone)]
+#[derive(serde::Deserialize, Clone)]
 #[allow(dead_code)]
 struct QrisChargeResponse {
     #[serde(default)]
@@ -163,13 +163,46 @@ struct QrisChargeResponse {
     actions: Option<Vec<QrisAction>>,
 }
 
-#[derive(serde::Deserialize, Debug, Clone)]
+/// Manual: `qr_code_url` holds the QR payload itself (the payable
+/// instrument content) -- presence only, never the payload, in Debug.
+/// Nested actions redact their own URLs.
+impl std::fmt::Debug for QrisChargeResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrisChargeResponse")
+            .field("transaction_id", &self.transaction_id)
+            .field("order_id", &self.order_id)
+            .field("gross_amount", &self.gross_amount)
+            .field("transaction_status", &self.transaction_status)
+            .field("status_code", &self.status_code)
+            .field("status_message", &self.status_message)
+            .field(
+                "qr_code_url",
+                &self.qr_code_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("actions", &self.actions)
+            .finish()
+    }
+}
+
+#[derive(serde::Deserialize, Clone)]
 #[allow(dead_code)]
 struct QrisAction {
     #[serde(default)]
     name: String,
     #[serde(default)]
     url: String,
+}
+
+/// Manual: a gateway action URL (deeplink redirect) may carry a
+/// tokenised query -- it must not reach a log line through a stray
+/// `{:?}`. The action name stays for diagnostics.
+impl std::fmt::Debug for QrisAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrisAction")
+            .field("name", &self.name)
+            .field("url", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Transaction status response from Midtrans.
@@ -1083,13 +1116,18 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 )));
             }
         }
-        if let Some(expected) = expected_amount {
-            let original_minor = Self::parse_amount(&original.gross_amount)?;
-            if expected > original_minor {
-                return Err(PaymentError::InvalidAmount(format!(
-                    "refund amount {expected} exceeds the original charge amount {original_minor}"
-                )));
-            }
+        // The original gross amount bounds every refund shape: a
+        // stated amount above it is refused before submitting, and
+        // a full refund (no stated amount) is checked against it
+        // when the gateway echoes what it returned, below.
+        let original_minor =
+            Self::require_gateway_amount(Self::parse_amount(&original.gross_amount)?, "original")?;
+        if let Some(expected) = expected_amount
+            && expected > original_minor
+        {
+            return Err(PaymentError::InvalidAmount(format!(
+                "refund amount {expected} exceeds the original charge amount {original_minor}"
+            )));
         }
         // PAY-2: honor the caller-supplied idempotency key so a retried
         // refund resolves to the same Midtrans refund instead of refunding
@@ -1173,6 +1211,14 @@ impl PaymentProcessor for QrisPaymentProcessor {
         {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund amount {refunded_minor} differs from requested {expected} for {transaction_id}"
+            )));
+        }
+        // A full refund states no amount, so the echo is the booked
+        // figure: above the original gross amount it records money
+        // returned that was never taken.
+        if refunded_minor > original_minor {
+            return Err(PaymentError::InvalidResponse(format!(
+                "refund amount {refunded_minor} exceeds the original charge amount {original_minor} for {transaction_id}"
             )));
         }
 

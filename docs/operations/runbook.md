@@ -895,7 +895,7 @@ Both Tauri apps initialise logging near the top of their `setup` closure
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
-going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1480`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
+going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1518`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
 
 | Client | Log directory |
 |---|---|
@@ -1205,9 +1205,9 @@ rate sync, LAN server), type the credential in again and save. The save goes
 through the typed setter, which encrypts on the way in, so this is a single-key
 targeted conversion with no migration, no batch mutation and no downtime. The five
 setters that do it are `set_sync_api_key`
-(`platform/core/src/settings/typed.rs:485`, encrypting at `:486`),
-`set_sync_terminal_secret` (`:535`, `:536`), `set_pg_sync_password` (`:627`, `:628`),
-`set_rate_sync_api_key` (`:786`, `:787`) and `set_lan_server_psk` (`:923`, `:932`) —
+(`platform/core/src/settings/typed.rs:517`, encrypting at `:518`),
+`set_sync_terminal_secret` (`:567`, `:568`), `set_pg_sync_password` (`:659`, `:660`),
+`set_rate_sync_api_key` (`:818`, `:819`) and `set_lan_server_psk` (`:955`, `:964`) —
 and they are the only production call sites of their `encrypt_*` functions, which is
 why following the save is the conversion and no other route is. Re-run
 step 1 afterwards: it is read-only and idempotent, and it is the only evidence that
@@ -1225,15 +1225,15 @@ the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key`
 (`crates/kasirmu-core/src/sync_auth.rs:521`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:428`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-12-29; cites the set_sync_terminal_secret call at :428; the anchor word on that line belongs to the previous clause -->
-`crates/kasirmu-bridge/src/sync.rs:292`. The terminal id and secret persist in one transaction: a failed write leaves the previous pairing untouched, returns no credentials, and the terminal re-pairs on a later launch rather than reusing a half-written pair. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:786`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:923`) have **no production
+`crates/kasirmu-bridge/src/sync.rs:292`. The terminal id and secret persist in one transaction: a failed write leaves the previous pairing untouched, returns no credentials, and the terminal re-pairs on a later launch rather than reusing a half-written pair. A stored pairing is reused only when it names this device's own terminal row exactly; a pairing copied from another terminal, or stored under the device-id/hostname spelling, no longer counts as resolving — bootstrap logs the mismatch and re-pairs under the current row instead of minting claims for the wrong terminal. Those three keys have a walkable ladder.
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:818`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:955`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:291` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:789` <!-- dead-ref: ok: verified 2026-12-29; :789 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
-`platform/core/src/settings/typed.rs:934`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:821` <!-- dead-ref: ok: verified 2026-12-30; :821 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:966`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. Credential/body-bearing sync and desktop-link clients ignore environment/system proxies, do not follow redirects, treat 3xx as refusal, and fail closed if the hardened client cannot be built; configure the final origin directly. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
@@ -1448,7 +1448,7 @@ what actually shipped.
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
 migration runner before anything else** — `migrations::run` runs inside the
 database-open helpers `AppState::new` calls (`open_prepared_db` on desktop, `open_store_db` on tablet), before a UI exists (desktop
-`apps/desktop-tauri/src/state.rs:655`, tablet `apps/mobile-tauri/src/state.rs:502`). "Upgrading" this product therefore means "opening the
+`apps/desktop-tauri/src/state.rs:686`, tablet `apps/mobile-tauri/src/state.rs:502`). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
 
@@ -1526,12 +1526,12 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1207`, tablet
-   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:638`). The bundle identifier is `mu.kasir.app`
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1238`, tablet
+   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:642`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
-   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `prepare_db_path`, `state.rs:1225-1232`), so an old
+   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `prepare_db_path`, `apps/desktop-tauri/src/state.rs:1256`), so an old
    install's data follows the identifier change by copy. A non-absolute app-data resolution is refused outright; the database is never opened relative to the launch working directory. The same refusal applies to the media cache root: product-image/avatar doors refuse instead of reading, writing, or evicting under a launch-CWD-relative directory.
 
 An unregistered terminal's hardware profile is keyed by the literal `unknown` identity. A bound terminal id that is blank, control-carrying, or path-shaped registers no hardware profile at startup (warning logged, id not logged) rather than falling back to the unregistered profile — check the terminal registration row if a printer does not register. If the tablet refuses to boot citing a non-absolute database/app-data directory, do not work around it by launching from another directory: the refusal prevents plugins, store databases, caches, and profiles from being read or written relative to the launch directory. Fix the app-data resolution and restart. Session TTL (`session.ttl_seconds`, both shells) is always bounded: a missing, unparseable, or non-positive value defaults to 86,400 seconds (24 hours) — no value, including 0, disables session expiry — and a value above 366 days is clamped to 366 days. Product-image download runs only with an absolute cache directory, a canonical http(s) sync base URL, and a usable API key; the client follows no redirects and honours no environment proxy, so the sync bearer token cannot be re-aimed after validation. At desktop startup a blank or control-carrying `COMPUTERNAME` does not shadow `HOSTNAME`, and padded values are trimmed before the terminal lookup. The interval daemons wired in each shell's `setup_daemons::configure` skip missed ticks instead of bursting on wake: after sleep or Android doze, one due sweep runs promptly and the cadence resumes at the next boundary, so a long sleep never replays hundreds of redundant sweeps against the database. Startup timing is per daemon — trash purge and audit-chain verification (hourly, both shells) sweep immediately at boot; session cleanup and memo expiry (5 minutes), audit retention (15 minutes), and desktop-only KDS health (1 minute) and topology revision retention (5 minutes) first run after one full period. Daemons delegated to other crates (sync, image push, email reports, ledger prune) keep their own scheduling and are not covered by this rule. On the tablet, a LAN event burst that outruns the client drops the oldest queued events (logged as `tablet LAN client lagged; dropped events, session continues` with the skipped count) and the session continues on the same client — lag is not a disconnect, no second client is started, and dropped events are not replayed; only a closed client channel enters the reconnect ladder.
@@ -1566,7 +1566,7 @@ through a normal business day **and** a fresh `<db>.backup.db` exists from the n
 archive it off-machine rather than deleting it.
 
 **If it failed**, the app refuses to boot — a migration error propagates out of
-`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:437`). Do **not** re-run the upgrade and
+`AppState::new` (impl at `apps/desktop-tauri/src/state.rs:481`). Do **not** re-run the upgrade and
 do not keep re-opening the app. Quit it, then restore:
 
 ```bash
@@ -1614,7 +1614,7 @@ The request is a file beside the live database:
   candidate whose bytes changed since the restore was prepared, is
   refused rather than promoted. The mobile boot path verifies the
   same pin since `1851df0bb`, so an unpinned request is refused on
-  both shells. `confirmed_store_name` is compared **exactly as written**, never trimmed (a store name may carry surrounding whitespace; reproduce it byte-for-byte or the candidate is refused at every boot); blank means none recorded and skips the check.
+  both shells. `confirmed_store_name` is compared **exactly as written**, never trimmed (a store name may carry surrounding whitespace; reproduce it byte-for-byte or the candidate is refused at every boot); blank means none recorded and skips the check. On both shells, `verify_candidate_pin` also refuses a candidate carrying a non-empty `<candidate>-wal` sidecar: the pin hashes only the main file, so an uncheckpointed WAL could promote bytes nobody confirmed — checkpoint the candidate into the pinned file and re-prepare.
 
 ### 11.2 How a restore is requested
 
@@ -1818,8 +1818,8 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
-`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:309`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:314`). The lock lives as long as the boot's open handle:
+`BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:322`; tablet twin
+`apps/mobile-tauri/src/recovery.rs:327`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`

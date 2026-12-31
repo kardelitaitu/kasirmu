@@ -141,20 +141,20 @@ func handleContact(app core.App) func(e *core.RequestEvent) error {
 			// that is not a Discord webhook URL (env_url.go) must not
 			// receive the submitter's name/email/message. The raw
 			// value is never logged — a webhook URL is a secret.
-			log.Printf("/web/contact: OZ_DISCORD_WEBHOOK not configured or not a valid Discord webhook URL — dropping message from %q", email)
+			log.Printf("/web/contact: OZ_DISCORD_WEBHOOK not configured or not a valid Discord webhook URL — dropping message from %q", maskEmail(email))
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "contact forwarding is not configured",
 			})
 		}
 
 		if err := postToDiscord(webhook, name, email, message); err != nil {
-			log.Printf("/web/contact: Discord forward failed for %q: %v", email, err)
+			log.Printf("/web/contact: Discord forward failed for %q: %v", maskEmail(email), err)
 			return e.JSON(http.StatusBadGateway, map[string]any{
 				"error": "could not deliver the message, please try again later",
 			})
 		}
 
-		log.Printf("/web/contact: forwarded message from %q (%q)", email, name)
+		log.Printf("/web/contact: forwarded message from %q", maskEmail(email))
 		return e.JSON(http.StatusOK, map[string]any{"status": "sent"})
 	}
 }

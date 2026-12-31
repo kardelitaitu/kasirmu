@@ -114,7 +114,7 @@ check-then-act window is closed):
 |---|---|---|
 | Cumulative MONEY (cash/debt split) | `crates/kasirmu-core/src/db/refunds.rs:298` (guard) / `:305` (message) | `refund total X would pay out Y in cash, but sale Z collected ...; kasbon can only be cancelled` |
 | Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:439` (guard) / `:443` (message) | `refund qty X exceeds refundable quantity Y for line L` |
-| Per-line MONEY (cumulative across split refunds) | `crates/kasirmu-core/src/db/refunds.rs:513` (guard) / `:517` (message) | `refund line total X exceeds the Y minor units refundable for line L … (… Z already claimed)` |
+| Per-line MONEY (cumulative across split refunds) | `crates/kasirmu-core/src/db/refunds.rs:539` (guard) / `:543` (message) | `refund line total X exceeds the Y minor units refundable for line L … (… Z already claimed)` |
 
 The quantity bound exists because the money bound bounds VALUE, never UNITS: a
 cheap enough refund can be repeated for units forever while the running money
@@ -130,7 +130,7 @@ never the caller-claimed `line.refund_id`, because the cumulative-qty SUM
 reaches lines only through the header join — a line filed under a foreign
 refund would be invisible to it and repeat refunds could exceed sold quantity.
 
-The per-line money bound is cumulative, not per refund: `refund_line_claim_ceiling` (`foundation/src/money.rs:61`) caps one refund's claimed line value at the lesser of the pro-rata share of the booked line value (`booked × refund_qty / sold_qty`, floored at zero, plus one minor unit of division tolerance) and `booked + 1 − prior_claimed`, where `prior_claimed` is the value already claimed against that sale line by earlier refunds in the same currency (stored currency spelling trimmed and case-folded, `qty > 0` lines only, the refund under construction excluded). The one-unit tolerance therefore belongs to the whole split-refund sequence, not to each split — ten one-unit refunds of a line booked at 10 over 10 units cannot book 20 — and the final refund absorbs the residual. A zero claim is never refused by this bound, even when prior claims already exceed the booked value. The prior-claimed read fails closed like the quantity read.
+The per-line money bound is cumulative, not per refund: `refund_line_claim_ceiling` (`foundation/src/money.rs:65`) caps one refund's claimed line value at the lesser of the pro-rata share of the booked line value (`booked × refund_qty / sold_qty`, floored at zero, plus one minor unit of division tolerance) and `max(booked, 0) + 1 − max(prior_claimed, 0)`, where `prior_claimed` is the value already claimed against that sale line by earlier refunds in the same currency (stored currency spelling trimmed and case-folded, `qty > 0` lines only, the refund under construction excluded). A negative booked value conserves against zero, and a negative `prior_claimed` (a corrupt SUM over legacy rows) conserves like zero prior claims — it must never expand the cumulative arm above `booked + 1`. The one-unit tolerance therefore belongs to the whole split-refund sequence, not to each split — ten one-unit refunds of a line booked at 10 over 10 units cannot book 20 — and the final refund absorbs the residual. A zero claim is never refused by this bound, even when prior claims already exceed the booked value. The prior-claimed read fails closed like the quantity read.
 
 **Enforced by:**
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4582` — `split_refunds_conserve_cumulative_line_value`
@@ -141,7 +141,7 @@ The per-line money bound is cumulative, not per refund: `refund_line_claim_ceili
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
-- `platform/sync/src/queue_tests.rs:5738` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
+- `platform/sync/src/queue_tests.rs:5854` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
 **Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 

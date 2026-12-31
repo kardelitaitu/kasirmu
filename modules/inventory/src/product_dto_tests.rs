@@ -166,3 +166,71 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     assert_eq!(single.brand.as_deref(), Some("BrandX"));
     assert!(single.is_active);
 }
+
+/// Mutation pin (2026-12-30, Coding Agent #3): six DTO mutants
+/// survived the suite because every fixture was an active USD retail
+/// product with no supplier, looked up by SKU rather than by position:
+/// hard-coding currency to "USD" (misprices every non-USD catalog),
+/// hard-coding `is_active: true` (an inactive product reads sellable),
+/// dropping `default_supplier_id`, reversing the batch order,
+/// fabricating `stock_qty: Some(0)` where no stock row exists (an
+/// untracked item then reads as tracked-at-zero), and deriving
+/// `in_stock` from quantity alone (a restaurant/service item with no
+/// stock row reads sold out). Seed distinct values for each and
+/// assert them on both mapping paths.
+#[test]
+fn map_products_to_dtos_preserves_order_currency_activity_supplier_and_untracked_stock() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO suppliers (id, code, name, created_at, updated_at)
+             VALUES ('sup-9', 'SUP-9', 'Supplier Nine', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO products (id, sku, name, price_minor, currency, product_type, version,
+             is_active, default_supplier_id, created_at, updated_at) VALUES
+            ('p-idr', 'IDR-1', 'Zulu Widget', 15000, 'IDR', 'retail', 1, 0, 'sup-9',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-meal', 'MEAL-1', 'Alpha Meal', 5000, 'USD', 'restaurant', 1, 1, NULL,
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-svc', 'SVC-1', 'Beta Service', 7000, 'USD', 'service', 1, 1, NULL,
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let products = store.list_products().unwrap();
+    let input_order: Vec<String> = products
+        .iter()
+        .map(|pwd| pwd.product.sku.to_string())
+        .collect();
+    let dtos = map_products_to_dtos(&store, products).unwrap();
+    let dto_order: Vec<&str> = dtos.iter().map(|dto| dto.sku.as_str()).collect();
+    assert_eq!(
+        dto_order,
+        input_order.iter().map(String::as_str).collect::<Vec<_>>(),
+        "the batch mapper must preserve the caller's product order"
+    );
+
+    let idr = dtos.iter().find(|p| p.sku == "IDR-1").unwrap();
+    assert_eq!(idr.price.currency, "IDR");
+    assert_eq!(idr.price.minor_units, 15000);
+    assert!(!idr.is_active, "an inactive product must not read sellable");
+    assert_eq!(idr.default_supplier_id.as_deref(), Some("sup-9"));
+    assert_eq!(idr.stock_qty, None, "no stock row is not tracked-at-zero");
+    assert!(!idr.in_stock);
+
+    // Untracked types carry no stock row yet stay orderable.
+    for sku in ["MEAL-1", "SVC-1"] {
+        let dto = dtos.iter().find(|p| p.sku == sku).unwrap();
+        assert_eq!(dto.stock_qty, None, "{sku} must not gain a fabricated qty");
+        assert!(dto.in_stock, "{sku} with no stock row must stay in stock");
+        assert!(dto.is_active);
+        assert_eq!(dto.default_supplier_id, None);
+    }
+
+    // The single-product path carries the same fields.
+    let single = map_pwd_to_dto(&store, store.get_product("IDR-1").unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(single.price.currency, "IDR");
+    assert!(!single.is_active);
+    assert_eq!(single.default_supplier_id.as_deref(), Some("sup-9"));
+    assert_eq!(single.stock_qty, None);
+}

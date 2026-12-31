@@ -79,3 +79,17 @@ fn test_acquire_twice_while_first_guard_alive() {
     drop(first);
     assert!(matches!(acquire(), Acquisition::Acquired(_)));
 }
+
+/// The mutex name is pinned exactly, on every platform: it is the identity
+/// a second launch contends for, so changing it in one build lets that
+/// build run beside an older build instead of standing down -- two
+/// processes racing the same database, the failure this guard exists to
+/// prevent. The Windows call site is not compiled on other platforms, so
+/// without this pin a rename would pass every non-Windows test run.
+#[test]
+fn primary_instance_mutex_name_is_pinned() {
+    assert_eq!(
+        PRIMARY_INSTANCE_MUTEX_NAME, "Local\\mu.kasir.app-primary-instance",
+        "renaming the mutex breaks exclusion against already-shipped builds"
+    );
+}

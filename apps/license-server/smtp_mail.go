@@ -134,7 +134,7 @@ func deliverSMTPMessage(c *smtp.Client, auth smtp.Auth, from string, to []string
 	}
 	for _, rcpt := range to {
 		if err := c.Rcpt(rcpt); err != nil {
-			return fmt.Errorf("smtp.Rcpt(%s): %w", rcpt, err)
+			return fmt.Errorf("smtp.Rcpt(%s): %w", maskEmail(rcpt), err)
 		}
 	}
 	w, err := c.Data()

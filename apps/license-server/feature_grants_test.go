@@ -629,3 +629,179 @@ func TestFeatureGrants_SerializesOnTenantLockAndKeepsFreshFields(t *testing.T) {
 		t.Errorf("feature_grants not persisted: %s", b)
 	}
 }
+
+// Unknown/future subscription statuses must fail closed on the
+// feature-grants authoring path, mirroring the tier-override/renew
+// refusal (admin_dashboard.go) and mapPaddleStatus: this handler had
+// no status gate at all, so a row carrying an unrecognised status
+// (future schema value such as "suspended"/"canceled", a
+// legacy/imported row, or empty) was persisted with admin grants and
+// immediately RE-SIGNED into a fresh signed payload carrying those
+// grants -- minting a signed entitlement artefact for a status nobody
+// has mapped. Known statuses keep their current behaviour (grants on
+// grace_period are live through the grace window). The unknown status
+// is written by direct SQL because the PocketBase select field would
+// refuse it on Save -- exactly the future-schema/legacy-row shape the
+// guard exists for.
+func TestFeatureGrants_RefusesUnknownSubscriptionStatus(t *testing.T) {
+	for _, tc := range []struct{ name, status string }{
+		{"suspended", "suspended"},
+		{"canceled", "canceled"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, mux := dashboardMux(t)
+			defer app.Cleanup()
+			t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+			subID := grantSubID(t, app, "fg-unknown-status-"+tc.name+"@test.com")
+
+			sub, err := app.FindRecordById("subscriptions", subID)
+			if err != nil {
+				t.Fatalf("seed sub lookup: %v", err)
+			}
+			signedBefore := sub.GetString("signed_payload")
+			if _, err := app.DB().NewQuery(
+				"UPDATE subscriptions SET status = {:status} WHERE id = {:id}",
+			).Bind(map[string]any{"status": tc.status, "id": subID}).Execute(); err != nil {
+				t.Fatalf("write unknown status %q: %v", tc.status, err)
+			}
+
+			rec := doJSON(mux, http.MethodPost,
+				"/api/v1/admin/subscriptions/"+subID+"/feature-grants",
+				"Bearer secret-admin-key", `{"grants":{"supports_analytics":true}}`)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("feature-grants on unknown-status (%q) sub: expected 409, got %d: %s",
+					tc.status, rec.Code, rec.Body.String())
+			}
+
+			got, err := app.FindRecordById("subscriptions", subID)
+			if err != nil {
+				t.Fatalf("reload sub: %v", err)
+			}
+			if got.GetString("status") != tc.status {
+				t.Errorf("status = %q, want unchanged %q", got.GetString("status"), tc.status)
+			}
+			if b, _ := json.Marshal(got.Get("feature_grants")); strings.Contains(string(b), "supports_analytics") {
+				t.Errorf("feature_grants persisted by refused request: %s", b)
+			}
+			if got.GetString("signed_payload") != signedBefore {
+				t.Errorf("signed_payload re-signed by refused feature-grants request")
+			}
+		})
+	}
+}
+
+// TestFeatureGrantsForTenant_GraceAndPausedSubsStillGraft: the graft
+// lookup filtered status='active' only, but the re-sign sites that call
+// it run while the subscription being re-signed is NOT active in the
+// DB: admin renew reactivates a grace_period row in memory and grafts
+// before Save, and resume grafts while the row is still paused. Both
+// silently dropped the admin's grants from the freshly signed payload
+// -- including withhold (false) instructions, re-enabling a feature an
+// admin deliberately turned off until some later re-sign. Grace and
+// paused are live states of the current subscription, so their grants
+// must graft; a revoked subscription's grants must not resurrect.
+func TestFeatureGrantsForTenant_GraceAndPausedSubsStillGraft(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status string
+		want   bool
+	}{
+		{"grace_period", "grace_period", true},
+		{"paused", "paused", true},
+		{"revoked", "revoked", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, _ := dashboardMux(t)
+			defer app.Cleanup()
+			subID := grantSubID(t, app, "fg-graft-"+tc.name+"@test.com")
+			sub, err := app.FindRecordById("subscriptions", subID)
+			if err != nil {
+				t.Fatalf("find sub: %v", err)
+			}
+			sub.Set("feature_grants", map[string]any{
+				"supports_analytics":  true,
+				"supports_cloud_sync": false,
+			})
+			sub.Set("status", tc.status)
+			if err := app.Save(sub); err != nil {
+				t.Fatalf("save %s sub: %v", tc.status, err)
+			}
+
+			got := featureGrantsForTenant(app, sub.GetString("tenant_id"))
+			if !tc.want {
+				if got != nil {
+					t.Errorf("%s sub: grants = %v, want nil (no resurrection)", tc.status, got)
+				}
+				return
+			}
+			if len(got) != 2 || !got["supports_analytics"] {
+				t.Errorf("%s sub: grants = %v, want analytics grant carried", tc.status, got)
+			}
+			if v, ok := got["supports_cloud_sync"]; !ok || v {
+				t.Errorf("%s sub: cloud_sync = %v (present %v), want explicit withhold carried", tc.status, v, ok)
+			}
+		})
+	}
+}
+
+// TestRenew_CopiesFeatureGrantsToNewSubscriptionRow: tenant renew
+// grafted admin feature grants into the signed payload but never set
+// feature_grants on the NEW subscription row, then expired the old
+// row. The next graft (resume/webhook/status re-sign) reads the most
+// recent live row -- the new one, with no grants -- so the admin's
+// grant AND withhold instructions silently vanished one renewal
+// later. Renewal is a continuation of the same subscription, so the
+// persisted grants must move to the replacement row.
+func TestRenew_CopiesFeatureGrantsToNewSubscriptionRow(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	seedTenant(t, app, "rnwgrantcopy001", "rnwgrantkey0001", "active")
+	seedSubscription(t, app, "rnwgrantcopy001", "pro", "active")
+	subs, err := app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tid} && status = 'active'", "-starts_at", 1, 0,
+		map[string]any{"tid": "rnwgrantcopy001"})
+	if err != nil || len(subs) == 0 {
+		t.Fatalf("seed sub lookup: %v", err)
+	}
+	subs[0].Set("feature_grants", map[string]any{
+		"supports_analytics":  true,
+		"supports_cloud_sync": false,
+	})
+	if err := app.Save(subs[0]); err != nil {
+		t.Fatalf("save grants on seed sub: %v", err)
+	}
+	seedLicenseKey(t, app, "OZ-RNW-GRANT-01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+
+	rec := doJSON(mux, http.MethodPost, "/api/v1/license/renew",
+		"Bearer rnwgrantkey0001",
+		`{"tenant_id":"rnwgrantcopy001","key":"OZ-RNW-GRANT-01"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("renew: got %d, want 200; body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "supports_analytics") {
+		t.Errorf("renew payload missing grafted grant: %s", rec.Body.String())
+	}
+
+	active, err := app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tid} && status = 'active'", "-starts_at", 10, 0,
+		map[string]any{"tid": "rnwgrantcopy001"})
+	if err != nil {
+		t.Fatalf("active sub lookup: %v", err)
+	}
+	if len(active) != 1 {
+		t.Fatalf("active subs after renew = %d, want exactly 1", len(active))
+	}
+	raw, _ := json.Marshal(active[0].Get("feature_grants"))
+	if !strings.Contains(string(raw), "supports_analytics") ||
+		!strings.Contains(string(raw), "supports_cloud_sync") {
+		t.Errorf("new subscription row feature_grants = %s, want grant+withhold copied", string(raw))
+	}
+	got := featureGrantsForTenant(app, "rnwgrantcopy001")
+	if len(got) != 2 || !got["supports_analytics"] {
+		t.Errorf("grants after renew = %v, want analytics grant still grafting", got)
+	}
+	if v, ok := got["supports_cloud_sync"]; !ok || v {
+		t.Errorf("cloud_sync after renew = %v (present %v), want explicit withhold still grafting", v, ok)
+	}
+}

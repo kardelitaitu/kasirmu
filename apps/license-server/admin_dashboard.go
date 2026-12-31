@@ -147,22 +147,36 @@ func adminAuth(app core.App, e *core.RequestEvent) bool {
 	return fail(http.StatusForbidden, "account is not an admin")
 }
 
-// ── GET /api/v1/admin/tenants ─────────────────────────────────────
-
-// handleAdminListTenants returns a paginated tenant list with summary
-// counts. Supports ?page=, ?perPage=, and ?search= query params.
 // refusePausedOrRevoked is the shared 409 contract for admin writes
-// that must not silently unpause or resurrect a subscription.
-func refusePausedOrRevoked(e *core.RequestEvent, sub *core.Record, action string) (error, bool) {
+// that must not silently unpause or resurrect a subscription. It also
+// fails closed on an unrecognised status (future schema value,
+// legacy/imported row, empty): falling through would force the row
+// active and re-sign/extend it, granting entitlement on a status
+// nobody has mapped. Mirrors the pause/resume default arms and
+// mapPaddleStatus. action is the gerund for the paused message
+// ("renewing", "changing tier"); refuseAction is the infinitive
+// phrase for the unrecognised-status message ("renew", "change
+// tier"), preserving each caller's exact refusal wording. Known
+// active/expired/grace_period rows pass through: renew may extend
+// all three, and tier-override applies its own expired/grace_period
+// refusals after this call.
+func refusePausedOrRevoked(e *core.RequestEvent, sub *core.Record, action, refuseAction string) (error, bool) {
 	switch sub.GetString("status") {
 	case "paused":
 		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before " + action}), true
 	case "revoked":
 		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"}), true
+	case "active", "expired", "grace_period":
+		return nil, false
+	default:
+		return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to " + refuseAction}), true
 	}
-	return nil, false
 }
 
+// ── GET /api/v1/admin/tenants ─────────────────────────────────────
+
+// handleAdminListTenants returns a paginated tenant list with summary
+// counts. Supports ?page=, ?perPage=, and ?search= query params.
 func handleAdminListTenants(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
@@ -380,7 +394,7 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 		// a revoked subscription. Unpausing is resume; revival is
 		// grant-subscription, which also flips the tenant and
 		// clears device revocations.
-		if handledErr, handled := refusePausedOrRevoked(e, sub, "renewing"); handled {
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "renewing", "renew"); handled {
 			return handledErr
 		}
 
@@ -594,7 +608,7 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		// resume; revival is grant-subscription, which also flips
 		// the tenant and clears device revocations. Same 409
 		// contract as handleAdminRenew.
-		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier"); handled {
+		if handledErr, handled := refusePausedOrRevoked(e, sub, "changing tier", "change tier"); handled {
 			return handledErr
 		}
 		switch sub.GetString("status") {
@@ -602,6 +616,32 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is expired; renew or grant-subscription to revive"})
 		case "grace_period":
 			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is in grace period; renew or grant-subscription before changing tier"})
+		case "active":
+			// The only status a tier change may re-sign (subject to
+			// the lapsed-date check below).
+		default:
+			// Fail closed on an unrecognised status (future schema
+			// value, legacy/imported row, empty): falling through
+			// would force it active and re-sign it at the new tier,
+			// the same resurrection the named refusals above close,
+			// reached by spelling. Mirrors the pause/resume default
+			// arms and mapPaddleStatus.
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription status is not recognised; refusing to change tier"})
+		}
+
+		// Active-but-lapsed is the same resurrection with a stale
+		// status string: nothing flips an active row to expired at
+		// expires_at (pause.go errPauseSubscriptionExpired), so the
+		// date decides. This handler re-signs status active at the
+		// new tier without extending expires_at, and the client
+		// grace deadline is expires_at + the NEW tier offline grace
+		// (premium 30d / enterprise 60d vs pro 14d) — upgrading a
+		// lapsed row would extend or revive an unpaid period at the
+		// higher quotas. Renew first (it extends from now and
+		// reactivates), then change tier. A missing/zero expiry
+		// fails closed the same way.
+		if !sub.GetDateTime("expires_at").Time().After(time.Now().UTC()) {
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription period has lapsed; renew before changing tier"})
 		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))

@@ -125,6 +125,19 @@ async fn full_authorize_capture_refund_lifecycle() {
     assert_eq!(cap.amount_charged.minor_units, 1500);
 
     // ── 3. Refund (full) ───────────────────────────────────────
+    // The original intent is fetched first: its captured amount is
+    // the ceiling the full-refund echo is checked against.
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_e2e_auth_001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_e2e_auth_001",
+            "amount": 1500,
+            "amount_received": 1500,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
@@ -439,6 +452,17 @@ async fn capture_handles_not_found() {
 async fn refund_handles_already_refunded() {
     let (mock_server, proc) = stripe_fixture(false).await;
 
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_already_refunded"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "pi_already_refunded",
+            "amount": 1500,
+            "amount_received": 1500,
+            "currency": "usd",
+            "status": "succeeded"
+        })))
+        .mount(&mock_server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({

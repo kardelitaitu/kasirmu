@@ -56,23 +56,26 @@ object QrisNotificationBus {
     // Sender is part of the identity, as in the Rust fingerprint:
     // distinct payments of the same amount in the same millisecond
     // from different senders must both pass even when the text is
-    // identical. Compared case-insensitively, like the normalized
-    // raw text, so a re-delivery that only recases the text (and
-    // with it the extracted sender) still dedupes.
+    // identical. Compared under the same normalization as the raw
+    // text (case and Unicode whitespace), so a re-delivery that
+    // only recases or respaces the text -- and with it the
+    // extracted sender -- still dedupes instead of confirming twice.
     private fun isSameNotification(a: ParsedQrisPayment, b: ParsedQrisPayment): Boolean =
         a.packageName == b.packageName &&
             a.amountMinor == b.amountMinor &&
             a.timestamp == b.timestamp &&
-            a.senderName?.lowercase() == b.senderName?.lowercase() &&
+            a.senderName?.let { normalize(it) } == b.senderName?.let { normalize(it) } &&
             normalize(a.rawText) == normalize(b.rawText)
 
     // Unicode whitespace, not just ASCII: bank notifications carry
     // NBSP and friends (the parser already treats them as
     // separators), and a re-delivery encoding the same text with a
     // different whitespace character is the same notification. The
-    // Rust fingerprint splits on Unicode whitespace the same way.
+    // Rust fingerprint splits on Unicode whitespace the same way,
+    // U+0085 (NEL) included -- it is category Cc, so \p{Z} alone
+    // misses it and a NEL-spelled re-delivery confirmed twice.
     private fun normalize(text: String): String =
-        text.split(Regex("[\\s\\p{Z}]+")).filter { it.isNotEmpty() }
+        text.split(Regex("[\\s\\p{Z}\\u0085]+")).filter { it.isNotEmpty() }
             .joinToString(" ").lowercase()
 
     fun getRecent(): List<ParsedQrisPayment> = recentPayments.toList()

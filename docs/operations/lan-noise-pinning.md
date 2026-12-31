@@ -19,7 +19,7 @@ refused **after** the handshake and **before** any frame is exchanged.
 
 Public keys are not secret, so this value sits **outside** the sealed
 `lan_server.noise_v2` blob: an operator can read and edit it without the master key. It is
-read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_peers`). The auto-provisioned loopback identity adopts the same pin list, so loopback peers are held to the closed list as well. A persisted all-zero static secret is refused as corrupt; the tablet falls back to an ephemeral identity instead of presenting a shared known key.
+read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_peers`). The auto-provisioned loopback identity adopts the same pin list, so loopback peers are held to the closed list as well. A persisted all-zero static secret is refused as corrupt; the tablet falls back to an ephemeral identity instead of presenting a shared known key. A blank or whitespace-only sealed identity row is treated as unset, not corrupt, on both shells (desktop `lan_server.loopback_psk`, `lan_server.noise_v2`, `lan_server.loopback_noise_v2`; tablet `lan_client.noise_static`): a fresh identity is generated and persisted at next start instead of refusing LAN peers (desktop) or demoting the tablet to an ephemeral identity every session. A padded sealed row still opens. Only a non-blank row that cannot be opened fails closed / falls back to ephemeral. Because regeneration mints a new static key, a tablet whose row was cleared presents a new key and must be re-pinned (it is recorded pending under a closed list) before it can reconnect.
 
 ## States
 
@@ -36,7 +36,8 @@ read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_p
 
 1. Let the device connect once (open enrolment), then read its key from the INFO line above
    (the same key appears on every reconnect — it is the device identity, not a session
-   value).
+   value — unless its stored identity row was cleared, which regenerates a new key;
+   see above).
 2. Write the trusted keys as one JSON array into `lan_server.noise_v2.pinned_peers`.
 3. Restart the desktop terminal. The startup log then says
    `LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted` with the

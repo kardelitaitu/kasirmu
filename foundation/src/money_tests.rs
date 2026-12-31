@@ -1202,6 +1202,40 @@ fn currency_from_str_rejects_non_letter_shapes() {
 }
 
 #[test]
+fn refund_claim_ceiling_negative_prior_claimed_never_mints() {
+    // A negative prior_claimed is a corrupt sum (legacy rows with a
+    // negative line_minor feed the SUM in both callers). It must
+    // conserve like zero prior claims: the cumulative arm is
+    // booked + 1 - prior, so an unclamped negative prior EXPANDS
+    // the ceiling, and combined with an over-quantity refund
+    // (already-refunded qty can itself be a corrupt negative sum,
+    // letting requested exceed sold) the ceiling mints refund
+    // value above booked + 1. The helper is the last defense and
+    // its contract is that it never mints, for any inputs.
+    use crate::money::refund_line_claim_ceiling;
+    assert_eq!(
+        refund_line_claim_ceiling(100, 10, 20, -1_000),
+        101,
+        "over-quantity refund with negative prior caps at booked + 1"
+    );
+    assert_eq!(
+        refund_line_claim_ceiling(-100, 1, -5, -1_000),
+        1,
+        "negative booked conserves against zero even with corrupt qty/prior"
+    );
+    assert_eq!(
+        refund_line_claim_ceiling(100, 10, 1, -1_000),
+        11,
+        "negative prior does not expand the per-refund share either"
+    );
+    assert_eq!(
+        refund_line_claim_ceiling(100, 10, 10, -5),
+        101,
+        "full refund with negative prior is exactly booked + 1"
+    );
+}
+
+#[test]
 fn money_unknown_field_with_unmaterialisable_value_is_skipped() {
     // Twin of the cart pin above: `Money` tolerates unknown fields
     // for forward compatibility and skips them unmaterialised, so

@@ -36,7 +36,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 ## Invariants
 
-- KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing. Size is capped the same way on both sides: the peer binds a `device_id` of at most 128 bytes and the first 64 station ids of at most 128 bytes each (empty/oversized entries dropped before the 64 cap, never truncated), and the client normalises its discover to exactly that shape before sending (`build_discover_str`, warn-logged when it drops anything) so an oversized config can no longer produce an undeliverable discover that wedges every reconnect; padded/control spellings within the caps are still dropped by the peer, not the client.
+- KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing. Size is capped the same way on both sides: the peer binds a `device_id` of at most 128 bytes and the first 64 station ids of at most 128 bytes each (empty/oversized entries dropped before the 64 cap, never truncated), and the client normalises its discover to exactly that shape before sending (`build_discover_str`, warn-logged when it drops a non-empty id or any station entry; an empty `device_id` is dropped silently) so an oversized config can no longer produce an undeliverable discover that wedges every reconnect; padded/control spellings within the caps are still dropped by the peer, not the client.
 
 - **Station-scoped KDS delivery does not fail open on padding.** A station-scoped peer receives a scoped `kds.*` event only when its station id or device id matches the event's `stations`; an empty `stations` list is broadcast-intent, and legacy/unparsable lines still fail open to every peer. Surrounding whitespace on the wire line does not lose the scope: `event_station_scope` trims the line before the tag-prefix check, mirroring `LanEvent::parse`, so a whitespace-padded grill ticket is never delivered to the fry station.
 - **Raw LAN lines are classified by tag or payload shape, never by substring.** The desktop forwarder serialises `CourseFired` / `SaleCompleted` verbatim, so neither genuine payload carries its event name. On the tablet, `classify_raw_lan_event` (`apps/mobile-tauri/src/lan_raw_event.rs`) accepts an exact `type` tag (`order.course_fired` / `sale.completed`), consulting `event` only when `type` is absent; an unrecognised tag falls through to shape. Untagged, a course frame needs a non-blank `sale_id` and `course_id` plus an `items` array, and its optional fields, when present, must be producer-shaped — `store_id` absent, null, or a clean identity, and `display_number` absent, null, or an integer ≥ 1; a malformed optional makes the frame not a course frame — and a sale frame needs a non-blank `sale_id`, a `line_items` array, a numeric `total_minor` and a non-blank `currency` (course shape wins if both match; arrays may be empty). A course frame emits the full payload as `kds:course-fired` and then `kds:orders-changed`; a sale frame emits only `kds:orders-changed`. Anything else — malformed or non-object JSON, an incomplete shape, or a payload merely mentioning an event name in a note or product name — emits nothing.
@@ -110,10 +110,17 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   first frame/line after discover is delivered as what it is —
   discovery response, event, or skipped empty/ping — so a replayed or
   live event racing the discovery response is never eaten.
-- **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
+- **Replay is device-keyed, bounded, and merged in insertion order.** A reconnecting tablet dials from a new
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
-  one. Retention is capped twice: 1,024 events per queue and 8,192 total,
-  drop-oldest, with a `tracing::warn!`.
+  one; the exact-address queue is claimed alongside it. Both queues drain in
+  one merged pass in global insertion order (`drain_merged`), never
+  address-queue-first, and each line keeps its origin key so a failed replay
+  re-buffers under its own queue. Retention is capped twice: 1,024 events per queue and 8,192 total,
+  drop-oldest, with a `tracing::warn!`. The newest live session owns buffering
+  for its claim keys (`claim_session`): a superseded same-device session's
+  failed live write is dropped rather than double-buffering an event the
+  fresh session received live, while re-buffering lines it exclusively
+  drained for replay is not gated.
 - **Oversized events are dropped, never buffered.** An event past the
   transport cap can never be delivered to that peer — Noise plaintext
   over 65,519 bytes (the 65,535-byte frame cap minus the 16-byte tag),

@@ -304,6 +304,41 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun senderNameUnicodeWhitespaceParity() {
+        // Java \s is ASCII-only; the Rust twin's \s is Unicode
+        // whitespace. With the ASCII spelling, "dari" + NBSP/NEL +
+        // name and NBSP-joined two-word names extracted no sender
+        // at all, so a re-delivery in the other spelling carried a
+        // different sender identity and could confirm twice.
+        assertEquals("BUDI", QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u00A0BUDI"))
+        assertEquals("BUDI SANTOSO", QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u0085BUDI SANTOSO"))
+        assertEquals("BUDI\u00A0SANTOSO",
+            QrisNotificationParser.extractSenderName(
+                "Transfer masuk Rp 50.000 dari BUDI\u00A0SANTOSO " +
+                    "berhasil diterima"))
+        assertEquals("BUDI\u0085SANTOSO",
+            QrisNotificationParser.extractSenderName(
+                "QRIS masuk Rp 50.000 dari BUDI\u0085SANTOSO"))
+        // A Unicode-space terminator still ends the name, and a
+        // trailing NEL before punctuation does not stay glued on.
+        assertEquals("BUDI", QrisNotificationParser.extractSenderName(
+            "Dana masuk dari BUDI\u00A0telah masuk"))
+        assertEquals("BUDI", QrisNotificationParser.extractSenderName(
+            "Terima dana QRIS Rp25.500 dari BUDI\u0085."))
+        // Widening the whitespace does not widen acceptance: amount
+        // and payment phrasing in the same spelling is still not a
+        // sender, and a format character is not whitespace.
+        assertNull(QrisNotificationParser.extractSenderName(
+            "Pembayaran diterima dari\u00A0Rp\u00A050.000 telah masuk"))
+        assertNull(QrisNotificationParser.extractSenderName(
+            "Transfer masuk dari pembayaran\u00A0QRIS Rp 50.000"))
+        assertNull(QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u200BBUDI"))
+    }
+
+    @Test
     fun busDedupesIdenticalAndRejectsFuture() {
         val now = System.currentTimeMillis()
         val event = ParsedQrisPayment("BCA", 50000L, "Rp 50.000",
@@ -609,6 +644,57 @@ class QrisNotificationParserTest {
             "Anda menerima pembayaran Rp 50.000 berhasil",
             "Saldo masuk Rp 50.000, anda sudah menerima pembayaran",
             "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu"
+        )) {
+            val incoming = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(incoming)
+            assertEquals(50000L, incoming!!.amountMinor)
+        }
+    }
+
+    @Test
+    fun outgoingOwnerPayerFormsNeverParseAsPayment() {
+        // Owner-as-payer phrasing with no ke/to destination: the
+        // English you/your forms and the Indonesian possessive
+        // forms (pembayaran anda/kamu, pembayaranmu) matched no
+        // reject phrase and no outgoing pattern -- the subject
+        // pattern anchors anda/kamu before the verb, and the
+        // direction pattern needs a destination -- so the owner
+        // paying a merchant read as money arriving and could
+        // auto-confirm a pending sale of the same amount.
+        for ((pkg, text) in listOf(
+            "id.dana" to "You paid Rp 50.000 via QRIS. Payment successful",
+            "id.dana" to "You have sent Rp 50.000 via QRIS successfully",
+            "com.bca" to "You transferred Rp 50.000 via QRIS successfully",
+            "ovo.id" to "You just paid Rp 50.000 using QRIS",
+            "id.dana" to "Your QRIS payment of Rp 50.000 was successful",
+            "com.bca" to
+                "Your payment Rp 50.000 has been received via QRIS",
+            "id.dana" to "Pembayaran QRIS Anda sebesar Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran Anda sebesar Rp 50.000 berhasil",
+            "id.dana" to "Transfer kamu sebesar Rp 50.000 berhasil",
+            "ovo.id" to "Pembayaranmu sebesar Rp 50.000 berhasil"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Owner-receiving text still parses: you/your receiving and
+        // possessive destinations naming the owner's own account
+        // are the settled-incoming phrasing, not the payer forms.
+        for (text in listOf(
+            "You received Rp 50.000 via QRIS payment from BUDI",
+            "QRIS payment received Rp 50.000, credited to your account",
+            "Pembayaran QRIS Rp 50.000 dari BUDI berhasil " +
+                "diterima ke rekening anda",
+            "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu"
         )) {
             val incoming = QrisNotificationParser.parse(
                 packageName = "id.dana",

@@ -1068,6 +1068,103 @@ async fn update_audit_failure_reports_the_restore_it_could_not_finish() {
 }
 
 #[tokio::test]
+async fn create_audit_failure_reports_the_delete_it_could_not_finish() {
+    // Create is fail-closed on audit by deleting the just-created
+    // endpoint — but if that compensating delete itself fails, the
+    // endpoint stays live and unaudited, so the error must say the
+    // delete failed instead of claiming the endpoint was deleted.
+    if !seeded_row_reaches_a_paid_tier() {
+        return; // create would tier-refuse before audit in release
+    }
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_webhook_delete BEFORE DELETE ON webhook_endpoints_local
+             WHEN OLD.name = 'doomed hook'
+             BEGIN SELECT RAISE(ABORT, 'compensating delete blocked'); END;",
+        )
+        .unwrap();
+    }
+    block_audit(&state, "store-1").await;
+    let err = create_webhook_door(
+        &state,
+        "editor-token",
+        "store-1",
+        "doomed hook",
+        "https://example.com/y",
+        "public_https",
+        vec!["ping".into()],
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("delete failed")
+                && m.contains("audit blocked")
+                && m.contains("compensating delete blocked")
+                && !m.contains("endpoint deleted")),
+        "{err:?}"
+    );
+    let listed = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1, "the undeleted endpoint is still there");
+    assert_eq!(listed[0].name, "doomed hook");
+    assert!(
+        listed[0].active,
+        "and still live, which the error must admit"
+    );
+}
+
+#[tokio::test]
+async fn enable_audit_failure_reports_the_revert_it_could_not_finish() {
+    // Same ignored-result shape on the enable door: if reverting a
+    // parked endpoint back to parked fails after the audit write
+    // failed, the endpoint stays enabled and unaudited, so the
+    // error must not claim it was left as it was.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    let id = seeded.endpoint.id.clone();
+    set_webhook_active_door(
+        &state,
+        "editor-token",
+        &id,
+        false,
+        Some("quiet hours".to_string()),
+    )
+    .await
+    .unwrap();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_webhook_revert BEFORE UPDATE ON webhook_endpoints_local
+             WHEN NEW.active = 0
+             BEGIN SELECT RAISE(ABORT, 'revert blocked'); END;",
+        )
+        .unwrap();
+    }
+    block_audit(&state, "store-1").await;
+    let err = set_webhook_active_door(&state, "editor-token", &id, true, None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("revert failed")
+                && m.contains("audit blocked")
+                && m.contains("revert blocked")
+                && !m.contains("left as it was")),
+        "{err:?}"
+    );
+    let after = list_webhooks_door(&state, "editor-token", "store-1")
+        .await
+        .unwrap();
+    assert!(after[0].active, "the unreverted endpoint stays enabled");
+}
+
+#[tokio::test]
 async fn requeue_stands_when_its_audit_cannot_be_written() {
     let app = webhook_app().await;
     let state = app.state::<crate::state::AppState>();
@@ -1212,4 +1309,68 @@ async fn own_ports_carries_a_bound_port_that_diverged_from_the_setting() {
     let ports = own_ports(&state).await;
     assert!(ports.contains(&bound), "{ports:?}");
     assert_eq!(ports.len(), 3);
+}
+
+#[tokio::test]
+async fn authorize_endpoint_masks_only_branch_refusal_not_internal_failure() {
+    // The not-found shape exists so an endpoint id is not an existence
+    // oracle across branches: a branch refusal must read exactly like
+    // an unknown id. An internal failure while authorizing (here the
+    // permission lookup itself is broken) is not a branch refusal —
+    // masking it as "not found" tells the operator the endpoint is
+    // gone when the database is what failed.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = seed(&state, "store-b").await;
+    let branch_session = state.resolve_session("branch-token").unwrap();
+    assert!(matches!(
+        authorize_endpoint(&state, &branch_session, &foreign.endpoint.id).await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+
+    let seeded = seed(&state, "store-1").await;
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("ALTER TABLE roles RENAME TO roles_broken;")
+            .unwrap();
+    }
+    let editor_session = state.resolve_session("editor-token").unwrap();
+    let result = authorize_endpoint(&state, &editor_session, &seeded.endpoint.id).await;
+    assert!(
+        matches!(result, Err(AppError::Core { .. })),
+        "internal authorization failure must surface, not read as not-found: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn requeue_does_not_call_a_delivery_not_found_when_its_store_is_unavailable() {
+    // Skipping an unavailable store is right when the delivery is
+    // found elsewhere, but when the scan comes up empty the door
+    // cannot claim "not found": the delivery may sit in the store
+    // it could not open. That must surface as an internal failure,
+    // not send the operator hunting for a delivery that exists.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-hidden",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    let path = state
+        .db_manager
+        .checked_store_db_path("store-1")
+        .expect("store-1 path");
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir_all(&path).unwrap();
+
+    let result = requeue_webhook_delivery_door(&state, "editor-token", "del-hidden").await;
+    assert!(
+        matches!(&result, Err(AppError::Internal(m)) if m.contains("unavailable")),
+        "unavailable store must not read as delivery not-found: {result:?}"
+    );
 }

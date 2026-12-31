@@ -664,3 +664,105 @@ async fn addr_key_eviction_label_names_the_addr_namespace() {
         vec![(0, "addr:10.0.0.9:5000".to_string())]
     );
 }
+
+/// Merged drain: interleaved queues come back in global insertion
+/// order with each line's origin key and each key's source address,
+/// and a key with no queue drains empty rather than failing the
+/// merge. The peer-level ordering regression lives in peer_tests.
+#[tokio::test]
+async fn drain_merged_interleaves_queues_in_insertion_order() {
+    let buffer = OfflineReplayBuffer::new();
+    buffer
+        .push(&dev("term-1"), "10.0.0.5:41000", "one".into())
+        .await;
+    buffer
+        .push(&addr("10.0.0.5:42000"), "10.0.0.5:42000", "two".into())
+        .await;
+    buffer
+        .push(&dev("term-1"), "10.0.0.5:43000", "three".into())
+        .await;
+    buffer
+        .push(&dev("other"), "10.0.0.6:41000", "kept".into())
+        .await;
+
+    let merged = buffer
+        .drain_merged(&[addr("10.0.0.5:42000"), dev("term-1"), dev("missing")])
+        .await;
+    assert_eq!(
+        merged.events,
+        vec![
+            (dev("term-1"), "one".to_string()),
+            (addr("10.0.0.5:42000"), "two".to_string()),
+            (dev("term-1"), "three".to_string()),
+        ],
+        "merged drain must follow global insertion order, origin keys kept"
+    );
+    assert_eq!(
+        merged.sources,
+        vec![
+            (addr("10.0.0.5:42000"), Some("10.0.0.5:42000".to_string())),
+            (dev("term-1"), Some("10.0.0.5:43000".to_string())),
+            (dev("missing"), None),
+        ],
+        "sources follow input key order; a missing queue reports none"
+    );
+    assert_eq!(
+        buffer.event_count().await,
+        1,
+        "an unclaimed queue keeps its events"
+    );
+    buffer.assert_invariants().await;
+}
+
+/// Session ownership: the newest session claiming a key owns
+/// buffering for it, so a superseded zombie cannot double-buffer a
+/// live event the fresh session received. A device session claims
+/// its address queue too, superseding an older address-only session
+/// at that address (the addr+device double-buffer twin). Dropping
+/// the newest claim restores the older still-live session instead
+/// of leaving the identity with no buffering owner.
+#[tokio::test]
+async fn session_claim_supersedes_older_and_release_restores_it() {
+    let buffer = OfflineReplayBuffer::new();
+    let zombie = buffer.claim_session(&[addr("10.0.0.5:41000"), dev("term-1")]);
+    assert!(zombie.allows(&dev("term-1")));
+    assert!(
+        !zombie.allows(&dev("other")),
+        "a session may only buffer under keys it claimed"
+    );
+
+    // Fresh reconnect of the same device from a new address.
+    let fresh = buffer.claim_session(&[addr("10.0.0.5:42000"), dev("term-1")]);
+    assert!(
+        !zombie.allows(&dev("term-1")),
+        "the newest device session owns buffering"
+    );
+    assert!(fresh.allows(&dev("term-1")));
+
+    // The zombie's failed live write is dropped, not parked; the
+    // fresh session's own copy is the only one buffered.
+    zombie
+        .buffer_live(&dev("term-1"), "10.0.0.5:41000", "dup".into())
+        .await;
+    assert_eq!(buffer.event_count().await, 0);
+    fresh
+        .buffer_live(&dev("term-1"), "10.0.0.5:42000", "kept".into())
+        .await;
+    assert_eq!(
+        buffer.drain(&dev("term-1")).await.events,
+        vec!["kept".to_string()]
+    );
+
+    // Fresh session ends while the zombie task still lives: the
+    // zombie owns buffering again rather than nobody doing so.
+    drop(fresh);
+    assert!(zombie.allows(&dev("term-1")));
+
+    // Addr+device twin: an address-only session is superseded when
+    // a device session claims that same address queue.
+    let addr_only = buffer.claim_session(&[addr("10.0.0.5:43000")]);
+    let device = buffer.claim_session(&[addr("10.0.0.5:43000"), dev("term-2")]);
+    assert!(!addr_only.allows(&addr("10.0.0.5:43000")));
+    assert!(device.allows(&addr("10.0.0.5:43000")));
+    assert!(device.allows(&dev("term-2")));
+}

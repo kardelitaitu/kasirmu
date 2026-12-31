@@ -497,7 +497,15 @@ endpoint's fan-out watermark starts at its creation, so materialisation never ba
 `dead_letter` / `cancelled`), attempt count, next-attempt time, and a stable-code last
 error; the claim discipline is the cloud outbox's — `delivering` with a lease deadline,
 stale claims reclaimed as a counted attempt — because a desktop that is closed, asleep,
-or killed mid-send is the normal case, not an edge case.
+or killed mid-send is the normal case, not an edge case. Outcome recording is
+compare-and-set on `delivering`: a late outcome from a worker whose lease was
+reclaimed — or whose endpoint was deleted in flight — cannot resurrect or
+overwrite a row that already reached `delivered`/`dead_letter`/`cancelled`, and
+fires no endpoint side effects (no success/failure stamp, dead-letter bump, or
+410 disable); the sweep's cancel/age-cap/reclaim writes are status-guarded the
+same way and count only rows actually transitioned. This fences terminal
+verdicts, not claim generations: a row re-claimed and `delivering` again can
+still take the earlier worker's outcome.
 
 - **Serial per endpoint, not strictly ordered.** At most one in-flight send per
   endpoint; different endpoints send concurrently. Due deliveries are picked

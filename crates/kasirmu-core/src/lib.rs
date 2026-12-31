@@ -297,6 +297,8 @@ pub use foundation::ledger;
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
 /// re-exported so `kasirmu_core::memo::…` call sites are unchanged.
 pub use foundation::memo;
+/// Tenant and currency scoped account mappings for ledger posting.
+pub mod ledger_mapping;
 /// Atomic persistence for validated general-ledger journals.
 pub mod ledger_store;
 /// SQL migration definitions embedded at compile time.

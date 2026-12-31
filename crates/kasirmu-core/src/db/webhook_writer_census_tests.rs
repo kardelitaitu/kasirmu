@@ -54,7 +54,8 @@ fn classified() -> BTreeMap<&'static str, Vec<Writer>> {
             "crates/kasirmu-core/src/db/sales_checkout.rs",
             vec![Capturing("checkout settlement")],
         ),
-        // finalize_sale_with_ledger, finalize_sale, finalize_sale_in_tx
+        // finalize_sale_with_ledger, finalize_sale_with_mapped_ledger,
+        // finalize_sale, finalize_sale_in_tx
         // (shared helpers; capture already happened at checkout seat),
         // shortfall-retry insert ('completed'), void_pending_sale
         // CAS, void_sale CAS.
@@ -62,6 +63,7 @@ fn classified() -> BTreeMap<&'static str, Vec<Writer>> {
             "crates/kasirmu-core/src/db/sales_lifecycle.rs",
             vec![
                 Suppressed("finalize_sale_with_ledger helper"),
+                Suppressed("finalize_sale_with_mapped_ledger helper"),
                 Suppressed("finalize_sale helper"),
                 Suppressed("finalize_sale_in_tx sync helper"),
                 Capturing("shortfall-retry settlement"),

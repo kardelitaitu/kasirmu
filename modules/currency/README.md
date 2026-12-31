@@ -70,13 +70,13 @@ Codes are canonicalized (trimmed, uppercased) on write and on pair lookup, so an
 - `list_currencies()` — Returns all ISO-4217 currencies (`Vec<CurrencyDto>`)
 
 ### Currency-Format Settings Methods
-- `get_default_currency()` / `set_default_currency(code)`
+- `get_default_currency()` / `set_default_currency(code)` — the code is canonicalised (trimmed, uppercased) on write and on read, so a legacy `" idr "` row reads back `IDR`; `set` refuses a value that is not three ASCII letters with `Validation` on `code`, leaving the previous default untouched, while `get` returns a malformed stored value verbatim rather than substituting a fallback. Shape-only: any three ASCII letters pass, unknown codes included.
 - `get_currency_format()` / `set_currency_format(fmt)` — `"symbol"` or `"code"`
 - `get_currency_symbol_position()` / `set_currency_symbol_position(pos)` — `"prefix"` or `"suffix"`
 - `get_currency_decimal_separator()` / `set_currency_decimal_separator(sep)` — `"dot"` or `"comma"`
 - `get_currency_thousands_separator()` / `set_currency_thousands_separator(sep)` — `"comma"`, `"dot"`, `"space"`, or `"none"`
 
-All settings methods delegate to `platform_core::settings::Settings` and convert errors via the `Platform` variant on `CurrencyError`.
+Settings methods delegate to `platform_core::settings::Settings` (default-currency get/set canonicalise and validate in this repository first, above) and convert errors via the `Platform` variant on `CurrencyError`.
 
 ### Error Handling
 
@@ -132,7 +132,7 @@ Nothing on this page had drifted; every method it lists still exists where it sa
 
 One thing this page does not claim, and should not be read as claiming: the thousands-separator
 setter (`set_currency_thousands_separator`)
-performs no validation of its own (`platform/core/src/settings/typed.rs:856`) — the `comma|dot|space|none` vocabulary is enforced
+performs no validation of its own (`platform/core/src/settings/typed.rs:888`) — the `comma|dot|space|none` vocabulary is enforced
 on the UI side. That is a code observation, not a documentation defect.
 
 > last audited 09-12-26 by docs-auditor

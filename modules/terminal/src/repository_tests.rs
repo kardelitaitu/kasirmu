@@ -409,3 +409,128 @@ fn get_terminal_refuses_stored_inexact_name() {
         "POS 1"
     );
 }
+
+/// Absent and empty are different stored states for the optional
+/// projections, and only the secret collapses blank to absent: a NULL
+/// `metadata`/`last_seen_at` must read `None` (never `Some("")`, which
+/// a caller would try to parse as JSON / a heartbeat time), while a
+/// stored empty or whitespace `metadata`/`last_seen_at` is present
+/// material presented verbatim — silently reading it as absent would
+/// hide a garbled heartbeat behind "never seen" and an empty metadata
+/// payload behind "no metadata". The secret keeps its own seam: blank
+/// reads absent, NULL reads absent.
+#[test]
+fn get_terminal_optional_fields_distinguish_absent_from_empty() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, last_seen_at, metadata)
+         VALUES ('t-null', 'POS', 'dev-null', NULL, 1, NULL, NULL),
+                ('t-empty', 'POS', 'dev-empty', '', 1, '', ''),
+                ('t-blankish', 'POS', 'dev-blankish', 's3cret', 1, '   ', '  ')",
+        [],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    let null = repo.get_terminal("t-null").unwrap().unwrap();
+    assert_eq!(null.terminal_secret, None);
+    assert_eq!(
+        null.last_seen_at, None,
+        "NULL last_seen_at is absent, not empty"
+    );
+    assert_eq!(null.metadata, None, "NULL metadata is absent, not empty");
+    assert!(
+        !null.created_at.is_empty(),
+        "created_at default must project"
+    );
+    assert!(
+        !null.updated_at.is_empty(),
+        "updated_at default must project"
+    );
+
+    let empty = repo.get_terminal("t-empty").unwrap().unwrap();
+    assert_eq!(
+        empty.terminal_secret, None,
+        "blank secret still reads absent"
+    );
+    assert_eq!(empty.last_seen_at.as_deref(), Some(""));
+    assert_eq!(empty.metadata.as_deref(), Some(""));
+
+    let blankish = repo.get_terminal("t-blankish").unwrap().unwrap();
+    assert_eq!(blankish.last_seen_at.as_deref(), Some("   "));
+    assert_eq!(blankish.metadata.as_deref(), Some("  "));
+}
+
+/// When several refusal doors trip on one row, the first offender in
+/// name -> device_id -> is_active order is the one named: an operator
+/// repairing a legacy/mirrored row acts on the field the error names,
+/// so a reordered check would send them to fix the device identity
+/// while the name (or the corrupt flag) is what the door actually
+/// judged first. The id argument is judged before the database is
+/// touched at all, so a blank id refuses as validation even when the
+/// store itself cannot answer.
+#[test]
+fn get_terminal_refusal_precedence_names_first_offender() {
+    let conn = fresh();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-all-bad', '', '', 'shared-secret', 2),
+                ('t-device-active-bad', 'POS', ' dev-1', 'shared-secret', 2),
+                ('t-name-active-bad', ' POS', 'dev-2', 'shared-secret', 2)",
+        [],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for (id, field) in [
+        ("t-all-bad", "name"),
+        ("t-device-active-bad", "device_id"),
+        ("t-name-active-bad", "name"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected first offender {field}, got {err:?}"
+        );
+    }
+
+    let broken = fresh();
+    broken.execute_batch("DROP TABLE terminals;").unwrap();
+    let repo = TerminalRepository::new(&broken);
+    let err = repo.get_terminal("").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+        "blank id must refuse as validation before the store is read, got {err:?}"
+    );
+}
+
+/// The embedded manifest is the declaration the runtime grant set is
+/// derived from: it must name this module and declare only its own
+/// namespace, so the derived foreign-read grants are empty by
+/// declaration — not by an emptied or swapped manifest silently
+/// dropping a grant a future foreign read would rely on, and never
+/// by a manifest that grants another module's data unreviewed.
+#[test]
+fn embedded_manifest_declares_only_the_terminal_namespace() {
+    use kasirmu_core::db::namespaced::Grants;
+
+    let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    assert_eq!(manifest["id"], "terminal");
+    assert_eq!(
+        manifest["capabilities"],
+        serde_json::json!(["read:terminal", "write:terminal"])
+    );
+    assert!(
+        Grants::from_manifest_json(OWNER, MANIFEST)
+            .modules()
+            .is_empty(),
+        "own-namespace capabilities must derive no foreign grants"
+    );
+
+    let conn = fresh();
+    let repo = TerminalRepository::new(&conn);
+    assert_eq!(repo.ns.owner(), OWNER);
+    assert!(repo.ns.grants().modules().is_empty());
+}

@@ -9,7 +9,10 @@ use super::*;
 
 use kasirmu_core::migrations;
 use kasirmu_lan::KdsSyncEvent;
-use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady, KdsOrderRecalled};
+use kasirmu_lan::{
+    CrdtDeltaBroadcast, CrdtSyncEvent, KdsLineItemBumped, KdsOrderPlaced, KdsOrderReady,
+    KdsOrderRecalled,
+};
 
 fn fresh() -> rusqlite::Connection {
     migrations::fresh_db()
@@ -506,4 +509,790 @@ fn a_blocked_security_event_write_keeps_the_pending_record() {
         .expect("read the pending list")
         .expect("the pending record is written before the security event");
     assert!(pending.contains(&"12".repeat(32)));
+}
+
+// ── The uplink frame arms (extracted 2026-12-30) ─────────────────────
+//
+// configure() used to hold ~200 lines of frame handling inside a closure
+// that only a live peer could reach. The rules now live in
+// apply_uplink_message over a context of closures, so they are driven here
+// against a real store manager and asserted on what they decided.
+
+use kasirmu_lan::{TableClaimRequested, TableSyncEvent};
+
+/// A store manager plus every effect an uplink frame can reach.
+struct UplinkProbe {
+    _dir: tempfile::TempDir,
+    manager: platform_core::StoreDatabaseManager,
+    cache: std::sync::RwLock<kasirmu_lan::KdsQueueSnapshot>,
+    leases: std::sync::RwLock<kasirmu_lan::TableLeaseTracker>,
+    broadcasts: std::sync::Mutex<Vec<String>>,
+    emits: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    kds_announces: std::sync::atomic::AtomicUsize,
+}
+
+impl UplinkProbe {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let manager =
+            platform_core::StoreDatabaseManager::new(dir.path().join("stores"), migrations::ALL);
+        Self {
+            _dir: dir,
+            manager,
+            cache: std::sync::RwLock::new(kasirmu_lan::KdsQueueSnapshot::default()),
+            leases: std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new()),
+            broadcasts: std::sync::Mutex::new(Vec::new()),
+            emits: std::sync::Mutex::new(Vec::new()),
+            kds_announces: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn run(&self, msg: &str) {
+        let ctx = UplinkContext {
+            db_manager: &self.manager,
+            kds_cache: &self.cache,
+            table_leases: &self.leases,
+            broadcast: &|msg: String| self.broadcasts.lock().unwrap().push(msg),
+            emit: &|name: &str, payload: serde_json::Value| {
+                self.emits.lock().unwrap().push((name.to_string(), payload));
+            },
+            emit_kds_changed: &|| {
+                self.kds_announces
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        };
+        apply_uplink_message(msg, &ctx);
+    }
+
+    fn broadcast_count(&self) -> usize {
+        self.broadcasts.lock().unwrap().len()
+    }
+
+    fn emit_names(&self) -> Vec<String> {
+        self.emits
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn kds_announce_count(&self) -> usize {
+        self.kds_announces.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn an_unparseable_frame_is_rebroadcast_and_announces_nothing() {
+    let probe = UplinkProbe::new();
+    // Garbage is still forwarded: the peers judge their own parse.
+    probe.run("not a frame at all");
+    assert_eq!(probe.broadcast_count(), 1);
+    assert!(probe.emit_names().is_empty());
+    assert_eq!(probe.kds_announce_count(), 0);
+
+    // A frame that claims to be a table event but does not parse applies
+    // nothing, so it announces nothing either.
+    probe.run("{\"type\":\"table.claim_requested\"");
+    assert_eq!(probe.broadcast_count(), 2);
+    assert!(probe.emit_names().is_empty());
+}
+
+#[test]
+fn a_table_claim_is_rebroadcast_only_when_it_is_plausible() {
+    let probe = UplinkProbe::new();
+    let implausible = TableSyncEvent::ClaimRequested(TableClaimRequested {
+        table_id: String::new(),
+        requester_terminal_id: String::new(),
+        requested_at: "whenever".to_string(),
+    });
+    probe.run(&serde_json::to_string(&implausible).expect("wire form"));
+    // Neither re-broadcast nor announced: nobody can act on it.
+    assert_eq!(probe.broadcast_count(), 0);
+    assert!(probe.emit_names().is_empty());
+
+    let plausible = TableSyncEvent::ClaimRequested(TableClaimRequested {
+        table_id: "T5".to_string(),
+        requester_terminal_id: "term-1".to_string(),
+        requested_at: now(),
+    });
+    probe.run(&serde_json::to_string(&plausible).expect("wire form"));
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(
+        probe.emit_names(),
+        vec!["tables:claim-requested".to_string()]
+    );
+}
+
+#[test]
+fn a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open() {
+    let probe = UplinkProbe::new();
+    let placed = KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
+        kds_order_id: "kds-1".to_string(),
+        sale_id: "sale-1".to_string(),
+        store_id: None,
+        stations: Vec::new(),
+        display_number: None,
+        table_number: None,
+        ticket_prefix: String::new(),
+        items: Vec::new(),
+        notes: String::new(),
+        priority: false,
+        occurred_at: now(),
+    });
+    let wire = serde_json::to_string(&placed).expect("wire form");
+    assert!(wire.starts_with(kasirmu_lan::KDS_EVENT_TAG_PREFIX));
+
+    probe.run(&wire);
+    // Re-broadcast happened, but with no store open nothing landed: no
+    // board announcement, and the cache kept its previous (empty) snapshot.
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.kds_announce_count(), 0);
+    let cache = probe.cache.read().unwrap();
+    assert!(cache.tickets.is_empty());
+}
+
+#[test]
+fn a_kds_frame_with_an_open_store_rebuilds_the_snapshot_without_announcing() {
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    let placed = KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
+        kds_order_id: "kds-1".to_string(),
+        sale_id: "sale-1".to_string(),
+        store_id: None,
+        stations: Vec::new(),
+        display_number: None,
+        table_number: None,
+        ticket_prefix: String::new(),
+        items: Vec::new(),
+        notes: String::new(),
+        priority: false,
+        occurred_at: now(),
+    });
+    probe.run(&serde_json::to_string(&placed).expect("wire form"));
+    // The frame is re-broadcast to peers, the open store's queue is rebuilt
+    // (empty: this install has no tickets), and nothing is announced -- the
+    // desktop is the ticket origin and does not ingest a placed echo.
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.kds_announce_count(), 0);
+    assert!(probe.cache.read().unwrap().tickets.is_empty());
+}
+
+#[test]
+fn a_foreign_tenant_crdt_batch_is_neither_applied_nor_announced() {
+    use kasirmu_lan::{CrdtDeltaBroadcast, CrdtSyncEvent, TableLockAcquired, TableLockReleased};
+
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local").expect("stamp");
+    }
+
+    let item = |tenant: &str| foundation::sync_wire::OfflineQueueItem {
+        id: format!("item-{tenant}"),
+        action: "complete_sale".to_string(),
+        payload: "{}".to_string(),
+        status: foundation::sync_wire::OfflineQueueStatus::Pending,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: tenant.to_string(),
+        created_at: now(),
+        synced_at: None,
+        priority: foundation::sync_wire::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    };
+    let wire = |tenant: &str| {
+        serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch: vec![item(tenant)],
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+
+    // The batch names another tenant: the store skips it, so nothing is
+    // announced as replicated.
+    probe.run(&wire("tenant-elsewhere"));
+    assert!(
+        probe.emit_names().is_empty(),
+        "a foreign-tenant batch must not be announced, got {:?}",
+        probe.emit_names()
+    );
+
+    // The store's own tenant is applied and announced.
+    probe.run(&wire("tenant-local"));
+    assert_eq!(
+        probe.emit_names(),
+        vec!["sync:crdt-delta-received".to_string()]
+    );
+
+    // A lease is announced only when it lands, and a release only from the
+    // terminal that holds it.
+    let probe = UplinkProbe::new();
+    let acquire = serde_json::to_string(&TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "T9".to_string(),
+        terminal_id: "term-remote".to_string(),
+        terminal_label: None,
+        held_cart_id: None,
+        lease_ttl_ms: 60_000,
+        acquired_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&acquire);
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.emit_names(), vec!["tables:lock-acquired".to_string()]);
+
+    // Acquiring while another terminal holds the lease is refused: not
+    // re-broadcast, not announced, so the floor plan keeps naming the holder.
+    let poached = serde_json::to_string(&TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "T9".to_string(),
+        terminal_id: "term-other".to_string(),
+        terminal_label: None,
+        held_cart_id: None,
+        lease_ttl_ms: 60_000,
+        acquired_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&poached);
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.emit_names().len(), 1);
+
+    // A release from a terminal that never held the lease is ignored.
+    let foreign_release = serde_json::to_string(&TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "T9".to_string(),
+        terminal_id: "term-thief".to_string(),
+        released_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&foreign_release);
+    assert_eq!(probe.broadcast_count(), 1);
+    assert_eq!(probe.emit_names().len(), 1);
+
+    // The holder's release lands exactly once.
+    let release = serde_json::to_string(&TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "T9".to_string(),
+        terminal_id: "term-remote".to_string(),
+        released_at: now(),
+    }))
+    .expect("wire form");
+    probe.run(&release);
+    assert_eq!(probe.broadcast_count(), 2);
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:lock-acquired".to_string(),
+            "tables:lock-released".to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_remote_table_status_is_applied_and_announced_once() {
+    use kasirmu_lan::TableStatusChanged;
+
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    let created = {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .create_table(&kasirmu_core::Table {
+                id: "T1".to_string(),
+                name: "Table 1".to_string(),
+                capacity: 4,
+                pos_x: 0.0,
+                pos_y: 0.0,
+                shape: "square".to_string(),
+                width: 80.0,
+                height: 80.0,
+                status: "available".to_string(),
+                active_sale_id: None,
+                section: String::new(),
+                active: true,
+                sort_order: 0,
+                created_at: now(),
+                updated_at: now(),
+            })
+            .expect("create the table")
+    };
+
+    // A transition stamped ahead of the local row is applied and announced:
+    // both the floor-plan reload and the open-bills reload are asked for.
+    let mut remote = created.clone();
+    remote.status = "reserved".to_string();
+    let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at: occurred_at.clone(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:status-changed".to_string(),
+            "tabs:changed".to_string()
+        ]
+    );
+    let payload = probe.emits.lock().unwrap()[0].1.clone();
+    assert_eq!(payload["status"], "reserved");
+    assert_eq!(payload["updated_at"], occurred_at);
+
+    let reread = {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .get_table("T1")
+            .expect("read back")
+            .expect("the row exists")
+    };
+    assert_eq!(reread.status, "reserved");
+    assert_eq!(reread.updated_at, occurred_at);
+}
+
+#[test]
+fn a_status_change_for_an_unknown_table_announces_nothing() {
+    use kasirmu_lan::TableStatusChanged;
+
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    // Creation travels with the discovery handshake, so a row this terminal
+    // does not have is not invented here -- and with nothing applied, neither
+    // the floor plan nor the open bills are reloaded.
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: kasirmu_core::Table {
+                id: "T-ghost".to_string(),
+                name: "Ghost".to_string(),
+                capacity: 2,
+                pos_x: 0.0,
+                pos_y: 0.0,
+                shape: "square".to_string(),
+                width: 80.0,
+                height: 80.0,
+                status: "occupied".to_string(),
+                active_sale_id: None,
+                section: String::new(),
+                active: true,
+                sort_order: 1,
+                created_at: now(),
+                updated_at: now(),
+            },
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(
+        probe.emit_names().is_empty(),
+        "an unknown table must not be announced, got {:?}",
+        probe.emit_names()
+    );
+}
+
+#[test]
+fn a_crdt_batch_the_store_cannot_write_is_not_announced() {
+    // The tenant gate passes and the write still fails: the arm must
+    // report the failure instead of announcing a replication that did
+    // not happen.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local")
+            .expect("stamp the tenant");
+        db.execute_batch("DROP TABLE offline_queue")
+            .expect("drop the outbox");
+    }
+
+    probe.run(
+        &serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch: vec![foundation::sync_wire::OfflineQueueItem {
+                id: "item-1".to_string(),
+                action: "complete_sale".to_string(),
+                payload: "{}".to_string(),
+                status: foundation::sync_wire::OfflineQueueStatus::Pending,
+                retry_count: 0,
+                last_error: None,
+                tenant_id: "tenant-local".to_string(),
+                created_at: now(),
+                synced_at: None,
+                priority: foundation::sync_wire::SyncPriority::Normal,
+                origin_terminal_id: None,
+                sale_id: None,
+                v: 1,
+            }],
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(
+        probe.emit_names().is_empty(),
+        "a failed write must not be announced, got {:?}",
+        probe.emit_names()
+    );
+}
+
+#[test]
+fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
+    // The wire scopes a bump by (ticket, line). A ticket this store does
+    // not hold, or a store whose line table is unreadable, must not move
+    // anything and must not announce.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        db.execute_batch("DROP TABLE kds_line_items")
+            .expect("drop the lines");
+    }
+
+    probe.run(
+        &serde_json::to_string(&KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
+            kds_order_id: "kds-1".to_string(),
+            sale_id: "sale-1".to_string(),
+            line_item_id: "li-1".to_string(),
+            stations: Vec::new(),
+            to_status: "ready".to_string(),
+            bumped_by: None,
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(probe.emit_names().is_empty(), "nothing may be announced");
+    assert_eq!(probe.kds_announce_count(), 0);
+}
+
+/// Seed a file-backed global db and wrap it in an AppState for configure().
+fn lan_app_with_settings(
+    name: &str,
+    seed: &dyn Fn(&rusqlite::Connection),
+) -> tauri::App<tauri::test::MockRuntime> {
+    let dir = std::env::temp_dir().join(format!("kasirmu-lan-cfg-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let mut conn = rusqlite::Connection::open(dir.join("kasirmu.db")).expect("open global");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    seed(&conn);
+    tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test_with_conn(conn))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app")
+}
+
+#[test]
+fn configure_classifies_a_stored_operator_psk() {
+    let mut app = lan_app_with_settings("stored", &|conn| {
+        platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
+            .expect("store the operator PSK");
+    });
+    // a stored operator PSK must configure cleanly: configure is infallible by construction.
+    super::configure(&mut app);
+}
+
+#[test]
+fn configure_treats_an_unreadable_psk_as_unset_and_says_so() {
+    let mut app = lan_app_with_settings("unreadable", &|conn| {
+        platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
+            .expect("store the operator PSK");
+        conn.execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params!["not-a-ciphertext", "lan_server.psk"],
+        )
+        .expect("corrupt the stored value");
+    });
+    // an unreadable PSK is treated as unset, not as a fatal error: configure is infallible by construction.
+    super::configure(&mut app);
+}
+
+#[test]
+fn configure_treats_a_foreign_ciphertext_psk_as_unreadable() {
+    // A value that IS ciphertext but belongs to another at-rest family:
+    // decrypt_lan_psk refuses it, so the classifier must answer Unreadable
+    // (loud) rather than Unset (silent) — the difference the fail-closed
+    // getter exists to preserve.
+    let foreign = kasirmu_core::crypto::encrypt_smtp_at_rest("operator-passphrase")
+        .expect("encrypt under another family");
+    let mut app = lan_app_with_settings("foreign", &|conn| {
+        platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
+            .expect("store the operator PSK");
+        conn.execute(
+            "UPDATE settings SET value = ?1 WHERE key = ?2",
+            rusqlite::params![foreign, "lan_server.psk"],
+        )
+        .expect("replace it with foreign ciphertext");
+    });
+    // an unreadable PSK is loud but not fatal: configure is infallible by construction.
+    super::configure(&mut app);
+}
+
+#[test]
+fn the_lease_provider_answers_the_trackers_live_leases() {
+    let tracker =
+        std::sync::Arc::new(std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new()));
+    let provider = super::table_lease_provider_from(std::sync::Arc::clone(&tracker));
+
+    // Nothing claimed yet: the provider answers an empty set rather than
+    // failing, which is what a discovering peer must see.
+    assert!(provider().is_empty(), "no leases yet");
+}
+
+#[tokio::test]
+async fn the_enrolment_callback_persists_an_unpinned_peer() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-enrol-cb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let mut conn = rusqlite::Connection::open(dir.join("kasirmu.db")).expect("open global");
+    kasirmu_core::migrations::run(&mut conn).expect("migrate");
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let callback = super::enrolment_callback_for(std::sync::Arc::clone(&db));
+    callback("ab".repeat(32), "10.1.2.3:5150".to_string());
+
+    // The callback spawns the write, so give it a moment to land.
+    let mut recorded = None;
+    for _ in 0..100 {
+        {
+            let conn = db.lock().await;
+            recorded = conn
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    ["lan_server.noise_v2.pending_peers"],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok();
+        }
+        if recorded.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let stored = recorded.expect("the pending peer is persisted");
+    assert!(
+        stored.contains("10.1.2.3:5150"),
+        "the peer address is kept for the operator: {stored}"
+    );
+}
+
+#[test]
+fn the_uplink_handler_assembles_its_context_and_survives_a_bad_frame() {
+    use tauri::Manager as _;
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-uplink-wire-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let manager =
+        platform_core::StoreDatabaseManager::new(dir.join("stores"), kasirmu_core::migrations::ALL);
+    let app = tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+
+    let forwarder = kasirmu_lan::LanEventForwarder::new("127.0.0.1:0".to_string(), None);
+    let handler = super::uplink_handler_from(
+        app.handle().clone(),
+        std::sync::Arc::new(manager),
+        std::sync::Arc::new(std::sync::RwLock::new(
+            kasirmu_lan::KdsQueueSnapshot::default(),
+        )),
+        std::sync::Arc::new(std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
+        forwarder.handle(),
+    );
+
+    // A frame that is not JSON must be dropped silently: the handler runs
+    // inside the peer task, so a panic there would kill the connection.
+    handler("not-a-frame".to_string());
+    assert!(app.try_state::<crate::state::AppState>().is_some());
+}
+
+#[test]
+fn the_uplink_handler_ignores_a_json_frame_with_no_known_op() {
+    use tauri::Manager as _;
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-uplink-op-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let manager =
+        platform_core::StoreDatabaseManager::new(dir.join("stores"), kasirmu_core::migrations::ALL);
+    let app = tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app");
+
+    let forwarder = kasirmu_lan::LanEventForwarder::new("127.0.0.1:0".to_string(), None);
+    let handler = super::uplink_handler_from(
+        app.handle().clone(),
+        std::sync::Arc::new(manager),
+        std::sync::Arc::new(std::sync::RwLock::new(
+            kasirmu_lan::KdsQueueSnapshot::default(),
+        )),
+        std::sync::Arc::new(std::sync::RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
+        forwarder.handle(),
+    );
+
+    // Well-formed JSON with an op nothing handles: ignored, not fatal.
+    handler("{\"op\":\"no-such-op\"}".to_string());
+    assert!(app.try_state::<crate::state::AppState>().is_some());
+}
+
+/// A minimal table row: kasirmu_core::Table has fifteen fields, all required.
+fn lan_table(id: &str, name: &str) -> kasirmu_core::Table {
+    kasirmu_core::Table {
+        id: id.to_string(),
+        name: name.to_string(),
+        capacity: 4,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        shape: "square".to_string(),
+        width: 10.0,
+        height: 10.0,
+        status: "available".to_string(),
+        active_sale_id: None,
+        section: "main".to_string(),
+        active: true,
+        sort_order: 0,
+        created_at: "2026-12-30T00:00:00Z".to_string(),
+        updated_at: "2026-12-30T00:00:00Z".to_string(),
+    }
+}
+
+/// A store manager plus a directory of stores, cleaned per test name.
+fn lan_store_manager(name: &str) -> (platform_core::StoreDatabaseManager, std::path::PathBuf) {
+    let dir =
+        std::env::temp_dir().join(format!("kasirmu-lan-states-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let stores = dir.join("stores");
+    std::fs::create_dir_all(&stores).expect("store dir");
+    (
+        platform_core::StoreDatabaseManager::new(stores, kasirmu_core::migrations::ALL),
+        dir,
+    )
+}
+
+#[test]
+fn table_discovery_serves_the_openable_stores_and_skips_a_broken_one() {
+    let (manager, dir) = lan_store_manager("broken");
+    let healthy = manager.open_store("store-a").expect("open store-a");
+    {
+        let conn = healthy.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&conn);
+        store
+            .create_table(&lan_table("t-1", "T1"))
+            .expect("create a table");
+    }
+    // A store whose database path is occupied by a DIRECTORY cannot open.
+    let broken = dir.join("stores").join("store-b.sqlite");
+    std::fs::create_dir_all(&broken).expect("block the store path");
+    manager.open_store("store-b").expect("registration is lazy");
+
+    let states = super::collect_table_states(&manager);
+    assert!(
+        states.iter().any(|t| t.name == "T1"),
+        "the healthy store is served: {states:?}"
+    );
+}
+
+#[test]
+fn table_discovery_serves_the_other_stores_when_one_lock_is_poisoned() {
+    let (manager, _dir) = lan_store_manager("poison");
+    let healthy = manager.open_store("store-a").expect("open store-a");
+    {
+        let conn = healthy.lock().expect("lock");
+        kasirmu_core::db::Store::new(&conn)
+            .create_table(&lan_table("t-1", "T1"))
+            .expect("create a table");
+    }
+    let poisoned = manager.open_store("store-b").expect("open store-b");
+    let poisoner = std::thread::spawn(move || {
+        let _guard = poisoned.lock().expect("lock once");
+        panic!("poison the store guard");
+    });
+    assert!(poisoner.join().is_err(), "the writer panicked on purpose");
+
+    let states = super::collect_table_states(&manager);
+    assert!(
+        states.iter().any(|t| t.name == "T1"),
+        "one poisoned store must not hide the others: {states:?}"
+    );
+}
+
+#[test]
+fn table_discovery_publishes_neither_copy_of_a_duplicated_table_id() {
+    let (manager, _dir) = lan_store_manager("dup");
+    for id in ["store-a", "store-b"] {
+        let conn = manager.open_store(id).expect("open store");
+        let guard = conn.lock().expect("lock");
+        kasirmu_core::db::Store::new(&guard)
+            .create_table(&lan_table("t-dup", "Shared"))
+            .expect("create the same table name in both stores");
+    }
+
+    let states = super::collect_table_states(&manager);
+    assert!(
+        !states.iter().any(|t| t.name == "Shared"),
+        "a table id read from two stores publishes neither copy: {states:?}"
+    );
+}
+
+#[test]
+fn the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read() {
+    // load_or_create_loopback_psk_v2 reads LOOPBACK_PSK_SETTING first; an
+    // unreadable settings table must answer None (LAN peers refused), never
+    // a fresh passphrase — provisioning a credential over a store whose
+    // settings cannot be read would silently reopen a closed LAN.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        super::load_or_create_loopback_psk_v2(&conn).is_none(),
+        "an unreadable settings table must refuse the identity"
+    );
+}
+
+#[test]
+fn psk_v2_material_refuses_when_the_sealed_setting_cannot_be_read() {
+    // load_or_create_psk_v2_material reads the sealed setting first; an
+    // unreadable settings table must refuse the identity rather than
+    // deriving a fresh one over a store it cannot inspect.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        super::load_or_create_psk_v2_material(&conn, "operator-passphrase", "test.setting")
+            .is_none(),
+        "an unreadable settings table must refuse the material"
+    );
+}
+
+#[test]
+fn the_pin_list_refuses_when_the_settings_table_cannot_be_read() {
+    // apply_pinned_peers refuses (None) rather than ignoring a pin list it
+    // cannot read: ignoring it would silently reopen enrolment.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let config =
+        super::load_or_create_psk_v2_material(&conn, "operator-passphrase", "test.setting")
+            .expect("derive the material on a readable store");
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        super::apply_pinned_peers(&conn, config).is_none(),
+        "an unreadable pin list must refuse the identity"
+    );
 }

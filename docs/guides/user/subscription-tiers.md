@@ -156,14 +156,18 @@ that merely implies something about it, so the check runs **before** the inferre
    natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
    at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,
    the admin dashboard and the tenant-lifecycle path) so a grant survives a renewal instead
-   of being silently dropped. What is NOT authorable is the quota half: the wire field is
+   of being silently dropped. The graft source is the most recent live row
+   (`active`, `grace_period`, or `paused`); expired/revoked rows never graft.
+   Tenant renew also persists the grants onto the replacement subscription row
+   (the old row is expired by the renew), so they survive the renewal after
+   that too, and a grace-period renew or resume-from-paused keeps its withholds. What is NOT authorable is the quota half: the wire field is
    `map[string]bool`, so `sales_history_days`, `locations`, `staff_users`, `pos_instances`
    and `warehouses` are rejected by name as a separate unspecced surface
    (`FeatureGrantKeys` in `apps/license-server/feature_grants.go`). The field stays
    `omitempty`, so a tenant with no grants still marshals byte-identically to a pre-D2
    payload.
-   **Until then the matrix above is the effective truth**, and this section describes the
-   mechanism, not a lever you can pull today.
+   For the five boolean keys the lever is live today; the matrix above remains
+   the effective truth only where no grant overrides it.
 
 Server-side, stored grants are allowlist-filtered again at signing time
 (`filterFeatureGrants`), so rows written via PocketBase admin or manual edit
@@ -450,7 +454,7 @@ A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one
 - **Implementation:** Server-side `trial_registrations` collection keyed by hardware fingerprint; claim endpoint (`POST /api/v1/license/trial`) and activation-time gate (`enforceTrialLock`). Claims validate up front as 400s, never save-time 500s: `platform` must be one of windows/android/linux/macos (blank = unknown), `app_version` at most 32 chars, and a supplied email must be one well-formed address.
 - **Trust boundary:** Only **trial keys** are gated; paid keys are never locked.
 - **Client:** `get_hardware_fingerprint()` computes `hw_` + SHA-256 of the same hardware anchor `machine_id` uses (Windows MachineGuid / motherboard UUID / `/etc/machine-id`). Placeholder anchors refuse: empty, all-zero/all-F, and the literal `uninitialized` systemd first-boot value are never hashed, so cloned uninitialised images do not share a fingerprint.
-- **Failure mode:** A database error in the trial-lock or retained-hash check fails closed with a generic `500` (`failed to verify trial eligibility; try again shortly`) on both the claim endpoint and activation, minting/registering nothing, never a raw error rendered as 404. The one degraded exception is an absent `trial_fraud_hashes` collection or an absent/blank salt row: the claim is allowed with a loud server warning, because boot normally provisions both and bricking every trial for an operator-side provisioning gap would punish legitimate claims; retained hashes orphaned by a lost salt stop matching until re-provisioned. Retained hashes are canonicalized before hashing (email `+tag` stripped, Gmail dots folded; only recognized device shapes retained) and expire two years after retention. Web register likewise mints the confirmation code before creating the tenant: an entropy failure answers a generic 500 and claims no email, so signup can simply be retried; a tenant-create failure discards the code unused.
+- **Failure mode:** On the claim endpoint, a database error in the retained-hash check or the existing-claim lookup (anything but `ErrNoRows`) fails closed with a generic `500` (`failed to verify trial eligibility; try again shortly`), registering nothing, never a raw error rendered as 404. At activation the retained-hash check likewise fails closed and mints nothing; the `trial_registrations` lookup/save path does not yet fail closed. The one degraded exception is an absent `trial_fraud_hashes` collection or an absent/blank salt row: the claim is allowed with a loud server warning, because boot normally provisions both and bricking every trial for an operator-side provisioning gap would punish legitimate claims; retained hashes orphaned by a lost salt stop matching until re-provisioned. Retained hashes are canonicalized before hashing (email `+tag` stripped, Gmail dots folded; only recognized device shapes retained) and expire two years after retention. Web register likewise mints the confirmation code before creating the tenant: an entropy failure answers a generic 500 and claims no email, so signup can simply be retried; a tenant-create failure discards the code unused.
 - **Remaining gap:** Devices with no queryable hardware anchor (minimal containers) fall back to a random UUID stable only within a process; claims are permanent by design, so an expired trial never frees the device. (The separate retained hashes left by tenant erasure expire after two years; that expiry does not free a device with a live trial registration.)
 
 > For the full specification, see `docs/specs/hardware-fingerprint-trial-lock.md`.

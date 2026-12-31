@@ -1154,6 +1154,74 @@ fn finalize_sale_with_ledger_rolls_back_status_when_mapping_missing() {
 }
 
 #[test]
+fn finalize_sale_with_mapped_ledger_resolves_persisted_mappings_atomically() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-MAPPED");
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('cash-mapped', 'default', '1000', 'Cash', 'asset', 'USD'),
+                ('sales-mapped', 'default', '4000', 'Sales', 'revenue', 'USD');
+         INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id)
+         VALUES ('map-revenue', 'default', 'USD', 'revenue', '', 'sales-mapped'),
+                ('map-cash', 'default', 'USD', 'tender', 'cash', 'cash-mapped');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-mapped', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    store(&conn)
+        .finalize_sale_with_mapped_ledger(&sale.id)
+        .unwrap();
+
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "completed");
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_type = 'sale' AND source_id = ?1",
+            rusqlite::params![sale.id],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn finalize_sale_with_mapped_ledger_rolls_back_when_tender_mapping_is_missing() {
+    let conn = fresh();
+    let sale = seed_pending_sale(&conn, "FIN-GL-MAPPED-MISSING");
+    conn.execute_batch(
+        "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency)
+         VALUES ('sales-mapped-missing', 'default', '4000', 'Sales', 'revenue', 'USD');
+         INSERT INTO ledger_account_mappings (id, tenant_id, currency, purpose, method, account_id)
+         VALUES ('map-revenue-missing', 'default', 'USD', 'revenue', '', 'sales-mapped-missing');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at)
+         VALUES ('payment-mapped-missing', ?1, 'cash', 1000, 'USD', datetime('now'))",
+        rusqlite::params![sale.id],
+    )
+    .unwrap();
+
+    let error = store(&conn)
+        .finalize_sale_with_mapped_ledger(&sale.id)
+        .unwrap_err();
+
+    assert!(error.to_string().contains("ledger"));
+    assert_eq!(sale_status_version(&conn, &sale.id).0, "pending");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn finalize_sale_with_ledger_posts_once_and_replays_without_duplicate_journal() {
     let conn = fresh();
     let sale = seed_pending_sale(&conn, "FIN-GL-SUCCESS");

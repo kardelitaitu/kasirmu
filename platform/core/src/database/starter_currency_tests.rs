@@ -87,7 +87,9 @@ fn copies_a_legacy_only_global_key_into_the_current_spelling() {
 #[test]
 fn a_blank_provisioned_currency_is_a_no_op() {
     let global = conn_with_schema();
-    Settings::set_default_currency(&global, "   ").expect("storing a blank currency");
+    // Seeded raw: the typed setter refuses a blank code, but a legacy
+    // or hand-edited row can still hold one.
+    Settings::set(&global, "currency.default", "   ").expect("storing a blank currency");
     let store = conn_with_schema();
 
     let written =

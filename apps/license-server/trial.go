@@ -23,8 +23,10 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	netmail "net/mail"
@@ -144,7 +146,18 @@ func handleTrial(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		// ── The gate: one trial per physical device, permanently. ──
-		if existing, err := app.FindFirstRecordByData("trial_registrations", "hardware_fingerprint", fp); err == nil {
+		// Only sql.ErrNoRows means "no claim yet": any other lookup error
+		// (unreadable collection, database failure) must fail closed like
+		// the fraud check above, not fall through to a fresh claim while
+		// the lock state is unknown.
+		existing, lookupErr := app.FindFirstRecordByData("trial_registrations", "hardware_fingerprint", fp)
+		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+			log.Printf("trial: existing-claim lookup failed: %v", lookupErr)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to verify trial eligibility; try again shortly",
+			})
+		}
+		if lookupErr == nil {
 			return e.JSON(http.StatusForbidden, map[string]any{
 				"code":                 "TRIAL_ALREADY_CLAIMED",
 				"message":              "A trial has already been claimed for this device. Purchase a license to continue.",
@@ -304,11 +317,11 @@ func recordTrialClaim(app core.App, email, deviceID, tenantID, key string) (int,
 			}
 		}
 		if saveErr := app.Save(existing); saveErr != nil {
-			log.Printf("trial claim: failed to update repeat row for %q: %v", email, saveErr)
+			log.Printf("trial claim: failed to update repeat row for %q: %v", maskEmail(email), saveErr)
 			return count, existing.GetDateTime("first_claimed_at").Time().UTC().Format(time.RFC3339)
 		}
 		if count > 1 {
-			log.Printf("trial claim repeat detected: email=%q device=%q count=%d (full trial-lock gate not involved)", email, deviceID, count)
+			log.Printf("trial claim repeat detected: email=%q device=%q count=%d (full trial-lock gate not involved)", maskEmail(email), deviceID, count)
 		}
 		return count, existing.GetDateTime("first_claimed_at").Time().UTC().Format(time.RFC3339)
 	}
@@ -337,7 +350,7 @@ func recordTrialClaim(app core.App, email, deviceID, tenantID, key string) (int,
 		}
 	}
 	if saveErr := app.Save(rec); saveErr != nil {
-		log.Printf("trial claim: failed to record first claim for %q: %v", email, saveErr)
+		log.Printf("trial claim: failed to record first claim for %q: %v", maskEmail(email), saveErr)
 		return 1, now.Format(time.RFC3339)
 	}
 	return 1, now.Format(time.RFC3339)

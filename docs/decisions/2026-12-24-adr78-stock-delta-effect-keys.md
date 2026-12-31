@@ -7,7 +7,7 @@ status: ACCEPTED (2026-12-25) — owner ruling; Option A implemented (`7c5f91f0f
 
 # ADR-78: A merged stock delta is deduped by its payload, not by its winner id
 
-**Status:** ACCEPTED (2026-12-25) — owner ruling, Option A. Implemented `7c5f91f0f`: a merged stock payload is receipt-keyed by `stock-merge:<sku>:<sha256 of the canonical merged deltas>` (`merged_stock_effect_key` in `platform/sync/src/queue/appliers_envelope.rs`), pinned by `merged_stock_delta_redelivered_under_fresh_id_dedupes_by_payload`; the winner id stays fresh and flat deltas keep no key. The sections below are the record as proposed; this line and §6 carry the outcome.
+**Status:** ACCEPTED (2026-12-25) — owner ruling, Option A. Implemented `7c5f91f0f`: a merged stock payload is receipt-keyed by `stock-merge:<smallest sku>:<sha256 of the canonical merged deltas>` (`merged_stock_effect_key` in `platform/sync/src/queue/appliers_envelope.rs`), pinned by `merged_stock_delta_redelivered_under_fresh_id_dedupes_by_payload`; the winner id stays fresh and flat deltas keep no key. The sections below are the record as proposed; this line and §6 carry the outcome.
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
 **Owner:** sync lane after the ruling; implementation landed `7c5f91f0f`
@@ -83,4 +83,4 @@ fixed item id (the receipt already does that; the gap is exactly the fresh-id pa
 merged stock delta dedupes by payload hash under any winner id, with the pin named in
 the status line above; the finding stays partial for the flat-delta and stale-redelivery
 territory §5 leaves open. This ADR remains the record of why the payload, not the
-winner id, names the merged effect.
+winner id, names the merged effect. Canonicalised 2026-12-30 (`ed68587bc`): the readable prefix is the smallest sku in the union, not the first in slot order, so a multi-sku union merged with its sides swapped dedupes instead of re-applying; single-sku keys are byte-identical to the original form. Canonicalised further 2026-12-30 (`cae30788a`): numbers in the canonical form are value-canonical — integers verbatim (existing keys byte-identical), integral floats folded to the integer they equal (`10.0`/`1e1` → `10`, `-0.0` → `0`), exactness-checked so a large integer and its nearest float stay distinct. A merge redelivered after a float-typed relay re-serialised it now hits its receipt instead of re-applying; envelope sides likewise dedupe by canonical form, so a respelled duplicate side collapses. One-time caveat: a merge first applied before this change under a float spelling holds a verbatim-spelling receipt and can re-apply once if redelivered after upgrade.

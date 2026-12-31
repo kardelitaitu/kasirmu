@@ -14,7 +14,9 @@ use tauri::Manager;
 /// warning rather than failing the boot -- so this returns `()`
 /// instead of a `Result` that is always `Ok`, like the other
 /// `setup_*` phases.
-pub(crate) fn configure(app: &mut tauri::App) {
+/// Generic over the runtime so tests can drive the real body
+/// on a mock app.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     // ── Auto-provision cloud sync (debug builds only) ────────
     // A fresh dev DB ships with an empty `sync_server_url` and sync
     // disabled, so the background daemon silently no-ops until the

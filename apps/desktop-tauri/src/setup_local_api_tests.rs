@@ -338,3 +338,193 @@ async fn a_running_loopback_server_contributes_its_bound_port() {
         "the running handle's bound port must join the refusal set even when the setting names another"
     );
 }
+
+// ── Boot intents and the auto-start surfaces ──
+
+fn state_with(settings: &[(&str, &str)]) -> AppState {
+    let conn = kasirmu_core::migrations::fresh_db();
+    for (k, v) in settings {
+        kasirmu_core::Settings::set(&conn, k, v).expect("write a setting");
+    }
+    AppState::for_test_with_conn(conn)
+}
+
+#[test]
+fn boot_intents_read_the_two_independent_toggles() {
+    let off = state_with(&[]);
+    {
+        let db = off.db.blocking_lock();
+        assert_eq!(boot_local_api_intents(&db), (false, false));
+    }
+
+    let loopback_only = state_with(&[("local_api.enabled", "1")]);
+    {
+        let db = loopback_only.db.blocking_lock();
+        assert_eq!(boot_local_api_intents(&db), (true, false));
+    }
+
+    let both = state_with(&[("local_api.enabled", "1"), ("local_api.lan_enabled", "1")]);
+    {
+        let db = both.db.blocking_lock();
+        assert_eq!(boot_local_api_intents(&db), (true, true));
+    }
+}
+
+#[test]
+fn boot_intents_answer_false_when_the_settings_table_is_unreadable() {
+    let state = state_with(&[]);
+    {
+        let db = state.db.blocking_lock();
+        db.execute_batch("DROP TABLE settings")
+            .expect("drop settings");
+        // An unreadable toggle never blocks boot: both surfaces stay off.
+        assert_eq!(boot_local_api_intents(&db), (false, false));
+    }
+}
+
+#[test]
+fn lan_boot_failure_surfaces_only_when_lan_should_have_started() {
+    // A running LAN keeps its own status: the failure belongs to a
+    // losing start, not to the surface now serving.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(true), true, "boom".to_string()),
+        None
+    );
+    // A disabled LAN is a silent skip (this task also runs for a
+    // loopback-only boot).
+    assert_eq!(
+        lan_boot_error_to_surface(Some(false), false, "boom".to_string()),
+        None
+    );
+    // An enabled LAN that is down carries the reason into Settings.
+    assert_eq!(
+        lan_boot_error_to_surface(Some(true), false, "boom".to_string()),
+        Some("boom".to_string())
+    );
+    // An unreadable settings row may hide an enabled LAN, so the
+    // failure surfaces (mirrors boot_start_lan).
+    assert_eq!(
+        lan_boot_error_to_surface(None, false, "boom".to_string()),
+        Some("boom".to_string())
+    );
+}
+
+#[tokio::test]
+async fn surfaces_stay_silent_when_both_toggles_are_off() {
+    let state = state_with(&[]);
+    autostart_local_api_surfaces(&state, Err("app cache dir is not absolute".to_string())).await;
+    assert!(state.local_api.lock().await.is_none());
+    assert!(state.local_api_lan.lock().await.is_none());
+    // A disabled LAN must not inherit a boot error it never caused.
+    assert!(state.local_api_lan_last_error.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn a_lan_intent_without_an_image_dir_surfaces_its_reason() {
+    let state = state_with(&[("local_api.lan_enabled", "1")]);
+    autostart_local_api_surfaces(&state, Err("app cache dir is not absolute".to_string())).await;
+    let surfaced = state.local_api_lan_last_error.lock().await.clone();
+    assert_eq!(
+        surfaced.as_deref(),
+        Some("app cache dir is not absolute"),
+        "an enabled LAN that could not start must say why"
+    );
+    assert!(state.local_api_lan.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn a_loopback_intent_without_an_image_dir_never_starts_a_server() {
+    let state = state_with(&[("local_api.enabled", "1")]);
+    autostart_local_api_surfaces(&state, Err("app cache dir is not absolute".to_string())).await;
+    // The refusal is logged and nothing binds: the loopback arm has
+    // no image root to serve or write.
+    assert!(state.local_api.lock().await.is_none());
+    assert!(state.local_api_lan_last_error.lock().await.is_none());
+}
+
+#[test]
+fn a_tick_logs_only_the_stores_that_did_something() {
+    // No registered endpoints is the cheap skip on a till that never
+    // configured a webhook: nothing to say.
+    log_webhook_tick_outcome(Ok(None));
+
+    // One store touched rows, one store drained nothing, one store
+    // failed: only the first and the third carry a line, and the
+    // failing store never stops the others.
+    let busy = DrainReport {
+        materialised: 3,
+        claimed: 2,
+        delivered: 1,
+        failed: 1,
+        ..DrainReport::default()
+    };
+    log_webhook_tick_outcome(Ok(Some(vec![
+        ("store-busy".to_string(), Ok(busy)),
+        ("store-quiet".to_string(), Ok(DrainReport::default())),
+        (
+            "store-broken".to_string(),
+            Err(DeliveryError::Invalid("registry row is corrupt")),
+        ),
+    ])));
+
+    // A tick that could not run at all is retried next poll.
+    log_webhook_tick_outcome(Err("the registry query failed".to_string()));
+}
+
+/// The boot auto-start is a one-shot launcher, not a daemon: it binds
+/// whichever surfaces the merchant left enabled, stores the handles
+/// on the state, and returns -- the servers then live in those
+/// handles, not in this future. Registering the launcher as a daemon
+/// makes the watchdog report "local API server exited unexpectedly"
+/// on every boot that auto-starts a surface and puts a healthy,
+/// serving listener in the registry dead set, masking a real death
+/// behind an already-exited entry (the prune-launcher class).
+/// The loopback slot is pre-filled with a real ephemeral listener so
+/// the launcher completes without binding the configured port; the
+/// classification under test is independent of bind success.
+#[test]
+fn configure_does_not_report_the_autostart_launcher_as_a_dead_daemon() {
+    // Plain test, not tokio: configure reads the boot intents under
+    // blocking_lock, which panics inside a runtime. The ephemeral
+    // listener is started through block_on for the same reason.
+    let state = state_with(&[("local_api.enabled", "1")]);
+    let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-autostart-launcher");
+    let handle = tauri::async_runtime::block_on(kasirmu_local_api::start(
+        state.db.clone(),
+        std::path::PathBuf::from(":memory:"),
+        image_dir.path().to_path_buf(),
+        "autostart-launcher-secret".into(),
+        0,
+    ))
+    .expect("start the loopback server on an ephemeral port");
+    *state.local_api.blocking_lock() = Some(handle);
+
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app);
+
+    let registry = platform_startup::daemon_registry();
+    // 30s, not 5: the launcher runs on its own thread and a full sweep
+    // has 1100 tests competing for cores, so a 5s ceiling timed out under
+    // load and reported a healthy listener as Running (never "dead").
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while registry.state("local API server") == platform_startup::DaemonState::Running
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        registry.state("local API server"),
+        platform_startup::DaemonState::Completed,
+        "the auto-start launcher finished its work; it must not read as a dead daemon"
+    );
+    assert!(
+        !registry
+            .dead()
+            .iter()
+            .any(|name| name == "local API server"),
+        "a healthy auto-started server must not sit in the dead set"
+    );
+}

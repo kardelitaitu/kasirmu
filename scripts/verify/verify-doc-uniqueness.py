@@ -415,6 +415,8 @@ def _shell_ladder_body() -> int:
                 and the nested ladder skipped by the re-entry guard.
       * rung 5  the SCOPE refusal: a directory that is NOT a git repository must
                 refuse through SystemExit naming 'git ls-files failed'.
+      * rung 6  strict argv: an unrecognised argument refuses rc 2 naming it,
+                before any grading or self-test runs.
 
     WHAT IT DOES NOT PROVE -- measured, not assumed. Rung 1 kills a main() that
     ignores root when this checkout is CLEAN, which it is today. On a checkout
@@ -548,17 +550,57 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
+        # rung 6 -- strict argv. An unrecognised argument must REFUSE (rc 2)
+        # before any grading: a mistyped --self-tset used to be ignored and
+        # the ordinary verdict returned instead, so a clean tree reported
+        # rc 0 for a self-test that never ran -- a green for a check nobody
+        # ran. The fixture graded here is rung 1's DIRTY tree, so an ignored
+        # argument cannot hide behind a clean verdict either: it would exit
+        # 1 with findings, never the rc 2 refusal naming the argument. The
+        # --self-test-plus-unknown case pins the other direction: the flag
+        # being present must not let an unknown companion ride along.
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",), ("--self-test", "--bogus-flag")):
+            rc, said = grade(base / "one", bad_argv)
+            offender = [a for a in bad_argv if a != "--self-test"][0]
+            if (rc != 2 or "unrecognised argument" not in said
+                    or offender not in said
+                    or "no duplicate authoritative documents" in said
+                    or "problem(s)" in said):
+                print("  x rung 6: unrecognised argv %r must refuse rc 2 naming "
+                      "it, before grading (rc=%r said=%r)"
+                      % (bad_argv, rc, said[-400:]), file=_sys.stderr)
+                return 1
+        shell += 1
+
     print("LADDER OK (" + str(shell) + " shell rungs through main(): conflicting "
-          "authority, clean, identical duplicate, nested --self-test, scope refusal)")
+          "authority, clean, identical duplicate, nested --self-test, scope "
+          "refusal, strict argv)")
     return 0
 
 
 def main(argv=None, root=None) -> int:
     """r182: argv and root parameterized, the r166..r181 contract -- root
     redirects the tracked-file list AND every document read, together."""
-    args = argv if argv is not None else sys.argv[1:]
-    if "--self-test" in args:
+    args = list(argv) if argv is not None else sys.argv[1:]
+    if args == ["--self-test"]:
         return self_test()
+    if args:
+        # Strict argv, never ignored: this gate implements exactly one flag.
+        # Grading the tree under an unrecognised argument -- worst case a
+        # mistyped --self-tset -- returns the ordinary verdict for a check
+        # nobody ran, and on a clean tree that verdict is rc 0. Name the
+        # first argument that is not the one flag (a repeated --self-test
+        # names the repeat), so a valid flag with an unknown companion
+        # points at the companion, not at itself.
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        print(f"verify-doc-uniqueness: REFUSED -- unrecognised argument "
+              f"{offender!r}. This gate implements no such argument.",
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-doc-uniqueness.py "
+              "[--self-test]", file=sys.stderr)
+        return 2
     root_path = scan_base(root)
     problems = scan(root_path)
     bl = getattr(scan, "baselined", [])

@@ -1,13 +1,13 @@
 //! Long-lived tablet daemons: session cleanup (TTL expiry), memo expiry, audit
-//! retention, staff/role trash purge, audit hash-chain verification and the
-//! background sync daemon.
+//! retention, staff/role trash purge, audit hash-chain verification, the
+//! ledger prune loop and the background sync daemon.
 //!
 //! Extracted from `run()`'s setup closure (2026-12-10, SC-3). Invariant: each
 //! daemon takes a clone of the state it needs and runs detached — nothing here
 //! joins a daemon, and a panic inside one must never take the tablet shell
 //! down (Android would offer the user no recovery but a reinstall).
 
-use crate::SYNC_WAKEUP_HOOK;
+use crate::install_sync_wakeup_hook;
 use crate::state::AppState;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -56,7 +56,9 @@ pub(crate) fn prune_expired_sessions(
     before - store.len()
 }
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
     // ── Background session cleanup daemon (TTL expiry) ──────
     // Runs every 5 minutes to sweep expired sessions from the
@@ -258,6 +260,19 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         });
     }
 
+    // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
+    // Mirrors the desktop sweep: archives stock movements past the
+    // 90-day retention window. Nothing else on the tablet calls
+    // `archive_stock_movements`, so without this a tablet-only
+    // deployment grows its stock-movement ledger without bound.
+    // `start_prune_task` spawns its own loop and returns, so this
+    // launcher is a one-shot: registering it as a daemon would
+    // report a healthy loop as exited unexpectedly on every boot.
+    let prune_db = app_handle.state::<AppState>().db.clone();
+    platform_startup::spawn_once("tablet prune daemon", async move {
+        platform_sync::daemon::SyncDaemon::start_prune_task(prune_db);
+    });
+
     // ── Background sync daemon ────────────────────────────────
     // The canonical platform-sync daemon, push-only: it drains the
     // GLOBAL offline queue with backoff, auth refresh, bounded
@@ -271,7 +286,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // daemon's shared memory-pressure gate (threshold 40, halving
     // decay — see `commands::health::notify_memory_pressure`).
     let sync_db = app_handle.state::<AppState>().db.clone();
-    let _ = SYNC_WAKEUP_HOOK.set(app_handle.state::<AppState>().sync_daemon.wakeup_handle());
+    install_sync_wakeup_hook(app_handle.state::<AppState>().sync_daemon.wakeup_handle());
     platform_startup::spawn_daemon("tablet sync daemon", async move {
         let state = app_handle.state::<AppState>();
         state.sync_daemon.start(sync_db).await;

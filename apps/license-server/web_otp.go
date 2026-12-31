@@ -820,7 +820,7 @@ func handleRequestOTP(app core.App) func(e *core.RequestEvent) error {
 
 		// ── SMTP configured? (503 = server config, never account state) ──
 		if strings.TrimSpace(os.Getenv("OZ_SMTP_HOST")) == "" {
-			log.Printf("/web/request-otp: OZ_SMTP_HOST not configured — dropping request for %q", email)
+			log.Printf("/web/request-otp: OZ_SMTP_HOST not configured — dropping request for %q", maskEmail(email))
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "email delivery is not configured",
 			})
@@ -838,10 +838,10 @@ func handleRequestOTP(app core.App) func(e *core.RequestEvent) error {
 					// Reserved admin identity: never self-sign it.
 					// Same bare 200 as the non-active branch below —
 					// no enumeration, and no code is sent or stored.
-					log.Printf("/web/request-otp: refusing self-signup for reserved admin identity %q", email)
+					log.Printf("/web/request-otp: refusing self-signup for reserved admin identity %q", maskEmail(email))
 					return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 				}
-				log.Printf("/web/request-otp: tenant registration failed for %q: %v", email, err)
+				log.Printf("/web/request-otp: tenant registration failed for %q: %v", maskEmail(email), err)
 				return e.JSON(http.StatusInternalServerError, map[string]any{
 					"error": "could not register an account, please try again",
 				})
@@ -849,7 +849,7 @@ func handleRequestOTP(app core.App) func(e *core.RequestEvent) error {
 		}
 		if tenant.GetString("status") != "active" {
 			// Same 200 as success — no enumeration.
-			log.Printf("/web/request-otp: tenant %q is not active — no code", email)
+			log.Printf("/web/request-otp: tenant %q is not active — no code", maskEmail(email))
 			return e.JSON(http.StatusOK, map[string]any{"status": "ok"})
 		}
 
@@ -963,11 +963,11 @@ func createTenant(app core.App, email, passwordHash string) (*core.Record, error
 		// Unique-email race: another request registered the tenant first.
 		existing, lookupErr := app.FindFirstRecordByData("tenants", "email", email)
 		if lookupErr != nil || existing == nil {
-			return nil, fmt.Errorf("failed to save tenant %q: %w", email, saveErr)
+			return nil, fmt.Errorf("failed to save tenant %q: %w", maskEmail(email), saveErr)
 		}
 		return existing, nil
 	}
-	log.Printf("registered new tenant %q (id=%s)", email, tenant.Id)
+	log.Printf("registered new tenant %q (id=%s)", maskEmail(email), tenant.Id)
 	return tenant, nil
 }
 

@@ -1318,7 +1318,9 @@ ignored, so do not put a proxy in front of this listener (every
 client behind it would share one bucket and one audit peer). The
 pre-auth bucket allows a burst of 60 and refills at 300/minute; the
 auth-failure bucket allows 20 failures per 5 minutes, so a revoked
-key fails visibly instead of hammering. Shed requests answer
+key fails visibly instead of hammering. Only `401` responses consume
+the failure bucket; `403`/`500` answers never burn failure tokens or
+emit auth-failure events. Shed requests answer
 `429 {"error":"rate_limited", …}` with a `Retry-After` in seconds.
 A `429` here means the request was shed **before** authentication
 and the handler, so it was not applied and retrying after the

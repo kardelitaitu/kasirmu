@@ -947,8 +947,17 @@ async fn stripe_refund_wire_amount_and_result_shape() {
     assert!(body.contains("payment_intent=pi_wire"), "body: {body}");
 
     // A full refund omits `amount` so Stripe refunds the remaining
-    // balance; sending a stated amount would cap it wrongly.
+    // balance; sending a stated amount would cap it wrongly. The
+    // original intent is still fetched first: its captured amount
+    // is the ceiling the full-refund echo is checked against.
     let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_wire"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_wire","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_string(
@@ -961,8 +970,8 @@ async fn stripe_refund_wire_amount_and_result_shape() {
     assert!(result.success);
     assert_eq!(result.amount_charged.minor_units, 5000);
     let reqs = server.received_requests().await.unwrap();
-    assert_eq!(reqs.len(), 1, "a full refund needs no intent lookup");
-    let body = std::str::from_utf8(&reqs[0].body).unwrap();
+    assert_eq!(reqs.len(), 2, "lookup first, then the refund");
+    let body = std::str::from_utf8(&reqs[1].body).unwrap();
     assert!(!body.contains("amount="), "body: {body}");
 }
 
@@ -988,8 +997,9 @@ async fn stripe_full_refund_response_must_be_positive_and_named() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
     // A full refund has no stated amount to echo, so the positive
-    // check and the refund-id check are the only guards against
-    // booking a zero/negative or unreconcilable refund as success.
+    // check, the refund-id check, and the original-charge ceiling
+    // are the guards against booking a zero/negative or
+    // unreconcilable refund as success.
     for (label, body) in [
         (
             "zero amount",
@@ -1009,6 +1019,13 @@ async fn stripe_full_refund_response_must_be_positive_and_named() {
         ),
     ] {
         let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/payment_intents/pi_full"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"id":"pi_full","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+            ))
+            .mount(&server)
+            .await;
         Mock::given(method("POST"))
             .and(path("/refunds"))
             .respond_with(ResponseTemplate::new(200).set_body_string(body))
@@ -1188,6 +1205,13 @@ async fn stripe_over_ceiling_full_refund_response_is_not_booked() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
     let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_1"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"id":"pi_1","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+        ))
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(path("/refunds"))
         .respond_with(ResponseTemplate::new(200).set_body_string(format!(
@@ -1202,4 +1226,48 @@ async fn stripe_over_ceiling_full_refund_response_is_not_booked() {
         matches!(err, PaymentError::InvalidResponse(_)),
         "got {err:?}"
     );
+}
+
+#[tokio::test]
+async fn stripe_full_refund_echo_above_original_is_invalid_response() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Twin of the QRIS full-refund fix: a full refund (amount: None)
+    // states no amount to echo, so the echoed figure is the booked
+    // one. Above the original captured amount it records money
+    // returned that was never taken, and in another currency it
+    // books the wrong value entirely. Both must refuse.
+    for (label, refund_body) in [
+        (
+            "echo above original",
+            r#"{"id":"re_over","amount":6000,"currency":"usd","status":"succeeded","payment_intent":"pi_full_over"}"#,
+        ),
+        (
+            "echo in another currency",
+            r#"{"id":"re_eur","amount":5000,"currency":"eur","status":"succeeded","payment_intent":"pi_full_over"}"#,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/payment_intents/pi_full_over"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"id":"pi_full_over","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded"}"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/refunds"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(refund_body))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc
+            .refund("pi_full_over", None, None)
+            .await
+            .expect_err(&format!("{label}: full refund echo must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
 }

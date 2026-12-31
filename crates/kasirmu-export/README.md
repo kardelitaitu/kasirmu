@@ -57,6 +57,10 @@ custom-report SQL builder, and the `Store` inherent methods.
   legitimately absent (keep-on-blank) — and `build_smtp_transport`, the
   shared choke point every sender reaches, refuses it on the merged
   config.
+- `build_smtp_transport` picks the TLS mode from port + `use_tls`: port 465
+  is implicit TLS whatever `use_tls` says, `use_tls` on any other port is
+  required STARTTLS (the 587 submission shape), and neither is the plaintext
+  local relay — credentialed plaintext refuses (COR-34, above).
 - Warehouse identifiers are allow-listed before interpolation; values
   travel as bind variables / JSON, never SQL text (COR-35).
 - Every warehouse HTTP client is timeout-bounded, proxy-refusing, and redirect-refusing through the one

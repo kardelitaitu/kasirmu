@@ -504,3 +504,211 @@ proptest! {
         prop_assert_eq!(ok, amount > 0 && i128::from(existing) == -i128::from(amount));
     }
 }
+
+#[test]
+fn door_order_when_multiple_checks_fail() {
+    // Mutation pins: reordering any door's checks survived, because
+    // every existing case fails exactly one check. The field named
+    // in the refusal is wire-visible, so order is behaviour.
+    for (amount, field) in [
+        (0, "initial_amount_minor"),
+        (MAX_MINOR_UNITS + 1, "initial_amount_minor"),
+    ] {
+        assert_eq!(
+            validation(validate_issue_input(&issue(amount, "  ", "bad")).unwrap_err()).0,
+            field,
+            "amount {amount} is reported before card number and currency"
+        );
+    }
+    assert_eq!(
+        validation(validate_issue_input(&issue(100, "  ", "bad")).unwrap_err()).0,
+        "card_number",
+        "card number is reported before currency"
+    );
+
+    // Redemption: status before expiry, currency, and balance.
+    let mut frozen_expired = card("frozen", 0, "IDR");
+    frozen_expired.expiry_date = Some("2020-01-01T00:00:00Z".into());
+    assert_eq!(
+        validation(validate_card_for_redemption(&frozen_expired, 100, Some("USD")).unwrap_err()).0,
+        "status"
+    );
+    // Top-up: a frozen card passes the status gate, so a wrong
+    // denomination is the refusal it reports.
+    assert_eq!(
+        validate_card_for_top_up(&card("frozen", 0, "IDR"), Some("USD")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into())
+    );
+
+    // Sale scope: tenant, then store, then open status, then currency.
+    let mut row = sale();
+    row.tenant_id = "other".into();
+    row.store_id = Some("store-a".into());
+    row.status = "completed".into();
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "USD", Some("store-b")).unwrap_err()).0,
+        "tenant_id"
+    );
+    row.tenant_id = LOCAL_TENANT_ID.into();
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "USD", Some("store-b")).unwrap_err()).0,
+        "store_id"
+    );
+    row.store_id = None;
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "USD", None).unwrap_err()).0,
+        "sale_id"
+    );
+}
+
+#[test]
+fn identity_and_denomination_comparisons_are_exact() {
+    // Mutation pins: case-insensitive comparisons survived. Stored
+    // codes are canonicalised at issue, so a differently-cased code
+    // at a money door is a different denomination/tenant/status and
+    // must refuse, never silently match.
+    assert_eq!(
+        refuse_currency_mismatch(Some("idr"), "IDR").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "idr".into())
+    );
+    let mut row = sale();
+    row.currency = "idr".into();
+    assert_eq!(
+        validate_sale_for_redemption(&row, "s1", "IDR", None).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "idr".into())
+    );
+    row.currency = "IDR".into();
+    row.tenant_id = "DEFAULT".into();
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "IDR", None).unwrap_err()).0,
+        "tenant_id"
+    );
+    assert_eq!(
+        validation(
+            validate_card_for_redemption(&card("Active", 10_000, "IDR"), 100, None).unwrap_err()
+        )
+        .0,
+        "status"
+    );
+}
+
+#[test]
+fn list_query_placeholder_numbering_without_earlier_filters() {
+    // Mutation pins: hardcoding the full-filter placeholder numbers
+    // (?2 status, ?3 issued-to) survived, because only the empty
+    // and full shapes were pinned. A lone filter binds one
+    // parameter, so its placeholder must be ?1 or SQLite sees an
+    // unbound parameter.
+    let status_only = gift_card_list_query(&GiftCardFilter {
+        status: Some("active".into()),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        status_only.sql.contains("g.status = ?1"),
+        "{}",
+        status_only.sql
+    );
+    assert_eq!(
+        status_only.params,
+        vec![GiftCardListParam::Text("active".into())]
+    );
+
+    let issued_only = gift_card_list_query(&GiftCardFilter {
+        issued_to: Some("cust".into()),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        issued_only.sql.contains("g.issued_to LIKE ?1"),
+        "{}",
+        issued_only.sql
+    );
+    assert_eq!(
+        issued_only.params,
+        vec![GiftCardListParam::Text("%cust%".into())]
+    );
+
+    let search_only = gift_card_list_query(&GiftCardFilter {
+        search: Some("cust".into()),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        search_only.sql.contains("g.card_number LIKE ?1"),
+        "{}",
+        search_only.sql
+    );
+    assert!(
+        search_only.sql.contains("g.issued_to LIKE ?1"),
+        "{}",
+        search_only.sql
+    );
+    assert_eq!(search_only.params.len(), 1);
+
+    // Skipped filters do not consume placeholder numbers.
+    let status_and_floor = gift_card_list_query(&GiftCardFilter {
+        status: Some("active".into()),
+        min_balance: Some(5_000),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        status_and_floor.sql.contains("g.status = ?1"),
+        "{}",
+        status_and_floor.sql
+    );
+    assert!(
+        status_and_floor
+            .sql
+            .contains("g.current_balance_minor >= ?2"),
+        "{}",
+        status_and_floor.sql
+    );
+}
+
+#[test]
+fn expiry_offset_replay_sign_and_ledger_note_amounts() {
+    // Mutation pin: ignoring the stored expiry's UTC offset
+    // survived (all pinned expiries were Z-suffixed). 07:00+07:00
+    // is 00:00Z: redeemable at that instant, expired one second on.
+    let expiry = "2026-06-01T07:00:00+07:00";
+    let at = chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(refuse_expired_card_at(Some(expiry), at).is_ok());
+    assert_eq!(
+        validation(
+            refuse_expired_card_at(Some(expiry), at + chrono::Duration::seconds(1)).unwrap_err()
+        )
+        .0,
+        "expiry_date"
+    );
+
+    // Mutation pin: negating the stored replay delta with abs()
+    // survived. A positive stored delta is not a redemption (it is
+    // a top-up/corrupt row), so replaying its magnitude must refuse
+    // rather than answer "redeemed" for money never taken.
+    assert_eq!(
+        validation(validate_replay_amount(200, 200, "sale-1", "IDR").unwrap_err()).0,
+        "amount_minor"
+    );
+
+    // Mutation pin: rendering ledger notes in a fixed currency
+    // survived (only prefixes/suffixes and amount-inequality were
+    // pinned). The note is the audit record, so the amount must
+    // render in the card's own denomination exponent, with the USD
+    // fallback for a malformed stored code.
+    assert_eq!(
+        issue_ledger_note(" GC-1 ", 5_000, "IDR"),
+        "Issued gift card GC-1 with 5000"
+    );
+    assert_eq!(
+        redeem_ledger_note(5_000, "USD", "s1"),
+        "Redeemed 50.00 on sale s1"
+    );
+    assert_eq!(
+        top_up_ledger_note(5_000, "KWD", "GC-1"),
+        "Top-up of 5.000 on card GC-1"
+    );
+    assert_eq!(
+        redeem_ledger_note(5_000, "garbage!", "s1"),
+        "Redeemed 50.00 on sale s1"
+    );
+}

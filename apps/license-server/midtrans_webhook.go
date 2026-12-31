@@ -763,7 +763,7 @@ func midtransProvision(app core.App, n midtransNotification) error {
 	if receiptKey != "" {
 		// Non-fatal: a failed receipt must not fail provisioning.
 		if mailErr := sendReceiptEmail(email, receiptKey, tier, expiresAt); mailErr != nil {
-			log.Printf("midtrans webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
+			log.Printf("midtrans webhook: receipt email to %q failed (non-fatal): %v", maskEmail(email), mailErr)
 		}
 	}
 	return err
@@ -1067,7 +1067,7 @@ func midtransCaptureRevenue(app core.App, n midtransNotification) {
 		}
 		rec, err := app.FindFirstRecordByData("tenants", "email", email)
 		if err != nil {
-			log.Printf("midtrans revenue: tenant not found for email=%s (transaction=%s): %v", email, n.TransactionID, err)
+			log.Printf("midtrans revenue: tenant not found for email=%s (transaction=%s): %v", maskEmail(email), n.TransactionID, err)
 			return
 		}
 		tenant = rec

@@ -77,6 +77,42 @@ class QrisNotificationBusTest {
         }
     }
 
+    // U+0085 (NEL) is Unicode whitespace to the Rust fingerprint's
+    // split_whitespace but category Cc, so the bus normalize set
+    // [\s\p{Z}] missed it: a re-delivery respaced with NEL (and
+    // its sender respaced with NBSP) read as a second payment and
+    // could confirm twice. A genuinely different sender in the
+    // same spelling still delivers.
+    @Test
+    fun dedupeNormalizesNelAndSenderWhitespace() {
+        val raw = uniqueRaw("NELWS")
+        val now = System.currentTimeMillis()
+        var deliveries = 0
+        val unsub = QrisNotificationBus.subscribe { deliveries++ }
+        try {
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "BUDI SANTOSO"))
+            QrisNotificationBus.post(
+                event(
+                    raw.replace(" ", "\u0085"),
+                    timestamp = now,
+                    senderName = "BUDI\u00A0SANTOSO"
+                )
+            )
+            assertEquals(1, deliveries)
+            QrisNotificationBus.post(
+                event(
+                    raw.replace(" ", "\u0085"),
+                    timestamp = now,
+                    senderName = "SITI"
+                )
+            )
+            assertEquals(2, deliveries)
+        } finally {
+            unsub()
+        }
+    }
+
     // Distinct payments of the same amount in the same millisecond
     // from different senders must both pass, even when the
     // notification text itself is identical: sender is part of the

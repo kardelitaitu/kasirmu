@@ -152,7 +152,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Feature-gated sidebar navigation — categories route hidden behind `categories-enabled` flag
 
 ### Database
-- [x] Date-prefixed SQL migrations under `crates/kasirmu-core/migrations/` (84 files today, from `20260813_init.sql`) — the four sequentially-numbered names this line used to list (`001_sales.sql` … `004_sale_status.sql`) do not exist
+- [x] Date-prefixed SQL migrations under `crates/kasirmu-core/migrations/` (102 files today — 101 SQLite migrations plus the Postgres mirror — from `20260813_init.sql`, measured 2026-12-30) — the four sequentially-numbered names this line used to list (`001_sales.sql` … `004_sale_status.sql`) do not exist
 - [x] `kasirmu-core` migration runner (embedded via `include_str!`, run on startup)
 - [x] Domain-to-schema mapping: `Product`, `Category`, `Inventory`, `Sale`, `SaleLine`, `Settings`
 - [x] `Cart` (in-memory) → `Sale` (persisted) pipeline with `Sale::from_cart()`
@@ -576,7 +576,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 - [x] Stable plugin API for third-party HAL drivers (v1.0 API versioning, deprecation policy, runtime feature detection)
 - [x] Plugin manifest format (`plugin.toml` — Permission enum with 8 variants, enforced at load time)
 - [x] Plugin sandbox: Lua-based, no unsafe Rust from plugins (14 dangerous globals nil, instruction limit 100k, safe env)
-- [x] Plugin discovery with a notify-based watcher in desktop-tauri — discovery only: a change is **refused, not hot-reloaded** (`plugin_change_refused` at `apps/desktop-tauri/src/state.rs:249`, the watcher `start_plugin_watcher` at `:1054`)
+- [x] Plugin discovery with a notify-based watcher in desktop-tauri — discovery only: a change is **refused, not hot-reloaded** (`plugin_change_refused` at `apps/desktop-tauri/src/state.rs:287`, the watcher `start_plugin_watcher` at `:1185`)
 - [x] Developer docs: `docs/guides/developer/plugin-guide.md` + CONTRIBUTING.md + `docs/guides/developer/QUICKSTART.md` + HAL example driver (both moved out of `docs/` root into `docs/guides/`)
 
 ### Developer Experience
@@ -633,7 +633,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 
 ## Phase 8 — Financial ERP & General Ledger
 > **Goal:** Transform sales reports into a compliant double-entry general ledger.
-> **Status:** **In progress — core foundation landed 2026-12-30** (chart of accounts, atomic balanced journal posting with immutable journal identities and idempotent source keys, reversals, account activation/listing and parent hierarchy, journal listing, account activity and statements (incl. opening balances), trial balance, signed account balances, and income statement / balance sheet / cash flow queries in `kasirmu-core`; SQLite migration `20261230_general_ledger.sql` with Postgres mirror, RLS deferred until a cloud write path exists). No automated posting, UI, or API surface yet.
+> **Status:** **In progress — core foundation landed 2026-12-30** (chart of accounts, atomic balanced journal posting with immutable journal identities and idempotent source keys, reversals, account activation/listing and parent hierarchy, journal listing, account activity and statements (incl. opening balances), trial balance, signed account balances, and income statement / balance sheet / cash flow queries in `kasirmu-core`; SQLite migrations `20261230_general_ledger.sql` and `20261230_ledger_account_mappings.sql` with Postgres mirrors, RLS deferred until a cloud write path exists; persisted tenant/currency account mappings, sale mapping resolution, and an atomic mapped-finalize door landed in core, unwired into checkout, returns mappings not yet consumed by refunds). No automated posting, UI, or API surface yet.
 
 ### Deliverables
 - [ ] Standardized Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expenses) — foundation landed (tenant-scoped accounts, six classes with normal balances, activation, parent hierarchy); standardized/seeded chart and merchant management UI remain
