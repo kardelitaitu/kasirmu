@@ -125,7 +125,7 @@ The table above is the 2026-09-09 record (paths since renamed). **Conversion
 record (2026-12-25): all four sites converted.** Desktop POS delegates to the
 bridge `tax_scope_now` (`apps/desktop-tauri/src/commands/pos.rs:42,164-171`);
 mobile POS `apps/mobile-tauri/src/commands/pos.rs:84`; exchange scoped create
-`crates/kasirmu-bridge/src/currency.rs:300`, get-latest `:358`. Residual
+`crates/kasirmu-bridge/src/currency.rs:268`, get-latest `:329`. Residual
 deliberate UTC, not in the original four: legacy global `create_exchange_rate`
 (`currency.rs:195`, documented contract `:188-194`, no store in scope; the
 shell doors were deleted 2026-12-31 — mobile `39523374e`, desktop
