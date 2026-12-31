@@ -760,17 +760,18 @@ async fn compensate_deletes_no_row_differing_in_a_single_creation_field() {
     std::fs::create_dir_all(&dir).unwrap();
     let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
     // (id, type_key, location_id, name, description, colour, purpose, status, bound)
-    let rows: [(
-        &str,
-        &str,
-        &str,
-        &str,
-        &str,
-        Option<&str>,
-        &str,
-        &str,
-        Option<&str>,
-    ); 9] = [
+    type WorkspaceRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+    );
+    let rows: [WorkspaceRow; 9] = [
         (
             "ws-exact",
             "store-pos",

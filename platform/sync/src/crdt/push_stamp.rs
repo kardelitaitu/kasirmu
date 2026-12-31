@@ -87,10 +87,10 @@ pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> Stri
     let mut vector = serde_json::Map::new();
     if let Some(existing) = object.get(VECTOR_FIELD).and_then(|v| v.as_object()) {
         for (terminal, existing_counter) in existing {
-            if let Some(existing_counter) = existing_counter.as_u64() {
-                if existing_counter > 0 {
-                    vector.insert(terminal.clone(), Value::from(existing_counter));
-                }
+            if let Some(existing_counter) = existing_counter.as_u64()
+                && existing_counter > 0
+            {
+                vector.insert(terminal.clone(), Value::from(existing_counter));
             }
         }
     }
