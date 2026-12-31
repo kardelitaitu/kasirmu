@@ -732,6 +732,10 @@ impl Kernel {
     ///
     /// # Errors
     ///
+    /// Returns [`KernelError::MissingCapability`] if the module's
+    /// current declaration requires a capability it was not granted
+    /// (checked here because declaration can change after `stop_all`
+    /// or a partial load, without `load_all` re-verifying it).
     /// Returns [`KernelError::LifecycleError`] if `on_load` (on
     /// restart) or `on_start` fails, or [`KernelError::Internal`] if
     /// the module is not registered or is in an invalid state.
@@ -750,6 +754,25 @@ impl Kernel {
             let msg =
                 format!("module '{id}' is in state {current_status:?}, expected Loaded or Stopped");
             return Err(KernelError::Internal(msg));
+        }
+
+        // The declaration in force now is not necessarily the one
+        // `load_all` verified: declaration re-opens after `stop_all`
+        // ends a cycle and stays open after a partial (failed) load,
+        // and this entry point can start or restart a module without
+        // `load_all` running again. Verify this module's requirements
+        // against its grants before any hook runs, so an ungranted
+        // requirement refuses here exactly as it refuses `load_all`
+        // instead of starting with a context that was never checked.
+        if let Some(caps) = self.capabilities.get(id) {
+            let missing = caps.missing();
+            if !missing.is_empty() {
+                let names: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
+                return Err(KernelError::MissingCapability {
+                    module: id,
+                    missing: names.join(", "),
+                });
+            }
         }
 
         // Restart path: a Stopped module must re-run on_load to restore
