@@ -673,7 +673,7 @@ fn read_settlement_row(
     payment_id: &str,
 ) -> Result<Option<SettlementRow>, LedgerStoreError> {
     let sql = format!(
-        "SELECT tenant_id, currency, method, {parent_column}, amount_minor
+        "SELECT tenant_id, currency, method, {parent_column} AS parent_id, amount_minor
          FROM {table} WHERE id = ?1"
     );
     let row = tx

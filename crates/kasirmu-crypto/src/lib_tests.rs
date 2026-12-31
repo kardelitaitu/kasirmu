@@ -242,13 +242,13 @@ fn looks_like_ciphertext_shape_gate() {
 /// **RED (round 34).** A legacy plaintext credential written in a base64
 /// dialect this crate never emits was unreadable AND unrecoverable.
 ///
-/// `base64_encode` (`lib.rs:1997`) is `URL_SAFE_NO_PAD`, so a stored value
+/// `base64_encode` (`lib.rs:2128`) is `URL_SAFE_NO_PAD`, so a stored value
 /// carrying `+`, `/` or `=` is provably NOT this crate's ciphertext. But
-/// `base64_decode` (`lib.rs:2003`) accepts the STANDARD engines too, so
+/// `base64_decode` (`lib.rs:2134`) accepts the STANDARD engines too, so
 /// [`looks_like_ciphertext`] answered "our format" for it — and every reader
 /// gated on that answer then refused the legacy passthrough its own doc
-/// (`lib.rs:578-581`) promises, returning `Err` for a password the operator
-/// typed. `rewrap` (`lib.rs:902`) took the same answer and returned
+/// (`lib.rs:1845-1849`) promises, returning `Err` for a password the operator
+/// typed. `rewrap` (`lib.rs:1745`) took the same answer and returned
 /// `Ok(None)`, which the rotation reports as `Unreadable`, so the plaintext
 /// credential stayed cleartext in `settings.value` for the life of the install.
 ///
