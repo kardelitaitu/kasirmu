@@ -325,7 +325,14 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // otherwise exfiltrate NEW.* rows into a prefixed table without ever
     // naming the core table after FROM/JOIN/INTO.
     let stripped = strip_sql_comments(sql);
-    let sql_upper = stripped
+    // Literal content is data, not SQL: blank it (length-preserving)
+    // before every keyword/DDL/extraction scan, or a plugin storing
+    // the note 'PRAGMA' or 'FROM sales' in its own table is refused
+    // for SQL it never wrote. The quoted-identifier and
+    // transaction-control scans below still read `stripped`, whose
+    // literals are intact for their own lexical rules.
+    let blanked = blank_string_literals(&stripped);
+    let sql_upper = blanked
         .to_uppercase()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -405,7 +412,7 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // had nothing to reject and the statement reached the core schema.
     // Removing comments first — rather than teaching every regex the
     // comment grammar — keeps one place that knows what a comment is.
-    let table_names = extract_table_references(&stripped);
+    let table_names = extract_table_references(&blanked);
     for tbl in &table_names {
         // Skip CTE names (they start with the CTE, no prefix enforcement)
         if !tbl.starts_with(prefix) {
@@ -464,6 +471,39 @@ pub fn ensure_no_quoted_identifiers(sql: &str) -> Result<(), PluginError> {
         ));
     }
     Ok(())
+}
+
+/// Replace every byte inside a single-quoted string literal with a
+/// space, keeping the delimiting quotes and the exact byte length,
+/// so offsets in the blanked text still align with the original.
+/// `''` inside a literal is an escaped quote and does not end it;
+/// an unterminated literal blanks to the end of the text (the
+/// quoted-identifier scan rejects it separately, fail-closed).
+fn blank_string_literals(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            let end = skip_string_literal(bytes, i);
+            // Blank the interior; keep both delimiting quotes when the
+            // literal terminated (end - 1 is the closing quote).
+            let interior_end = if end > i + 1 && bytes[end - 1] == b'\'' {
+                end - 1
+            } else {
+                end
+            };
+            for slot in &mut out[i + 1..interior_end] {
+                *slot = b' ';
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    // Only ASCII bytes were replaced with ASCII spaces, so the
+    // result is still valid UTF-8 wherever the input was.
+    String::from_utf8(out).expect("blanking ASCII bytes preserves UTF-8")
 }
 
 /// Reject statement-initial transaction-control verbs (BEGIN, COMMIT,

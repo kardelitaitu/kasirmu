@@ -1494,3 +1494,43 @@ fn validate_sql_refuses_transaction_control_verbs() {
         "[{\"n\":0}]"
     );
 }
+
+// ── String-literal content is data, not SQL ────────────────────────
+
+/// The keyword, DDL-token and table-extraction scans must not read
+/// the inside of a string literal as SQL: a plugin storing the note
+/// 'PRAGMA', 'create index' or 'FROM sales' in its own table is
+/// legitimate, and refusing it is a false positive with no workaround
+/// short of mangling the value. The same shapes OUTSIDE a literal —
+/// including stacked after one — must still refuse, and an escaped
+/// quote (`''`) must not end the literal early and expose its tail.
+#[test]
+fn validate_sql_treats_string_literal_content_as_data() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "INSERT INTO plugin_test_items VALUES ('PRAGMA')",
+        "INSERT INTO plugin_test_items VALUES ('create index')",
+        "INSERT INTO plugin_test_items VALUES ('alter table')",
+        "INSERT INTO plugin_test_items VALUES ('drop stuff')",
+        "INSERT INTO plugin_test_items VALUES ('FROM sales')",
+        "SELECT 'JOIN sales' FROM plugin_test_items",
+        "INSERT INTO plugin_test_items VALUES ('x; DROP TABLE sales')",
+        "INSERT INTO plugin_test_items VALUES ('it''s FROM sales')",
+        "INSERT INTO plugin_test_items VALUES ('ATTACH DATABASE x')",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("literal content is data, must pass: {sql} -> {e:?}"));
+    }
+    for sql in [
+        "INSERT INTO plugin_test_items VALUES ('x'); DROP TABLE sales",
+        "INSERT INTO plugin_test_items VALUES ('x'); PRAGMA user_version",
+        "SELECT * FROM plugin_test_items WHERE note = 'x' AND id IN (SELECT id FROM sales)",
+        "INSERT INTO plugin_test_items VALUES ('it''s'); DELETE FROM sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "real SQL after a literal must still refuse: {sql} -> {err:?}"
+        );
+    }
+}
