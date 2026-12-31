@@ -500,3 +500,70 @@ fn warehouse_negative_stock_metadata_refuses_on_every_tier() {
         );
     }
 }
+
+// ── Semantic ownership registry verdicts ───────────────────────
+// Manual-mutant survivor (2026-12-31, Agent #3): inverting the
+// registry EXISTS verdict in `validate_semantic_ownership_in`
+// passed this crate's whole suite — the only pins lived behind the
+// bridge wrapper. The module owns the gate now, so the verdicts are
+// pinned here: unknown in every registry refuses, present in ANY
+// registry passes, and no registries at all fails closed.
+
+fn ownership_graph(profile_id: &str) -> (Vec<Value>, Vec<Value>) {
+    let mut branch = serde_json::json!({
+        "id": "branch", "type": "branch-location", "name": "branch",
+        "x": 0.0, "y": 0.0,
+    });
+    branch["store_profile_id"] = Value::String(profile_id.into());
+    let nodes = vec![
+        branch,
+        serde_json::json!({"id": "ws-1", "type": "workspace", "name": "ws-1", "x": 0.0, "y": 0.0}),
+    ];
+    let wires = vec![serde_json::json!({
+        "id": "wire-1", "from_node_id": "branch", "to_node_id": "ws-1",
+        "direction": "one-way", "from_port_id": "location-out",
+        "to_port_id": "location-in", "relationship_type": "location",
+    })];
+    (nodes, wires)
+}
+
+#[test]
+fn semantic_ownership_registry_verdicts_are_exact() {
+    let global = conn();
+    let store_db = conn();
+    let (nodes, wires) = ownership_graph("branch-1");
+
+    // Unknown in every registry: refuse, naming the profile.
+    let err = validate_semantic_ownership_in(&[&global, &store_db], &nodes, &wires).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, ref message, .. }
+                if code == "unknown-branch-location" && message.contains("branch-1")
+        ),
+        "{err:?}"
+    );
+    // No registries at all fails closed the same way, never Ok.
+    let err = validate_semantic_ownership_in(&[], &nodes, &wires).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, .. }
+                if code == "unknown-branch-location"
+        ),
+        "{err:?}"
+    );
+
+    // Present only in the SECOND registry passes (ADR #7: scoped
+    // branch profiles live in the session store database).
+    store_db
+        .execute(
+            "INSERT INTO locations (id, name) VALUES ('branch-1', 'Branch One')",
+            [],
+        )
+        .unwrap();
+    validate_semantic_ownership_in(&[&global, &store_db], &nodes, &wires).unwrap();
+    // …while the global registry alone still refuses it.
+    assert!(validate_semantic_ownership(&global, &nodes, &wires).is_err());
+    validate_semantic_ownership(&store_db, &nodes, &wires).unwrap();
+}
