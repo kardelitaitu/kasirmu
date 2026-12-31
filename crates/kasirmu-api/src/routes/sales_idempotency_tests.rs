@@ -269,14 +269,14 @@ async fn same_key_from_two_tenants_neither_resolves_nor_blocks() {
 #[test]
 fn guard_key_absent_or_blank_is_unguarded() {
     let mut h = HeaderMap::new();
-    assert_eq!(guard_key(&h), None, "absent header is unguarded");
+    assert_eq!(guard_key(&h), Ok(None), "absent header is unguarded");
     for raw in ["", " ", "\t ", "   \t"] {
         h.insert(
             IDEMPOTENCY_KEY_HEADER,
             axum::http::HeaderValue::from_str(raw).unwrap(),
         );
-        assert_eq!(guard_key(&h), None, "blank {raw:?} is unguarded");
-        assert!(guard_key_reject(guard_key(&h)).is_none());
+        assert_eq!(guard_key(&h), Ok(None), "blank {raw:?} is unguarded");
+        assert!(guard_key_reject(guard_key(&h).unwrap()).is_none());
     }
 }
 
@@ -288,7 +288,7 @@ fn guard_key_is_taken_verbatim() {
         IDEMPOTENCY_KEY_HEADER,
         axum::http::HeaderValue::from_str("a-1.B_2:c").unwrap(),
     );
-    assert_eq!(guard_key(&h), Some("a-1.B_2:c"));
+    assert_eq!(guard_key(&h), Ok(Some("a-1.B_2:c")));
 }
 
 /// A present key that cannot be stored is rejected, never repaired.
@@ -364,6 +364,37 @@ async fn unstorable_key_is_refused_with_400_before_any_write() {
 async fn overlong_key_is_refused_with_400_before_any_write() {
     let too_long = "x".repeat(IDEMPOTENCY_KEY_MAX_LEN + 1);
     assert_refused_key_writes_nothing(&too_long).await;
+}
+
+/// A present key whose bytes are not visible ASCII (here the UTF-8 for
+/// "cafe" + combining-free e-acute, sent as raw header bytes) is still a
+/// key the client believes guards the submit. Dropping it as "absent"
+/// would book the sale unguarded, so a replay double-books; it must be
+/// refused exactly like any other unstorable key.
+#[tokio::test]
+async fn non_ascii_key_is_refused_with_400_before_any_write() {
+    let c = ctx();
+    let mut req = post(None, None, &basket("SKU-K", 100));
+    req.headers_mut().insert(
+        IDEMPOTENCY_KEY_HEADER,
+        axum::http::HeaderValue::from_bytes(b"caf\xc3\xa9-1").unwrap(),
+    );
+    let resp = c.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "a present non-ASCII key must be refused, never silently unguarded"
+    );
+    let json = json_of(resp).await;
+    assert!(
+        json["error"].as_str().is_some_and(|e| !e.is_empty()),
+        "the refusal must name its reason"
+    );
+    assert_eq!(sales(&c).await, 0, "a refused key must not create a sale");
+    assert!(
+        receipts(&c).await.is_empty(),
+        "a refused key must not leave a receipt row"
+    );
 }
 
 /// A slot whose sale row has since been deleted has nothing to replay: the

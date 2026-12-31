@@ -129,18 +129,30 @@ pub const IDEMPOTENCY_KEY_MAX_LEN: usize = 200;
 
 /// Read the guard key out of the request headers.
 ///
-/// Absent, empty and whitespace-only all yield `None` (unguarded). A present value
-/// is used EXACTLY as handed over — no trimming, no case folding, no
-/// re-formatting — because a replay is matched by exact equality, and any
-/// normalisation here would silently split one client key into two slots. The
-/// blank test is the only thing that looks inside the string, which is why an
-/// all-whitespace key becomes unguarded instead of a stored key.
-fn guard_key(headers: &HeaderMap) -> Option<&str> {
-    let raw = headers
-        .get(IDEMPOTENCY_KEY_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.trim().is_empty())?;
-    Some(raw)
+/// Absent, empty and whitespace-only all yield `Ok(None)` (unguarded). A
+/// present value is used EXACTLY as handed over — no trimming, no case
+/// folding, no re-formatting — because a replay is matched by exact
+/// equality, and any normalisation here would silently split one client
+/// key into two slots. The blank test is the only thing that looks inside
+/// the string, which is why an all-whitespace key becomes unguarded
+/// instead of a stored key.
+///
+/// A present value that is not visible ASCII is an `Err`, never `None`:
+/// header bytes outside that range (e.g. a UTF-8 key) fail `to_str`, and
+/// treating that failure as "absent" would book the sale unguarded while
+/// the client believes a replay is protected — the exact silent-ignore
+/// `guard_key_reject` exists to refuse for every other unstorable key.
+fn guard_key(headers: &HeaderMap) -> Result<Option<&str>, String> {
+    let Some(value) = headers.get(IDEMPOTENCY_KEY_HEADER) else {
+        return Ok(None);
+    };
+    let raw = value
+        .to_str()
+        .map_err(|_| "idempotency key must be opaque token characters only".to_string())?;
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(raw))
 }
 
 /// Reject a key that cannot be stored, BEFORE any lookup or write.
@@ -284,7 +296,16 @@ pub async fn create_sale(
     headers: HeaderMap,
     Json(body): Json<CreateSaleRequest>,
 ) -> Response {
-    let key = guard_key(&headers);
+    let key = match guard_key(&headers) {
+        Ok(key) => key,
+        Err(reject) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": reject})),
+            )
+                .into_response();
+        }
+    };
     if let Some(reject) = guard_key_reject(key) {
         return (
             StatusCode::BAD_REQUEST,
