@@ -1927,6 +1927,15 @@ fn parse_envelope(value: &str) -> EnvelopeParse<'_> {
     if version != 2 {
         return EnvelopeParse::UnknownVersion(version);
     }
+    if digits != "2" {
+        // Zero-padded spellings ("v02", "v002") name version 2 but are
+        // not a spelling the writer emits: the header is bound as AEAD
+        // additional data, so such a row can never open, and surveying
+        // it as V2 would let a sweep tally an unreadable row as
+        // converted. It is a corrupted envelope, judged Malformed like
+        // every other damaged header.
+        return EnvelopeParse::Malformed;
+    }
     let Some((key_id, payload)) = body.split_once('.') else {
         return EnvelopeParse::Malformed;
     };
