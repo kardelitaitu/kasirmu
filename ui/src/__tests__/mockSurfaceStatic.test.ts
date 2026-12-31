@@ -97,6 +97,45 @@ function balance(src: string, open: number): number {
   return -1;
 }
 
+interface TopLevelScan {
+  depth: number;
+  str: string | null;
+  chunk: string;
+  spreads: boolean;
+}
+
+/** Record one top-level chunk's key (and whether it spreads) into the scan. */
+function flushTopLevelChunk(scan: TopLevelScan, keys: Set<string>): void {
+  if (scan.chunk.includes('...')) scan.spreads = true;
+  const m = scan.chunk.match(/^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*[:(]/);
+  if (m?.[1]) keys.add(m[1]);
+  scan.chunk = '';
+}
+
+/** Advance the scan over one character inside a string literal; returns the
+ *  next index, or null when `body[i]` is not inside a string. */
+function advanceInString(body: string, i: number, scan: TopLevelScan): number | null {
+  if (!scan.str) return null;
+  const c = body[i];
+  if (c === '\\') { scan.chunk += (body[i] ?? '') + (body[i + 1] ?? ''); return i + 2; }
+  if (c === scan.str) scan.str = null;
+  scan.chunk += c;
+  return i + 1;
+}
+
+/** Advance the top-level-key scan over `body[i]`; returns the next index. */
+function advanceTopLevelScan(body: string, i: number, scan: TopLevelScan, keys: Set<string>): number {
+  const inString = advanceInString(body, i, scan);
+  if (inString !== null) return inString;
+  const c = body[i];
+  if (c === "'" || c === '"' || c === '`') { scan.str = c; scan.chunk += c; }
+  else if (c === '{' || c === '(' || c === '[') { scan.depth++; scan.chunk += c; }
+  else if (c === '}' || c === ')' || c === ']') { scan.depth--; scan.chunk += c; }
+  else if (c === ',' && scan.depth === 0) flushTopLevelChunk(scan, keys);
+  else scan.chunk += c;
+  return i + 1;
+}
+
 /**
  * Top-level property names of an object literal, plus whether it spreads.
  *
@@ -108,37 +147,66 @@ function balance(src: string, open: number): number {
 function topLevelKeys(objLiteral: string): { keys: Set<string>; spreads: boolean } {
   const body = objLiteral.replace(/^\s*\{/, '').replace(/\}\s*$/, '');
   const keys = new Set<string>();
-  let spreads = false;
-  let depth = 0;
-  let str: string | null = null;
-  let chunk = '';
-  const flush = (c: string) => {
-    if (c.includes('...')) spreads = true;
-    const m = c.match(/^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*[:(]/);
-    if (m?.[1]) keys.add(m[1]);
-  };
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i];
-    if (str) {
-      if (c === '\\') { chunk += (body[i] ?? '') + (body[i + 1] ?? ''); i++; }
-      else if (c === str) { str = null; chunk += c; }
-      else chunk += c;
-      continue;
-    }
-    if (c === "'" || c === '"' || c === '`') { str = c; chunk += c; }
-    else if (c === '{' || c === '(' || c === '[') { depth++; chunk += c; }
-    else if (c === '}' || c === ')' || c === ']') { depth--; chunk += c; }
-    else if (c === ',' && depth === 0) { flush(chunk); chunk = ''; }
-    else chunk += c;
+  const scan: TopLevelScan = { depth: 0, str: null, chunk: '', spreads: false };
+  for (let i = 0; i < body.length;) {
+    i = advanceTopLevelScan(body, i, scan, keys);
   }
-  flush(chunk);
-  return { keys, spreads };
+  flushTopLevelChunk(scan, keys);
+  return { keys, spreads: scan.spreads };
 }
 
 interface MockSite {
   file: string;
   spec: string;
   keys: Set<string>;
+}
+
+interface CommentScan {
+  str: string | null;
+  line: boolean;
+  block: boolean;
+}
+
+/** Advance over one character inside a `//` comment; null when not in one. */
+function advanceInLineComment(out: string[], i: number, scan: CommentScan): number | null {
+  if (!scan.line) return null;
+  if (out[i] === '\n') scan.line = false;
+  else out[i] = ' ';
+  return i + 1;
+}
+
+/** Advance over one character inside a block comment; null when not in one. */
+function advanceInBlockComment(out: string[], i: number, scan: CommentScan): number | null {
+  if (!scan.block) return null;
+  if (out[i] === '*' && out[i + 1] === '/') {
+    out[i] = ' '; out[i + 1] = ' '; scan.block = false;
+    return i + 2;
+  }
+  if (out[i] !== '\n') out[i] = ' ';
+  return i + 1;
+}
+
+/** Advance over one character inside a string literal; null when not in one. */
+function advanceInCommentString(out: string[], i: number, scan: CommentScan): number | null {
+  if (!scan.str) return null;
+  if (out[i] === '\\') return i + 2;
+  if (out[i] === scan.str) scan.str = null;
+  return i + 1;
+}
+
+/** Advance the comment blanking scan over `out[i]`; returns the next index. */
+function advanceCommentScan(out: string[], i: number, scan: CommentScan): number {
+  const consumed =
+    advanceInLineComment(out, i, scan) ??
+    advanceInBlockComment(out, i, scan) ??
+    advanceInCommentString(out, i, scan);
+  if (consumed !== null) return consumed;
+  const c = out[i];
+  const n = out[i + 1];
+  if (c === "'" || c === '"' || c === '`') scan.str = c;
+  else if (c === '/' && n === '/') { out[i] = ' '; out[i + 1] = ' '; scan.line = true; return i + 2; }
+  else if (c === '/' && n === '*') { out[i] = ' '; out[i + 1] = ' '; scan.block = true; return i + 2; }
+  return i + 1;
 }
 
 /**
@@ -157,30 +225,9 @@ interface MockSite {
  */
 function stripComments(src: string): string {
   const out = src.split('');
-  let str: string | null = null;
-  let line = false;
-  let block = false;
-  for (let i = 0; i < out.length; i++) {
-    const c = out[i];
-    const n = out[i + 1];
-    if (line) {
-      if (c === '\n') line = false;
-      else out[i] = ' ';
-      continue;
-    }
-    if (block) {
-      if (c === '*' && n === '/') { out[i] = ' '; out[i + 1] = ' '; block = false; i++; }
-      else if (c !== '\n') out[i] = ' ';
-      continue;
-    }
-    if (str) {
-      if (c === '\\') { i++; continue; }
-      if (c === str) str = null;
-      continue;
-    }
-    if (c === "'" || c === '"' || c === '`') str = c;
-    else if (c === '/' && n === '/') { out[i] = ' '; out[i + 1] = ' '; line = true; i++; }
-    else if (c === '/' && n === '*') { out[i] = ' '; out[i + 1] = ' '; block = true; i++; }
+  const scan: CommentScan = { str: null, line: false, block: false };
+  for (let i = 0; i < out.length;) {
+    i = advanceCommentScan(out, i, scan);
   }
   return out.join('');
 }

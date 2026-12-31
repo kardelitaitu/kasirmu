@@ -53,6 +53,164 @@ function formatRelativeTime(iso: string | null): { fluentKey: string; fluentArgs
   return { fluentKey: 'settings-sync-time-minutes-ago', fluentArgs: { count: mins } };
 }
 
+type SyncDraft = ReturnType<typeof useDataSyncDraft>;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncPlanRow({ plan }: { plan: SyncDraft['syncPlan'] }) {
+  return (
+    <>
+      {/* ── Tenant plan (ADR sync-plan-gating) ── */}
+      {plan?.ok && plan.plan && (
+        <div
+          className={`settings-sync-plan-row${plan.plan === 'free' ? ' settings-sync-plan-row--free' : ''}`}
+          data-testid="sync-status-plan-row"
+        >
+          <Localized id="settings-sync-plan-label"><span className="settings-sync-plan-label">Plan</span></Localized>
+          {plan.plan === 'pro' ? (
+            <span className="settings-sync-plan-badge settings-sync-plan-badge--pro">
+              <Localized id="settings-sync-plan-pro"><span>Pro</span></Localized>
+            </span>
+          ) : (
+            <span className="settings-sync-plan-badge settings-sync-plan-badge--free">
+              <Localized id="settings-sync-plan-free"><span>Free</span></Localized>
+            </span>
+          )}
+          {plan.plan === 'free' && (
+            <Localized id="settings-sync-plan-upgrade-hint">
+              <span className="settings-sync-plan-upgrade-hint">Upgrade to sync to the cloud</span>
+            </Localized>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncQueueSummary({ summary }: { summary: SyncDraft['queueSummary'] }) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Detailed queue status ──────────────── */}
+      {summary && (
+        <div className="settings-sync-summary" data-testid="sync-status-queue-summary">
+          <div className="settings-sync-summary-grid">
+            <span className="settings-sync-summary-item">
+              <strong>{summary.pendingCount}</strong>
+              <Localized id="settings-sync-summary-pending"><span>pending</span></Localized>
+            </span>
+            <span className="settings-sync-summary-item">
+              <strong>{summary.syncedCount}</strong>
+              <Localized id="settings-sync-summary-synced"><span>synced</span></Localized>
+            </span>
+            <span className="settings-sync-summary-item">
+              <strong>{summary.failedCount}</strong>
+              <Localized id="settings-sync-summary-failed"><span>failed</span></Localized>
+            </span>
+            <span className="settings-sync-summary-item">
+              <strong>{summary.conflictCount}</strong>
+              <Localized id="settings-sync-summary-conflicts"><span>conflicts</span></Localized>
+            </span>
+          </div>
+          <div className="settings-sync-summary-meta">
+            <span className="settings-sync-summary-time">
+              {(() => {
+                const rel = formatRelativeTime(summary.lastSyncedAt);
+                return rel
+                  ? l10n.getString('settings-sync-last-synced', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
+                  : l10n.getString('settings-sync-last-synced-never');
+              })()}
+            </span>
+            <span className="settings-sync-summary-time">
+              {(() => {
+                const rel = formatRelativeTime(summary.oldestPendingAt);
+                return rel
+                  ? l10n.getString('settings-sync-oldest-pending', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
+                  : l10n.getString('settings-sync-oldest-pending-none');
+              })()}
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncStatusIndicator({
+  syncResult,
+  pingResult,
+  summary,
+}: {
+  syncResult: SyncAttemptResult | null;
+  pingResult: PingResult | null;
+  summary: SyncDraft['queueSummary'];
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Status indicator ──────────────────── */}
+      <div className="settings-sync-status" data-testid="sync-status-indicator">
+        <span
+          className={`settings-sync-dot${syncResult && !syncResult.error ? ' settings-sync-dot--ok' : ''}${syncResult?.error ? ' settings-sync-dot--err' : ''}`}
+          aria-hidden="true"
+        />
+        {/* No `settings-sync-status-text`: undefined in every sheet (see the
+            note on the not-configured arm above). */}
+        <span>
+          {syncResult === null
+            ? (pingResult ? pingResult.status : l10n.getString('settings-sync-status-idle'))
+            : syncResult.error
+              ? syncResult.error
+              : l10n.getString('settings-sync-status-ok')}
+        </span>
+        {summary && summary.pendingCount > 0 && (
+          <span className="settings-sync-pending-badge">
+            {l10n.getString('settings-sync-pending-count', { count: summary.pendingCount })}
+          </span>
+        )}
+      </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncStatusActions({
+  testing,
+  syncing,
+  pulling,
+  handleTest,
+  handleSync,
+  onPullClick,
+}: {
+  testing: boolean;
+  syncing: boolean;
+  pulling: boolean;
+  handleTest: () => void;
+  handleSync: () => void;
+  onPullClick: () => void;
+}) {
+  return (
+      <div className="settings-actions">
+        <Button variant="ghost" loading={testing} onClick={handleTest}>
+          <Localized id={testing ? 'settings-sync-testing' : 'settings-sync-test-connection'}>
+            <span>{testing ? 'Testing…' : 'Test Connection'}</span>
+          </Localized>
+        </Button>
+        <Button variant="secondary" loading={syncing} onClick={handleSync}>
+          <Localized id={syncing ? 'settings-sync-syncing' : 'settings-sync-sync-now'}>
+            <span>{syncing ? 'Syncing…' : 'Sync Now'}</span>
+          </Localized>
+        </Button>
+        <Button variant="ghost" loading={pulling} onClick={onPullClick}>
+          <Localized id={pulling ? 'settings-sync-pulling' : 'settings-sync-pull'}>
+            <span>{pulling ? 'Pulling…' : 'Pull from Server'}</span>
+          </Localized>
+        </Button>
+      </div>
+  );
+}
+
 /** Settings → Sync Status: the read-only sync report plus its three actions. */
 export function SyncStatusScreen() {
   const { l10n } = useLocalization();
@@ -171,93 +329,11 @@ export function SyncStatusScreen() {
           </div>
         ) : (
           <>
-            {/* ── Status indicator ──────────────────── */}
-            <div className="settings-sync-status" data-testid="sync-status-indicator">
-              <span
-                className={`settings-sync-dot${syncResult && !syncResult.error ? ' settings-sync-dot--ok' : ''}${syncResult?.error ? ' settings-sync-dot--err' : ''}`}
-                aria-hidden="true"
-              />
-              {/* No `settings-sync-status-text`: undefined in every sheet (see the
-                  note on the not-configured arm above). */}
-              <span>
-                {syncResult === null
-                  ? (pingResult ? pingResult.status : l10n.getString('settings-sync-status-idle'))
-                  : syncResult.error
-                    ? syncResult.error
-                    : l10n.getString('settings-sync-status-ok')}
-              </span>
-              {summary && summary.pendingCount > 0 && (
-                <span className="settings-sync-pending-badge">
-                  {l10n.getString('settings-sync-pending-count', { count: summary.pendingCount })}
-                </span>
-              )}
-            </div>
+            <SyncStatusIndicator syncResult={syncResult} pingResult={pingResult} summary={summary} />
 
-            {/* ── Tenant plan (ADR sync-plan-gating) ── */}
-            {plan?.ok && plan.plan && (
-              <div
-                className={`settings-sync-plan-row${plan.plan === 'free' ? ' settings-sync-plan-row--free' : ''}`}
-                data-testid="sync-status-plan-row"
-              >
-                <Localized id="settings-sync-plan-label"><span className="settings-sync-plan-label">Plan</span></Localized>
-                {plan.plan === 'pro' ? (
-                  <span className="settings-sync-plan-badge settings-sync-plan-badge--pro">
-                    <Localized id="settings-sync-plan-pro"><span>Pro</span></Localized>
-                  </span>
-                ) : (
-                  <span className="settings-sync-plan-badge settings-sync-plan-badge--free">
-                    <Localized id="settings-sync-plan-free"><span>Free</span></Localized>
-                  </span>
-                )}
-                {plan.plan === 'free' && (
-                  <Localized id="settings-sync-plan-upgrade-hint">
-                    <span className="settings-sync-plan-upgrade-hint">Upgrade to sync to the cloud</span>
-                  </Localized>
-                )}
-              </div>
-            )}
+            <SyncPlanRow plan={plan} />
 
-            {/* ── Detailed queue status ──────────────── */}
-            {summary && (
-              <div className="settings-sync-summary" data-testid="sync-status-queue-summary">
-                <div className="settings-sync-summary-grid">
-                  <span className="settings-sync-summary-item">
-                    <strong>{summary.pendingCount}</strong>
-                    <Localized id="settings-sync-summary-pending"><span>pending</span></Localized>
-                  </span>
-                  <span className="settings-sync-summary-item">
-                    <strong>{summary.syncedCount}</strong>
-                    <Localized id="settings-sync-summary-synced"><span>synced</span></Localized>
-                  </span>
-                  <span className="settings-sync-summary-item">
-                    <strong>{summary.failedCount}</strong>
-                    <Localized id="settings-sync-summary-failed"><span>failed</span></Localized>
-                  </span>
-                  <span className="settings-sync-summary-item">
-                    <strong>{summary.conflictCount}</strong>
-                    <Localized id="settings-sync-summary-conflicts"><span>conflicts</span></Localized>
-                  </span>
-                </div>
-                <div className="settings-sync-summary-meta">
-                  <span className="settings-sync-summary-time">
-                    {(() => {
-                      const rel = formatRelativeTime(summary.lastSyncedAt);
-                      return rel
-                        ? l10n.getString('settings-sync-last-synced', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
-                        : l10n.getString('settings-sync-last-synced-never');
-                    })()}
-                  </span>
-                  <span className="settings-sync-summary-time">
-                    {(() => {
-                      const rel = formatRelativeTime(summary.oldestPendingAt);
-                      return rel
-                        ? l10n.getString('settings-sync-oldest-pending', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
-                        : l10n.getString('settings-sync-oldest-pending-none');
-                    })()}
-                  </span>
-                </div>
-              </div>
-            )}
+            <SyncQueueSummary summary={summary} />
 
             {/* The last pull's counts. Kept off the status line above, which
                 reports the RUN outcome; a pull is a different action with its
@@ -278,23 +354,14 @@ export function SyncStatusScreen() {
               </div>
             )}
 
-            <div className="settings-actions">
-              <Button variant="ghost" loading={testing} onClick={handleTest}>
-                <Localized id={testing ? 'settings-sync-testing' : 'settings-sync-test-connection'}>
-                  <span>{testing ? 'Testing…' : 'Test Connection'}</span>
-                </Localized>
-              </Button>
-              <Button variant="secondary" loading={syncing} onClick={handleSync}>
-                <Localized id={syncing ? 'settings-sync-syncing' : 'settings-sync-sync-now'}>
-                  <span>{syncing ? 'Syncing…' : 'Sync Now'}</span>
-                </Localized>
-              </Button>
-              <Button variant="ghost" loading={pulling} onClick={() => setConfirmPullOpen(true)}>
-                <Localized id={pulling ? 'settings-sync-pulling' : 'settings-sync-pull'}>
-                  <span>{pulling ? 'Pulling…' : 'Pull from Server'}</span>
-                </Localized>
-              </Button>
-            </div>
+            <SyncStatusActions
+              testing={testing}
+              syncing={syncing}
+              pulling={pulling}
+              handleTest={handleTest}
+              handleSync={handleSync}
+              onPullClick={() => setConfirmPullOpen(true)}
+            />
 
             {/* A pull overwrites local rows, so it needs explicit consent — the
                 same designed ConfirmDialog SyncSection used, not window.confirm. */}

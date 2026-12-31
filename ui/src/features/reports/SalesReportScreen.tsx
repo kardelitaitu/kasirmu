@@ -104,6 +104,613 @@ function fmtCurrency(minor: number, currency: string, locale = 'en'): string {
 // the primary store (REP-03) -- the same helpers R36-01/R36-05 converged on.
 
 /** Sales report screen — daily/weekly/monthly revenue charts, top products, hourly heatmap, and category breakdown with CSV export. */
+
+type SalesReportL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function salesReportRevenueKey(view: ViewMode): string {
+  return view === 'daily' ? 'date' : view === 'weekly' ? 'week_start' : 'month';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function salesReportDeltas({ comparePeriod, multiCurrencyPeriod, prevMultiCurrencyPeriod, prevTotalRevenue, totalRevenue, prevTotalOrders, totalOrders }: {
+  comparePeriod: boolean;
+  multiCurrencyPeriod: boolean;
+  prevMultiCurrencyPeriod: boolean;
+  prevTotalRevenue: number;
+  totalRevenue: number;
+  prevTotalOrders: number;
+  totalOrders: number;
+}) {
+const canCompareRevenue = comparePeriod
+  && !multiCurrencyPeriod
+  && !prevMultiCurrencyPeriod
+  && prevTotalRevenue > 0;
+const revenueDelta = canCompareRevenue
+  ? ((totalRevenue - prevTotalRevenue) / prevTotalRevenue) * 100
+  : null;
+const ordersDelta = comparePeriod && prevTotalOrders > 0
+  ? ((totalOrders - prevTotalOrders) / prevTotalOrders) * 100
+  : null;
+  return { revenueDelta, ordersDelta };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesReportHeader({ l10n, startDate, setStartDate, endDate, setEndDate, rangeTouched, view, setView, comparePeriod, setComparePeriod, printReport, exportCsv }: {
+  l10n: SalesReportL10n;
+  startDate: string;
+  setStartDate: (value: string) => void;
+  endDate: string;
+  setEndDate: (value: string) => void;
+  rangeTouched: { current: boolean };
+  view: ViewMode;
+  setView: (value: ViewMode) => void;
+  comparePeriod: boolean;
+  setComparePeriod: (updater: (p: boolean) => boolean) => void;
+  printReport: () => Promise<void>;
+  exportCsv: () => void;
+}) {
+  return (
+  <div className="sales-report-header">
+    <Localized id="sales-report-title">
+      <h1 className="sales-report-title">Sales Report</h1>
+    </Localized>
+
+    <div className="sales-report-controls">
+      <label htmlFor="start-date" className="sales-report-label">
+        <Localized id="sales-report-start-date">Start</Localized>
+      </label>
+      <input
+        id="start-date"
+        type="date"
+        value={startDate}
+        onChange={(e) => { rangeTouched.current = true; setStartDate(e.target.value); }}
+        className="sales-report-input"
+        aria-label={requiredLocalized(l10n, 'sales-report-start-aria')}
+      />
+
+      <label htmlFor="end-date" className="sales-report-label">
+        <Localized id="sales-report-end-date">End</Localized>
+      </label>
+      <input
+        id="end-date"
+        type="date"
+        value={endDate}
+        onChange={(e) => { rangeTouched.current = true; setEndDate(e.target.value); }}
+        className="sales-report-input"
+        aria-label={requiredLocalized(l10n, 'sales-report-end-aria')}
+      />
+
+      <div
+        className="sales-report-view-toggle"
+        role="radiogroup"
+        aria-label={requiredLocalized(l10n, 'sales-report-view-aria')}
+      >
+        {(['daily', 'weekly', 'monthly'] as ViewMode[]).map((mode) => (
+          <button
+            key={mode}
+            className={`sales-report-view-btn ${view === mode ? 'active' : ''}`}
+            onClick={() => setView(mode)}
+            role="radio"
+            aria-checked={view === mode}
+            aria-label={l10n.getString(`sales-report-${mode}`)}
+          >
+            <Localized id={`sales-report-${mode}`}>
+              {mode.charAt(0).toUpperCase() + mode.slice(1)}
+            </Localized>
+          </button>
+        ))}
+      </div>
+
+      <Button
+        variant={comparePeriod ? 'primary' : 'secondary'}
+        onClick={() => setComparePeriod((p) => !p)}
+        aria-label={comparePeriod ? (requiredLocalized(l10n, 'sales-report-compare-off-aria')) : (requiredLocalized(l10n, 'sales-report-compare-on-aria'))}
+        aria-pressed={comparePeriod}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true" style={{ marginRight: 'var(--space-1)' }}>
+          <line x1="12" y1="20" x2="12" y2="10" />
+          <line x1="18" y1="20" x2="18" y2="4" />
+          <line x1="6" y1="20" x2="6" y2="16" />
+        </svg>
+        <Localized id="sales-report-compare">Compare</Localized>
+      </Button>
+      <Button
+        variant="secondary"
+        onClick={printReport}
+        aria-label={requiredLocalized(l10n, 'sales-report-print-aria')}
+      >
+        <Localized id="print">Print</Localized>
+      </Button>
+      <Button
+        variant="secondary"
+        onClick={exportCsv}
+        aria-label={requiredLocalized(l10n, 'sales-report-export-aria')}
+      >
+        <Localized id="sales-report-export-csv">Export CSV</Localized>
+      </Button>
+    </div>
+  </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesReportRevenueCard({ l10n, revenueData, revenueKey, currency, numLocale, multiCurrencyPeriod, revenueTotals, totalRevenue, revenueDelta, prevTotalRevenue, totalOrders, ordersDelta, prevTotalOrders }: {
+  l10n: SalesReportL10n;
+  revenueData: RevenueRow[];
+  revenueKey: string;
+  currency: string;
+  numLocale: string;
+  multiCurrencyPeriod: boolean;
+  revenueTotals: ReturnType<typeof sumRevenueByCurrency>;
+  totalRevenue: number;
+  revenueDelta: number | null;
+  prevTotalRevenue: number;
+  totalOrders: number;
+  ordersDelta: number | null;
+  prevTotalOrders: number;
+}) {
+  return (
+  <Card shadow="sm" className="sales-report-chart-card">
+    <Localized id="sales-report-revenue-chart">
+      <h2 className="sales-report-section-title">Revenue</h2>
+    </Localized>
+    <ResponsiveContainer width="100%" height={300} data-testid="bar-chart">
+      <BarChart data={revenueData as unknown as Record<string, unknown>[]}>
+        <XAxis
+          dataKey={revenueKey}
+          tick={{ fontSize: 12 }}
+        />
+        <YAxis tick={{ fontSize: 12 }} />
+        <Tooltip
+              formatter={(value: unknown) => fmtCurrency(Number(value), currency, numLocale)}
+        />
+        <Bar data-testid="bar"
+          dataKey="total_minor"
+          fill="var(--color-accent, #4f46e5)"
+          radius={[4, 4, 0, 0]}
+          aria-label={l10n.getString('sales-report-revenue-label')}
+        />
+      </BarChart>
+    </ResponsiveContainer>
+    <div className="sales-report-totals">
+      <span>
+        <Localized id="sales-report-total-revenue">Total</Localized>:{' '}
+        {multiCurrencyPeriod
+          ? revenueTotals.map((t) => fmtCurrency(t.total_minor, t.currency, numLocale)).join(' · ')
+          : fmtCurrency(totalRevenue, currency, numLocale)}
+        {revenueDelta !== null && (
+          <span className={`comparison-delta ${revenueDelta >= 0 ? 'comparison-delta--positive' : 'comparison-delta--negative'}`}>
+            <span>{revenueDelta >= 0 ? '▲' : '▼'}</span>
+            <span>{Math.abs(revenueDelta).toFixed(1)}%</span>
+            <span style={{ fontWeight: 400, opacity: 0.6, fontSize: '0.85em' }}>
+              vs {fmtCurrency(prevTotalRevenue, currency, numLocale)}
+            </span>
+          </span>
+        )}
+      </span>
+      <span>
+        <Localized id="sales-report-total-orders">Orders</Localized>:{' '}
+        {totalOrders}
+        {ordersDelta !== null && (
+          <span className={`comparison-delta ${ordersDelta >= 0 ? 'comparison-delta--positive' : 'comparison-delta--negative'}`}>
+            <span>{ordersDelta >= 0 ? '▲' : '▼'}</span>
+            <span>{Math.abs(ordersDelta).toFixed(1)}%</span>
+            <span style={{ fontWeight: 400, opacity: 0.6, fontSize: '0.85em' }}>
+              vs {prevTotalOrders}
+            </span>
+          </span>
+        )}
+      </span>
+      {/* HPP exposure: gross profit per period (daily, weekly, monthly) */}
+      {(revenueData ?? []).length > 0 && (() => {
+        const profitTotals = sumGrossProfitByCurrency(revenueData);
+        return (
+          <span>
+            <Localized id="sales-report-total-gross-profit">Gross Profit</Localized>:{' '}
+            {profitTotals.map((t) => fmtCurrency(t.gross_profit_minor, t.currency, numLocale)).join(' · ')}
+            <span className={`comparison-delta ${profitTotals.every((t) => t.gross_profit_minor >= 0) ? 'comparison-delta--positive' : 'comparison-delta--negative'}`}>
+              <span>
+                {profitTotals.length === 1 && totalRevenue > 0
+                  ? `(${((profitTotals[0]!.gross_profit_minor / totalRevenue) * 100).toFixed(1)}%)`
+                  : ''}
+              </span>
+            </span>
+          </span>
+        );
+      })()}
+      {/* REP-04: refunds netted into net revenue for the period */}
+      {(revenueData ?? []).length > 0 && (() => {
+        const netTotals = sumNetRevenueByCurrency(revenueData);
+        if (!netTotals.some((t) => t.refund_minor > 0)) return null;
+        return (
+          <>
+            <span>
+              <Localized id="sales-report-total-refunds">Refunds</Localized>:{' '}
+              {netTotals.map((t) => fmtCurrency(t.refund_minor, t.currency, numLocale)).join(' · ')}
+            </span>
+            <span>
+              <Localized id="sales-report-total-net-revenue">Net Revenue</Localized>:{' '}
+              {netTotals.map((t) => fmtCurrency(t.net_revenue_minor, t.currency, numLocale)).join(' · ')}
+            </span>
+          </>
+        );
+      })()}
+    </div>
+  </Card>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesReportTopProducts({ l10n, rankByProfit, setRankByProfit, topProducts, topProductGroups, currency, numLocale }: {
+  l10n: SalesReportL10n;
+  rankByProfit: boolean;
+  setRankByProfit: (value: boolean) => void;
+  topProducts: TopProductRow[];
+  topProductGroups: Array<{ currency: string; rows: TopProductRow[] }>;
+  currency: string;
+  numLocale: string;
+}) {
+  return (
+    <>
+  {/* Top Products */}
+  <Card shadow="sm" className="sales-report-chart-card">
+    <div className="sales-report-top-products-header">
+      <Localized id="sales-report-top-products">
+        <h2 className="sales-report-section-title">Top Products</h2>
+      </Localized>
+      <div className="sales-report-rank-toggle" role="radiogroup" aria-label={requiredLocalized(l10n, 'sales-report-top-rank-aria')}>
+        <div className="sales-report-rank-option">
+          <input
+            type="radio"
+            name="rank-by"
+            checked={!rankByProfit}
+            onChange={() => setRankByProfit(false)}
+            aria-label={requiredLocalized(l10n, 'sales-report-top-rank-revenue-aria')}
+          />
+          <Localized id="sales-report-top-rank-revenue-aria"><span>Rank by revenue</span></Localized>
+        </div>
+        <div className="sales-report-rank-option">
+          <input
+            type="radio"
+            name="rank-by"
+            checked={rankByProfit}
+            onChange={() => setRankByProfit(true)}
+            aria-label={requiredLocalized(l10n, 'sales-report-top-rank-profit-aria')}
+          />
+          <Localized id="sales-report-top-rank-profit-aria"><span>Rank by gross profit</span></Localized>
+        </div>
+      </div>
+    </div>
+    {topProducts.length === 0 ? (
+      <p className="sales-report-no-data">
+        <Localized id="no-results">
+          <span>No results</span>
+        </Localized>
+      </p>
+    ) : (
+      // One table per currency. The rows are per (product, currency) and the
+      // backend orders them by minor value ACROSS denominations, so a shared
+      // table numbered Rp 1.000.000 above $5.000,00 and called the rupiah row
+      // '#1'. The print sheets already split per currency
+      // (salesReportPrint.ts), so the screen now matches its own paper.
+      topProductGroups.map((group) => {
+        const multi = topProductGroups.length > 1;
+        return (
+          <div className="sales-report-top-products-table" key={group.currency}>
+            <table aria-label={multi ? `${requiredLocalized(l10n, 'sales-report-top-products')} (${group.currency})` : undefined}>
+              {multi && <caption className="sales-report-top-currency">{group.currency}</caption>}
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th><Localized id="top-products-name"><span>Name</span></Localized></th>
+                  <th><Localized id="top-products-quantity"><span>Qty</span></Localized></th>
+                  <th><Localized id="top-products-revenue"><span>Revenue</span></Localized></th>
+                  <th><Localized id="top-products-gross-profit"><span>Gross Profit</span></Localized></th>
+                  <th><Localized id="top-products-margin"><span>Margin</span></Localized></th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.rows.map((p, i) => (
+                  <tr key={`${group.currency}-${p.product_id ?? i}`}>
+                    <td>{i + 1}</td>
+                    <td>{p.name}</td>
+                    <td>{p.total_qty}</td>
+                    <td>{fmtCurrency(p.total_minor, p.currency ?? currency, numLocale)}</td>
+                    <td className={p.gross_profit_minor < 0 ? 'sales-report-top-negative' : ''}>
+                      {fmtCurrency(p.gross_profit_minor, p.currency ?? currency, numLocale)}
+                    </td>
+                    <td>{(p.gross_margin_percent ?? 0).toFixed(1)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })
+    )}
+  </Card>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesReportColumns({ l10n, categoryBreakdown, categoryGroups, categoryPopularity, popularityTrend, trendData, trendCategories, currency, numLocale }: {
+  l10n: SalesReportL10n;
+  categoryBreakdown: CategoryBreakdownRow[];
+  categoryGroups: Array<{ code: string; rows: CategoryBreakdownRow[] }>;
+  categoryPopularity: CategoryPopularityRow[];
+  popularityTrend: CategoryTrendPoint[];
+  trendData: Array<Record<string, unknown>>;
+  trendCategories: string[];
+  currency: string;
+  numLocale: string;
+}) {
+  return (
+  <div className="sales-report-columns">
+    <Card shadow="sm" className="sales-report-chart-card">
+      <Localized id="sales-report-category-breakdown">
+        <h2 className="sales-report-section-title">By Category</h2>
+      </Localized>
+      {categoryBreakdown.length === 0 ? (
+        <p className="sales-report-no-data">
+          <Localized id="no-results">
+            <span>No results</span>
+          </Localized>
+        </p>
+        ) : (
+          categoryGroups.map((group) => (
+            <div
+              key={group.code}
+              className="sales-report-category-group"
+              data-testid={'sales-report-category-' + group.code}
+            >
+              {categoryGroups.length > 1 && (
+                <span className="sales-report-category-currency">{group.code}</span>
+              )}
+              <ResponsiveContainer width="100%" height={250}>
+                <PieChart>
+                  <Pie
+                    data={group.rows}
+                    dataKey="total_minor"
+                    nameKey="category_name"
+                    cx="50%"
+                    cy="50%"
+                    outerRadius={80}
+                    label={(...args: unknown[]) =>
+                      `${String((args[0] as Record<string, unknown>)['category_name'] ?? '')} ${Number((args[0] as Record<string, unknown>)['percentage']).toFixed(0)}%`
+                    }
+                  >
+                    {group.rows.map((_, i) => (
+                      <Cell
+                        key={i}
+                        fill={PIE_COLORS[i % PIE_COLORS.length]!}
+                      />
+                     ))}
+                  </Pie>
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          ))
+        )}
+    </Card>
+
+    {/* Category Popularity Leaderboard */}
+    <Card shadow="sm" className="sales-report-chart-card">
+      <Localized id="sales-report-category-popularity">
+        <h2 className="sales-report-section-title">Category Popularity</h2>
+      </Localized>
+      {categoryPopularity.length === 0 ? (
+        <p className="sales-report-no-data">
+          <Localized id="no-results">
+            <span>No results</span>
+          </Localized>
+        </p>
+      ) : (
+        <table className="sales-report-popularity-table">
+          <thead>
+            <tr>
+              <th><Localized id="sales-report-category-popularity-category"><span>Category</span></Localized></th>
+              <th><Localized id="sales-report-category-popularity-products"><span>Products</span></Localized></th>
+              <th><Localized id="sales-report-category-popularity-mean"><span>Popularity</span></Localized></th>
+              <th><Localized id="sales-report-category-popularity-top"><span>Top Sellers</span></Localized></th>
+            </tr>
+          </thead>
+          <tbody>
+            {categoryPopularity.map((cat, i) => (
+              <tr key={cat.category_id ?? i}>
+                <td>{cat.category_name ?? l10n.getString('sales-report-category-popularity-uncategorized')}</td>
+                <td>{cat.product_count}</td>
+                <td>{(cat.catalog_ratio ?? 0).toFixed(1)}×</td>
+                <td>{(cat.top_products as Array<{ name: string; rank: number }>).length > 0
+                  ? (cat.top_products as Array<{ name: string; rank: number }>).map(p => `${p.rank}. ${p.name}`).join(' · ')
+                  : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </Card>
+
+    <Card shadow="sm" className="sales-report-chart-card">
+      <Localized id="sales-report-popularity-trend">
+        <h2 className="sales-report-section-title">Popularity Trend</h2>
+      </Localized>
+      {popularityTrend.length === 0 ? (
+        <p className="sales-report-no-data">
+          <Localized id="no-results">
+            <span>No results</span>
+          </Localized>
+        </p>
+        ) : (
+          <ResponsiveContainer width="100%" height={250}>
+            <LineChart data={trendData as unknown as Record<string, unknown>[]}>
+              <XAxis
+                dataKey="period_start"
+                tick={{ fontSize: 12 }}
+              />
+              <YAxis tick={{ fontSize: 12 }} />
+              <Tooltip
+                formatter={(value: unknown) => fmtCurrency(Number(value), currency, numLocale)}
+              />
+              {trendCategories.map((name, index) => (
+                <Line
+                  key={name}
+                  dataKey={name}
+                  stroke={PIE_COLORS[index % PIE_COLORS.length]!}
+                  strokeWidth={2}
+                  aria-label={l10n.getString(`sales-report-category-${name}`)}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        )}
+    </Card>
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesReportForecast({ l10n, categoryForecast, currency, numLocale }: {
+  l10n: SalesReportL10n;
+  categoryForecast: CategoryForecastRow[];
+  currency: string;
+  numLocale: string;
+}) {
+  return (
+
+  <Card shadow="sm" className="sales-report-chart-card">
+    <Localized id="sales-report-demand-forecast">
+      <h2 className="sales-report-section-title">Demand Forecast</h2>
+    </Localized>
+    {categoryForecast.length === 0 ? (
+      <p className="sales-report-no-data">
+        <Localized id="no-results">
+          <span>No results</span>
+        </Localized>
+      </p>
+    ) : (
+      <>
+        <table className="sales-report-forecast-table">
+          <thead>
+            <tr>
+              <th><Localized id="sales-report-demand-forecast-category"><span>Category</span></Localized></th>
+              <th><Localized id="sales-report-demand-forecast-avg"><span>Avg / period</span></Localized></th>
+              <th><Localized id="sales-report-demand-forecast-trend"><span>Trend</span></Localized></th>
+              <th><Localized id="sales-report-demand-forecast-next"><span>Next period</span></Localized></th>
+            </tr>
+          </thead>
+          <tbody>
+            {categoryForecast.map((f, i) => (
+              <tr key={f.category_id ?? i}>
+                <td>{f.category_name}</td>
+                <td>{(f.recent_avg_units ?? 0).toFixed(1)}</td>
+                <td className={(f.trend_per_period ?? 0) < 0 ? 'sales-report-forecast-down' : 'sales-report-forecast-up'}>
+                  {(f.trend_per_period ?? 0) >= 0 ? '▲' : '▼'} {Math.abs(f.trend_per_period ?? 0).toFixed(1)}
+                </td>
+                <td>{f.forecast_units}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <ResponsiveContainer width="100%" height={250}>
+          <LineChart>
+            <XAxis
+              dataKey="period_start"
+              tick={{ fontSize: 12 }}
+            />
+            <YAxis tick={{ fontSize: 12 }} />
+            <Tooltip
+              formatter={(value: unknown) => fmtCurrency(Number(value), currency, numLocale)}
+            />
+            {categoryForecast.map((_row, index) => (
+              <Line
+                key={index}
+                dataKey="forecast"
+                stroke={PIE_COLORS[index % PIE_COLORS.length]!}
+                strokeWidth={2}
+                aria-label={l10n.getString('sales-report-category-forecast')}
+              />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </>
+    )}
+  </Card>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesReportHeatmap({ l10n, heatmap, currency, numLocale }: {
+  l10n: SalesReportL10n;
+  heatmap: HourlyHeatmapRow[];
+  currency: string;
+  numLocale: string;
+}) {
+  return (
+    <>
+  {/* Hourly Heatmap */}
+  <Card shadow="sm" className="sales-report-chart-card">
+    <Localized id="sales-report-hourly-heatmap">
+      <h2 className="sales-report-section-title">Busiest Hours</h2>
+    </Localized>
+    {heatmap.length === 0 ? (
+      <p className="sales-report-no-data">
+        <Localized id="heatmap-no-data">
+          <span>No data</span>
+        </Localized>
+      </p>
+    ) : (
+      <div className="sales-report-heatmap" role="grid" aria-label={requiredLocalized(l10n, 'sales-report-hourly-heatmap-aria')}>
+        {DAY_KEYS.map((dayKey, dayIdx) => (
+          <div key={dayKey} className="sales-report-heatmap-row" role="row">
+            <div className="sales-report-heatmap-day-label" role="rowheader">
+              <Localized id={`day-${dayKey}`}>
+                <span>{dayKey.charAt(0).toUpperCase() + dayKey.slice(1, 3)}</span>
+              </Localized>
+            </div>
+            {Array.from({ length: 24 }, (_, h) => {
+              // REP-06: one cell may carry several currency rows.
+              // Intensity tracks the display currency only; the label
+              // lists every currency's revenue for the cell.
+              const cells = heatmap.filter(
+                (c) => c.day_of_week === dayIdx && c.hour === h,
+              );
+              const value = cells.reduce(
+                (sum, c) => sum + (c.currency === currency ? c.total_minor : 0),
+                0,
+              );
+              const sales = cells.reduce((sum, c) => sum + c.sale_count, 0);
+              const amounts = cells
+                .map((c) => fmtCurrency(c.total_minor, c.currency, numLocale))
+                .join(' · ');
+              return (
+                <div
+                  key={h}
+                  className="sales-report-heatmap-cell"
+                  role="gridcell"
+                  // Both arms go through fmtCurrency. The empty arm used to
+                  // hardcode a dollar amount, so on an IDR till every empty
+                  // cell announced one while its non-empty sibling formatted
+                  // correctly. No test pinned either arm's text (2026-10-25).
+                  aria-label={`${dayKey.charAt(0).toUpperCase() + dayKey.slice(1, 3)} ${String(h).padStart(2, '0')}:00 - ${amounts || fmtCurrency(0, currency, numLocale)} (${sales} orders)`}
+                  style={{
+                    backgroundColor: value > 0 ? HEATMAP_COLORS[Math.min(Math.floor((value / 50000) * 7), 7)] : 'transparent',
+                  }}
+                >
+                  {sales > 0 ? sales : ''}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    )}
+  </Card>
+    </>
+  );
+}
+
 /** §B administrative gate — Reports lock while the subscription is not `active`. */
 export default function SalesReportScreen() {
   const { locked } = useAdminGate();
@@ -480,23 +1087,16 @@ const { sessionToken: rawToken } = useWorkspace();
     );
   }
 
-  const revenueKey =
-    view === 'daily' ? 'date' : view === 'weekly' ? 'week_start' : 'month';
+  const revenueKey = salesReportRevenueKey(view);
   const totalOrders = (revenueData ?? []).reduce(
     (s: number, r) => r.sale_count + s,
     0,
   );
 
-  const canCompareRevenue = comparePeriod
-    && !multiCurrencyPeriod
-    && !prevMultiCurrencyPeriod
-    && prevTotalRevenue > 0;
-  const revenueDelta = canCompareRevenue
-    ? ((totalRevenue - prevTotalRevenue) / prevTotalRevenue) * 100
-    : null;
-  const ordersDelta = comparePeriod && prevTotalOrders > 0
-    ? ((totalOrders - prevTotalOrders) / prevTotalOrders) * 100
-    : null;
+  const { revenueDelta, ordersDelta } = salesReportDeltas({
+    comparePeriod, multiCurrencyPeriod, prevMultiCurrencyPeriod,
+    prevTotalRevenue, totalRevenue, prevTotalOrders, totalOrders,
+  });
 
   // Rows are per (product, currency) and arrive in ONE cross-currency order, so
   // grouping preserves the backend's ranking INSIDE each denomination while the
@@ -519,86 +1119,20 @@ const { sessionToken: rawToken } = useWorkspace();
 
   return (
     <div className="sales-report" role="region" aria-label={requiredLocalized(l10n, 'sales-report-region-aria')}>
-      <div className="sales-report-header">
-        <Localized id="sales-report-title">
-          <h1 className="sales-report-title">Sales Report</h1>
-        </Localized>
-
-        <div className="sales-report-controls">
-          <label htmlFor="start-date" className="sales-report-label">
-            <Localized id="sales-report-start-date">Start</Localized>
-          </label>
-          <input
-            id="start-date"
-            type="date"
-            value={startDate}
-            onChange={(e) => { rangeTouched.current = true; setStartDate(e.target.value); }}
-            className="sales-report-input"
-            aria-label={requiredLocalized(l10n, 'sales-report-start-aria')}
-          />
-
-          <label htmlFor="end-date" className="sales-report-label">
-            <Localized id="sales-report-end-date">End</Localized>
-          </label>
-          <input
-            id="end-date"
-            type="date"
-            value={endDate}
-            onChange={(e) => { rangeTouched.current = true; setEndDate(e.target.value); }}
-            className="sales-report-input"
-            aria-label={requiredLocalized(l10n, 'sales-report-end-aria')}
-          />
-
-          <div
-            className="sales-report-view-toggle"
-            role="radiogroup"
-            aria-label={requiredLocalized(l10n, 'sales-report-view-aria')}
-          >
-            {(['daily', 'weekly', 'monthly'] as ViewMode[]).map((mode) => (
-              <button
-                key={mode}
-                className={`sales-report-view-btn ${view === mode ? 'active' : ''}`}
-                onClick={() => setView(mode)}
-                role="radio"
-                aria-checked={view === mode}
-                aria-label={l10n.getString(`sales-report-${mode}`)}
-              >
-                <Localized id={`sales-report-${mode}`}>
-                  {mode.charAt(0).toUpperCase() + mode.slice(1)}
-                </Localized>
-              </button>
-            ))}
-          </div>
-
-          <Button
-            variant={comparePeriod ? 'primary' : 'secondary'}
-            onClick={() => setComparePeriod((p) => !p)}
-            aria-label={comparePeriod ? (requiredLocalized(l10n, 'sales-report-compare-off-aria')) : (requiredLocalized(l10n, 'sales-report-compare-on-aria'))}
-            aria-pressed={comparePeriod}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true" style={{ marginRight: 'var(--space-1)' }}>
-              <line x1="12" y1="20" x2="12" y2="10" />
-              <line x1="18" y1="20" x2="18" y2="4" />
-              <line x1="6" y1="20" x2="6" y2="16" />
-            </svg>
-            <Localized id="sales-report-compare">Compare</Localized>
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={printReport}
-            aria-label={requiredLocalized(l10n, 'sales-report-print-aria')}
-          >
-            <Localized id="print">Print</Localized>
-          </Button>
-          <Button
-            variant="secondary"
-            onClick={exportCsv}
-            aria-label={requiredLocalized(l10n, 'sales-report-export-aria')}
-          >
-            <Localized id="sales-report-export-csv">Export CSV</Localized>
-          </Button>
-        </div>
-      </div>
+      <SalesReportHeader
+        l10n={l10n}
+        startDate={startDate}
+        setStartDate={setStartDate}
+        endDate={endDate}
+        setEndDate={setEndDate}
+        rangeTouched={rangeTouched}
+        view={view}
+        setView={setView}
+        comparePeriod={comparePeriod}
+        setComparePeriod={setComparePeriod}
+        printReport={printReport}
+        exportCsv={exportCsv}
+      />
 
       {error && (
         <p className="sales-report-error">
@@ -608,410 +1142,47 @@ const { sessionToken: rawToken } = useWorkspace();
         </p>
       )}
 
-      <Card shadow="sm" className="sales-report-chart-card">
-        <Localized id="sales-report-revenue-chart">
-          <h2 className="sales-report-section-title">Revenue</h2>
-        </Localized>
-        <ResponsiveContainer width="100%" height={300} data-testid="bar-chart">
-          <BarChart data={revenueData as unknown as Record<string, unknown>[]}>
-            <XAxis
-              dataKey={revenueKey}
-              tick={{ fontSize: 12 }}
-            />
-            <YAxis tick={{ fontSize: 12 }} />
-            <Tooltip
-                  formatter={(value: unknown) => fmtCurrency(Number(value), currency, numLocale)}
-            />
-            <Bar data-testid="bar"
-              dataKey="total_minor"
-              fill="var(--color-accent, #4f46e5)"
-              radius={[4, 4, 0, 0]}
-              aria-label={l10n.getString('sales-report-revenue-label')}
-            />
-          </BarChart>
-        </ResponsiveContainer>
-        <div className="sales-report-totals">
-          <span>
-            <Localized id="sales-report-total-revenue">Total</Localized>:{' '}
-            {multiCurrencyPeriod
-              ? revenueTotals.map((t) => fmtCurrency(t.total_minor, t.currency, numLocale)).join(' · ')
-              : fmtCurrency(totalRevenue, currency, numLocale)}
-            {revenueDelta !== null && (
-              <span className={`comparison-delta ${revenueDelta >= 0 ? 'comparison-delta--positive' : 'comparison-delta--negative'}`}>
-                <span>{revenueDelta >= 0 ? '▲' : '▼'}</span>
-                <span>{Math.abs(revenueDelta).toFixed(1)}%</span>
-                <span style={{ fontWeight: 400, opacity: 0.6, fontSize: '0.85em' }}>
-                  vs {fmtCurrency(prevTotalRevenue, currency, numLocale)}
-                </span>
-              </span>
-            )}
-          </span>
-          <span>
-            <Localized id="sales-report-total-orders">Orders</Localized>:{' '}
-            {totalOrders}
-            {ordersDelta !== null && (
-              <span className={`comparison-delta ${ordersDelta >= 0 ? 'comparison-delta--positive' : 'comparison-delta--negative'}`}>
-                <span>{ordersDelta >= 0 ? '▲' : '▼'}</span>
-                <span>{Math.abs(ordersDelta).toFixed(1)}%</span>
-                <span style={{ fontWeight: 400, opacity: 0.6, fontSize: '0.85em' }}>
-                  vs {prevTotalOrders}
-                </span>
-              </span>
-            )}
-          </span>
-          {/* HPP exposure: gross profit per period (daily, weekly, monthly) */}
-          {(revenueData ?? []).length > 0 && (() => {
-            const profitTotals = sumGrossProfitByCurrency(revenueData);
-            return (
-              <span>
-                <Localized id="sales-report-total-gross-profit">Gross Profit</Localized>:{' '}
-                {profitTotals.map((t) => fmtCurrency(t.gross_profit_minor, t.currency, numLocale)).join(' · ')}
-                <span className={`comparison-delta ${profitTotals.every((t) => t.gross_profit_minor >= 0) ? 'comparison-delta--positive' : 'comparison-delta--negative'}`}>
-                  <span>
-                    {profitTotals.length === 1 && totalRevenue > 0
-                      ? `(${((profitTotals[0]!.gross_profit_minor / totalRevenue) * 100).toFixed(1)}%)`
-                      : ''}
-                  </span>
-                </span>
-              </span>
-            );
-          })()}
-          {/* REP-04: refunds netted into net revenue for the period */}
-          {(revenueData ?? []).length > 0 && (() => {
-            const netTotals = sumNetRevenueByCurrency(revenueData);
-            if (!netTotals.some((t) => t.refund_minor > 0)) return null;
-            return (
-              <>
-                <span>
-                  <Localized id="sales-report-total-refunds">Refunds</Localized>:{' '}
-                  {netTotals.map((t) => fmtCurrency(t.refund_minor, t.currency, numLocale)).join(' · ')}
-                </span>
-                <span>
-                  <Localized id="sales-report-total-net-revenue">Net Revenue</Localized>:{' '}
-                  {netTotals.map((t) => fmtCurrency(t.net_revenue_minor, t.currency, numLocale)).join(' · ')}
-                </span>
-              </>
-            );
-          })()}
-        </div>
-      </Card>
+      <SalesReportRevenueCard
+        l10n={l10n}
+        revenueData={revenueData}
+        revenueKey={revenueKey}
+        currency={currency}
+        numLocale={numLocale}
+        multiCurrencyPeriod={multiCurrencyPeriod}
+        revenueTotals={revenueTotals}
+        totalRevenue={totalRevenue}
+        revenueDelta={revenueDelta}
+        prevTotalRevenue={prevTotalRevenue}
+        totalOrders={totalOrders}
+        ordersDelta={ordersDelta}
+        prevTotalOrders={prevTotalOrders}
+      />
 
-      {/* Top Products */}
-      <Card shadow="sm" className="sales-report-chart-card">
-        <div className="sales-report-top-products-header">
-          <Localized id="sales-report-top-products">
-            <h2 className="sales-report-section-title">Top Products</h2>
-          </Localized>
-          <div className="sales-report-rank-toggle" role="radiogroup" aria-label={requiredLocalized(l10n, 'sales-report-top-rank-aria')}>
-            <div className="sales-report-rank-option">
-              <input
-                type="radio"
-                name="rank-by"
-                checked={!rankByProfit}
-                onChange={() => setRankByProfit(false)}
-                aria-label={requiredLocalized(l10n, 'sales-report-top-rank-revenue-aria')}
-              />
-              <Localized id="sales-report-top-rank-revenue-aria"><span>Rank by revenue</span></Localized>
-            </div>
-            <div className="sales-report-rank-option">
-              <input
-                type="radio"
-                name="rank-by"
-                checked={rankByProfit}
-                onChange={() => setRankByProfit(true)}
-                aria-label={requiredLocalized(l10n, 'sales-report-top-rank-profit-aria')}
-              />
-              <Localized id="sales-report-top-rank-profit-aria"><span>Rank by gross profit</span></Localized>
-            </div>
-          </div>
-        </div>
-        {topProducts.length === 0 ? (
-          <p className="sales-report-no-data">
-            <Localized id="no-results">
-              <span>No results</span>
-            </Localized>
-          </p>
-        ) : (
-          // One table per currency. The rows are per (product, currency) and the
-          // backend orders them by minor value ACROSS denominations, so a shared
-          // table numbered Rp 1.000.000 above $5.000,00 and called the rupiah row
-          // '#1'. The print sheets already split per currency
-          // (salesReportPrint.ts), so the screen now matches its own paper.
-          topProductGroups.map((group) => {
-            const multi = topProductGroups.length > 1;
-            return (
-              <div className="sales-report-top-products-table" key={group.currency}>
-                <table aria-label={multi ? `${requiredLocalized(l10n, 'sales-report-top-products')} (${group.currency})` : undefined}>
-                  {multi && <caption className="sales-report-top-currency">{group.currency}</caption>}
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th><Localized id="top-products-name"><span>Name</span></Localized></th>
-                      <th><Localized id="top-products-quantity"><span>Qty</span></Localized></th>
-                      <th><Localized id="top-products-revenue"><span>Revenue</span></Localized></th>
-                      <th><Localized id="top-products-gross-profit"><span>Gross Profit</span></Localized></th>
-                      <th><Localized id="top-products-margin"><span>Margin</span></Localized></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {group.rows.map((p, i) => (
-                      <tr key={`${group.currency}-${p.product_id ?? i}`}>
-                        <td>{i + 1}</td>
-                        <td>{p.name}</td>
-                        <td>{p.total_qty}</td>
-                        <td>{fmtCurrency(p.total_minor, p.currency ?? currency, numLocale)}</td>
-                        <td className={p.gross_profit_minor < 0 ? 'sales-report-top-negative' : ''}>
-                          {fmtCurrency(p.gross_profit_minor, p.currency ?? currency, numLocale)}
-                        </td>
-                        <td>{(p.gross_margin_percent ?? 0).toFixed(1)}%</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          })
-        )}
-      </Card>
+      <SalesReportTopProducts
+        l10n={l10n}
+        rankByProfit={rankByProfit}
+        setRankByProfit={setRankByProfit}
+        topProducts={topProducts}
+        topProductGroups={topProductGroups}
+        currency={currency}
+        numLocale={numLocale}
+      />
 
-      <div className="sales-report-columns">
-        <Card shadow="sm" className="sales-report-chart-card">
-          <Localized id="sales-report-category-breakdown">
-            <h2 className="sales-report-section-title">By Category</h2>
-          </Localized>
-          {categoryBreakdown.length === 0 ? (
-            <p className="sales-report-no-data">
-              <Localized id="no-results">
-                <span>No results</span>
-              </Localized>
-            </p>
-            ) : (
-              categoryGroups.map((group) => (
-                <div
-                  key={group.code}
-                  className="sales-report-category-group"
-                  data-testid={'sales-report-category-' + group.code}
-                >
-                  {categoryGroups.length > 1 && (
-                    <span className="sales-report-category-currency">{group.code}</span>
-                  )}
-                  <ResponsiveContainer width="100%" height={250}>
-                    <PieChart>
-                      <Pie
-                        data={group.rows}
-                        dataKey="total_minor"
-                        nameKey="category_name"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={80}
-                        label={(...args: unknown[]) =>
-                          `${String((args[0] as Record<string, unknown>)['category_name'] ?? '')} ${Number((args[0] as Record<string, unknown>)['percentage']).toFixed(0)}%`
-                        }
-                      >
-                        {group.rows.map((_, i) => (
-                          <Cell
-                            key={i}
-                            fill={PIE_COLORS[i % PIE_COLORS.length]!}
-                          />
-                         ))}
-                      </Pie>
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-              ))
-            )}
-        </Card>
+      <SalesReportColumns
+        l10n={l10n}
+        categoryBreakdown={categoryBreakdown}
+        categoryGroups={categoryGroups}
+        categoryPopularity={categoryPopularity}
+        popularityTrend={popularityTrend}
+        trendData={trendData}
+        trendCategories={trendCategories}
+        currency={currency}
+        numLocale={numLocale}
+      />
 
-        {/* Category Popularity Leaderboard */}
-        <Card shadow="sm" className="sales-report-chart-card">
-          <Localized id="sales-report-category-popularity">
-            <h2 className="sales-report-section-title">Category Popularity</h2>
-          </Localized>
-          {categoryPopularity.length === 0 ? (
-            <p className="sales-report-no-data">
-              <Localized id="no-results">
-                <span>No results</span>
-              </Localized>
-            </p>
-          ) : (
-            <table className="sales-report-popularity-table">
-              <thead>
-                <tr>
-                  <th><Localized id="sales-report-category-popularity-category"><span>Category</span></Localized></th>
-                  <th><Localized id="sales-report-category-popularity-products"><span>Products</span></Localized></th>
-                  <th><Localized id="sales-report-category-popularity-mean"><span>Popularity</span></Localized></th>
-                  <th><Localized id="sales-report-category-popularity-top"><span>Top Sellers</span></Localized></th>
-                </tr>
-              </thead>
-              <tbody>
-                {categoryPopularity.map((cat, i) => (
-                  <tr key={cat.category_id ?? i}>
-                    <td>{cat.category_name ?? l10n.getString('sales-report-category-popularity-uncategorized')}</td>
-                    <td>{cat.product_count}</td>
-                    <td>{(cat.catalog_ratio ?? 0).toFixed(1)}×</td>
-                    <td>{(cat.top_products as Array<{ name: string; rank: number }>).length > 0
-                      ? (cat.top_products as Array<{ name: string; rank: number }>).map(p => `${p.rank}. ${p.name}`).join(' · ')
-                      : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </Card>
+      <SalesReportForecast l10n={l10n} categoryForecast={categoryForecast} currency={currency} numLocale={numLocale} />
 
-        <Card shadow="sm" className="sales-report-chart-card">
-          <Localized id="sales-report-popularity-trend">
-            <h2 className="sales-report-section-title">Popularity Trend</h2>
-          </Localized>
-          {popularityTrend.length === 0 ? (
-            <p className="sales-report-no-data">
-              <Localized id="no-results">
-                <span>No results</span>
-              </Localized>
-            </p>
-            ) : (
-              <ResponsiveContainer width="100%" height={250}>
-                <LineChart data={trendData as unknown as Record<string, unknown>[]}>
-                  <XAxis
-                    dataKey="period_start"
-                    tick={{ fontSize: 12 }}
-                  />
-                  <YAxis tick={{ fontSize: 12 }} />
-                  <Tooltip
-                    formatter={(value: unknown) => fmtCurrency(Number(value), currency, numLocale)}
-                  />
-                  {trendCategories.map((name, index) => (
-                    <Line
-                      key={name}
-                      dataKey={name}
-                      stroke={PIE_COLORS[index % PIE_COLORS.length]!}
-                      strokeWidth={2}
-                      aria-label={l10n.getString(`sales-report-category-${name}`)}
-                    />
-                  ))}
-                </LineChart>
-              </ResponsiveContainer>
-            )}
-        </Card>
-      </div>
-
-      <Card shadow="sm" className="sales-report-chart-card">
-        <Localized id="sales-report-demand-forecast">
-          <h2 className="sales-report-section-title">Demand Forecast</h2>
-        </Localized>
-        {categoryForecast.length === 0 ? (
-          <p className="sales-report-no-data">
-            <Localized id="no-results">
-              <span>No results</span>
-            </Localized>
-          </p>
-        ) : (
-          <>
-            <table className="sales-report-forecast-table">
-              <thead>
-                <tr>
-                  <th><Localized id="sales-report-demand-forecast-category"><span>Category</span></Localized></th>
-                  <th><Localized id="sales-report-demand-forecast-avg"><span>Avg / period</span></Localized></th>
-                  <th><Localized id="sales-report-demand-forecast-trend"><span>Trend</span></Localized></th>
-                  <th><Localized id="sales-report-demand-forecast-next"><span>Next period</span></Localized></th>
-                </tr>
-              </thead>
-              <tbody>
-                {categoryForecast.map((f, i) => (
-                  <tr key={f.category_id ?? i}>
-                    <td>{f.category_name}</td>
-                    <td>{(f.recent_avg_units ?? 0).toFixed(1)}</td>
-                    <td className={(f.trend_per_period ?? 0) < 0 ? 'sales-report-forecast-down' : 'sales-report-forecast-up'}>
-                      {(f.trend_per_period ?? 0) >= 0 ? '▲' : '▼'} {Math.abs(f.trend_per_period ?? 0).toFixed(1)}
-                    </td>
-                    <td>{f.forecast_units}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <ResponsiveContainer width="100%" height={250}>
-              <LineChart>
-                <XAxis
-                  dataKey="period_start"
-                  tick={{ fontSize: 12 }}
-                />
-                <YAxis tick={{ fontSize: 12 }} />
-                <Tooltip
-                  formatter={(value: unknown) => fmtCurrency(Number(value), currency, numLocale)}
-                />
-                {categoryForecast.map((_row, index) => (
-                  <Line
-                    key={index}
-                    dataKey="forecast"
-                    stroke={PIE_COLORS[index % PIE_COLORS.length]!}
-                    strokeWidth={2}
-                    aria-label={l10n.getString('sales-report-category-forecast')}
-                  />
-                ))}
-              </LineChart>
-            </ResponsiveContainer>
-          </>
-        )}
-      </Card>
-
-      {/* Hourly Heatmap */}
-      <Card shadow="sm" className="sales-report-chart-card">
-        <Localized id="sales-report-hourly-heatmap">
-          <h2 className="sales-report-section-title">Busiest Hours</h2>
-        </Localized>
-        {heatmap.length === 0 ? (
-          <p className="sales-report-no-data">
-            <Localized id="heatmap-no-data">
-              <span>No data</span>
-            </Localized>
-          </p>
-        ) : (
-          <div className="sales-report-heatmap" role="grid" aria-label={requiredLocalized(l10n, 'sales-report-hourly-heatmap-aria')}>
-            {DAY_KEYS.map((dayKey, dayIdx) => (
-              <div key={dayKey} className="sales-report-heatmap-row" role="row">
-                <div className="sales-report-heatmap-day-label" role="rowheader">
-                  <Localized id={`day-${dayKey}`}>
-                    <span>{dayKey.charAt(0).toUpperCase() + dayKey.slice(1, 3)}</span>
-                  </Localized>
-                </div>
-                {Array.from({ length: 24 }, (_, h) => {
-                  // REP-06: one cell may carry several currency rows.
-                  // Intensity tracks the display currency only; the label
-                  // lists every currency's revenue for the cell.
-                  const cells = heatmap.filter(
-                    (c) => c.day_of_week === dayIdx && c.hour === h,
-                  );
-                  const value = cells.reduce(
-                    (sum, c) => sum + (c.currency === currency ? c.total_minor : 0),
-                    0,
-                  );
-                  const sales = cells.reduce((sum, c) => sum + c.sale_count, 0);
-                  const amounts = cells
-                    .map((c) => fmtCurrency(c.total_minor, c.currency, numLocale))
-                    .join(' · ');
-                  return (
-                    <div
-                      key={h}
-                      className="sales-report-heatmap-cell"
-                      role="gridcell"
-                      // Both arms go through fmtCurrency. The empty arm used to
-                      // hardcode a dollar amount, so on an IDR till every empty
-                      // cell announced one while its non-empty sibling formatted
-                      // correctly. No test pinned either arm's text (2026-10-25).
-                      aria-label={`${dayKey.charAt(0).toUpperCase() + dayKey.slice(1, 3)} ${String(h).padStart(2, '0')}:00 - ${amounts || fmtCurrency(0, currency, numLocale)} (${sales} orders)`}
-                      style={{
-                        backgroundColor: value > 0 ? HEATMAP_COLORS[Math.min(Math.floor((value / 50000) * 7), 7)] : 'transparent',
-                      }}
-                    >
-                      {sales > 0 ? sales : ''}
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
+      <SalesReportHeatmap l10n={l10n} heatmap={heatmap} currency={currency} numLocale={numLocale} />
 
     </div>
   );

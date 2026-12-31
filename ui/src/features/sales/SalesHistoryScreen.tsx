@@ -90,6 +90,8 @@ function compareSales(a: SaleListItem, b: SaleListItem, sortKey: SalesSortKey, s
  */
 const SALES_FETCH_LIMIT = 500;
 
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
+
 /** The four states `SaleStatus` serialises to -- see foundation/src/enums.rs:39-47.
  *  This screen compared against capitalised spellings ('Completed', 'Pending') while the
  *  wire value is lowercase, so nothing matched. Every sale therefore took the `default`
@@ -204,7 +206,7 @@ function SwipeableOrderRow({
           // NSFP it carried was unreachable by keyboard and invisible to screen
           // readers. The shared Tooltip + an explicit aria-label is what the rest
           // of the app uses for the same job (SettingsNavTree.tsx:625,
-          // EmailReportSettings.tsx:451) and what the guard exists to enforce.
+          // EmailReportSettings.tsx:853) and what the guard exists to enforce.
           <Tooltip content={`Faktur Pajak: ${sale.fakturPajak}`}>
             <span
               className="sales-history-faktur-badge"
@@ -288,6 +290,1806 @@ export interface SalesHistoryScreenProps {
   onBack?: () => void;
   /** Hide the screen's own <h1> when the host (e.g. the Store POS sub-view) already renders the page title in its header bar. */
   hideTitle?: boolean;
+}
+
+
+interface SalesHistoryPullIndicatorProps {
+  pullState: ReturnType<typeof usePullToRefresh>['state'];
+  pullDistance: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryPullIndicator({
+  pullState,
+  pullDistance,
+}: SalesHistoryPullIndicatorProps) {
+  return (
+    <>
+      {/* P7-3: Pull-to-refresh indicator */}
+      {pullState !== 'idle' && (
+        <div
+          className="sales-history-pull-indicator"
+          style={{
+            transform: `translateY(${pullDistance}px)`,
+            opacity: Math.min(1, pullDistance / 60),
+          }}
+        >
+          {pullState === 'pulling' && (
+            <Localized id="sales-history-pull-to-refresh">
+              <span>Pull down to refresh</span>
+            </Localized>
+          )}
+          {pullState === 'ready' && (
+            <Localized id="sales-history-release-to-refresh">
+              <span>Release to refresh</span>
+            </Localized>
+          )}
+          {pullState === 'loading' && <span className="sales-history-refresh-spinner" />}
+        </div>
+      )}
+    </>
+  );
+}
+
+interface SalesHistoryHeaderProps {
+  hideTitle: boolean | undefined;
+  onBack: (() => void) | undefined;
+  loading: boolean;
+  filteredSales: SaleListItem[];
+  pageSize: number;
+  safePage: number;
+  totalPages: number;
+  csvExporting: boolean;
+  handleExportCsv: () => Promise<void>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryHeader({
+  hideTitle,
+  onBack,
+  loading,
+  filteredSales,
+  pageSize,
+  safePage,
+  totalPages,
+  csvExporting,
+  handleExportCsv,
+}: SalesHistoryHeaderProps) {
+  const { l10n } = useLocalization();
+  return (
+    <div className={`sales-history-header${hideTitle ? ' sales-history-header--toolbar' : ''}`}>
+      <div className="sales-history-header-left">
+        {onBack && (
+          <button
+            type="button"
+            className="sales-history-back-btn"
+            onClick={onBack}
+            aria-label={requiredLocalized(l10n, 'back')}
+            data-testid="sales-history-back-btn"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18" aria-hidden="true">
+              <line x1="19" y1="12" x2="5" y2="12" />
+              <polyline points="12 19 5 12 12 5" />
+            </svg>
+          </button>
+        )}
+        {!hideTitle && (
+          <Localized id="sales-history-title">
+            <h1 className="sales-history-title">Sales History</h1>
+          </Localized>
+        )}
+        {!loading && (
+          <span className="sales-history-count">
+            <Localized id="sales-history-count" vars={{ count: filteredSales.length }}>
+              <>{filteredSales.length} sale{filteredSales.length !== 1 ? 's' : ''}</>
+            </Localized>
+          </span>
+        )}
+        {!loading && filteredSales.length > pageSize && (
+          <span className="sales-history-page-info">
+            <Localized id="sales-history-page-info" vars={{ current: safePage, total: totalPages }}>
+              <span>Page {safePage} of {totalPages}</span>
+            </Localized>
+          </span>
+        )}
+      </div>
+      <div className="sales-history-header-actions">
+        <Button
+          variant="primary"
+          size="sm"
+          className="sales-history-export-btn"
+          onClick={handleExportCsv}
+          disabled={csvExporting}
+          aria-label={l10n.getString('sales-history-export-csv')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          {csvExporting ? (
+            <Localized id="sales-history-exporting"><span>Exporting…</span></Localized>
+          ) : (
+            <Localized id="sales-history-export-csv"><span>Export CSV</span></Localized>
+          )}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+interface SalesHistoryTruncatedNoteProps {
+  loading: boolean;
+  salesTruncated: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryTruncatedNote({
+  loading,
+  salesTruncated,
+}: SalesHistoryTruncatedNoteProps) {
+  return (
+    <>
+      {/* The FETCH ceiling — deliberately not folded into the tier teaser, which
+          reports the date window instead. Both can be true at once, and only this one
+          means "the list on screen is short". */}
+      {!loading && salesTruncated && (
+        <p className="sales-history-truncated" data-testid="sales-history-truncated" role="status">
+          <Localized id="sales-history-truncated-note" vars={{ limit: SALES_FETCH_LIMIT }}>
+            <span>
+              Only the most recent {SALES_FETCH_LIMIT} sales are loaded. Older sales are not
+              shown, so the filters and the CSV export cover these rows only.
+            </span>
+          </Localized>
+        </p>
+      )}
+    </>
+  );
+}
+
+interface SalesHistoryFilterBarProps {
+  statusFilter: string;
+  setStatusFilter: React.Dispatch<React.SetStateAction<string>>;
+  dateFrom: string;
+  setDateFrom: React.Dispatch<React.SetStateAction<string>>;
+  dateTo: string;
+  setDateTo: React.Dispatch<React.SetStateAction<string>>;
+  cashierFilter: string;
+  setCashierFilter: React.Dispatch<React.SetStateAction<string>>;
+  staff: StaffMemberDto[];
+  hasActiveFilters: boolean;
+  handleClearFilters: () => void;
+  searchQuery: string;
+  setSearchQuery: React.Dispatch<React.SetStateAction<string>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryFilterBar({
+  statusFilter,
+  setStatusFilter,
+  dateFrom,
+  setDateFrom,
+  dateTo,
+  setDateTo,
+  cashierFilter,
+  setCashierFilter,
+  staff,
+  hasActiveFilters,
+  handleClearFilters,
+  searchQuery,
+  setSearchQuery,
+}: SalesHistoryFilterBarProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Filter bar ──────────────────────────────────────────── */}
+      <Localized id="sales-history-filter-aria" attrs={{ 'aria-label': true }}>
+        <div className="sales-history-filters" role="search" aria-label={l10n.getString('filter-sales-aria')}>
+          {/* Status filter chips */}
+          <Localized id="sales-history-status-label">
+            <span className="sales-history-sr-only"><span>Status</span></span>
+          </Localized>
+          <Localized id="sales-history-status-filter-aria" attrs={{ 'aria-label': true }}>
+            <div className="sales-history-filter-chips" role="radiogroup" aria-label={l10n.getString('filter-status-aria')}>
+              {STATUS_OPTIONS.map((opt) => {
+                const statusIds: Record<string, string> = {
+                  'All': 'sales-history-status-all',
+                  'Completed': 'sales-history-status-completed',
+                  'Pending': 'sales-history-status-pending',
+                  'Voided': 'sales-history-status-voided',
+                };
+                return (
+                  <Localized id={statusIds[opt] ?? opt} key={opt}>
+                    <button
+                      type="button"
+                      role="radio"
+                      className={`sales-history-chip ${statusFilter === opt ? 'sales-history-chip--active' : ''}`}
+                      onClick={() => setStatusFilter(opt)}
+                      aria-checked={statusFilter === opt}
+                    >
+                      <span>{opt}</span>
+                    </button>
+                  </Localized>
+                );
+              })}
+            </div>
+          </Localized>
+
+          {/* Cohesive date range pairing */}
+          <div className="sales-history-date-range">
+            <svg
+              className="sales-history-date-icon"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              width="14"
+              height="14"
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+              <line x1="16" y1="2" x2="16" y2="6" />
+              <line x1="8" y1="2" x2="8" y2="6" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+            </svg>
+            <Localized id="sales-history-from-label">
+              <label className="sales-history-sr-only" htmlFor="sh-date-from"><span>From</span></label>
+            </Localized>
+            <Localized id="sales-history-date-from-aria" attrs={{ 'aria-label': true }}>
+              <input
+                id="sh-date-from"
+                type="date"
+                className="sales-history-filter-date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                aria-label={l10n.getString('from-date-aria')}
+              />
+            </Localized>
+            <span className="sales-history-date-sep" aria-hidden="true">&ndash;</span>
+            <Localized id="sales-history-to-label">
+              <label className="sales-history-sr-only" htmlFor="sh-date-to"><span>To</span></label>
+            </Localized>
+            <Localized id="sales-history-date-to-aria" attrs={{ 'aria-label': true }}>
+              <input
+                id="sh-date-to"
+                type="date"
+                className="sales-history-filter-date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                aria-label={l10n.getString('to-date-aria')}
+              />
+            </Localized>
+          </div>
+
+          {/* Cashier filter dropdown */}
+          <div className="sales-history-select-wrap">
+            <Localized id="sales-history-cashier-label">
+              <label className="sales-history-sr-only" htmlFor="sh-cashier"><span>Cashier</span></label>
+            </Localized>
+            <Localized id="sales-history-cashier-aria" attrs={{ 'aria-label': true }}>
+              <select
+                id="sh-cashier"
+                className="sales-history-filter-select"
+                value={cashierFilter}
+                onChange={(e) => setCashierFilter(e.target.value)}
+                aria-label={l10n.getString('filter-cashier-aria')}
+              >
+                <Localized id="sales-history-cashier-all">
+                  <option value=""><span>All Cashiers</span></option>
+                </Localized>
+                {staff.map((m) => (
+                  <option key={m.id} value={m.id}>{m.display_name}</option>
+                ))}
+              </select>
+            </Localized>
+            <svg className="sales-history-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </div>
+
+          {/* Reset / Clear filters button */}
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="sales-history-clear-filters-btn"
+              onClick={handleClearFilters}
+              aria-label={requiredLocalized(l10n, 'sales-history-clear-filters')}
+              data-testid="sales-history-clear-filters-btn"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+              <Localized id="sales-history-clear-filters">
+                <span>Clear filters</span>
+              </Localized>
+            </button>
+          )}
+
+          {/* Search (moved to the right) */}
+          <div className="sales-history-search-group">
+            <Localized id="sales-history-search-label">
+              <label className="sales-history-sr-only" htmlFor="sh-search"><span>Search</span></label>
+            </Localized>
+            <div className="sales-history-search-wrap">
+              <svg
+                className="sales-history-search-icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                width="15"
+                height="15"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <Localized id="sales-history-search-placeholder" attrs={{ placeholder: true }}>
+                <Localized id="sales-history-search-aria" attrs={{ 'aria-label': true }}>
+                  <input
+                    id="sh-search"
+                    type="text"
+                    className="sales-history-filter-input"
+                    placeholder="Search sale ID, payment, cashier…"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    aria-label={l10n.getString('search-aria')}
+                  />
+                </Localized>
+              </Localized>
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="sales-history-search-clear-btn"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={requiredLocalized(l10n, 'retail-search-clear-aria')}
+                  data-testid="sales-history-search-clear-btn"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="13" height="13" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18" />
+                    <line x1="6" y1="6" x2="18" y2="18" />
+                  </svg>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </Localized>
+    </>
+  );
+}
+
+interface SalesHistoryStaffUnknownProps {
+  staffUnknown: boolean;
+  load: () => Promise<void>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryStaffUnknown({
+  staffUnknown,
+  load,
+}: SalesHistoryStaffUnknownProps) {
+  return (
+    <>
+      {/* ── The roster read that did not answer ────────────── */}
+      {/* The Cashier filter and every cashier name on this screen are built from
+           one list. A failed read emptied it silently, so the filter offered only
+           'All Cashiers' -- a claim about the store's roster rather than about
+           this screen's knowledge -- and the table fell back to truncated ids.
+           list_staff_scoped requires STAFF_READ (crates/kasirmu-bridge/src/staff.rs:349),
+           so a refused read is an expected outcome for a session that may still
+           read sales history; it is not a malfunction to be papered over. */}
+      {staffUnknown && (
+        <div className="sales-history-staff-unknown" role="alert">
+          <Localized id="sales-history-staff-unknown">
+            <span>Cashier names could not be loaded</span>
+          </Localized>
+          <Button variant="secondary" size="sm" onClick={() => { void load(); }}>
+            <Localized id="retry"><span>Retry</span></Localized>
+          </Button>
+        </div>
+      )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryLoadingSkeleton() {
+  return (
+      <div className="sales-history-loading-skeleton" aria-hidden="true">
+        <div className="sales-history-header">
+          <Skeleton variant="block" width="10rem" height="1.75rem" />
+          <Skeleton variant="block" width="7rem" height="2rem" />
+        </div>
+        <div className="sales-history-filters">
+          <div>
+            <Skeleton width="3rem" height="0.75rem" />
+            <Skeleton variant="block" width="12.5rem" height="2.125rem" className="sales-history-skeleton-round" />
+          </div>
+          <div>
+            <Skeleton width="3rem" height="0.75rem" />
+            <div className="sales-history-skeleton-chips">
+              {[0, 1, 2, 3].map((i) => (
+                <Skeleton key={i} variant="block" width="4rem" height="1.75rem" className="sales-history-skeleton-pill" />
+              ))}
+            </div>
+          </div>
+          {[0, 1, 2].map((g) => (
+            <div key={g}>
+              <Skeleton width="2.5rem" height="0.75rem" />
+              <Skeleton variant="block" width="7rem" height="2.125rem" className="sales-history-skeleton-round" />
+            </div>
+          ))}
+        </div>
+        <div className="sales-history-table-wrap">
+          <table className="sales-history-table" aria-hidden="true">
+            <thead>
+              <tr>
+                {['Receipt', 'Date', 'Total', 'Items', 'Status', 'Payment', 'Cashier', ''].map((_, i) => (
+                  <th key={i}><Skeleton width="4rem" height="0.75rem" /></th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>{Array.from({ length: 5 }, (_, r) => (
+                <tr key={r}>
+                  <td><Skeleton width="6rem" height="0.875rem" /></td>
+                  <td><Skeleton width="7rem" height="0.875rem" /></td>
+                  <td><Skeleton width="4rem" height="0.875rem" /></td>
+                  <td><Skeleton width="2rem" height="0.875rem" /></td>
+                  <td><Skeleton variant="block" width="4.5rem" height="1.125rem" className="sales-history-skeleton-pill" /></td>
+                  <td><Skeleton width="4rem" height="0.875rem" /></td>
+                  <td><Skeleton width="5rem" height="0.875rem" /></td>
+                  <td className="sales-history-cell-actions">
+                    <Skeleton variant="block" width="3rem" height="1.375rem" className="sales-history-skeleton-round" />
+                  </td>
+                </tr>
+              ))}
+</tbody>
+          </table>
+        </div>
+      </div>
+  );
+}
+
+interface SalesHistorySortHeaderCellProps {
+  columnKey: SalesSortKey;
+  labelId: string;
+  fallback: string;
+  sortKey: SalesSortKey;
+  sortAsc: boolean;
+  toggleSort: (key: SalesSortKey) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistorySortHeaderCell({
+  columnKey,
+  labelId,
+  fallback,
+  sortKey,
+  sortAsc,
+  toggleSort,
+}: SalesHistorySortHeaderCellProps) {
+  return (
+    <th className="sales-history-th" aria-sort={sortKey === columnKey ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
+      <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort(columnKey)}>
+        <Localized id={labelId}><span>{fallback}</span></Localized>
+        {sortKey === columnKey && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
+      </button>
+    </th>
+  );
+}
+
+interface SalesHistoryTableSectionProps {
+  loading: boolean;
+  loadError: string | null;
+  sales: SaleListItem[];
+  filteredSales: SaleListItem[];
+  salesHistoryCapped: boolean;
+  openUpgradePricing: () => void;
+  handleClearFilters: () => void;
+  sortKey: SalesSortKey;
+  sortAsc: boolean;
+  toggleSort: (key: SalesSortKey) => void;
+  paginatedSales: SaleListItem[];
+  canVoidSale: boolean;
+  openDetail: (id: string) => Promise<void>;
+  handleOpenVoid: (sale: SaleListItem) => void;
+  cashierName: (userId: string | null) => string;
+  storeTz: string | null;
+  numLocale: string;
+  load: () => Promise<void>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryTableSection({
+  loading,
+  loadError,
+  sales,
+  filteredSales,
+  salesHistoryCapped,
+  openUpgradePricing,
+  handleClearFilters,
+  sortKey,
+  sortAsc,
+  toggleSort,
+  paginatedSales,
+  canVoidSale,
+  openDetail,
+  handleOpenVoid,
+  cashierName,
+  storeTz,
+  numLocale,
+  load,
+}: SalesHistoryTableSectionProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Table ───────────────────────────────────────────────── */}
+      {loading ? (
+          <SalesHistoryLoadingSkeleton />
+      ) : loadError && sales.length === 0 ? (
+        <Card shadow="sm">
+          <div className="sales-history-empty">
+            <ErrorState
+              title={loadError}
+              headingLevel={2}
+              onRetry={() => { load(); }}
+              retryLabel={requiredLocalized(l10n, 'retry')}
+            />
+          </div>
+        </Card>
+      ) : filteredSales.length === 0 ? (
+        <>
+          <Card shadow="sm">
+            <div className="sales-history-empty">
+              {sales.length === 0 ? (
+                <EmptyState
+                  icon={<NoSalesIcon />}
+                  headingLevel={2}
+                  title={requiredLocalized(l10n, 'sales-history-empty')}
+                />
+              ) : (
+                <EmptyState
+                  icon={<NotFoundIcon />}
+                  headingLevel={2}
+                  title={requiredLocalized(l10n, 'sales-history-empty-filtered')}
+                  action={{
+                    label: requiredLocalized(l10n, 'sales-history-clear-filters'),
+                    onClick: handleClearFilters,
+                  }}
+                />
+              )}
+            </div>
+          </Card>
+          {/* C1.2: history exists but everything fell outside the tier's
+              window (Free = 3 months) — surface the upgrade teaser. */}
+          {salesHistoryCapped && sales.length > 0 && (
+            <SalesHistoryCapTeaser onUpgrade={openUpgradePricing} />
+          )}
+        </>
+      ) : (
+        <div className="sales-history-table-wrap">
+          <Localized id="sales-history-table-aria" attrs={{ 'aria-label': true }}>
+            <table className="sales-history-table" aria-label={l10n.getString('sales-history-aria')}>
+            <thead>
+              {/*
+                ⚠️ Do NOT wrap these <th> cells in <Localized>, as the six sortable
+                ones originally were: Fluent's Localized replaces an element child's
+                CONTENT with the translation, so wrapping the <th> deleted the sort
+                <button> inside it and column sorting was unreachable in the UI
+                (the aria-sort attribute still moved, so nothing failed loudly).
+                The label span is localized INSIDE the button instead — measured
+                2026-12-26 while adding the sort cases.
+              */}
+              <tr>
+                <SalesHistorySortHeaderCell
+                  columnKey="id"
+                  labelId="sales-history-col-receipt"
+                  fallback="Receipt"
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  toggleSort={toggleSort}
+                />
+                <SalesHistorySortHeaderCell
+                  columnKey="createdAt"
+                  labelId="sales-history-col-date"
+                  fallback="Date"
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  toggleSort={toggleSort}
+                />
+                <SalesHistorySortHeaderCell
+                  columnKey="total"
+                  labelId="sales-history-col-total"
+                  fallback="Total"
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  toggleSort={toggleSort}
+                />
+                <SalesHistorySortHeaderCell
+                  columnKey="lineCount"
+                  labelId="sales-history-col-items"
+                  fallback="Items"
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  toggleSort={toggleSort}
+                />
+                <SalesHistorySortHeaderCell
+                  columnKey="status"
+                  labelId="sales-history-col-status"
+                  fallback="Status"
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  toggleSort={toggleSort}
+                />
+                <SalesHistorySortHeaderCell
+                  columnKey="paymentMethod"
+                  labelId="sales-history-col-payment"
+                  fallback="Payment"
+                  sortKey={sortKey}
+                  sortAsc={sortAsc}
+                  toggleSort={toggleSort}
+                />
+                <Localized id="sales-history-col-cashier">
+                  <th><span>Cashier</span></th>
+                </Localized>
+                {/* The header cell must contain text a screen reader can see:
+                    aria-label on an otherwise-empty <th> is reported by axe as
+                    empty-table-header (measured live on the Store POS History
+                    view, 1440x900). A visually hidden span labels the column
+                    without opening a visible Actions column. */}
+                <th>
+                  <span className="sr-only">{l10n.getString('actions-aria')}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>{paginatedSales.map((s) => (
+                <SwipeableOrderRow
+                  key={s.id}
+                  sale={s}
+                  canVoid={canVoidSale}
+                  onView={openDetail}
+                  onVoid={handleOpenVoid}
+                  cashierName={cashierName(s.userId)}
+                  storeTz={storeTz}
+                  numLocale={numLocale}
+                />
+              ))}
+  </tbody>
+            </table>
+          </Localized>
+          {/* C1.2: the tier's history window truncated this list — blurred
+              teaser row below the table with an upgrade CTA. */}
+          {salesHistoryCapped && (
+            <SalesHistoryCapTeaser onUpgrade={openUpgradePricing} />
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+interface SalesHistoryPaginationProps {
+  loading: boolean;
+  filteredSales: SaleListItem[];
+  pageSize: number;
+  safePage: number;
+  totalPages: number;
+  setPage: React.Dispatch<React.SetStateAction<number>>;
+  setPageSize: React.Dispatch<React.SetStateAction<number>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryPagination({
+  loading,
+  filteredSales,
+  pageSize,
+  safePage,
+  totalPages,
+  setPage,
+  setPageSize,
+}: SalesHistoryPaginationProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Pagination controls ────────────────────────────── */}
+      {!loading && filteredSales.length > pageSize && (
+        <Localized id="sales-history-pagination-aria" attrs={{ 'aria-label': true }}>
+        <nav className="sales-history-pagination" aria-label={l10n.getString('pagination-aria')}>
+          <Localized id="sales-history-prev-aria" attrs={{ 'aria-label': true }}>
+          <Localized id="sales-history-prev-page">
+            <button
+              type="button"
+              className="sales-history-page-btn"
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              aria-label={l10n.getString('previous-page-aria')}
+            >
+              <span>&larr; Prev</span>
+            </button>
+          </Localized>
+          </Localized>
+          <span className="sales-history-page-indicator">
+            <Localized id="sales-history-page-info" vars={{ current: safePage, total: totalPages }}>
+              <span>Page {safePage} of {totalPages}</span>
+            </Localized>
+          </span>
+          <Localized id="sales-history-next-aria" attrs={{ 'aria-label': true }}>
+          <Localized id="sales-history-next-page">
+            <button
+              type="button"
+              className="sales-history-page-btn"
+              disabled={safePage >= totalPages}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              aria-label={l10n.getString('next-page-aria')}
+            >
+              <span>Next &rarr;</span>
+            </button>
+          </Localized>
+          </Localized>
+          <span className="sales-history-page-size-group">
+            <Localized id="sales-history-per-page-label">
+              <label htmlFor="sh-page-size" className="sales-history-page-size-label"><span>Per page</span></label>
+            </Localized>
+            <Localized id="sales-history-per-page-aria" attrs={{ 'aria-label': true }}>
+            <select
+              id="sh-page-size"
+              className="sales-history-page-size-select"
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              aria-label={l10n.getString('results-per-page-aria')}
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>{size}</option>
+              ))}
+            </select>
+            </Localized>
+          </span>
+        </nav>
+        </Localized>
+      )}
+    </>
+  );
+}
+
+interface SalesHistoryVoidModalProps {
+  voidExit: ReturnType<typeof useExitAnimation>;
+  voidTarget: SaleListItem | null;
+  voidPanelRef: React.Ref<HTMLDivElement>;
+  voidReason: string;
+  setVoidReason: React.Dispatch<React.SetStateAction<string>>;
+  voidError: string | null;
+  voiding: boolean;
+  handleConfirmVoid: () => Promise<void>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryVoidModal({
+  voidExit,
+  voidTarget,
+  voidPanelRef,
+  voidReason,
+  setVoidReason,
+  voidError,
+  voiding,
+  handleConfirmVoid,
+}: SalesHistoryVoidModalProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Void Confirmation Modal ──────────────────────────── */}
+      {voidExit.shouldRender && voidTarget && (
+        <Localized id="sales-history-void-overlay-aria" attrs={{ 'aria-label': true }}>
+        <div className={`sales-history-overlay${voidExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('void-order-aria')}>
+          <div ref={voidPanelRef} className={`sales-history-modal sales-history-void-modal${voidExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
+            <div className="sales-history-modal-header">
+              <Localized id="sales-history-void-title">
+                <h2><span>Void Order</span></h2>
+              </Localized>
+              <Localized id="sales-history-void-close-aria" attrs={{ 'aria-label': true }}>
+                <button
+                  type="button"
+                  className="sales-history-modal-close"
+                  onClick={voidExit.requestClose}
+                  aria-label={l10n.getString('close-void-aria')}
+                >
+                  &times;
+                </button>
+              </Localized>
+            </div>
+            <div className="sales-history-modal-body">
+              <Localized id="sales-history-void-desc" vars={{ id: voidTarget.id.slice(0, 8), amount: formatMoney(voidTarget.total) }}>
+                <p className="sales-history-void-desc">
+                  <span>This will cancel order <strong>{voidTarget.id.slice(0, 8)}</strong>
+                  {' '}for {formatMoney(voidTarget.total)} and restore inventory.
+                  This action cannot be undone.</span>
+                </p>
+              </Localized>
+
+              <div className="sales-history-void-field">
+                <Localized id="sales-history-void-reason-label">
+                  <label htmlFor="sh-void-reason" className="sales-history-void-label">
+                    <span>Reason for void</span>
+                  </label>
+                </Localized>
+                <Localized id="sales-history-void-reason-aria" attrs={{ 'aria-label': true }}>
+                <Localized id="sales-history-void-reason-placeholder" attrs={{ placeholder: true }}>
+                  <input
+                    id="sh-void-reason"
+                    type="text"
+                    className="sales-history-void-input"
+                    placeholder="e.g. Customer cancellation"
+                    value={voidReason}
+                    onChange={(e) => setVoidReason(e.target.value)}
+                    aria-label={l10n.getString('void-reason-aria')}
+                  />
+                </Localized>
+                </Localized>
+              </div>
+
+              {voidError && (
+                <div className="sales-history-void-error" role="alert">
+                  {voidError}
+                </div>
+              )}
+
+              <div className="sales-history-modal-actions">
+                <Localized id="sales-history-void-cancel">
+                  <Button variant="ghost" onClick={voidExit.requestClose} disabled={voiding}>
+                    <span>Cancel</span>
+                  </Button>
+                </Localized>
+                <Localized id={voiding ? 'sales-history-void-progress' : 'sales-history-void-confirm'}>
+                  <Button
+                    variant="danger"
+                    onClick={handleConfirmVoid}
+                    loading={voiding}
+                  >
+                    <span>{voiding ? 'Voiding…' : 'Confirm Void'}</span>
+                  </Button>
+                </Localized>
+              </div>
+            </div>
+          </div>
+        </div>
+        </Localized>
+      )}
+    </>
+  );
+}
+
+interface SalesHistoryStampModalProps {
+  stampExit: ReturnType<typeof useExitAnimation>;
+  stampPanelRef: React.Ref<HTMLDivElement>;
+  stampKodeTransaksi: string;
+  setStampKodeTransaksi: React.Dispatch<React.SetStateAction<string>>;
+  stampNsfp: string;
+  setStampNsfp: React.Dispatch<React.SetStateAction<string>>;
+  stampError: string | null;
+  stamping: boolean;
+  handleConfirmStamp: () => Promise<void>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryStampModal({
+  stampExit,
+  stampPanelRef,
+  stampKodeTransaksi,
+  setStampKodeTransaksi,
+  stampNsfp,
+  setStampNsfp,
+  stampError,
+  stamping,
+  handleConfirmStamp,
+}: SalesHistoryStampModalProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Stamp e-Faktur Modal (PER-11/PJ/2025) ──────────────────── */}
+      {stampExit.shouldRender && (
+        <div className={`sales-history-overlay${stampExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('sales-history-stamp-modal-aria')}>
+          <div ref={stampPanelRef} className={`sales-history-modal sales-history-stamp-modal${stampExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
+            <div className="sales-history-modal-header">
+              <h2>
+                <Localized id="sales-history-stamp-title">
+                  <span>Input e-Faktur NSFP (DJP Coretax)</span>
+                </Localized>
+              </h2>
+              <button
+                type="button"
+                className="sales-history-modal-close"
+                onClick={stampExit.requestClose}
+                aria-label={l10n.getString('close')}
+              >
+                &times;
+              </button>
+            </div>
+            <div className="sales-history-modal-body">
+              <Localized id="sales-history-stamp-nsfp-desc">
+                <p className="sales-history-stamp-desc">
+                  Enter the 13-digit Tax Invoice Serial Number (NSFP) issued by DJP Coretax for this transaction.
+                </p>
+              </Localized>
+
+              <div className="sales-history-stamp-field">
+                <Localized id="sales-history-stamp-kode-label">
+                  <label htmlFor="stamp-kode-transaksi" className="sales-history-stamp-label">
+                    Transaction Code (PER-11/PJ/2025)
+                  </label>
+                </Localized>
+                <select
+                  id="stamp-kode-transaksi"
+                  className="sales-history-stamp-select"
+                  value={stampKodeTransaksi}
+                  onChange={(e) => setStampKodeTransaksi(e.target.value)}
+                >
+                  <option value="01">01 - Penyerahan BKP/JKP kepada selain Pemungut PPN</option>
+                  <option value="02">02 - Penyerahan BKP/JKP kepada Pemungut Bendaharawan Pemerintah</option>
+                  <option value="03">03 - Penyerahan BKP/JKP kepada Pemungut selain Bendaharawan</option>
+                  <option value="04">04 - Penyerahan BKP/JKP yang PPN-nya Dipungut dengan Besaran Tertentu</option>
+                  <option value="05">05 - Penyerahan BKP/JKP Tertentu</option>
+                  <option value="06">06 - Penyerahan Lainnya</option>
+                  <option value="07">07 - Penyerahan BKP/JKP yang PPN-nya Tidak Dipungut</option>
+                  <option value="08">08 - Penyerahan BKP/JKP yang Dibebaskan dari Pengenaan PPN</option>
+                  <option value="09">09 - Penyerahan BKP berupa Aktiva (Pasal 16D UU PPN)</option>
+                  <option value="10">10 - Penyerahan BKP/JKP dengan PPN Ditanggung Pemerintah (DTP)</option>
+                </select>
+              </div>
+
+              <div className="sales-history-stamp-field">
+                <label htmlFor="stamp-nsfp" className="sales-history-stamp-label">
+                  13-Digit NSFP
+                </label>
+                <input
+                  id="stamp-nsfp"
+                  type="text"
+                  maxLength={13}
+                  placeholder={l10n.getString('sales-history-stamp-nsfp-placeholder')}
+                  className="sales-history-stamp-input"
+                  value={stampNsfp}
+                  onChange={(e) => setStampNsfp(e.target.value.replace(/\D/g, ''))}
+                />
+                <div className="sales-history-stamp-preview">
+                  {l10n.getString('sales-history-stamp-preview')}{' '}
+                  <span className="sales-history-stamp-preview-code">{stampKodeTransaksi}00{stampNsfp.padEnd(13, '·')}</span>
+                </div>
+              </div>
+
+              {stampError && (
+                <div className="sales-history-void-error" role="alert">
+                  {stampError}
+                </div>
+              )}
+
+              <div className="sales-history-modal-actions">
+                <Button variant="ghost" onClick={stampExit.requestClose} disabled={stamping}>
+                  {l10n.getString('cancel')}
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={handleConfirmStamp}
+                  loading={stamping}
+                  disabled={stampNsfp.length !== 13}
+                >
+                  {l10n.getString('sales-history-stamp-confirm')}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+interface SalesDetailDiscountRowProps {
+  detail: SaleDetail;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailDiscountRow({ detail }: SalesDetailDiscountRowProps) {
+  const subtotalMinor = detail.subtotal?.minor_units ?? detail.total.minor_units;
+  const taxMinor = detail.taxTotal?.minor_units ?? 0;
+  const serviceChargeMinor = detail.serviceChargeMinor ?? 0;
+  const tipMinor = detail.tipMinor ?? 0;
+  const totalMinor = detail.total.minor_units;
+  const calculatedDiscountMinor = Math.max(0, subtotalMinor + taxMinor + serviceChargeMinor + tipMinor - totalMinor);
+  if (calculatedDiscountMinor > 0) {
+    return (
+      <div className="sales-history-detail-discount">
+        <Localized id="sales-history-detail-discount">
+          <strong><span>Discount:</span></strong>
+        </Localized>
+        {' '}
+        {detail.discountLabel ? (
+          <span className="sales-history-detail-discount-label">({detail.discountLabel}) </span>
+        ) : detail.discountPercent ? (
+          <span className="sales-history-detail-discount-label">({detail.discountPercent}%) </span>
+        ) : null}
+        -{formatMoney({ minor_units: calculatedDiscountMinor, currency: detail.total.currency })}
+      </div>
+    );
+  }
+  return null;
+}
+
+interface SalesDetailMetaProps {
+  detail: SaleDetail;
+  storeTz: string | null;
+  numLocale: string;
+  cashierName: (userId: string | null) => string;
+  refunds: RefundDto[];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailMeta({
+  detail,
+  storeTz,
+  numLocale,
+  cashierName,
+  refunds,
+}: SalesDetailMetaProps) {
+  return (
+    <div className="sales-history-detail-meta">
+      <div>
+        <Localized id="sales-history-detail-receipt">
+          <strong><span>Receipt:</span></strong>
+        </Localized>
+        {' '}{detail.displayCode ?? detail.id}
+      </div>
+      <div>
+        <Localized id="sales-history-detail-id">
+          <strong><span>ID:</span></strong>
+        </Localized>
+        {' '}{detail.id}
+      </div>
+      <div>
+        <Localized id="sales-history-detail-date">
+          <strong><span>Date:</span></strong>
+        </Localized>
+        {' '}{formatStoreTimestamp(detail.createdAt, storeTz, numLocale)}
+      </div>
+      <div>
+        <Localized id="sales-history-detail-status">
+          <strong><span>Status:</span></strong>
+        </Localized>
+        {' '}
+        <Badge variant={statusBadgeVariant(detail.status)}>
+          <Localized id={statusFluentId(detail.status)}>
+            <span>{detail.status}</span>
+          </Localized>
+        </Badge>
+      </div>
+      <div>
+        <Localized id="sales-history-detail-payment">
+          <strong><span>Payment:</span></strong>
+        </Localized>
+        {' '}{detail.paymentMethod ?? '\u2014'}
+      </div>
+      <div>
+        <Localized id="sales-history-detail-cashier">
+          <strong><span>Cashier:</span></strong>
+        </Localized>
+        {' '}{cashierName(detail.userId)}
+      </div>
+      <div>
+        <Localized id="sales-history-detail-subtotal">
+          <strong><span>Subtotal:</span></strong>
+        </Localized>
+        {' '}{formatMoney(detail.subtotal ?? detail.total)}
+      </div>
+      {/* Financial breakdown: Discounts, Service Charge, Tips, Taxes */}
+      <SalesDetailDiscountRow detail={detail} />
+      {(detail.serviceChargeMinor ?? 0) > 0 && (
+        <div className="sales-history-detail-service-charge">
+          <Localized id="sales-history-detail-service-charge">
+            <strong><span>Service Charge:</span></strong>
+          </Localized>
+          {' '}+{formatMoney({ minor_units: detail.serviceChargeMinor!, currency: detail.total.currency })}
+        </div>
+      )}
+      {(detail.tipMinor ?? 0) > 0 && (
+        <div className="sales-history-detail-tip">
+          <Localized id="sales-history-detail-tip">
+            <strong><span>Tip:</span></strong>
+          </Localized>
+          {' '}+{formatMoney({ minor_units: detail.tipMinor!, currency: detail.total.currency })}
+        </div>
+      )}
+      {(detail.taxTotal?.minor_units ?? 0) > 0 && (
+        <div>
+          <Localized id="sales-history-detail-tax">
+            <strong><span>Tax:</span></strong>
+          </Localized>
+          {' '}{detail.taxTotal ? formatMoney(detail.taxTotal) : '\u2014'}
+          {isTaxEstimated(detail.taxEstimateNote) && (
+            <span className="sales-history-badge-spacing">
+              <Badge variant="warning">
+                <Localized id="sales-history-tax-estimated-badge">
+                  <span>Estimated</span>
+                </Localized>
+              </Badge>
+            </span>
+          )}
+        </div>
+      )}
+      <div>
+        <Localized id="sales-history-detail-total">
+          <strong><span>Total:</span></strong>
+        </Localized>
+        {' '}{formatMoney(detail.total)}
+        {/* Same as the Previous Refunds gate below: a failed read clears
+            the list, so `refunds.length > 0` is already false. The flag is
+            not repeated here. */}
+        {refunds.length > 0 && (
+          <span className="sales-history-badge-spacing">
+            <Badge variant="warning">
+              <Localized id="refund-status-refunded">
+                <span>Refunded</span>
+              </Localized>
+            </Badge>
+          </span>
+        )}
+      </div>
+      {detail.tenderedMinor !== null && detail.tenderedMinor > 0 && (
+        <>
+          <div>
+            <Localized id="sales-history-detail-tendered">
+              <strong><span>Tendered:</span></strong>
+            </Localized>
+            {' '}{formatMoney({ minor_units: detail.tenderedMinor, currency: detail.total.currency })}
+          </div>
+          <div>
+            <Localized id="sales-history-detail-change">
+              <strong><span>Change:</span></strong>
+            </Localized>
+            {' '}{formatMoney({ minor_units: Math.max(0, detail.tenderedMinor - detail.total.minor_units), currency: detail.total.currency })}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface SalesDetailEfakturSectionProps {
+  detail: SaleDetail;
+  session: ReturnType<typeof useAuth>['session'];
+  canCreatePengganti: boolean;
+  penggantiLoading: boolean;
+  handleCreatePengganti: () => Promise<void>;
+  handleOpenStamp: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailEfakturSection({
+  detail,
+  session,
+  canCreatePengganti,
+  penggantiLoading,
+  handleCreatePengganti,
+  handleOpenStamp,
+}: SalesDetailEfakturSectionProps) {
+  return (
+    <>
+      {/* ── e-Faktur Section (DJP Coretax / PER-11/PJ/2025) ── */}
+      <div className="sales-history-efaktur-section">
+        <div className="sales-history-efaktur-header">
+          <div>
+            <div className="sales-history-efaktur-title">e-Faktur (DJP Coretax)</div>
+            {detail.fakturPajak ? (
+              <div className="sales-history-efaktur-content">
+                <span className="sales-history-efaktur-code">{detail.fakturPajak.formatted}</span>
+                <Badge variant="success">
+                  {detail.fakturPajak.status === '00' ? 'Normal' : `Pengganti (${detail.fakturPajak.status})`}
+                </Badge>
+                <span className="sales-history-efaktur-meta">
+                  NSFP: {detail.fakturPajak.nsfp} | Kode: {detail.fakturPajak.kodeTransaksi}
+                </span>
+              </div>
+            ) : (
+              <div className="sales-history-efaktur-empty">
+                Belum ada e-Faktur (Unstamped)
+              </div>
+            )}
+          </div>
+          {/* Only a settled sale can carry an e-Faktur: the NSFP is issued for a
+              taxable supply, and the core refuses every other status
+              (crates/kasirmu-core/src/db/faktur_pajak.rs). `detail.status` is the
+              lowercase wire spelling — the same spelling mismatch that once left
+              every badge on this screen's `default` branch (statusBadgeVariant
+              above). A voided or open-bill sale still shows the section, it just
+              offers no way to write a number onto one. */}
+          {session && canCreatePengganti && detail.status === 'completed' && (
+            <div className="sales-history-efaktur-actions">
+              {detail.fakturPajak ? (
+                <Button
+                  variant="secondary"
+                  onClick={handleCreatePengganti}
+                  loading={penggantiLoading}
+                >
+                  Create Faktur Pengganti
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  onClick={handleOpenStamp}
+                >
+                  Input e-Faktur NSFP
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+interface SalesDetailStatutorySectionProps {
+  detail: SaleDetail;
+  session: ReturnType<typeof useAuth>['session'];
+  issuingInvoice: boolean;
+  handleIssueTaxInvoice: () => Promise<void>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailStatutorySection({
+  detail,
+  session,
+  issuingInvoice,
+  handleIssueTaxInvoice,
+}: SalesDetailStatutorySectionProps) {
+  return (
+    <>
+      {/* ── Statutory Tax Invoice Section (Cross-border B2B Invoicing) ── */}
+      <div className="sales-history-statutory-invoice-section">
+        <div className="sales-history-statutory-invoice-header">
+          <div>
+            <div className="sales-history-statutory-invoice-title">Statutory Tax Invoice</div>
+            {detail.statutoryNumber ? (
+              <div className="sales-history-statutory-invoice-content">
+                <span className="sales-history-statutory-invoice-code">{detail.statutoryNumber}</span>
+                <Badge variant="success">Issued</Badge>
+              </div>
+            ) : (
+              <div className="sales-history-statutory-invoice-empty">
+                No statutory tax invoice issued
+              </div>
+            )}
+          </div>
+          {session && detail.status === 'completed' && !detail.statutoryNumber && (
+            <div className="sales-history-statutory-invoice-actions">
+              <Button
+                variant="secondary"
+                onClick={handleIssueTaxInvoice}
+                loading={issuingInvoice}
+              >
+                Issue Tax Invoice
+              </Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+interface SalesDetailLineModifiersProps {
+  modifiersJson: SaleDetail['lines'][number]['modifiers_json'];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailLineModifiers({ modifiersJson }: SalesDetailLineModifiersProps) {
+  if (!modifiersJson) return null;
+  let mods: unknown;
+  try {
+    mods = JSON.parse(modifiersJson);
+  } catch { /* ignore invalid json */ return null; }
+  if (!Array.isArray(mods) || mods.length === 0) return null;
+  return (
+    <div className="sales-history-line-modifiers">
+      {(mods as { name?: string; choice?: string }[]).map((m, idx) => (
+        <span key={idx} className="sales-history-line-modifier-pill">
+          {m.choice || m.name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+interface SalesDetailLineMarginCellsProps {
+  line: SaleDetail['lines'][number];
+  detail: SaleDetail;
+  lineMargins: SaleLineMarginDto[];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailLineMarginCells({ line, detail, lineMargins }: SalesDetailLineMarginCellsProps) {
+  const m = lineMargins.find((lm) => lm.sale_line_id === line.id);
+  // The header declares THREE margin columns (Cost, Margin,
+  // Margin %), so a line without a read must fill all three
+  // cells. A single em-dash here shifted every following
+  // column left on that row and made the table ragged.
+  if (!m) {
+    return (
+      <>
+        <td>{'\u2014'}</td>
+        <td>{'\u2014'}</td>
+        <td>{'\u2014'}</td>
+      </>
+    );
+  }
+  const lineCurrency = line.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
+  return (
+    <>
+      <td className="sales-history-cell-mono">{formatMoney({ minor_units: m.unit_cost_minor, currency: lineCurrency })}</td>
+      <td className={`sales-history-cell-mono${m.margin_minor < 0 ? ' sales-history-cell-negative' : ''}`}>{formatMoney({ minor_units: m.margin_minor, currency: lineCurrency })}</td>
+      <td className={`sales-history-cell-mono${(m.margin_percent ?? 0) < 0 ? ' sales-history-cell-negative' : ''}`}>{(m.margin_percent ?? 0).toFixed(1)}%</td>
+    </>
+  );
+}
+
+interface SalesDetailLineRowProps {
+  line: SaleDetail['lines'][number];
+  detail: SaleDetail;
+  lineMargins: SaleLineMarginDto[];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailLineRow({
+  line,
+  detail,
+  lineMargins,
+}: SalesDetailLineRowProps) {
+  return (
+    <tr key={line.id}>
+      <td className="sales-history-cell-mono">
+        <div className="sales-history-line-name">
+          {line.sku}
+          {line.course && (
+            <span className="sales-history-line-course">{line.course}</span>
+          )}
+        </div>
+        <SalesDetailLineModifiers modifiersJson={line.modifiers_json} />
+      </td>
+      <td>{line.qty}</td>
+      <td>{line.unit_price ? formatMoney(line.unit_price) : '\u2014'}</td>
+      <td>{formatMoney({ minor_units: line.line_total?.minor_units ?? ((line.unit_price?.minor_units ?? 0) * (line.qty || 1)), currency: line.unit_price?.currency ?? detail.total?.currency ?? 'IDR' })}</td>
+        {lineMargins.length > 0 && (
+          <SalesDetailLineMarginCells line={line} detail={detail} lineMargins={lineMargins} />
+        )}
+      {/* The Tax header only exists when some line carries tax
+          (see thead above); an unconditional cell painted a
+          headerless em-dash column into every untaxed sale. */}
+      {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
+        <td>{formatMoney(line.tax_amount)}</td>
+      )}
+    </tr>
+  );
+}
+
+interface SalesDetailLinesProps {
+  detail: SaleDetail;
+  lineMargins: SaleLineMarginDto[];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailLines({
+  detail,
+  lineMargins,
+}: SalesDetailLinesProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      <Localized id="sales-history-lines-title">
+        <h3><span>Line Items</span></h3>
+      </Localized>
+      <Localized id="sales-history-lines-aria" attrs={{ 'aria-label': true }}>
+      <table className="sales-history-lines-table" aria-label={l10n.getString('sale-line-items-aria')}>
+        <thead>
+          <tr>
+            <Localized id="sales-history-line-sku"><th><span>SKU</span></th></Localized>
+            <Localized id="sales-history-line-qty"><th><span>Qty</span></th></Localized>
+            <Localized id="sales-history-line-unit-price"><th><span>Unit Price</span></th></Localized>
+            <Localized id="sales-history-line-total"><th><span>Total</span></th></Localized>
+            {lineMargins.length > 0 && (
+              <>
+                <Localized id="sales-history-line-cost"><th><span>Cost</span></th></Localized>
+                <Localized id="sales-history-line-margin"><th><span>Margin</span></th></Localized>
+                <Localized id="sales-history-line-margin-pct"><th><span>Margin %</span></th></Localized>
+              </>
+            )}
+            {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
+              <Localized id="sales-history-line-tax"><th><span>Tax</span></th></Localized>
+            )}
+          </tr>
+        </thead>
+      <tbody>{detail.lines.map((line) => (
+          <SalesDetailLineRow key={line.id} line={line} detail={detail} lineMargins={lineMargins} />
+          ))}
+  </tbody>
+      </table>
+      </Localized>
+    </>
+  );
+}
+
+interface SalesDetailRefundSectionsProps {
+  detail: SaleDetail;
+  marginsUnknown: boolean;
+  loadMargins: (saleId: string) => Promise<void>;
+  refundsUnknown: boolean;
+  loadRefunds: (saleId: string) => Promise<void>;
+  refunds: RefundDto[];
+  storeTz: string | null;
+  numLocale: string;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailRefundSections({
+  detail,
+  marginsUnknown,
+  loadMargins,
+  refundsUnknown,
+  loadRefunds,
+  refunds,
+  storeTz,
+  numLocale,
+}: SalesDetailRefundSectionsProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Margin read did not answer ──────────────── */}
+      {marginsUnknown && (
+        /* The Cost / Margin / Margin % columns are gated on the LENGTH
+           of this read, so a failed read removed three columns of a
+           manager's profitability read and said nothing about it. The
+           columns stay hidden -- a dash in a cost column is not a
+           cheaper line -- and this is the only place the gap is named. */
+        <div className="sales-history-margins-unknown" role="alert">
+          <Localized id="margin-history-unknown">
+            <span>Cost and margin for this sale could not be loaded</span>
+          </Localized>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => detail && loadMargins(detail.id)}
+          >
+            <Localized id="retry"><span>Retry</span></Localized>
+          </Button>
+        </div>
+      )}
+
+      {/* ── Refund read did not answer ──────────────── */}
+      {refundsUnknown && (
+        /* An unanswered read is not "no refunds". Rendering it as the
+           empty case would erase the evidence AND leave the Refund
+           button below enabled against a sale whose refund total is
+           unknown -- and `create_refund` bounds a refund by that
+           cumulative total, so the attempt ends in a validation error
+           the operator cannot predict from what is on screen. Reload
+           is the only action that can change the answer. */
+        <div className="sales-history-refunds-unknown" role="alert">
+          <Localized id="refund-history-unknown">
+            <span>Refunds for this sale could not be loaded</span>
+          </Localized>
+          <Button variant="secondary" size="sm" onClick={() => detail && loadRefunds(detail.id)}>
+            <Localized id="retry"><span>Retry</span></Localized>
+          </Button>
+        </div>
+      )}
+
+      {/* ── Previous Refunds ──────────────────────── */}
+      {/* No `!refundsUnknown` guard here, and deliberately: a failed read clears
+          the list, so `refunds.length > 0` is already false. Adding the flag
+          would be a dead condition -- mutations that removed it passed every
+          test. The one gate that IS load-bearing is on the Refund button below,
+          which is what the failed read would otherwise leave armed. */}
+      {refunds.length > 0 && (
+        <div className="sales-history-refunds">
+          <Localized id="refund-previous-refunds">
+            <h3><span>Previous Refunds</span></h3>
+          </Localized>
+          {refunds.map((rf) => (
+            <div key={rf.id} className="sales-history-refund-item">
+              <div className="sales-history-refund-meta">
+                <span>{formatStoreTimestamp(rf.created_at, storeTz, numLocale)}</span>
+                <span className="sales-history-refund-total">{formatMoney(rf.total)}</span>
+              </div>
+              <div className="sales-history-refund-reason">{rf.reason}</div>
+              <Localized id="sales-history-refund-lines-aria" attrs={{ 'aria-label': true }}>
+              <table className="sales-history-lines-table" aria-label={l10n.getString('refund-line-items-aria')}>
+                <thead>
+                  <tr>
+                    <Localized id="refund-line-sku"><th><span>SKU</span></th></Localized>
+                    <Localized id="refund-line-qty"><th><span>Qty</span></th></Localized>
+                    <Localized id="refund-line-total"><th><span>Total</span></th></Localized>
+                  </tr>
+                </thead>
+                <tbody>{rf.lines.map((rfl) => (
+                    <tr key={rfl.id}>
+                      <td>{rfl.sku}</td>
+                      <td>{rfl.qty}</td>
+                      <td>{formatMoney(rfl.line_total)}</td>
+                    </tr>
+                  ))}
+  </tbody>
+              </table>
+              </Localized>
+            </div>
+          ))}
+        </div>
+      )
+  }
+    </>
+  );
+}
+
+interface SalesDetailBodyProps {
+  detail: SaleDetail;
+  detailExit: ReturnType<typeof useExitAnimation>;
+  storeTz: string | null;
+  numLocale: string;
+  cashierName: (userId: string | null) => string;
+  refunds: RefundDto[];
+  session: ReturnType<typeof useAuth>['session'];
+  canCreatePengganti: boolean;
+  penggantiLoading: boolean;
+  handleCreatePengganti: () => Promise<void>;
+  handleOpenStamp: () => void;
+  issuingInvoice: boolean;
+  handleIssueTaxInvoice: () => Promise<void>;
+  lineMargins: SaleLineMarginDto[];
+  marginsUnknown: boolean;
+  loadMargins: (saleId: string) => Promise<void>;
+  refundsUnknown: boolean;
+  loadRefunds: (saleId: string) => Promise<void>;
+  openRefund: () => void;
+  handleReprint: () => Promise<void>;
+  printing: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailBody({
+  detail,
+  detailExit,
+  storeTz,
+  numLocale,
+  cashierName,
+  refunds,
+  session,
+  canCreatePengganti,
+  penggantiLoading,
+  handleCreatePengganti,
+  handleOpenStamp,
+  issuingInvoice,
+  handleIssueTaxInvoice,
+  lineMargins,
+  marginsUnknown,
+  loadMargins,
+  refundsUnknown,
+  loadRefunds,
+  openRefund,
+  handleReprint,
+  printing,
+}: SalesDetailBodyProps) {
+  return (
+    <div className="sales-history-modal-body">
+      <SalesDetailMeta
+        detail={detail}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        cashierName={cashierName}
+        refunds={refunds}
+      />
+      <SalesDetailEfakturSection
+        detail={detail}
+        session={session}
+        canCreatePengganti={canCreatePengganti}
+        penggantiLoading={penggantiLoading}
+        handleCreatePengganti={handleCreatePengganti}
+        handleOpenStamp={handleOpenStamp}
+      />
+      <SalesDetailStatutorySection
+        detail={detail}
+        session={session}
+        issuingInvoice={issuingInvoice}
+        handleIssueTaxInvoice={handleIssueTaxInvoice}
+      />
+      <SalesDetailLines detail={detail} lineMargins={lineMargins} />
+      <SalesDetailRefundSections
+        detail={detail}
+        marginsUnknown={marginsUnknown}
+        loadMargins={loadMargins}
+        refundsUnknown={refundsUnknown}
+        loadRefunds={loadRefunds}
+        refunds={refunds}
+        storeTz={storeTz}
+        numLocale={numLocale}
+      />
+      <div className="sales-history-modal-actions">
+        <Localized id="sales-history-detail-close">
+          <Button variant="ghost" onClick={detailExit.requestClose}>Close</Button>
+        </Localized>
+        {/* Gated on the refund read having ANSWERED, not merely on the
+            sale being completed: an unanswered read leaves the refunded
+            total unknown, and offering the action is what turns a display
+            gap into a wrong-reason refund rejection. */}
+        {/* REFUND-ACTION-ALWAYS-OFFERED-01: a sale already refunded in
+            full cannot be refunded again — the button only produced a
+            server refusal. The Refunded badge above already says so. */}
+        {detail.status === 'completed' && session && !refundsUnknown && !isFullyRefunded(detail.lines, refunds) && (
+          <Localized id="refund-action-refund">
+            <Button variant="secondary" onClick={openRefund}>Refund</Button>
+          </Localized>
+        )}
+        <Localized id="sales-history-detail-print">
+          <Button variant="secondary" onClick={handleReprint} loading={printing}>
+            Reprint Receipt
+          </Button>
+        </Localized>
+      </div>
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesDetailLoadingSkeleton() {
+  return (
+      <div className="sales-history-detail-skeleton" aria-hidden="true">
+        <div className="sales-history-detail-meta">
+          {Array.from({ length: 6 }, (_, i) => (
+            <div key={i} className="sales-history-detail-skeleton-item">
+              <Skeleton width="3rem" height="0.75rem" />
+              <Skeleton width="70%" height="0.875rem" className="sales-history-detail-skeleton-val" />
+            </div>
+          ))}
+        </div>
+        <table className="sales-history-lines-table" aria-hidden="true">
+          <thead>
+            <tr>
+              {['SKU', 'Name', 'Qty', 'Unit Price', 'Total'].map((_, i) => (
+                <th key={i}><Skeleton width="3rem" height="0.75rem" /></th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>{Array.from({ length: 4 }, (_, r) => (
+              <tr key={r}>
+                <td><Skeleton width="4rem" height="0.875rem" /></td>
+                <td><Skeleton width="6rem" height="0.875rem" /></td>
+                <td><Skeleton width="2rem" height="0.875rem" /></td>
+                <td><Skeleton width="3rem" height="0.875rem" /></td>
+                <td><Skeleton width="3rem" height="0.875rem" /></td>
+              </tr>
+            ))}
+</tbody>
+        </table>
+      </div>
+  );
+}
+
+interface SalesHistoryDetailModalProps {
+  detailExit: ReturnType<typeof useExitAnimation>;
+  detailLoading: boolean;
+  detail: SaleDetail | null;
+  detailPanelRef: React.Ref<HTMLDivElement>;
+  storeTz: string | null;
+  numLocale: string;
+  cashierName: (userId: string | null) => string;
+  refunds: RefundDto[];
+  session: ReturnType<typeof useAuth>['session'];
+  canCreatePengganti: boolean;
+  penggantiLoading: boolean;
+  handleCreatePengganti: () => Promise<void>;
+  handleOpenStamp: () => void;
+  issuingInvoice: boolean;
+  handleIssueTaxInvoice: () => Promise<void>;
+  lineMargins: SaleLineMarginDto[];
+  marginsUnknown: boolean;
+  loadMargins: (saleId: string) => Promise<void>;
+  refundsUnknown: boolean;
+  loadRefunds: (saleId: string) => Promise<void>;
+  openRefund: () => void;
+  handleReprint: () => Promise<void>;
+  printing: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SalesHistoryDetailModal({
+  detailExit,
+  detailLoading,
+  detail,
+  detailPanelRef,
+  storeTz,
+  numLocale,
+  cashierName,
+  refunds,
+  session,
+  canCreatePengganti,
+  penggantiLoading,
+  handleCreatePengganti,
+  handleOpenStamp,
+  issuingInvoice,
+  handleIssueTaxInvoice,
+  lineMargins,
+  marginsUnknown,
+  loadMargins,
+  refundsUnknown,
+  loadRefunds,
+  openRefund,
+  handleReprint,
+  printing,
+}: SalesHistoryDetailModalProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      {/* ── Detail modal ────────────────────────────────────────── */}
+      {/* The loading OR the open flag can carry this panel, not only the open flag.
+          A cold open sets `detailLoading` at once but cannot set `detail` until the
+          sale read answers, so gating on `detail` alone left the whole modal — header,
+          skeleton and all — unmounted for the length of that read: the operator tapped
+          a sale and nothing happened, with no difference between a slow answer and a
+          dead control. The skeleton exists for exactly that window; it was unreachable
+          until this gate let the panel open on the loading flag alone. */}
+      {(detailExit.shouldRender || detailLoading) && (
+        <Localized id="sales-history-detail-overlay-aria" attrs={{ 'aria-label': true }}>
+        <div className={`sales-history-overlay${detailExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('sale-detail-aria')}>
+          <div ref={detailPanelRef} className={`sales-history-modal${detailExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
+            <div className="sales-history-modal-header">
+              <Localized id="sales-history-detail-title">
+                <h2>Sale Detail</h2>
+              </Localized>
+              <Localized id="sales-history-detail-close-aria" attrs={{ 'aria-label': true }}>
+              <Localized id="sales-history-detail-close">
+                <button
+                  type="button"
+                  className="sales-history-modal-close"
+                  onClick={detailExit.requestClose}
+                  aria-label={l10n.getString('close-aria')}
+                >
+                  &times;
+                </button>
+              </Localized>
+              </Localized>
+              </div>
+              {detailLoading ? (
+                <SalesDetailLoadingSkeleton />
+              ) : detail && (
+                <SalesDetailBody
+                  detail={detail}
+                  detailExit={detailExit}
+                  storeTz={storeTz}
+                  numLocale={numLocale}
+                  cashierName={cashierName}
+                  refunds={refunds}
+                  session={session}
+                  canCreatePengganti={canCreatePengganti}
+                  penggantiLoading={penggantiLoading}
+                  handleCreatePengganti={handleCreatePengganti}
+                  handleOpenStamp={handleOpenStamp}
+                  issuingInvoice={issuingInvoice}
+                  handleIssueTaxInvoice={handleIssueTaxInvoice}
+                  lineMargins={lineMargins}
+                  marginsUnknown={marginsUnknown}
+                  loadMargins={loadMargins}
+                  refundsUnknown={refundsUnknown}
+                  loadRefunds={loadRefunds}
+                  openRefund={openRefund}
+                  handleReprint={handleReprint}
+                  printing={printing}
+                />
+            )}
+          </div>
+        </div>
+        </Localized>
+      )}
+    </>
+  );
 }
 
 export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistoryScreenProps = {}) {
@@ -456,7 +2258,6 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   }, []);
 
   // ── Pagination ────────────────────────────────────────────────────
-  const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
 
@@ -877,7 +2678,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   const [issuingInvoice, setIssuingInvoice] = useState(false);
 
   // Re-entry guard for the statutory invoice write -- the SAME defect round 148 fixed on
-  // the receipt surface (PaymentModal, and ReceiptPreview.tsx:249-257 cross-disables its
+  // the receipt surface (PaymentModal, and ReceiptPreview.tsx:262-270 cross-disables its
   // buttons on `issuingTaxInvoice`). Here `issuingInvoice` drives only the button's
   // `loading`, and it is STATE: React commits it on its next render, after the second tap of
   // a real double tap. MEASURED: two taps in one act() batch both reach the handler
@@ -1108,536 +2909,64 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
 
   return (
     <div className="sales-history" {...pullRefreshProps}>
-      {/* P7-3: Pull-to-refresh indicator */}
-      {pullState !== 'idle' && (
-        <div
-          className="sales-history-pull-indicator"
-          style={{
-            transform: `translateY(${pullDistance}px)`,
-            opacity: Math.min(1, pullDistance / 60),
-          }}
-        >
-          {pullState === 'pulling' && (
-            <Localized id="sales-history-pull-to-refresh">
-              <span>Pull down to refresh</span>
-            </Localized>
-          )}
-          {pullState === 'ready' && (
-            <Localized id="sales-history-release-to-refresh">
-              <span>Release to refresh</span>
-            </Localized>
-          )}
-          {pullState === 'loading' && <span className="sales-history-refresh-spinner" />}
-        </div>
-      )}
-      <div className={`sales-history-header${hideTitle ? ' sales-history-header--toolbar' : ''}`}>
-        <div className="sales-history-header-left">
-          {onBack && (
-            <button
-              type="button"
-              className="sales-history-back-btn"
-              onClick={onBack}
-              aria-label={requiredLocalized(l10n, 'back')}
-              data-testid="sales-history-back-btn"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18" aria-hidden="true">
-                <line x1="19" y1="12" x2="5" y2="12" />
-                <polyline points="12 19 5 12 12 5" />
-              </svg>
-            </button>
-          )}
-          {!hideTitle && (
-            <Localized id="sales-history-title">
-              <h1 className="sales-history-title">Sales History</h1>
-            </Localized>
-          )}
-          {!loading && (
-            <span className="sales-history-count">
-              <Localized id="sales-history-count" vars={{ count: filteredSales.length }}>
-                <>{filteredSales.length} sale{filteredSales.length !== 1 ? 's' : ''}</>
-              </Localized>
-            </span>
-          )}
-          {!loading && filteredSales.length > pageSize && (
-            <span className="sales-history-page-info">
-              <Localized id="sales-history-page-info" vars={{ current: safePage, total: totalPages }}>
-                <span>Page {safePage} of {totalPages}</span>
-              </Localized>
-            </span>
-          )}
-        </div>
-        <div className="sales-history-header-actions">
-          <Button
-            variant="primary"
-            size="sm"
-            className="sales-history-export-btn"
-            onClick={handleExportCsv}
-            disabled={csvExporting}
-            aria-label={l10n.getString('sales-history-export-csv')}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            {csvExporting ? (
-              <Localized id="sales-history-exporting"><span>Exporting…</span></Localized>
-            ) : (
-              <Localized id="sales-history-export-csv"><span>Export CSV</span></Localized>
-            )}
-          </Button>
-        </div>
-      </div>
-
-      {/* The FETCH ceiling — deliberately not folded into the tier teaser, which
-          reports the date window instead. Both can be true at once, and only this one
-          means "the list on screen is short". */}
-      {!loading && salesTruncated && (
-        <p className="sales-history-truncated" data-testid="sales-history-truncated" role="status">
-          <Localized id="sales-history-truncated-note" vars={{ limit: SALES_FETCH_LIMIT }}>
-            <span>
-              Only the most recent {SALES_FETCH_LIMIT} sales are loaded. Older sales are not
-              shown, so the filters and the CSV export cover these rows only.
-            </span>
-          </Localized>
-        </p>
-      )}
-
-      {/* ── Filter bar ──────────────────────────────────────────── */}
-      <Localized id="sales-history-filter-aria" attrs={{ 'aria-label': true }}>
-        <div className="sales-history-filters" role="search" aria-label={l10n.getString('filter-sales-aria')}>
-          {/* Status filter chips */}
-          <Localized id="sales-history-status-label">
-            <span className="sales-history-sr-only"><span>Status</span></span>
-          </Localized>
-          <Localized id="sales-history-status-filter-aria" attrs={{ 'aria-label': true }}>
-            <div className="sales-history-filter-chips" role="radiogroup" aria-label={l10n.getString('filter-status-aria')}>
-              {STATUS_OPTIONS.map((opt) => {
-                const statusIds: Record<string, string> = {
-                  'All': 'sales-history-status-all',
-                  'Completed': 'sales-history-status-completed',
-                  'Pending': 'sales-history-status-pending',
-                  'Voided': 'sales-history-status-voided',
-                };
-                return (
-                  <Localized id={statusIds[opt] ?? opt} key={opt}>
-                    <button
-                      type="button"
-                      role="radio"
-                      className={`sales-history-chip ${statusFilter === opt ? 'sales-history-chip--active' : ''}`}
-                      onClick={() => setStatusFilter(opt)}
-                      aria-checked={statusFilter === opt}
-                    >
-                      <span>{opt}</span>
-                    </button>
-                  </Localized>
-                );
-              })}
-            </div>
-          </Localized>
-
-          {/* Cohesive date range pairing */}
-          <div className="sales-history-date-range">
-            <svg
-              className="sales-history-date-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              width="14"
-              height="14"
-              aria-hidden="true"
-            >
-              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-              <line x1="16" y1="2" x2="16" y2="6" />
-              <line x1="8" y1="2" x2="8" y2="6" />
-              <line x1="3" y1="10" x2="21" y2="10" />
-            </svg>
-            <Localized id="sales-history-from-label">
-              <label className="sales-history-sr-only" htmlFor="sh-date-from"><span>From</span></label>
-            </Localized>
-            <Localized id="sales-history-date-from-aria" attrs={{ 'aria-label': true }}>
-              <input
-                id="sh-date-from"
-                type="date"
-                className="sales-history-filter-date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                aria-label={l10n.getString('from-date-aria')}
-              />
-            </Localized>
-            <span className="sales-history-date-sep" aria-hidden="true">&ndash;</span>
-            <Localized id="sales-history-to-label">
-              <label className="sales-history-sr-only" htmlFor="sh-date-to"><span>To</span></label>
-            </Localized>
-            <Localized id="sales-history-date-to-aria" attrs={{ 'aria-label': true }}>
-              <input
-                id="sh-date-to"
-                type="date"
-                className="sales-history-filter-date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                aria-label={l10n.getString('to-date-aria')}
-              />
-            </Localized>
-          </div>
-
-          {/* Cashier filter dropdown */}
-          <div className="sales-history-select-wrap">
-            <Localized id="sales-history-cashier-label">
-              <label className="sales-history-sr-only" htmlFor="sh-cashier"><span>Cashier</span></label>
-            </Localized>
-            <Localized id="sales-history-cashier-aria" attrs={{ 'aria-label': true }}>
-              <select
-                id="sh-cashier"
-                className="sales-history-filter-select"
-                value={cashierFilter}
-                onChange={(e) => setCashierFilter(e.target.value)}
-                aria-label={l10n.getString('filter-cashier-aria')}
-              >
-                <Localized id="sales-history-cashier-all">
-                  <option value=""><span>All Cashiers</span></option>
-                </Localized>
-                {staff.map((m) => (
-                  <option key={m.id} value={m.id}>{m.display_name}</option>
-                ))}
-              </select>
-            </Localized>
-            <svg className="sales-history-select-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-              <polyline points="6 9 12 15 18 9" />
-            </svg>
-          </div>
-
-          {/* Reset / Clear filters button */}
-          {hasActiveFilters && (
-            <button
-              type="button"
-              className="sales-history-clear-filters-btn"
-              onClick={handleClearFilters}
-              aria-label={requiredLocalized(l10n, 'sales-history-clear-filters')}
-              data-testid="sales-history-clear-filters-btn"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-              <Localized id="sales-history-clear-filters">
-                <span>Clear filters</span>
-              </Localized>
-            </button>
-          )}
-
-          {/* Search (moved to the right) */}
-          <div className="sales-history-search-group">
-            <Localized id="sales-history-search-label">
-              <label className="sales-history-sr-only" htmlFor="sh-search"><span>Search</span></label>
-            </Localized>
-            <div className="sales-history-search-wrap">
-              <svg
-                className="sales-history-search-icon"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                width="15"
-                height="15"
-                aria-hidden="true"
-              >
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-              <Localized id="sales-history-search-placeholder" attrs={{ placeholder: true }}>
-                <Localized id="sales-history-search-aria" attrs={{ 'aria-label': true }}>
-                  <input
-                    id="sh-search"
-                    type="text"
-                    className="sales-history-filter-input"
-                    placeholder="Search sale ID, payment, cashier…"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    aria-label={l10n.getString('search-aria')}
-                  />
-                </Localized>
-              </Localized>
-              {searchQuery && (
-                <button
-                  type="button"
-                  className="sales-history-search-clear-btn"
-                  onClick={() => setSearchQuery('')}
-                  aria-label={requiredLocalized(l10n, 'retail-search-clear-aria')}
-                  data-testid="sales-history-search-clear-btn"
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="13" height="13" aria-hidden="true">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      </Localized>
-
-      {/* ── The roster read that did not answer ────────────── */}
-      {/* The Cashier filter and every cashier name on this screen are built from
-           one list. A failed read emptied it silently, so the filter offered only
-           'All Cashiers' -- a claim about the store's roster rather than about
-           this screen's knowledge -- and the table fell back to truncated ids.
-           list_staff_scoped requires STAFF_READ (crates/kasirmu-bridge/src/staff.rs:349),
-           so a refused read is an expected outcome for a session that may still
-           read sales history; it is not a malfunction to be papered over. */}
-      {staffUnknown && (
-        <div className="sales-history-staff-unknown" role="alert">
-          <Localized id="sales-history-staff-unknown">
-            <span>Cashier names could not be loaded</span>
-          </Localized>
-          <Button variant="secondary" size="sm" onClick={() => { void load(); }}>
-            <Localized id="retry"><span>Retry</span></Localized>
-          </Button>
-        </div>
-      )}
-
-      {/* ── Table ───────────────────────────────────────────────── */}
-      {loading ? (
-        <div className="sales-history-loading-skeleton" aria-hidden="true">
-          <div className="sales-history-header">
-            <Skeleton variant="block" width="10rem" height="1.75rem" />
-            <Skeleton variant="block" width="7rem" height="2rem" />
-          </div>
-          <div className="sales-history-filters">
-            <div>
-              <Skeleton width="3rem" height="0.75rem" />
-              <Skeleton variant="block" width="12.5rem" height="2.125rem" className="sales-history-skeleton-round" />
-            </div>
-            <div>
-              <Skeleton width="3rem" height="0.75rem" />
-              <div className="sales-history-skeleton-chips">
-                {[0, 1, 2, 3].map((i) => (
-                  <Skeleton key={i} variant="block" width="4rem" height="1.75rem" className="sales-history-skeleton-pill" />
-                ))}
-              </div>
-            </div>
-            {[0, 1, 2].map((g) => (
-              <div key={g}>
-                <Skeleton width="2.5rem" height="0.75rem" />
-                <Skeleton variant="block" width="7rem" height="2.125rem" className="sales-history-skeleton-round" />
-              </div>
-            ))}
-          </div>
-          <div className="sales-history-table-wrap">
-            <table className="sales-history-table" aria-hidden="true">
-              <thead>
-                <tr>
-                  {['Receipt', 'Date', 'Total', 'Items', 'Status', 'Payment', 'Cashier', ''].map((_, i) => (
-                    <th key={i}><Skeleton width="4rem" height="0.75rem" /></th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>{Array.from({ length: 5 }, (_, r) => (
-                  <tr key={r}>
-                    <td><Skeleton width="6rem" height="0.875rem" /></td>
-                    <td><Skeleton width="7rem" height="0.875rem" /></td>
-                    <td><Skeleton width="4rem" height="0.875rem" /></td>
-                    <td><Skeleton width="2rem" height="0.875rem" /></td>
-                    <td><Skeleton variant="block" width="4.5rem" height="1.125rem" className="sales-history-skeleton-pill" /></td>
-                    <td><Skeleton width="4rem" height="0.875rem" /></td>
-                    <td><Skeleton width="5rem" height="0.875rem" /></td>
-                    <td className="sales-history-cell-actions">
-                      <Skeleton variant="block" width="3rem" height="1.375rem" className="sales-history-skeleton-round" />
-                    </td>
-                  </tr>
-                ))}
-</tbody>
-            </table>
-          </div>
-        </div>
-      ) : loadError && sales.length === 0 ? (
-        <Card shadow="sm">
-          <div className="sales-history-empty">
-            <ErrorState
-              title={loadError}
-              headingLevel={2}
-              onRetry={() => { load(); }}
-              retryLabel={requiredLocalized(l10n, 'retry')}
-            />
-          </div>
-        </Card>
-      ) : filteredSales.length === 0 ? (
-        <>
-          <Card shadow="sm">
-            <div className="sales-history-empty">
-              {sales.length === 0 ? (
-                <EmptyState
-                  icon={<NoSalesIcon />}
-                  headingLevel={2}
-                  title={requiredLocalized(l10n, 'sales-history-empty')}
-                />
-              ) : (
-                <EmptyState
-                  icon={<NotFoundIcon />}
-                  headingLevel={2}
-                  title={requiredLocalized(l10n, 'sales-history-empty-filtered')}
-                  action={{
-                    label: requiredLocalized(l10n, 'sales-history-clear-filters'),
-                    onClick: handleClearFilters,
-                  }}
-                />
-              )}
-            </div>
-          </Card>
-          {/* C1.2: history exists but everything fell outside the tier's
-              window (Free = 3 months) — surface the upgrade teaser. */}
-          {salesHistoryCapped && sales.length > 0 && (
-            <SalesHistoryCapTeaser onUpgrade={openUpgradePricing} />
-          )}
-        </>
-      ) : (
-        <div className="sales-history-table-wrap">
-          <Localized id="sales-history-table-aria" attrs={{ 'aria-label': true }}>
-            <table className="sales-history-table" aria-label={l10n.getString('sales-history-aria')}>
-            <thead>
-              {/*
-                ⚠️ Do NOT wrap these <th> cells in <Localized>, as the six sortable
-                ones originally were: Fluent's Localized replaces an element child's
-                CONTENT with the translation, so wrapping the <th> deleted the sort
-                <button> inside it and column sorting was unreachable in the UI
-                (the aria-sort attribute still moved, so nothing failed loudly).
-                The label span is localized INSIDE the button instead — measured
-                2026-12-26 while adding the sort cases.
-              */}
-              <tr>
-                <th className="sales-history-th" aria-sort={sortKey === 'id' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('id')}>
-                    <Localized id="sales-history-col-receipt"><span>Receipt</span></Localized>
-                    {sortKey === 'id' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                  </button>
-                </th>
-                <th className="sales-history-th" aria-sort={sortKey === 'createdAt' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('createdAt')}>
-                    <Localized id="sales-history-col-date"><span>Date</span></Localized>
-                    {sortKey === 'createdAt' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                  </button>
-                </th>
-                <th className="sales-history-th" aria-sort={sortKey === 'total' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('total')}>
-                    <Localized id="sales-history-col-total"><span>Total</span></Localized>
-                    {sortKey === 'total' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                  </button>
-                </th>
-                <th className="sales-history-th" aria-sort={sortKey === 'lineCount' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('lineCount')}>
-                    <Localized id="sales-history-col-items"><span>Items</span></Localized>
-                    {sortKey === 'lineCount' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                  </button>
-                </th>
-                <th className="sales-history-th" aria-sort={sortKey === 'status' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('status')}>
-                    <Localized id="sales-history-col-status"><span>Status</span></Localized>
-                    {sortKey === 'status' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                  </button>
-                </th>
-                <th className="sales-history-th" aria-sort={sortKey === 'paymentMethod' ? (sortAsc ? 'ascending' : 'descending') : 'none'}>
-                  <button type="button" className="sales-history-sort-btn" onClick={() => toggleSort('paymentMethod')}>
-                    <Localized id="sales-history-col-payment"><span>Payment</span></Localized>
-                    {sortKey === 'paymentMethod' && <span className="sales-history-sort-arrow" aria-hidden="true">{sortAsc ? ' \u25B2' : ' \u25BC'}</span>}
-                  </button>
-                </th>
-                <Localized id="sales-history-col-cashier">
-                  <th><span>Cashier</span></th>
-                </Localized>
-                {/* The header cell must contain text a screen reader can see:
-                    aria-label on an otherwise-empty <th> is reported by axe as
-                    empty-table-header (measured live on the Store POS History
-                    view, 1440x900). A visually hidden span labels the column
-                    without opening a visible Actions column. */}
-                <th>
-                  <span className="sr-only">{l10n.getString('actions-aria')}</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>{paginatedSales.map((s) => (
-                <SwipeableOrderRow
-                  key={s.id}
-                  sale={s}
-                  canVoid={canVoidSale}
-                  onView={openDetail}
-                  onVoid={handleOpenVoid}
-                  cashierName={cashierName(s.userId)}
-                  storeTz={storeTz}
-                  numLocale={numLocale}
-                />
-              ))}
-</tbody>
-            </table>
-          </Localized>
-          {/* C1.2: the tier's history window truncated this list — blurred
-              teaser row below the table with an upgrade CTA. */}
-          {salesHistoryCapped && (
-            <SalesHistoryCapTeaser onUpgrade={openUpgradePricing} />
-          )}
-        </div>
-      )}
-
-      {/* ── Pagination controls ────────────────────────────── */}
-      {!loading && filteredSales.length > pageSize && (
-        <Localized id="sales-history-pagination-aria" attrs={{ 'aria-label': true }}>
-        <nav className="sales-history-pagination" aria-label={l10n.getString('pagination-aria')}>
-          <Localized id="sales-history-prev-aria" attrs={{ 'aria-label': true }}>
-          <Localized id="sales-history-prev-page">
-            <button
-              type="button"
-              className="sales-history-page-btn"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              aria-label={l10n.getString('previous-page-aria')}
-            >
-              <span>&larr; Prev</span>
-            </button>
-          </Localized>
-          </Localized>
-          <span className="sales-history-page-indicator">
-            <Localized id="sales-history-page-info" vars={{ current: safePage, total: totalPages }}>
-              <span>Page {safePage} of {totalPages}</span>
-            </Localized>
-          </span>
-          <Localized id="sales-history-next-aria" attrs={{ 'aria-label': true }}>
-          <Localized id="sales-history-next-page">
-            <button
-              type="button"
-              className="sales-history-page-btn"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              aria-label={l10n.getString('next-page-aria')}
-            >
-              <span>Next &rarr;</span>
-            </button>
-          </Localized>
-          </Localized>
-          <span className="sales-history-page-size-group">
-            <Localized id="sales-history-per-page-label">
-              <label htmlFor="sh-page-size" className="sales-history-page-size-label"><span>Per page</span></label>
-            </Localized>
-            <Localized id="sales-history-per-page-aria" attrs={{ 'aria-label': true }}>
-            <select
-              id="sh-page-size"
-              className="sales-history-page-size-select"
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value))}
-              aria-label={l10n.getString('results-per-page-aria')}
-            >
-              {PAGE_SIZE_OPTIONS.map((size) => (
-                <option key={size} value={size}>{size}</option>
-              ))}
-            </select>
-            </Localized>
-          </span>
-        </nav>
-        </Localized>
-      )}
+      <SalesHistoryPullIndicator pullState={pullState} pullDistance={pullDistance} />
+      <SalesHistoryHeader
+        hideTitle={hideTitle}
+        onBack={onBack}
+        loading={loading}
+        filteredSales={filteredSales}
+        pageSize={pageSize}
+        safePage={safePage}
+        totalPages={totalPages}
+        csvExporting={csvExporting}
+        handleExportCsv={handleExportCsv}
+      />
+      <SalesHistoryTruncatedNote loading={loading} salesTruncated={salesTruncated} />
+      <SalesHistoryFilterBar
+        statusFilter={statusFilter}
+        setStatusFilter={setStatusFilter}
+        dateFrom={dateFrom}
+        setDateFrom={setDateFrom}
+        dateTo={dateTo}
+        setDateTo={setDateTo}
+        cashierFilter={cashierFilter}
+        setCashierFilter={setCashierFilter}
+        staff={staff}
+        hasActiveFilters={hasActiveFilters}
+        handleClearFilters={handleClearFilters}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+      />
+      <SalesHistoryStaffUnknown staffUnknown={staffUnknown} load={load} />
+      <SalesHistoryTableSection
+        loading={loading}
+        loadError={loadError}
+        sales={sales}
+        filteredSales={filteredSales}
+        salesHistoryCapped={salesHistoryCapped}
+        openUpgradePricing={openUpgradePricing}
+        handleClearFilters={handleClearFilters}
+        sortKey={sortKey}
+        sortAsc={sortAsc}
+        toggleSort={toggleSort}
+        paginatedSales={paginatedSales}
+        canVoidSale={canVoidSale}
+        openDetail={openDetail}
+        handleOpenVoid={handleOpenVoid}
+        cashierName={cashierName}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        load={load}
+      />
+      <SalesHistoryPagination
+        loading={loading}
+        filteredSales={filteredSales}
+        pageSize={pageSize}
+        safePage={safePage}
+        totalPages={totalPages}
+        setPage={setPage}
+        setPageSize={setPageSize}
+      />
 
       {/* ── Refund modal ────────────────────────────────────────── */}
       {detail && refundSaleId === detail.id && (
@@ -1648,178 +2977,27 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           onRefunded={handleRefunded}
         />
       )}
-
-      {/* ── Void Confirmation Modal ──────────────────────────── */}
-      {voidExit.shouldRender && voidTarget && (
-        <Localized id="sales-history-void-overlay-aria" attrs={{ 'aria-label': true }}>
-        <div className={`sales-history-overlay${voidExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('void-order-aria')}>
-          <div ref={voidPanelRef} className={`sales-history-modal sales-history-void-modal${voidExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
-            <div className="sales-history-modal-header">
-              <Localized id="sales-history-void-title">
-                <h2><span>Void Order</span></h2>
-              </Localized>
-              <Localized id="sales-history-void-close-aria" attrs={{ 'aria-label': true }}>
-                <button
-                  type="button"
-                  className="sales-history-modal-close"
-                  onClick={voidExit.requestClose}
-                  aria-label={l10n.getString('close-void-aria')}
-                >
-                  &times;
-                </button>
-              </Localized>
-            </div>
-            <div className="sales-history-modal-body">
-              <Localized id="sales-history-void-desc" vars={{ id: voidTarget.id.slice(0, 8), amount: formatMoney(voidTarget.total) }}>
-                <p className="sales-history-void-desc">
-                  <span>This will cancel order <strong>{voidTarget.id.slice(0, 8)}</strong>
-                  {' '}for {formatMoney(voidTarget.total)} and restore inventory.
-                  This action cannot be undone.</span>
-                </p>
-              </Localized>
-
-              <div className="sales-history-void-field">
-                <Localized id="sales-history-void-reason-label">
-                  <label htmlFor="sh-void-reason" className="sales-history-void-label">
-                    <span>Reason for void</span>
-                  </label>
-                </Localized>
-                <Localized id="sales-history-void-reason-aria" attrs={{ 'aria-label': true }}>
-                <Localized id="sales-history-void-reason-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    id="sh-void-reason"
-                    type="text"
-                    className="sales-history-void-input"
-                    placeholder="e.g. Customer cancellation"
-                    value={voidReason}
-                    onChange={(e) => setVoidReason(e.target.value)}
-                    aria-label={l10n.getString('void-reason-aria')}
-                  />
-                </Localized>
-                </Localized>
-              </div>
-
-              {voidError && (
-                <div className="sales-history-void-error" role="alert">
-                  {voidError}
-                </div>
-              )}
-
-              <div className="sales-history-modal-actions">
-                <Localized id="sales-history-void-cancel">
-                  <Button variant="ghost" onClick={voidExit.requestClose} disabled={voiding}>
-                    <span>Cancel</span>
-                  </Button>
-                </Localized>
-                <Localized id={voiding ? 'sales-history-void-progress' : 'sales-history-void-confirm'}>
-                  <Button
-                    variant="danger"
-                    onClick={handleConfirmVoid}
-                    loading={voiding}
-                  >
-                    <span>{voiding ? 'Voiding…' : 'Confirm Void'}</span>
-                  </Button>
-                </Localized>
-              </div>
-            </div>
-          </div>
-        </div>
-        </Localized>
-      )}
-
-      {/* ── Stamp e-Faktur Modal (PER-11/PJ/2025) ──────────────────── */}
-      {stampExit.shouldRender && (
-        <div className={`sales-history-overlay${stampExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('sales-history-stamp-modal-aria')}>
-          <div ref={stampPanelRef} className={`sales-history-modal sales-history-stamp-modal${stampExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
-            <div className="sales-history-modal-header">
-              <h2>
-                <Localized id="sales-history-stamp-title">
-                  <span>Input e-Faktur NSFP (DJP Coretax)</span>
-                </Localized>
-              </h2>
-              <button
-                type="button"
-                className="sales-history-modal-close"
-                onClick={stampExit.requestClose}
-                aria-label={l10n.getString('close')}
-              >
-                &times;
-              </button>
-            </div>
-            <div className="sales-history-modal-body">
-              <Localized id="sales-history-stamp-nsfp-desc">
-                <p className="sales-history-stamp-desc">
-                  Enter the 13-digit Tax Invoice Serial Number (NSFP) issued by DJP Coretax for this transaction.
-                </p>
-              </Localized>
-
-              <div className="sales-history-stamp-field">
-                <Localized id="sales-history-stamp-kode-label">
-                  <label htmlFor="stamp-kode-transaksi" className="sales-history-stamp-label">
-                    Transaction Code (PER-11/PJ/2025)
-                  </label>
-                </Localized>
-                <select
-                  id="stamp-kode-transaksi"
-                  className="sales-history-stamp-select"
-                  value={stampKodeTransaksi}
-                  onChange={(e) => setStampKodeTransaksi(e.target.value)}
-                >
-                  <option value="01">01 - Penyerahan BKP/JKP kepada selain Pemungut PPN</option>
-                  <option value="02">02 - Penyerahan BKP/JKP kepada Pemungut Bendaharawan Pemerintah</option>
-                  <option value="03">03 - Penyerahan BKP/JKP kepada Pemungut selain Bendaharawan</option>
-                  <option value="04">04 - Penyerahan BKP/JKP yang PPN-nya Dipungut dengan Besaran Tertentu</option>
-                  <option value="05">05 - Penyerahan BKP/JKP Tertentu</option>
-                  <option value="06">06 - Penyerahan Lainnya</option>
-                  <option value="07">07 - Penyerahan BKP/JKP yang PPN-nya Tidak Dipungut</option>
-                  <option value="08">08 - Penyerahan BKP/JKP yang Dibebaskan dari Pengenaan PPN</option>
-                  <option value="09">09 - Penyerahan BKP berupa Aktiva (Pasal 16D UU PPN)</option>
-                  <option value="10">10 - Penyerahan BKP/JKP dengan PPN Ditanggung Pemerintah (DTP)</option>
-                </select>
-              </div>
-
-              <div className="sales-history-stamp-field">
-                <label htmlFor="stamp-nsfp" className="sales-history-stamp-label">
-                  13-Digit NSFP
-                </label>
-                <input
-                  id="stamp-nsfp"
-                  type="text"
-                  maxLength={13}
-                  placeholder={l10n.getString('sales-history-stamp-nsfp-placeholder')}
-                  className="sales-history-stamp-input"
-                  value={stampNsfp}
-                  onChange={(e) => setStampNsfp(e.target.value.replace(/\D/g, ''))}
-                />
-                <div className="sales-history-stamp-preview">
-                  {l10n.getString('sales-history-stamp-preview')}{' '}
-                  <span className="sales-history-stamp-preview-code">{stampKodeTransaksi}00{stampNsfp.padEnd(13, '·')}</span>
-                </div>
-              </div>
-
-              {stampError && (
-                <div className="sales-history-void-error" role="alert">
-                  {stampError}
-                </div>
-              )}
-
-              <div className="sales-history-modal-actions">
-                <Button variant="ghost" onClick={stampExit.requestClose} disabled={stamping}>
-                  {l10n.getString('cancel')}
-                </Button>
-                <Button
-                  variant="primary"
-                  onClick={handleConfirmStamp}
-                  loading={stamping}
-                  disabled={stampNsfp.length !== 13}
-                >
-                  {l10n.getString('sales-history-stamp-confirm')}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      <SalesHistoryVoidModal
+        voidExit={voidExit}
+        voidTarget={voidTarget}
+        voidPanelRef={voidPanelRef}
+        voidReason={voidReason}
+        setVoidReason={setVoidReason}
+        voidError={voidError}
+        voiding={voiding}
+        handleConfirmVoid={handleConfirmVoid}
+      />
+      <SalesHistoryStampModal
+        stampExit={stampExit}
+        stampPanelRef={stampPanelRef}
+        stampKodeTransaksi={stampKodeTransaksi}
+        setStampKodeTransaksi={setStampKodeTransaksi}
+        stampNsfp={stampNsfp}
+        setStampNsfp={setStampNsfp}
+        stampError={stampError}
+        stamping={stamping}
+        handleConfirmStamp={handleConfirmStamp}
+      />
 
       {/* ── Detail open failure ──────────────────────────────────── */}
       {/* The primary sale read did not answer, so the detail modal below cannot open.
@@ -1831,494 +3009,31 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
           {requiredLocalized(l10n, 'sales-history-detail-load-failed')}
         </div>
       )}
-
-      {/* ── Detail modal ────────────────────────────────────────── */}
-      {/* The loading OR the open flag can carry this panel, not only the open flag.
-          A cold open sets `detailLoading` at once but cannot set `detail` until the
-          sale read answers, so gating on `detail` alone left the whole modal — header,
-          skeleton and all — unmounted for the length of that read: the operator tapped
-          a sale and nothing happened, with no difference between a slow answer and a
-          dead control. The skeleton exists for exactly that window; it was unreachable
-          until this gate let the panel open on the loading flag alone. */}
-      {(detailExit.shouldRender || detailLoading) && (
-        <Localized id="sales-history-detail-overlay-aria" attrs={{ 'aria-label': true }}>
-        <div className={`sales-history-overlay${detailExit.exiting ? ' sales-history-overlay--exiting' : ''}`} role="dialog" aria-modal="true" aria-label={l10n.getString('sale-detail-aria')}>
-          <div ref={detailPanelRef} className={`sales-history-modal${detailExit.exiting ? ' sales-history-modal--exiting' : ''}`}>
-            <div className="sales-history-modal-header">
-              <Localized id="sales-history-detail-title">
-                <h2>Sale Detail</h2>
-              </Localized>
-              <Localized id="sales-history-detail-close-aria" attrs={{ 'aria-label': true }}>
-              <Localized id="sales-history-detail-close">
-                <button
-                  type="button"
-                  className="sales-history-modal-close"
-                  onClick={detailExit.requestClose}
-                  aria-label={l10n.getString('close-aria')}
-                >
-                  &times;
-                </button>
-              </Localized>
-              </Localized>
-            </div>            {detailLoading ? (
-              <div className="sales-history-detail-skeleton" aria-hidden="true">
-                <div className="sales-history-detail-meta">
-                  {Array.from({ length: 6 }, (_, i) => (
-                    <div key={i} className="sales-history-detail-skeleton-item">
-                      <Skeleton width="3rem" height="0.75rem" />
-                      <Skeleton width="70%" height="0.875rem" className="sales-history-detail-skeleton-val" />
-                    </div>
-                  ))}
-                </div>
-                <table className="sales-history-lines-table" aria-hidden="true">
-                  <thead>
-                    <tr>
-                      {['SKU', 'Name', 'Qty', 'Unit Price', 'Total'].map((_, i) => (
-                        <th key={i}><Skeleton width="3rem" height="0.75rem" /></th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>{Array.from({ length: 4 }, (_, r) => (
-                      <tr key={r}>
-                        <td><Skeleton width="4rem" height="0.875rem" /></td>
-                        <td><Skeleton width="6rem" height="0.875rem" /></td>
-                        <td><Skeleton width="2rem" height="0.875rem" /></td>
-                        <td><Skeleton width="3rem" height="0.875rem" /></td>
-                        <td><Skeleton width="3rem" height="0.875rem" /></td>
-                      </tr>
-                    ))}
-</tbody>
-                </table>
-              </div>
-            ) : detail && (
-              <div className="sales-history-modal-body">
-                <div className="sales-history-detail-meta">
-                  <div>
-                    <Localized id="sales-history-detail-receipt">
-                      <strong><span>Receipt:</span></strong>
-                    </Localized>
-                    {' '}{detail.displayCode ?? detail.id}
-                  </div>
-                  <div>
-                    <Localized id="sales-history-detail-id">
-                      <strong><span>ID:</span></strong>
-                    </Localized>
-                    {' '}{detail.id}
-                  </div>
-                  <div>
-                    <Localized id="sales-history-detail-date">
-                      <strong><span>Date:</span></strong>
-                    </Localized>
-                    {' '}{formatStoreTimestamp(detail.createdAt, storeTz, numLocale)}
-                  </div>
-                  <div>
-                    <Localized id="sales-history-detail-status">
-                      <strong><span>Status:</span></strong>
-                    </Localized>
-                    {' '}
-                    <Badge variant={statusBadgeVariant(detail.status)}>
-                      <Localized id={statusFluentId(detail.status)}>
-                        <span>{detail.status}</span>
-                      </Localized>
-                    </Badge>
-                  </div>
-                  <div>
-                    <Localized id="sales-history-detail-payment">
-                      <strong><span>Payment:</span></strong>
-                    </Localized>
-                    {' '}{detail.paymentMethod ?? '\u2014'}
-                  </div>
-                  <div>
-                    <Localized id="sales-history-detail-cashier">
-                      <strong><span>Cashier:</span></strong>
-                    </Localized>
-                    {' '}{cashierName(detail.userId)}
-                  </div>
-                  <div>
-                    <Localized id="sales-history-detail-subtotal">
-                      <strong><span>Subtotal:</span></strong>
-                    </Localized>
-                    {' '}{formatMoney(detail.subtotal ?? detail.total)}
-                  </div>
-                  {/* Financial breakdown: Discounts, Service Charge, Tips, Taxes */}
-                  {(() => {
-                    const subtotalMinor = detail.subtotal?.minor_units ?? detail.total.minor_units;
-                    const taxMinor = detail.taxTotal?.minor_units ?? 0;
-                    const serviceChargeMinor = detail.serviceChargeMinor ?? 0;
-                    const tipMinor = detail.tipMinor ?? 0;
-                    const totalMinor = detail.total.minor_units;
-                    const calculatedDiscountMinor = Math.max(0, subtotalMinor + taxMinor + serviceChargeMinor + tipMinor - totalMinor);
-                    if (calculatedDiscountMinor > 0) {
-                      return (
-                        <div className="sales-history-detail-discount">
-                          <Localized id="sales-history-detail-discount">
-                            <strong><span>Discount:</span></strong>
-                          </Localized>
-                          {' '}
-                          {detail.discountLabel ? (
-                            <span className="sales-history-detail-discount-label">({detail.discountLabel}) </span>
-                          ) : detail.discountPercent ? (
-                            <span className="sales-history-detail-discount-label">({detail.discountPercent}%) </span>
-                          ) : null}
-                          -{formatMoney({ minor_units: calculatedDiscountMinor, currency: detail.total.currency })}
-                        </div>
-                      );
-                    }
-                    return null;
-                  })()}
-                  {(detail.serviceChargeMinor ?? 0) > 0 && (
-                    <div className="sales-history-detail-service-charge">
-                      <Localized id="sales-history-detail-service-charge">
-                        <strong><span>Service Charge:</span></strong>
-                      </Localized>
-                      {' '}+{formatMoney({ minor_units: detail.serviceChargeMinor!, currency: detail.total.currency })}
-                    </div>
-                  )}
-                  {(detail.tipMinor ?? 0) > 0 && (
-                    <div className="sales-history-detail-tip">
-                      <Localized id="sales-history-detail-tip">
-                        <strong><span>Tip:</span></strong>
-                      </Localized>
-                      {' '}+{formatMoney({ minor_units: detail.tipMinor!, currency: detail.total.currency })}
-                    </div>
-                  )}
-                  {(detail.taxTotal?.minor_units ?? 0) > 0 && (
-                    <div>
-                      <Localized id="sales-history-detail-tax">
-                        <strong><span>Tax:</span></strong>
-                      </Localized>
-                      {' '}{detail.taxTotal ? formatMoney(detail.taxTotal) : '\u2014'}
-                      {isTaxEstimated(detail.taxEstimateNote) && (
-                        <span className="sales-history-badge-spacing">
-                          <Badge variant="warning">
-                            <Localized id="sales-history-tax-estimated-badge">
-                              <span>Estimated</span>
-                            </Localized>
-                          </Badge>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <div>
-                    <Localized id="sales-history-detail-total">
-                      <strong><span>Total:</span></strong>
-                    </Localized>
-                    {' '}{formatMoney(detail.total)}
-                    {/* Same as the Previous Refunds gate below: a failed read clears
-                        the list, so `refunds.length > 0` is already false. The flag is
-                        not repeated here. */}
-                    {refunds.length > 0 && (
-                      <span className="sales-history-badge-spacing">
-                        <Badge variant="warning">
-                          <Localized id="refund-status-refunded">
-                            <span>Refunded</span>
-                          </Localized>
-                        </Badge>
-                      </span>
-                    )}
-                  </div>
-                  {detail.tenderedMinor !== null && detail.tenderedMinor > 0 && (
-                    <>
-                      <div>
-                        <Localized id="sales-history-detail-tendered">
-                          <strong><span>Tendered:</span></strong>
-                        </Localized>
-                        {' '}{formatMoney({ minor_units: detail.tenderedMinor, currency: detail.total.currency })}
-                      </div>
-                      <div>
-                        <Localized id="sales-history-detail-change">
-                          <strong><span>Change:</span></strong>
-                        </Localized>
-                        {' '}{formatMoney({ minor_units: Math.max(0, detail.tenderedMinor - detail.total.minor_units), currency: detail.total.currency })}
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* ── e-Faktur Section (DJP Coretax / PER-11/PJ/2025) ── */}
-                <div className="sales-history-efaktur-section">
-                  <div className="sales-history-efaktur-header">
-                    <div>
-                      <div className="sales-history-efaktur-title">e-Faktur (DJP Coretax)</div>
-                      {detail.fakturPajak ? (
-                        <div className="sales-history-efaktur-content">
-                          <span className="sales-history-efaktur-code">{detail.fakturPajak.formatted}</span>
-                          <Badge variant="success">
-                            {detail.fakturPajak.status === '00' ? 'Normal' : `Pengganti (${detail.fakturPajak.status})`}
-                          </Badge>
-                          <span className="sales-history-efaktur-meta">
-                            NSFP: {detail.fakturPajak.nsfp} | Kode: {detail.fakturPajak.kodeTransaksi}
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="sales-history-efaktur-empty">
-                          Belum ada e-Faktur (Unstamped)
-                        </div>
-                      )}
-                    </div>
-                    {/* Only a settled sale can carry an e-Faktur: the NSFP is issued for a
-                        taxable supply, and the core refuses every other status
-                        (crates/kasirmu-core/src/db/faktur_pajak.rs). `detail.status` is the
-                        lowercase wire spelling — the same spelling mismatch that once left
-                        every badge on this screen's `default` branch (statusBadgeVariant
-                        above). A voided or open-bill sale still shows the section, it just
-                        offers no way to write a number onto one. */}
-                    {session && canCreatePengganti && detail.status === 'completed' && (
-                      <div className="sales-history-efaktur-actions">
-                        {detail.fakturPajak ? (
-                          <Button
-                            variant="secondary"
-                            onClick={handleCreatePengganti}
-                            loading={penggantiLoading}
-                          >
-                            Create Faktur Pengganti
-                          </Button>
-                        ) : (
-                          <Button
-                            variant="secondary"
-                            onClick={handleOpenStamp}
-                          >
-                            Input e-Faktur NSFP
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* ── Statutory Tax Invoice Section (Cross-border B2B Invoicing) ── */}
-                <div className="sales-history-statutory-invoice-section">
-                  <div className="sales-history-statutory-invoice-header">
-                    <div>
-                      <div className="sales-history-statutory-invoice-title">Statutory Tax Invoice</div>
-                      {detail.statutoryNumber ? (
-                        <div className="sales-history-statutory-invoice-content">
-                          <span className="sales-history-statutory-invoice-code">{detail.statutoryNumber}</span>
-                          <Badge variant="success">Issued</Badge>
-                        </div>
-                      ) : (
-                        <div className="sales-history-statutory-invoice-empty">
-                          No statutory tax invoice issued
-                        </div>
-                      )}
-                    </div>
-                    {session && detail.status === 'completed' && !detail.statutoryNumber && (
-                      <div className="sales-history-statutory-invoice-actions">
-                        <Button
-                          variant="secondary"
-                          onClick={handleIssueTaxInvoice}
-                          loading={issuingInvoice}
-                        >
-                          Issue Tax Invoice
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <Localized id="sales-history-lines-title">
-                  <h3><span>Line Items</span></h3>
-                </Localized>
-                <Localized id="sales-history-lines-aria" attrs={{ 'aria-label': true }}>
-                <table className="sales-history-lines-table" aria-label={l10n.getString('sale-line-items-aria')}>
-                  <thead>
-                    <tr>
-                      <Localized id="sales-history-line-sku"><th><span>SKU</span></th></Localized>
-                      <Localized id="sales-history-line-qty"><th><span>Qty</span></th></Localized>
-                      <Localized id="sales-history-line-unit-price"><th><span>Unit Price</span></th></Localized>
-                      <Localized id="sales-history-line-total"><th><span>Total</span></th></Localized>
-                      {lineMargins.length > 0 && (
-                        <>
-                          <Localized id="sales-history-line-cost"><th><span>Cost</span></th></Localized>
-                          <Localized id="sales-history-line-margin"><th><span>Margin</span></th></Localized>
-                          <Localized id="sales-history-line-margin-pct"><th><span>Margin %</span></th></Localized>
-                        </>
-                      )}
-                      {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
-                        <Localized id="sales-history-line-tax"><th><span>Tax</span></th></Localized>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>{detail.lines.map((line) => (
-                      <tr key={line.id}>
-                        <td className="sales-history-cell-mono">
-                          <div className="sales-history-line-name">
-                            {line.sku}
-                            {line.course && (
-                              <span className="sales-history-line-course">{line.course}</span>
-                            )}
-                          </div>
-                          {(() => {
-                            if (!line.modifiers_json) return null;
-                            try {
-                              const mods = JSON.parse(line.modifiers_json);
-                              if (Array.isArray(mods) && mods.length > 0) {
-                                return (
-                                  <div className="sales-history-line-modifiers">
-                                    {mods.map((m: { name?: string; choice?: string }, idx: number) => (
-                                      <span key={idx} className="sales-history-line-modifier-pill">
-                                        {m.choice || m.name}
-                                      </span>
-                                    ))}
-                                  </div>
-                                );
-                              }
-                            } catch { /* ignore invalid json */ }
-                            return null;
-                          })()}
-                        </td>
-                        <td>{line.qty}</td>
-                        <td>{line.unit_price ? formatMoney(line.unit_price) : '\u2014'}</td>
-                        <td>{formatMoney({ minor_units: line.line_total?.minor_units ?? ((line.unit_price?.minor_units ?? 0) * (line.qty || 1)), currency: line.unit_price?.currency ?? detail.total?.currency ?? 'IDR' })}</td>
-                        {lineMargins.length > 0 && (
-                          (() => {
-                            const m = lineMargins.find((lm) => lm.sale_line_id === line.id);
-                            // The header declares THREE margin columns (Cost, Margin,
-                            // Margin %), so a line without a read must fill all three
-                            // cells. A single em-dash here shifted every following
-                            // column left on that row and made the table ragged.
-                            if (!m) {
-                              return (
-                                <>
-                                  <td>{'\u2014'}</td>
-                                  <td>{'\u2014'}</td>
-                                  <td>{'\u2014'}</td>
-                                </>
-                              );
-                            }
-                            const lineCurrency = line.unit_price?.currency ?? detail.total?.currency ?? 'IDR';
-                            return (
-                              <>
-                                <td className="sales-history-cell-mono">{formatMoney({ minor_units: m.unit_cost_minor, currency: lineCurrency })}</td>
-                                <td className={`sales-history-cell-mono${m.margin_minor < 0 ? ' sales-history-cell-negative' : ''}`}>{formatMoney({ minor_units: m.margin_minor, currency: lineCurrency })}</td>
-                                <td className={`sales-history-cell-mono${(m.margin_percent ?? 0) < 0 ? ' sales-history-cell-negative' : ''}`}>{(m.margin_percent ?? 0).toFixed(1)}%</td>
-                              </>
-                            );
-                          })()
-                        )}
-                        {/* The Tax header only exists when some line carries tax
-                            (see thead above); an unconditional cell painted a
-                            headerless em-dash column into every untaxed sale. */}
-                        {detail.lines.some((l) => l.tax_amount.minor_units > 0) && (
-                          <td>{formatMoney(line.tax_amount)}</td>
-                        )}
-                      </tr>
-                    ))}
-</tbody>
-                </table>
-                </Localized>
-
-                {/* ── Margin read did not answer ──────────────── */}
-                {marginsUnknown && (
-                  /* The Cost / Margin / Margin % columns are gated on the LENGTH
-                     of this read, so a failed read removed three columns of a
-                     manager's profitability read and said nothing about it. The
-                     columns stay hidden -- a dash in a cost column is not a
-                     cheaper line -- and this is the only place the gap is named. */
-                  <div className="sales-history-margins-unknown" role="alert">
-                    <Localized id="margin-history-unknown">
-                      <span>Cost and margin for this sale could not be loaded</span>
-                    </Localized>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => detail && loadMargins(detail.id)}
-                    >
-                      <Localized id="retry"><span>Retry</span></Localized>
-                    </Button>
-                  </div>
-                )}
-
-                {/* ── Refund read did not answer ──────────────── */}
-                {refundsUnknown && (
-                  /* An unanswered read is not "no refunds". Rendering it as the
-                     empty case would erase the evidence AND leave the Refund
-                     button below enabled against a sale whose refund total is
-                     unknown -- and `create_refund` bounds a refund by that
-                     cumulative total, so the attempt ends in a validation error
-                     the operator cannot predict from what is on screen. Reload
-                     is the only action that can change the answer. */
-                  <div className="sales-history-refunds-unknown" role="alert">
-                    <Localized id="refund-history-unknown">
-                      <span>Refunds for this sale could not be loaded</span>
-                    </Localized>
-                    <Button variant="secondary" size="sm" onClick={() => detail && loadRefunds(detail.id)}>
-                      <Localized id="retry"><span>Retry</span></Localized>
-                    </Button>
-                  </div>
-                )}
-
-                {/* ── Previous Refunds ──────────────────────── */}
-                {/* No `!refundsUnknown` guard here, and deliberately: a failed read clears
-                    the list, so `refunds.length > 0` is already false. Adding the flag
-                    would be a dead condition -- mutations that removed it passed every
-                    test. The one gate that IS load-bearing is on the Refund button below,
-                    which is what the failed read would otherwise leave armed. */}
-                {refunds.length > 0 && (
-                  <div className="sales-history-refunds">
-                    <Localized id="refund-previous-refunds">
-                      <h3><span>Previous Refunds</span></h3>
-                    </Localized>
-                    {refunds.map((rf) => (
-                      <div key={rf.id} className="sales-history-refund-item">
-                        <div className="sales-history-refund-meta">
-                          <span>{formatStoreTimestamp(rf.created_at, storeTz, numLocale)}</span>
-                          <span className="sales-history-refund-total">{formatMoney(rf.total)}</span>
-                        </div>
-                        <div className="sales-history-refund-reason">{rf.reason}</div>
-                        <Localized id="sales-history-refund-lines-aria" attrs={{ 'aria-label': true }}>
-                        <table className="sales-history-lines-table" aria-label={l10n.getString('refund-line-items-aria')}>
-                          <thead>
-                            <tr>
-                              <Localized id="refund-line-sku"><th><span>SKU</span></th></Localized>
-                              <Localized id="refund-line-qty"><th><span>Qty</span></th></Localized>
-                              <Localized id="refund-line-total"><th><span>Total</span></th></Localized>
-                            </tr>
-                          </thead>
-                          <tbody>{rf.lines.map((rfl) => (
-                              <tr key={rfl.id}>
-                                <td>{rfl.sku}</td>
-                                <td>{rfl.qty}</td>
-                                <td>{formatMoney(rfl.line_total)}</td>
-                              </tr>
-                            ))}
-</tbody>
-                        </table>
-                        </Localized>
-                      </div>
-                    ))}
-                  </div>
-                )
-}
-
-                <div className="sales-history-modal-actions">
-                  <Localized id="sales-history-detail-close">
-                    <Button variant="ghost" onClick={detailExit.requestClose}>Close</Button>
-                  </Localized>
-                  {/* Gated on the refund read having ANSWERED, not merely on the
-                      sale being completed: an unanswered read leaves the refunded
-                      total unknown, and offering the action is what turns a display
-                      gap into a wrong-reason refund rejection. */}
-                  {/* REFUND-ACTION-ALWAYS-OFFERED-01: a sale already refunded in
-                      full cannot be refunded again — the button only produced a
-                      server refusal. The Refunded badge above already says so. */}
-                  {detail.status === 'completed' && session && !refundsUnknown && !isFullyRefunded(detail.lines, refunds) && (
-                    <Localized id="refund-action-refund">
-                      <Button variant="secondary" onClick={openRefund}>Refund</Button>
-                    </Localized>
-                  )}
-                  <Localized id="sales-history-detail-print">
-                    <Button variant="secondary" onClick={handleReprint} loading={printing}>
-                      Reprint Receipt
-                    </Button>
-                  </Localized>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-        </Localized>
-      )}
+      <SalesHistoryDetailModal
+        detailExit={detailExit}
+        detailLoading={detailLoading}
+        detail={detail}
+        detailPanelRef={detailPanelRef}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        cashierName={cashierName}
+        refunds={refunds}
+        session={session}
+        canCreatePengganti={canCreatePengganti}
+        penggantiLoading={penggantiLoading}
+        handleCreatePengganti={handleCreatePengganti}
+        handleOpenStamp={handleOpenStamp}
+        issuingInvoice={issuingInvoice}
+        handleIssueTaxInvoice={handleIssueTaxInvoice}
+        lineMargins={lineMargins}
+        marginsUnknown={marginsUnknown}
+        loadMargins={loadMargins}
+        refundsUnknown={refundsUnknown}
+        loadRefunds={loadRefunds}
+        openRefund={openRefund}
+        handleReprint={handleReprint}
+        printing={printing}
+      />
     </div>
   );
 }

@@ -294,9 +294,11 @@ fn every_sale_refund_writer_is_classified() {
 /// capturing door or be classified here deliberately.
 fn classified_stock_doors() -> BTreeMap<&'static str, Vec<(&'static str, usize)>> {
     BTreeMap::from([
+        // The unregistered unscoped legacy door was deleted; only the
+        // session-scoped canonical door remains.
         (
             "apps/mobile-tauri/src/commands/products.rs",
-            vec![("capturing-canonical", 1), ("capturing-legacy-wrapper", 1)],
+            vec![("capturing-canonical", 1)],
         ),
         (
             "crates/kasirmu-api/src/routes/products.rs",

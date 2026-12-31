@@ -534,6 +534,74 @@ const dirsUnreadable: string[] = [];  // directories the LISTING itself threw on
  * box-shadow rules` is worse than no title, because it looks like a floor that
  * passed. Measured that way the first time: 9 passed, all four counters zero.
  */
+/** Split stylesheet content into rule blocks at top-level `}` boundaries.
+ *  Each rule block is: selectors { properties } */
+function splitRuleBlocks(content: string): string[] {
+  const rules: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of content) {
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        current += '}';
+        rules.push(current);
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+  return rules;
+}
+
+/** Grade one rule block for the shadow population, updating the counters. */
+function collectShadowRule(file: string, rule: string): void {
+  const braceIdx = rule.indexOf('{');
+  if (braceIdx < 0) return;
+
+  const rawSelectors = rule.slice(0, braceIdx).trim();
+  const body = rule.slice(braceIdx + 1, -1).trim();
+
+  // Skip @-rules (keyframes, media, font-face, etc)
+  if (rawSelectors.startsWith('@')) return;
+  rulesExamined++;
+  if (!body.includes('box-shadow')) return;
+  shadowRules++;
+  if (!body.includes('--shadow-')) { shadowRulesSkipped++; return; }
+  shadowRulesGraded++;
+
+  // Split by comma to get individual selectors, then clean
+  for (const part of rawSelectors.split(',')) {
+    const sel = part.trim();
+    if (!sel || sel.includes('::')) continue; // Skip pseudo-elements
+
+    const relPath = file.replace(/\\/g, '/').replace(/^.*?ui\/src\//, '');
+    uncoveredSurfaces.push({ file: relPath, selector: sel });
+  }
+}
+
+/** Walk one sheet of the shadow population, recording how it was read. */
+function walkShadowSheet(file: string): void {
+  const basename = file.split(/[/\\]/).pop() || '';
+  if (basename === 'tokens.css' || basename === 'components.css') { sheetsRefused++; return; }
+
+  sheetsOpened++;
+  try {
+    let content = readFileSync(file, 'utf-8');
+    // Remove CSS comments to prevent false positives
+    content = content.replace(/\/\*[\s\S]*?\*\//g, '');
+
+    for (const rule of splitRuleBlocks(content)) {
+      collectShadowRule(file, rule);
+    }
+    sheetsParsed.push(file.replace(/\\/g, '/').replace(/^.*?ui\/src\//, ''));
+  } catch (err) {
+    unparseableSheets.push(file.replace(/\\/g, '/').replace(/^.*?ui\/src\//, '') + ' -- ' + String(err).slice(0, 60));
+  }
+}
+
 function walkShadowPopulation(): void {
   // Find all shadow-using selectors across CSS files
   uncoveredSurfaces = [];
@@ -547,62 +615,7 @@ function walkShadowPopulation(): void {
     allCssFiles.push(...files);
 
     for (const file of files) {
-      const basename = file.split(/[/\\]/).pop() || '';
-      if (basename === 'tokens.css' || basename === 'components.css') { sheetsRefused++; continue; }
-
-      sheetsOpened++;
-      try {
-        let content = readFileSync(file, 'utf-8');
-        // Remove CSS comments to prevent false positives
-        content = content.replace(/\/\*[\s\S]*?\*\//g, '');
-
-        // Split into individual rule blocks by finding top-level `}` boundaries
-        // Each rule block is: selectors { properties }
-        const rules: string[] = [];
-        let depth = 0;
-        let current = '';
-        for (const ch of content) {
-          if (ch === '{') depth++;
-          else if (ch === '}') {
-            depth--;
-            if (depth === 0) {
-              current += '}';
-              rules.push(current);
-              current = '';
-              continue;
-            }
-          }
-          current += ch;
-        }
-
-        for (const rule of rules) {
-          const braceIdx = rule.indexOf('{');
-          if (braceIdx < 0) continue;
-
-          const rawSelectors = rule.slice(0, braceIdx).trim();
-          const body = rule.slice(braceIdx + 1, -1).trim();
-
-          // Skip @-rules (keyframes, media, font-face, etc)
-          if (rawSelectors.startsWith('@')) continue;
-          rulesExamined++;
-          if (!body.includes('box-shadow')) continue;
-          shadowRules++;
-          if (!body.includes('--shadow-')) { shadowRulesSkipped++; continue; }
-          shadowRulesGraded++;
-
-          // Split by comma to get individual selectors, then clean
-          for (const part of rawSelectors.split(',')) {
-            const sel = part.trim();
-            if (!sel || sel.includes('::')) continue; // Skip pseudo-elements
-
-            const relPath = file.replace(/\\/g, '/').replace(/^.*?ui\/src\//, '');
-            uncoveredSurfaces.push({ file: relPath, selector: sel });
-          }
-        }
-        sheetsParsed.push(file.replace(/\\/g, '/').replace(/^.*?ui\/src\//, ''));
-      } catch (err) {
-        unparseableSheets.push(file.replace(/\\/g, '/').replace(/^.*?ui\/src\//, '') + ' -- ' + String(err).slice(0, 60));
-      }
+      walkShadowSheet(file);
     }
   }
 

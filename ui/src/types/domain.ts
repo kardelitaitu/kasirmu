@@ -60,12 +60,7 @@ export function normalizeCourseId(course: string | null | undefined): CourseId |
 export function resolveCourseFromCategory(category: string | null | undefined): CourseId | null {
   const c = (category ?? '').toLowerCase();
   if (!c) return null;
-  if (c.includes('appetizer') || c.includes('starter') || c.includes('pembuka')) return 'appetizer';
-  if (c.includes('main') || c.includes('entree') || c.includes('makanan') || c.includes('utama') || c.includes('food')) return 'main';
-  if (c.includes('side') || c.includes('tambahan') || c.includes('pelengkap')) return 'side';
-  if (c.includes('dessert') || c.includes('manisan') || c.includes('pencuci mulut')) return 'dessert';
-  if (c.includes('drink') || c.includes('beverage') || c.includes('minum')) return 'beverage';
-  return null;
+  return courseFromKeywords(c, CATEGORY_COURSE_KEYWORDS);
 }
 
 /**
@@ -74,25 +69,36 @@ export function resolveCourseFromCategory(category: string | null | undefined): 
 export function inferCourseForProduct(product: Pick<Product, 'category' | 'name'>): CourseId | null {
   const fromCat = resolveCourseFromCategory(product.category);
   if (fromCat) return fromCat;
-
   const name = (product.name || '').toLowerCase();
-  if (name.includes('teh') || name.includes('kopi') || name.includes('coffee') || name.includes('tea') || name.includes('jus') || name.includes('juice') || name.includes('drink') || name.includes('air') || name.includes('soda') || name.includes('beer') || name.includes('wine')) {
-    return 'beverage';
-  }
-  if (name.includes('nasi') || name.includes('mie') || name.includes('ayam') || name.includes('daging') || name.includes('sapi') || name.includes('ikan') || name.includes('steak') || name.includes('burger') || name.includes('pizza') || name.includes('pasta') || name.includes('goreng') || name.includes('bakar')) {
-    return 'main';
-  }
-  if (name.includes('salad') || name.includes('soup') || name.includes('sup') || name.includes('roti') || name.includes('toast')) {
-    return 'appetizer';
-  }
-  if (name.includes('es krim') || name.includes('ice cream') || name.includes('cake') || name.includes('kue') || name.includes('pancake') || name.includes('waffle')) {
-    return 'dessert';
-  }
-  if (name.includes('kentang') || name.includes('fries') || name.includes('kerupuk') || name.includes('sambal')) {
-    return 'side';
+  return courseFromKeywords(name, NAME_COURSE_KEYWORDS);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function courseFromKeywords(
+  text: string,
+  rules: ReadonlyArray<readonly [CourseId, readonly string[]]>,
+): CourseId | null {
+  for (const [course, keywords] of rules) {
+    if (keywords.some((keyword) => text.includes(keyword))) return course;
   }
   return null;
 }
+
+const CATEGORY_COURSE_KEYWORDS: ReadonlyArray<readonly [CourseId, readonly string[]]> = [
+  ['appetizer', ['appetizer', 'starter', 'pembuka']],
+  ['main', ['main', 'entree', 'makanan', 'utama', 'food']],
+  ['side', ['side', 'tambahan', 'pelengkap']],
+  ['dessert', ['dessert', 'manisan', 'pencuci mulut']],
+  ['beverage', ['drink', 'beverage', 'minum']],
+];
+
+const NAME_COURSE_KEYWORDS: ReadonlyArray<readonly [CourseId, readonly string[]]> = [
+  ['beverage', ['teh', 'kopi', 'coffee', 'tea', 'jus', 'juice', 'drink', 'air', 'soda', 'beer', 'wine']],
+  ['main', ['nasi', 'mie', 'ayam', 'daging', 'sapi', 'ikan', 'steak', 'burger', 'pizza', 'pasta', 'goreng', 'bakar']],
+  ['appetizer', ['salad', 'soup', 'sup', 'roti', 'toast']],
+  ['dessert', ['es krim', 'ice cream', 'cake', 'kue', 'pancake', 'waffle']],
+  ['side', ['kentang', 'fries', 'kerupuk', 'sambal']],
+];
 
 /** Coursing status — items on hold wait to be fired to the kitchen. */
 export type CoursingStatus = 'hold' | 'fired';
@@ -267,28 +273,46 @@ export function getProductModifierGroups(product: Product): ModifierGroup[] {
     return product.modifierGroups;
   }
   const notes = product.notes?.trim();
+  return modifierGroupsFromNotes(notes) ?? [];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function modifierGroupsFromNotes(notes: string | undefined): ModifierGroup[] | null {
   if (notes && notes.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(notes);
-      if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].modifiers) {
-        return parsed as ModifierGroup[];
-      }
-    } catch { /* malformed notes */ }
+    const groups = parseModifierGroupArray(notes);
+    if (groups) return groups;
   }
   if (notes && notes.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(notes);
-      if (parsed && typeof parsed === 'object') {
-        const groups =
-          (parsed as { modifierGroups?: unknown; modifiers?: unknown }).modifierGroups ||
-          (parsed as { modifierGroups?: unknown; modifiers?: unknown }).modifiers;
-        if (Array.isArray(groups) && groups.length > 0 && groups[0].modifiers) {
-          return groups as ModifierGroup[];
-        }
-      }
-    } catch { /* malformed notes */ }
+    return parseModifierGroupObject(notes);
   }
-  return [];
+  return null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function parseModifierGroupArray(notes: string): ModifierGroup[] | null {
+  try {
+    const parsed = JSON.parse(notes);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].modifiers) {
+      return parsed as ModifierGroup[];
+    }
+  } catch { /* malformed notes */ }
+  return null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function parseModifierGroupObject(notes: string): ModifierGroup[] | null {
+  try {
+    const parsed = JSON.parse(notes);
+    if (parsed && typeof parsed === 'object') {
+      const groups =
+        (parsed as { modifierGroups?: unknown; modifiers?: unknown }).modifierGroups ||
+        (parsed as { modifierGroups?: unknown; modifiers?: unknown }).modifiers;
+      if (Array.isArray(groups) && groups.length > 0 && groups[0].modifiers) {
+        return groups as ModifierGroup[];
+      }
+    }
+  } catch { /* malformed notes */ }
+  return null;
 }
 
 /** Mirrors `AppError` in `apps/desktop-tauri/src/error.rs`. */
@@ -572,12 +596,12 @@ export const formatMoney = (
   //
     // Defaults through the localStorage bridge, exactly as `decimalSep` does on the
   // line above. The two settings are the printer's own pair — `ReceiptConfig` carries
-  // `decimal_separator` (:181) and `grouping` (:193) — so the preview must resolve both
+  // `decimal_separator` (receipt.rs:224) and `grouping` (receipt.rs:236) — so the preview must resolve both
   // the same way or it can only ever agree with the paper on half the figures.
   //
   // An explicit argument still wins, so a caller with a reason can override.
   const tsep = thousandsSep ?? getThousandsSep();
-  const wanted = tsep === 'comma' ? ',' : tsep === 'dot' ? '.' : tsep === 'space' ? ' ' : null;
+  const wanted = thousandsSeparatorChar(tsep);
   // A fraction-bearing locale mark is only needed when there IS a fraction to mark.
   const hasFraction = decimals > 0;
   const localeFmt = new Intl.NumberFormat(locale, {
@@ -609,6 +633,25 @@ export const formatMoney = (
   };
   const prefix = symbols[m.currency] ?? m.currency;
   if (!groupChar) return `${prefix} ${localeFmt.format(major)}`;
+  return formatGroupedMoney(prefix, locale, decimals, major, decimalMark, groupChar);
+};
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function thousandsSeparatorChar(
+  tsep: 'comma' | 'dot' | 'space' | 'none',
+): string | null {
+  return tsep === 'comma' ? ',' : tsep === 'dot' ? '.' : tsep === 'space' ? ' ' : null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function formatGroupedMoney(
+  prefix: string,
+  locale: string,
+  decimals: number,
+  major: number,
+  decimalMark: string | undefined,
+  groupChar: string,
+): string {
   // Group the INTEGER part only, so a separator can never split the fraction.
   // Group the INTEGER part only, so a separator can never split the fraction.
   // `useGrouping: false` is load-bearing: without it Intl has ALREADY grouped the
@@ -626,4 +669,4 @@ export const formatMoney = (
   const fracPart = cut === -1 ? '' : plain.slice(cut);
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, groupChar);
   return `${prefix} ${grouped}${fracPart}`;
-};
+}

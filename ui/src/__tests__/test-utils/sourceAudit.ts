@@ -69,92 +69,128 @@ function slashStartsRegex(src: string, i: number): boolean {
   return true;
 }
 
+interface StripState {
+  out: string;
+  origIndexAt: number[];
+}
+
+/** Skip a regex literal starting at `i` (the opening `/`); returns the index
+ *  just past its flags. */
+function skipRegexLiteral(src: string, i: number): number {
+  // A regex literal: skip to its unescaped closing '/', honouring [class] where
+  // '/' needs no escaping, then any flags.
+  i += 1;
+  let inClass = false;
+  while (i < src.length) {
+    const rc = src[i]!;
+    if (rc === '\\') { i += 2; continue; }
+    if (rc === '[') inClass = true;
+    else if (rc === ']') inClass = false;
+    else if (rc === '/' && !inClass) { i += 1; break; }
+    else if (rc === '\n') break; // unterminated — treat as division instead
+    i += 1;
+  }
+  while (i < src.length && /[a-z]/.test(src[i]!)) i += 1; // flags
+  return i;
+}
+
+/** Skip a quoted string starting at `i`; returns the index just past it. */
+function skipQuotedString(src: string, i: number, q: string): number {
+  i += 1;
+  while (i < src.length) {
+    if (src[i] === '\\') i += 2;
+    else if (src[i] === q) {
+      i += 1;
+      break;
+    } else i += 1;
+  }
+  return i;
+}
+
+/** Consume a template literal starting at `i`, emitting its interpolations
+ *  into `state`; returns the index just past the closing backtick. */
+function consumeTemplateLiteral(src: string, i: number, state: StripState): number {
+  i += 1;
+  while (i < src.length) {
+    if (src[i] === '\\') i += 2;
+    else if (src[i] === '`') {
+      i += 1;
+      break;
+    } else if (src[i] === '$' && src[i + 1] === '{') {
+      // An interpolation is CODE, not string content, so emit it rather than
+      // skipping it. The previous version advanced past the whole `${...}`
+      // without emitting anything, so a reference that lives only inside one
+      // vanished from the stripped output — measurement: Button.tsx reads
+      // `spinnerExiting` at :135 inside a template interpolation, and the
+      // unread-state guard reported the flag as SET-BUT-NEVER-READ purely
+      // because of this. Anything scanning for an identifier, a class name or a
+      // call site was blind to interpolated code.
+      //
+      // Emitted verbatim, braces included, so bracket-balancing over the result
+      // still sees a matched pair. Nested template literals inside the
+      // interpolation are handled by this same loop's recursion via the outer
+      // while, because each emitted char is appended in order.
+      state.out += '${';
+      state.origIndexAt.push(i, i + 1);
+      i += 2;
+      let d = 1;
+      while (i < src.length && d > 0) {
+        const ic = src[i]!;
+        if (ic === '{') d += 1;
+        else if (ic === '}') d -= 1;
+        state.out += ic;
+        state.origIndexAt.push(i);
+        i += 1;
+      }
+    } else i += 1;
+  }
+  return i;
+}
+
+/** Skip a `//` or block comment starting at `i`; null when none starts there. */
+function skipComment(src: string, i: number): number | null {
+  const n = src[i + 1];
+  if (src[i] === '/' && n === '/') {
+    let j = i;
+    while (j < src.length && src[j] !== '\n') j += 1;
+    return j;
+  }
+  if (src[i] === '/' && n === '*') {
+    let j = i + 2;
+    while (j < src.length && !(src[j] === '*' && src[j + 1] === '/')) j += 1;
+    return j + 2;
+  }
+  return null;
+}
+
 /** Remove comments and string literals so structural scanning cannot be
  *  unbalanced by prose parens inside comments or string content. Also
  *  returns origIndexAt[i] — the ORIGINAL source index of the i-th emitted
  *  char — so scan positions can be mapped back for accurate line numbers. */
 export function stripCommentsAndStrings(src: string): { stripped: string; origIndexAt: number[] } {
-  let out = '';
-  const origIndexAt: number[] = [];
+  const state: StripState = { out: '', origIndexAt: [] };
   let i = 0;
   while (i < src.length) {
     const c = src[i]!;
     const n = src[i + 1];
     if (c === '/' && n !== '/' && n !== '*' && slashStartsRegex(src, i)) {
-      // A regex literal: skip to its unescaped closing '/', honouring [class] where
-      // '/' needs no escaping, then any flags.
-      i += 1;
-      let inClass = false;
-      while (i < src.length) {
-        const rc = src[i]!;
-        if (rc === '\\') { i += 2; continue; }
-        if (rc === '[') inClass = true;
-        else if (rc === ']') inClass = false;
-        else if (rc === '/' && !inClass) { i += 1; break; }
-        else if (rc === '\n') break; // unterminated — treat as division instead
-        i += 1;
-      }
-      while (i < src.length && /[a-z]/.test(src[i]!)) i += 1; // flags
+      i = skipRegexLiteral(src, i);
       continue;
     }
-    if (c === '/' && n === '/') {
-      while (i < src.length && src[i] !== '\n') i += 1;
-    } else if (c === '/' && n === '*') {
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
-      i += 2;
+    const commentEnd = skipComment(src, i);
+    if (commentEnd !== null) {
+      i = commentEnd;
     } else if (c === '"' || c === "'") {
-      const q = c;
-      i += 1;
-      while (i < src.length) {
-        if (src[i] === '\\') i += 2;
-        else if (src[i] === q) {
-          i += 1;
-          break;
-        } else i += 1;
-      }
+      i = skipQuotedString(src, i, c);
     } else if (c === '`') {
-      i += 1;
-      while (i < src.length) {
-        if (src[i] === '\\') i += 2;
-        else if (src[i] === '`') {
-          i += 1;
-          break;
-        } else if (src[i] === '$' && src[i + 1] === '{') {
-          // An interpolation is CODE, not string content, so emit it rather than
-          // skipping it. The previous version advanced past the whole `${...}`
-          // without emitting anything, so a reference that lives only inside one
-          // vanished from the stripped output — measurement: Button.tsx reads
-          // `spinnerExiting` at :135 inside a template interpolation, and the
-          // unread-state guard reported the flag as SET-BUT-NEVER-READ purely
-          // because of this. Anything scanning for an identifier, a class name or a
-          // call site was blind to interpolated code.
-          //
-          // Emitted verbatim, braces included, so bracket-balancing over the result
-          // still sees a matched pair. Nested template literals inside the
-          // interpolation are handled by this same loop's recursion via the outer
-          // while, because each emitted char is appended in order.
-          out += '${';
-          origIndexAt.push(i, i + 1);
-          i += 2;
-          let d = 1;
-          while (i < src.length && d > 0) {
-            const ic = src[i]!;
-            if (ic === '{') d += 1;
-            else if (ic === '}') d -= 1;
-            out += ic;
-            origIndexAt.push(i);
-            i += 1;
-          }
-        } else i += 1;
-      }
+      i = consumeTemplateLiteral(src, i, state);
     } else {
-      out += c;
-      origIndexAt.push(i);
+      state.out += c;
+      state.origIndexAt.push(i);
       i += 1;
     }
   }
-  return { stripped: out, origIndexAt };
+  return { stripped: state.out, origIndexAt: state.origIndexAt };
 }
 
 /** Extract every `set<…>((prev) => …)` updater body via balanced

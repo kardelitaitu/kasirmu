@@ -32,6 +32,269 @@ interface Props {
   onBack: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StockCountLines({
+  lines,
+  isEditable,
+  totalExpected,
+  totalCounted,
+  totalDiff,
+  handleRecordCount,
+  handleRemoveLine,
+}: {
+  lines: StockCountLineDto[];
+  isEditable: boolean;
+  totalExpected: number;
+  totalCounted: number;
+  totalDiff: number;
+  handleRecordCount: (lineId: string, countedQty: number | null) => void;
+  handleRemoveLine: (lineId: string) => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {lines.length > 0 ? (
+      <div className="sc-detail-lines">
+        <div className="sc-lines-header">
+          <span className="sc-lines-col-sku"><Localized id="sc-col-sku"><span>SKU</span></Localized></span>
+          <span className="sc-lines-col-name"><Localized id="sc-col-name"><span>Product</span></Localized></span>
+          <span className="sc-lines-col-expected"><Localized id="sc-col-expected"><span>Expected</span></Localized></span>
+          <span className="sc-lines-col-counted"><Localized id="sc-col-counted"><span>Counted</span></Localized></span>
+          <span className="sc-lines-col-diff"><Localized id="sc-col-diff"><span>Diff</span></Localized></span>
+          {isEditable && <span className="sc-lines-col-actions"></span>}
+        </div>
+        {lines.map((line) => (
+          <div key={line.id} className="sc-lines-row">
+            <span className="sc-lines-col-sku">{line.sku}</span>
+            <span className="sc-lines-col-name">{line.product_name}</span>
+            <span className="sc-lines-col-expected">{line.expected_qty}</span>
+            <span className="sc-lines-col-counted">
+              {isEditable ? (
+                <input
+                  type="number"
+                  className="sc-counted-input"
+                  value={line.counted_qty ?? ''}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    // COUNT-CLEAR-RECORDS-ZERO-01: an emptied field means
+                    // "not counted yet", never a physical zero. Complete
+                    // skips a NULL count (stock_counts.rs skips only
+                    // counted_qty = NULL) but posts a shrink of the whole
+                    // expected quantity for a recorded 0.
+                    if (raw === '') {
+                      handleRecordCount(line.id, null);
+                      return;
+                    }
+                    const v = Number(raw);
+                    // Counted quantities are whole units; ignore fractional
+                    // in-progress input instead of silently truncating it.
+                    if (Number.isInteger(v) && v >= 0) handleRecordCount(line.id, v);
+                  }}
+                  min="0"
+                  aria-label={l10n.getString('sc-counted-aria', { sku: line.sku })}
+                />
+              ) : (
+                line.counted_qty ?? '—'
+              )}
+            </span>
+            <span className={`sc-lines-col-diff ${line.difference < 0 ? 'sc-diff-neg' : line.difference > 0 ? 'sc-diff-pos' : ''}`}>
+              {line.counted_qty != null ? (line.difference > 0 ? '+' : '') + line.difference : '—'}
+            </span>
+            {isEditable && (
+              <span className="sc-lines-col-actions">
+                <button
+                  type="button"
+                  className="sc-remove-btn"
+                  onClick={() => handleRemoveLine(line.id)}
+                  aria-label={l10n.getString('sc-remove-aria', { sku: line.sku })}
+                >
+                  &times;
+                </button>
+              </span>
+            )}
+          </div>
+        ))}
+        <div className="sc-lines-total">
+          <span className="sc-lines-col-sku"></span>
+          <span className="sc-lines-col-name"><strong><Localized id="sc-total"><span>Total</span></Localized></strong></span>
+          <span className="sc-lines-col-expected"><strong>{totalExpected}</strong></span>
+          <span className="sc-lines-col-counted"><strong>{totalCounted}</strong></span>
+          <span className={`sc-lines-col-diff ${totalDiff < 0 ? 'sc-diff-neg' : totalDiff > 0 ? 'sc-diff-pos' : ''}`}>
+            <strong>{totalDiff > 0 ? '+' : ''}{totalDiff}</strong>
+          </span>
+        </div>
+      </div>
+    ) : (
+      <p className="sc-detail-empty">
+        <Localized id="sc-no-lines">
+          <span>No products added yet. Search and add products above.</span>
+        </Localized>
+      </p>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StockCountAddLine({
+  products,
+  searchQuery,
+  setSearchQuery,
+  filteredProducts,
+  selectedSku,
+  setSelectedSku,
+  selectedName,
+  setSelectedName,
+  expectedQty,
+  setExpectedQty,
+  saving,
+  handleAddLine,
+}: {
+  products: ProductDto[] | null;
+  searchQuery: string;
+  setSearchQuery: (value: string) => void;
+  filteredProducts: ProductDto[];
+  selectedSku: string;
+  setSelectedSku: (value: string) => void;
+  selectedName: string;
+  setSelectedName: (value: string) => void;
+  expectedQty: string;
+  setExpectedQty: (value: string) => void;
+  saving: boolean;
+  handleAddLine: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    <Card shadow="sm" className="sc-detail-add-line">
+      <h3><Localized id="sc-add-line"><span>Add Product to Count</span></Localized></h3>
+      {products === null && (
+        // DURABLE, not a toast. The catalogue read never answered, so every search
+        // below would answer "no products match" from an empty list — a claim about
+        // the store's catalogue that nothing supports.
+        <div className="sc-detail-products-error" role="alert">
+          <Localized id="sc-error-products">
+            <span>Could not load the product catalogue</span>
+          </Localized>
+        </div>
+      )}
+      <div className="sc-add-line-search">
+        <input
+          type="search"
+          autoComplete="off"
+          autoCorrect="off"
+          spellCheck={false}
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          placeholder={l10n.getString('sc-search-placeholder')}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          aria-label={l10n.getString('sc-search-aria')}
+        />
+      </div>
+      {searchQuery && filteredProducts.length > 0 && (
+        <div className="sc-add-line-results">
+          {filteredProducts.slice(0, 8).map((p) => (
+            <button
+              key={p.sku}
+              type="button"
+              className={`sc-add-line-item ${selectedSku === p.sku ? 'sc-add-line-item--sel' : ''}`}
+              onClick={() => {
+                setSelectedSku(p.sku);
+                setSelectedName(p.name);
+                setExpectedQty(String(p.stock_qty ?? 0));
+                setSearchQuery('');
+              }}
+            >
+              <span className="sc-add-line-name">{p.name}</span>
+              <span className="sc-add-line-sku">{p.sku}</span>
+              <span className="sc-add-line-stock">{p.stock_qty ?? '—'}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {selectedSku && (
+        <div className="sc-add-line-form">
+          <span className="sc-add-line-selected">{selectedName} ({selectedSku})</span>
+          <div>
+            <Localized id="sc-expected-qty"><span>Expected Qty</span></Localized>
+            <input
+              type="number"
+              value={expectedQty}
+              onChange={(e) => setExpectedQty(e.target.value)}
+              min="0"
+              aria-label={l10n.getString('sc-expected-qty')}
+            />
+          </div>
+          <Button variant="primary" onClick={handleAddLine} loading={saving} disabled={!expectedQty}>
+            <Localized id="sc-add"><span>Add</span></Localized>
+          </Button>
+        </div>
+      )}
+    </Card>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StockCountMeta({
+  count,
+  storeTz,
+  numLocale,
+  error,
+  successMsg,
+  isEditable,
+  lines,
+  saving,
+  handleStartCounting,
+  handleComplete,
+}: {
+  count: StockCountDto;
+  storeTz: string | null;
+  numLocale: string;
+  error: string | null;
+  successMsg: string | null;
+  isEditable: boolean;
+  lines: StockCountLineDto[];
+  saving: boolean;
+  handleStartCounting: () => void;
+  handleComplete: () => void;
+}) {
+  return (
+    <>
+    <div className="sc-detail-meta">
+      <span className={`sc-badge sc-badge--${count.status}`}>
+        <Localized id={`sc-status-${count.status}`}>{count.status}</Localized>
+      </span>
+      <span><Localized id={`sc-type-${count.count_type}`}>{count.count_type}</Localized></span>
+      <span>{formatStoreTimestamp(count.created_at, storeTz, numLocale, {
+ year: 'numeric', month: 'numeric', day: 'numeric',
+ })}</span>
+    </div>
+
+    {count.notes && <p className="sc-detail-notes">{count.notes}</p>}
+
+    {error && <div className="sc-detail-err" role="alert">{error}</div>}
+    {successMsg && <div className="sc-detail-success" role="status">{successMsg}</div>}
+
+    {/* Actions */}
+    <div className="sc-detail-actions">
+      {count.status === 'draft' && (
+        <Button variant="primary" onClick={handleStartCounting}>
+          <Localized id="sc-start-counting"><span>Start Counting</span></Localized>
+        </Button>
+      )}
+      {isEditable && lines.length > 0 && (
+        <Button variant="primary" onClick={handleComplete} loading={saving}>
+          <Localized id="sc-complete-count"><span>Complete Count</span></Localized>
+        </Button>
+      )}
+    </div>
+    </>
+  );
+}
+
 /** Stock count detail view — display and manage individual count lines with product search and quantity entry. */
 export default function StockCountDetail({ countId, onBack }: Props) {
   const [count, setCount] = useState<StockCountDto | null>(null);
@@ -288,185 +551,45 @@ export default function StockCountDetail({ countId, onBack }: Props) {
         <h1 className="sc-title">{count.count_number}</h1>
       </div>
 
-      <div className="sc-detail-meta">
-        <span className={`sc-badge sc-badge--${count.status}`}>
-          <Localized id={`sc-status-${count.status}`}>{count.status}</Localized>
-        </span>
-        <span><Localized id={`sc-type-${count.count_type}`}>{count.count_type}</Localized></span>
-        <span>{formatStoreTimestamp(count.created_at, storeTz, numLocale, {
- year: 'numeric', month: 'numeric', day: 'numeric',
- })}</span>
-      </div>
+      <StockCountMeta
+        count={count}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        error={error}
+        successMsg={successMsg}
+        isEditable={isEditable}
+        lines={lines}
+        saving={saving}
+        handleStartCounting={handleStartCounting}
+        handleComplete={handleComplete}
+      />
 
-      {count.notes && <p className="sc-detail-notes">{count.notes}</p>}
-
-      {error && <div className="sc-detail-err" role="alert">{error}</div>}
-      {successMsg && <div className="sc-detail-success" role="status">{successMsg}</div>}
-
-      {/* Actions */}
-      <div className="sc-detail-actions">
-        {count.status === 'draft' && (
-          <Button variant="primary" onClick={handleStartCounting}>
-            <Localized id="sc-start-counting"><span>Start Counting</span></Localized>
-          </Button>
-        )}
-        {isEditable && lines.length > 0 && (
-          <Button variant="primary" onClick={handleComplete} loading={saving}>
-            <Localized id="sc-complete-count"><span>Complete Count</span></Localized>
-          </Button>
-        )}
-      </div>
-
-      {/* Add line */}
       {isEditable && (
-        <Card shadow="sm" className="sc-detail-add-line">
-          <h3><Localized id="sc-add-line"><span>Add Product to Count</span></Localized></h3>
-          {products === null && (
-            // DURABLE, not a toast. The catalogue read never answered, so every search
-            // below would answer "no products match" from an empty list — a claim about
-            // the store's catalogue that nothing supports.
-            <div className="sc-detail-products-error" role="alert">
-              <Localized id="sc-error-products">
-                <span>Could not load the product catalogue</span>
-              </Localized>
-            </div>
-          )}
-          <div className="sc-add-line-search">
-            <input
-              type="search"
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              placeholder={l10n.getString('sc-search-placeholder')}
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label={l10n.getString('sc-search-aria')}
-            />
-          </div>
-          {searchQuery && filteredProducts.length > 0 && (
-            <div className="sc-add-line-results">
-              {filteredProducts.slice(0, 8).map((p) => (
-                <button
-                  key={p.sku}
-                  type="button"
-                  className={`sc-add-line-item ${selectedSku === p.sku ? 'sc-add-line-item--sel' : ''}`}
-                  onClick={() => {
-                    setSelectedSku(p.sku);
-                    setSelectedName(p.name);
-                    setExpectedQty(String(p.stock_qty ?? 0));
-                    setSearchQuery('');
-                  }}
-                >
-                  <span className="sc-add-line-name">{p.name}</span>
-                  <span className="sc-add-line-sku">{p.sku}</span>
-                  <span className="sc-add-line-stock">{p.stock_qty ?? '—'}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          {selectedSku && (
-            <div className="sc-add-line-form">
-              <span className="sc-add-line-selected">{selectedName} ({selectedSku})</span>
-              <div>
-                <Localized id="sc-expected-qty"><span>Expected Qty</span></Localized>
-                <input
-                  type="number"
-                  value={expectedQty}
-                  onChange={(e) => setExpectedQty(e.target.value)}
-                  min="0"
-                  aria-label={l10n.getString('sc-expected-qty')}
-                />
-              </div>
-              <Button variant="primary" onClick={handleAddLine} loading={saving} disabled={!expectedQty}>
-                <Localized id="sc-add"><span>Add</span></Localized>
-              </Button>
-            </div>
-          )}
-        </Card>
+        <StockCountAddLine
+          products={products}
+          searchQuery={searchQuery}
+          setSearchQuery={setSearchQuery}
+          filteredProducts={filteredProducts}
+          selectedSku={selectedSku}
+          setSelectedSku={setSelectedSku}
+          selectedName={selectedName}
+          setSelectedName={setSelectedName}
+          expectedQty={expectedQty}
+          setExpectedQty={setExpectedQty}
+          saving={saving}
+          handleAddLine={handleAddLine}
+        />
       )}
 
-      {/* Lines table */}
-      {lines.length > 0 ? (
-        <div className="sc-detail-lines">
-          <div className="sc-lines-header">
-            <span className="sc-lines-col-sku"><Localized id="sc-col-sku"><span>SKU</span></Localized></span>
-            <span className="sc-lines-col-name"><Localized id="sc-col-name"><span>Product</span></Localized></span>
-            <span className="sc-lines-col-expected"><Localized id="sc-col-expected"><span>Expected</span></Localized></span>
-            <span className="sc-lines-col-counted"><Localized id="sc-col-counted"><span>Counted</span></Localized></span>
-            <span className="sc-lines-col-diff"><Localized id="sc-col-diff"><span>Diff</span></Localized></span>
-            {isEditable && <span className="sc-lines-col-actions"></span>}
-          </div>
-          {lines.map((line) => (
-            <div key={line.id} className="sc-lines-row">
-              <span className="sc-lines-col-sku">{line.sku}</span>
-              <span className="sc-lines-col-name">{line.product_name}</span>
-              <span className="sc-lines-col-expected">{line.expected_qty}</span>
-              <span className="sc-lines-col-counted">
-                {isEditable ? (
-                  <input
-                    type="number"
-                    className="sc-counted-input"
-                    value={line.counted_qty ?? ''}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim();
-                      // COUNT-CLEAR-RECORDS-ZERO-01: an emptied field means
-                      // "not counted yet", never a physical zero. Complete
-                      // skips a NULL count (stock_counts.rs skips only
-                      // counted_qty = NULL) but posts a shrink of the whole
-                      // expected quantity for a recorded 0.
-                      if (raw === '') {
-                        handleRecordCount(line.id, null);
-                        return;
-                      }
-                      const v = Number(raw);
-                      // Counted quantities are whole units; ignore fractional
-                      // in-progress input instead of silently truncating it.
-                      if (Number.isInteger(v) && v >= 0) handleRecordCount(line.id, v);
-                    }}
-                    min="0"
-                    aria-label={l10n.getString('sc-counted-aria', { sku: line.sku })}
-                  />
-                ) : (
-                  line.counted_qty ?? '—'
-                )}
-              </span>
-              <span className={`sc-lines-col-diff ${line.difference < 0 ? 'sc-diff-neg' : line.difference > 0 ? 'sc-diff-pos' : ''}`}>
-                {line.counted_qty != null ? (line.difference > 0 ? '+' : '') + line.difference : '—'}
-              </span>
-              {isEditable && (
-                <span className="sc-lines-col-actions">
-                  <button
-                    type="button"
-                    className="sc-remove-btn"
-                    onClick={() => handleRemoveLine(line.id)}
-                    aria-label={l10n.getString('sc-remove-aria', { sku: line.sku })}
-                  >
-                    &times;
-                  </button>
-                </span>
-              )}
-            </div>
-          ))}
-          <div className="sc-lines-total">
-            <span className="sc-lines-col-sku"></span>
-            <span className="sc-lines-col-name"><strong><Localized id="sc-total"><span>Total</span></Localized></strong></span>
-            <span className="sc-lines-col-expected"><strong>{totalExpected}</strong></span>
-            <span className="sc-lines-col-counted"><strong>{totalCounted}</strong></span>
-            <span className={`sc-lines-col-diff ${totalDiff < 0 ? 'sc-diff-neg' : totalDiff > 0 ? 'sc-diff-pos' : ''}`}>
-              <strong>{totalDiff > 0 ? '+' : ''}{totalDiff}</strong>
-            </span>
-          </div>
-        </div>
-      ) : (
-        <p className="sc-detail-empty">
-          <Localized id="sc-no-lines">
-            <span>No products added yet. Search and add products above.</span>
-          </Localized>
-        </p>
-      )}
+      <StockCountLines
+        lines={lines}
+        isEditable={isEditable}
+        totalExpected={totalExpected}
+        totalCounted={totalCounted}
+        totalDiff={totalDiff}
+        handleRecordCount={handleRecordCount}
+        handleRemoveLine={handleRemoveLine}
+      />
     </div>
   );
 }

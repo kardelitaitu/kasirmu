@@ -231,6 +231,1248 @@ export function PaymentMethodCard({
 
 // ── Main Screen Component ───────────────────────────────────────────
 
+interface PaymentHydrationSetters {
+  setCashLocalEnabled: (enabled: boolean) => void;
+  setCashCustomLabel: (label: string) => void;
+  setCashDrawerAutoKick: (enabled: boolean) => void;
+  setActiveCashPresets: (presets: string[]) => void;
+  setQrisLocalEnabled: (enabled: boolean) => void;
+  setQrisMode: (mode: 'static' | 'dynamic') => void;
+  setQrisNmid: (nmid: string) => void;
+  setQrisSurcharge: (surcharge: string) => void;
+  setCardLocalEnabled: (enabled: boolean) => void;
+  setMidtransLocalEnabled: (enabled: boolean) => void;
+  setMidtransEnv: (env: 'sandbox' | 'production') => void;
+  setMidtransMerchantId: (id: string) => void;
+  setMidtransClientKey: (key: string) => void;
+  setMidtransServerKey: (key: string) => void;
+  setMidtransChannels: (channels: Record<string, boolean>) => void;
+  setStripeLocalEnabled: (enabled: boolean) => void;
+  setStripeMode: (mode: 'test' | 'live') => void;
+  setStripePublishableKey: (key: string) => void;
+  setStripeSecretKey: (key: string) => void;
+  setStripeReader: (reader: string) => void;
+  setStripeCurrency: (currency: string) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function hydrateCashRail(fullDrafts: DraftRail[], setters: PaymentHydrationSetters): void {
+  const {
+    setCashLocalEnabled,
+    setCashCustomLabel,
+    setCashDrawerAutoKick,
+    setActiveCashPresets,
+  } = setters;
+  // Hydrate card configurations from merged parameters
+          const cash = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'cash');
+          if (cash) {
+            setCashLocalEnabled(cash.is_enabled);
+            setCashCustomLabel(cash.label || 'Cash');
+            try {
+              const p = JSON.parse(cash.parameters);
+              if (typeof p.autoKick === 'boolean') setCashDrawerAutoKick(p.autoKick);
+              if (Array.isArray(p.presets) && p.presets.length > 0) setActiveCashPresets(p.presets);
+            } catch {
+              // Ignore parse error, keep defaults
+            }
+          }
+
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function hydrateQrisAndCardRails(fullDrafts: DraftRail[], setters: PaymentHydrationSetters): void {
+  const {
+    setQrisLocalEnabled,
+    setQrisMode,
+    setQrisNmid,
+    setQrisSurcharge,
+    setCardLocalEnabled,
+  } = setters;
+          const qris = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'qris');
+          if (qris) {
+            setQrisLocalEnabled(qris.is_enabled);
+            try {
+              const p = JSON.parse(qris.parameters);
+              if (p.mode === 'static' || p.mode === 'dynamic') setQrisMode(p.mode);
+              if (p.nmid) setQrisNmid(p.nmid);
+              if (p.surcharge) setQrisSurcharge(p.surcharge);
+            } catch {
+              // Ignore parse error, keep defaults
+            }
+          }
+
+          const card = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'card');
+          if (card) {
+            setCardLocalEnabled(card.is_enabled);
+          }
+
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function hydrateMidtransRail(fullDrafts: DraftRail[], setters: PaymentHydrationSetters): void {
+  const {
+    setMidtransLocalEnabled,
+    setMidtransEnv,
+    setMidtransMerchantId,
+    setMidtransClientKey,
+    setMidtransServerKey,
+    setMidtransChannels,
+  } = setters;
+          const midtrans = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'midtrans');
+          if (midtrans) {
+            setMidtransLocalEnabled(midtrans.is_enabled);
+            try {
+              const p = JSON.parse(midtrans.parameters);
+              if (p.env === 'sandbox' || p.env === 'production') setMidtransEnv(p.env);
+              if (p.merchantId) setMidtransMerchantId(p.merchantId);
+              if (p.clientKey) setMidtransClientKey(p.clientKey);
+              if (p.serverKey) setMidtransServerKey(p.serverKey);
+              if (p.channels && typeof p.channels === 'object') setMidtransChannels(p.channels);
+            } catch {
+              // Ignore parse error, keep defaults
+            }
+          }
+
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function hydrateStripeRail(fullDrafts: DraftRail[], setters: PaymentHydrationSetters): void {
+  const {
+    setStripeLocalEnabled,
+    setStripeMode,
+    setStripePublishableKey,
+    setStripeSecretKey,
+    setStripeReader,
+    setStripeCurrency,
+  } = setters;
+          const stripe = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'stripe');
+          if (stripe) {
+            setStripeLocalEnabled(stripe.is_enabled);
+            try {
+              const p = JSON.parse(stripe.parameters);
+              if (p.mode === 'test' || p.mode === 'live') setStripeMode(p.mode);
+              if (p.publishableKey) setStripePublishableKey(p.publishableKey);
+              if (p.secretKey) setStripeSecretKey(p.secretKey);
+              if (p.reader) setStripeReader(p.reader);
+              if (p.currency) setStripeCurrency(p.currency);
+            } catch {
+              // Ignore parse error, keep defaults
+            }
+          }
+
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyMidtransGateway(
+  midtransGw: Awaited<ReturnType<typeof getPaymentGatewayConfigScoped>> | null,
+  setters: PaymentHydrationSetters,
+): void {
+  const {
+    setMidtransLocalEnabled,
+    setMidtransEnv,
+    setMidtransMerchantId,
+    setMidtransClientKey,
+    setMidtransServerKey,
+  } = setters;
+            if (midtransGw) {
+              setMidtransLocalEnabled(midtransGw.isActive);
+              try {
+                const p = JSON.parse(midtransGw.configJson);
+                if (p.env === 'sandbox' || p.env === 'production') setMidtransEnv(p.env);
+                if (p.merchantId) setMidtransMerchantId(p.merchantId);
+                if (p.clientKey) setMidtransClientKey(p.clientKey);
+                if (p.serverKey) setMidtransServerKey(p.serverKey);
+              } catch {
+                // Ignore parse error
+              }
+            }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyStripeGateway(
+  stripeGw: Awaited<ReturnType<typeof getPaymentGatewayConfigScoped>> | null,
+  setters: PaymentHydrationSetters,
+): void {
+  const {
+    setStripeLocalEnabled,
+    setStripeMode,
+    setStripePublishableKey,
+    setStripeSecretKey,
+  } = setters;
+            if (stripeGw) {
+              setStripeLocalEnabled(stripeGw.isActive);
+              try {
+                const p = JSON.parse(stripeGw.configJson);
+                if (p.mode === 'test' || p.mode === 'live') setStripeMode(p.mode);
+                if (p.publishableKey) setStripePublishableKey(p.publishableKey);
+                if (p.secretKey) setStripeSecretKey(p.secretKey);
+              } catch {
+                // Ignore parse error
+              }
+            }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function hydrateGatewayConfigs(
+  sessionToken: string,
+  setters: PaymentHydrationSetters,
+  setLoadFailed: (failed: boolean) => void,
+): Promise<void> {
+          // Load payment gateway credentials (stored separately in payment_gateways).
+          //
+          // F4: these two used to `.catch(() => null)` INDEPENDENTLY, which swallowed a
+          // failed read. Combined with the `if (midtransGw)` / `if (stripeGw)` guards
+          // and the baseline seeded on the success path (the `originalsRef.current.drafts =`
+          // assignment) or in the load effect's `finally` (the `draftsRef.current.map` one),
+          // both before this point, a failure left the
+          // screen looking CLEAN while showing empty fields — so saving wrote the
+          // blanks over the stored credentials. The flag is what makes that visible.
+          try {
+            const [midtransGw, stripeGw] = await Promise.all([
+              getPaymentGatewayConfigScoped(sessionToken, 'midtrans').catch(() => {
+                setLoadFailed(true);
+                return null;
+              }),
+              getPaymentGatewayConfigScoped(sessionToken, 'stripe').catch(() => {
+                setLoadFailed(true);
+                return null;
+              }),
+            ]);
+            applyMidtransGateway(midtransGw, setters);
+            applyStripeGateway(stripeGw, setters);
+          } catch {
+            // Ignore error
+          }
+}
+
+interface SeedPaymentsDirtyBaselineParams {
+  cancelled: boolean;
+  originalsRef: React.MutableRefObject<{ drafts: DraftRail[]; defaultEdcTerminalId: string }>;
+  loadedDraftsRef: React.MutableRefObject<DraftRail[] | null>;
+  draftsRef: React.MutableRefObject<DraftRail[]>;
+  defaultEdcTerminalIdRef: React.MutableRefObject<string>;
+  setDirtyVersion: React.Dispatch<React.SetStateAction<number>>;
+  setLoading: (loading: boolean) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function seedPaymentsDirtyBaseline({
+  cancelled,
+  originalsRef,
+  loadedDraftsRef,
+  draftsRef,
+  defaultEdcTerminalIdRef,
+  setDirtyVersion,
+  setLoading,
+}: SeedPaymentsDirtyBaselineParams): void {
+        if (!cancelled) {
+          if (originalsRef.current.drafts.length === 0) {
+            // Seed from the list the load RECEIVED when there is one. `draftsRef` is
+            // mirrored during render, so on the first load it still holds the `useState`
+            // initializer — the default rails, not the server's — and seeding that made an
+            // untouched screen read dirty, so Back popped the unsaved-changes dialog and
+            // Discard could throw away work against a baseline that never existed.
+            const seed = loadedDraftsRef.current ?? draftsRef.current;
+            draftsRef.current = seed;
+            originalsRef.current.drafts = seed.map((d) => ({ ...d }));
+            originalsRef.current.defaultEdcTerminalId = defaultEdcTerminalIdRef.current;
+            setDirtyVersion((v) => v + 1);
+          }
+          setLoading(false);
+        }
+}
+
+interface PaymentsHeaderProps {
+  loading: boolean;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  onBack: (() => void) | undefined;
+  handleRequestBack: () => void;
+  dirty: boolean;
+  loadFailed: boolean;
+  saving: boolean;
+  mdrInvalid: boolean;
+  handleSave: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PaymentsHeader({ loading, l10n, onBack, handleRequestBack, dirty, loadFailed, saving, mdrInvalid, handleSave }: PaymentsHeaderProps) {
+  return (
+    <>
+      <header className="restaurant-settings-header" data-testid="restaurant-payments-header">
+        <div className="restaurant-settings-header-lead">
+          {onBack && (
+            <button
+              type="button"
+              className="restaurant-settings-back-btn"
+              onClick={handleRequestBack}
+              aria-label={requiredLocalized(l10n, 'back')}
+              data-testid="restaurant-payments-back-btn"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                width="18"
+                height="18"
+                aria-hidden="true"
+              >
+                <line x1="19" y1="12" x2="5" y2="12" />
+                <polyline points="12 19 5 12 12 5" />
+              </svg>
+            </button>
+          )}
+          <div className="restaurant-settings-header-title-group">
+            <span
+              className="restaurant-settings-header-icon"
+              data-testid="restaurant-payments-icon"
+              aria-hidden="true"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                width="20"
+                height="20"
+                aria-hidden="true"
+              >
+                <rect x="2" y="5" width="20" height="14" rx="2" />
+                <line x1="2" y1="10" x2="22" y2="10" />
+              </svg>
+            </span>
+            <Localized id="restaurant-payments-title">
+              <h1 className="restaurant-settings-title" data-testid="restaurant-payments-title">
+                Payment Settings
+              </h1>
+            </Localized>
+          </div>
+        </div>
+
+        {!loading && (
+          <div className="restaurant-settings-header-actions">
+            <span
+              className="restaurant-settings-header-dirty"
+              style={{ color: dirty || loadFailed ? 'var(--color-warning)' : 'var(--color-fg-muted)' }}
+            >
+              {/* F4/F18: on `loadFailed` the drafts are DEFAULTS, so "All changes saved"
+                  would be a claim about values that were never read. Say what is true. */}
+              {loadFailed ? (
+                <Localized id="settings-load-failed">
+                  <span>Failed to load settings</span>
+                </Localized>
+              ) : dirty ? (
+                <Localized id="restaurant-unsaved-changes">Unsaved changes</Localized>
+              ) : (
+                <Localized id="restaurant-all-saved">All changes saved</Localized>
+              )}
+            </span>
+            <button
+              type="button"
+              className={`btn btn--primary btn--md resto-anim-btn ${saving ? 'resto-anim-btn--loading' : ''}`}
+              disabled={!dirty || saving || loadFailed || mdrInvalid}
+              aria-busy={saving || undefined}
+              onClick={handleSave}
+              data-testid="restaurant-payments-save-btn"
+            >
+              <span className="resto-anim-btn__spinner-wrap" aria-hidden="true">
+                <span className="resto-anim-btn__spinner" />
+              </span>
+              <span className="resto-anim-btn__content">
+                <Localized id="save">Save Changes</Localized>
+              </span>
+            </button>
+          </div>
+        )}
+      </header>
+
+    </>
+  );
+}
+
+interface PaymentsLoadFailedBannerProps {
+  loadFailed: boolean;
+  setReloadNonce: React.Dispatch<React.SetStateAction<number>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PaymentsLoadFailedBanner({ loadFailed, setReloadNonce }: PaymentsLoadFailedBannerProps) {
+  return (
+    <>
+      {/* F4: the read failed, so the values shown are defaults. Without Retry the
+          flag is a one-way latch and Save could never return this session. */}
+      {loadFailed && (
+        <div className="settings-error-banner" role="alert" data-testid="restaurant-payments-load-error">
+          <span>
+            <Localized id="settings-load-failed">
+              <span>Failed to load settings</span>
+            </Localized>
+          </span>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            data-testid="restaurant-payments-load-retry-btn"
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            <Localized id="retry"><span>Retry</span></Localized>
+          </button>
+        </div>
+      )}
+
+    </>
+  );
+}
+
+interface CashPaymentCardProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  cashDraft: DraftRail | undefined;
+  cashLocalEnabled: boolean;
+  handleToggleCode: (code: string, checked: boolean) => void;
+  cashCustomLabel: string;
+  setCashCustomLabel: (label: string) => void;
+  updateRailLabel: (code: string, label: string) => void;
+  cashDrawerAutoKick: boolean;
+  setCashDrawerAutoKick: (enabled: boolean) => void;
+  updateRailParams: (code: string, newParams: Record<string, unknown>) => void;
+  activeCashPresets: string[];
+  setActiveCashPresets: React.Dispatch<React.SetStateAction<string[]>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CashPaymentCard({ l10n, cashDraft, cashLocalEnabled, handleToggleCode, cashCustomLabel, setCashCustomLabel, updateRailLabel, cashDrawerAutoKick, setCashDrawerAutoKick, updateRailParams, activeCashPresets, setActiveCashPresets }: CashPaymentCardProps) {
+  return (
+    <>
+            {/* ── 1. Cash Payment Card ────────────────────────────── */}
+            <PaymentMethodCard
+              id="cash"
+              code="cash"
+              title={cashDraft?.label || 'Cash'}
+              description={l10n.getString('restaurant-payment-cash-desc')}
+              badge={l10n.getString('restaurant-payment-badge-core')}
+              badgeVariant="primary"
+              icon={<CashIcon />}
+              enabled={cashDraft ? cashDraft.is_enabled : cashLocalEnabled}
+              onToggle={(enabled) => handleToggleCode('cash', enabled)}
+              isCore={true}
+            >
+              <div className="resto-compact-form">
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-display-label')}</span>
+                  <div className="resto-compact-control">
+                    <input
+                      id="cash-custom-label"
+                      type="text"
+                      className="settings-input"
+                      value={cashCustomLabel}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCashCustomLabel(val);
+                        updateRailLabel('cash', val);
+                      }}
+                      placeholder={l10n.getString('restaurant-payment-cash-placeholder')}
+                      aria-label={l10n.getString('restaurant-payment-display-label')}
+                      data-testid="cash-custom-label-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-auto-cash-drawer')}</span>
+                  <div className="resto-compact-control">
+                    {/* The shared control (round 181) rather than a THIRD hand-written copy
+                        of this markup. The inline version is where round 179 found `aria-checked`
+                        missing while the rail switch above had it; the requirement now lives
+                        once, in the component, and is pinned by SwitchToggle.test.tsx. */}
+                    <SwitchToggle
+                      id="cash-drawer-kick"
+                      label={l10n.getString('restaurant-payment-auto-cash-drawer')}
+                      checked={cashDrawerAutoKick}
+                      onChange={(val) => {
+                        setCashDrawerAutoKick(val);
+                        updateRailParams('cash', { autoKick: val });
+                      }}
+                      testId="cash-drawer-kick-toggle"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-block">
+                  <span className="resto-compact-block-title">{l10n.getString('restaurant-payment-cash-presets')}</span>
+                  <div className="resto-compact-chips">
+                    {['exact', '1000', '2000', '5000', '10000', '20000', '50000', '100000'].map((preset) => {
+                      const active = activeCashPresets.some((p) => p.toLowerCase() === preset.toLowerCase());
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`resto-compact-chip ${active ? 'resto-compact-chip--active' : ''}`}
+                          onClick={() => {
+                            const next = active
+                              ? activeCashPresets.filter((p) => p.toLowerCase() !== preset.toLowerCase())
+                              : [...activeCashPresets, preset];
+                            setActiveCashPresets(next);
+                            updateRailParams('cash', { presets: next });
+                          }}
+                          aria-pressed={active}
+                          data-testid={`cash-preset-${preset.toLowerCase().replace('.', '')}`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+
+              </div>
+            </PaymentMethodCard>
+
+    </>
+  );
+}
+
+interface QrisPaymentCardProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  mdrInvalid: boolean;
+  handleToggleCode: (code: string, checked: boolean) => void;
+  updateRailParams: (code: string, newParams: Record<string, unknown>) => void;
+  qrisDraft: DraftRail | undefined;
+  qrisLocalEnabled: boolean;
+  qrisMode: 'static' | 'dynamic';
+  setQrisMode: (mode: 'static' | 'dynamic') => void;
+  qrisNmid: string;
+  setQrisNmid: (nmid: string) => void;
+  qrisSurcharge: string;
+  setQrisSurcharge: (surcharge: string) => void;
+  staticQrValue: string;
+  handleStaticQrChange: (value: string) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function QrisPaymentCard({ l10n, mdrInvalid, handleToggleCode, updateRailParams, qrisDraft, qrisLocalEnabled, qrisMode, setQrisMode, qrisNmid, setQrisNmid, qrisSurcharge, setQrisSurcharge, staticQrValue, handleStaticQrChange }: QrisPaymentCardProps) {
+  return (
+    <>
+            {/* ── 2. QRIS Payment Card ────────────────────────────── */}
+            <PaymentMethodCard
+              id="qris"
+              code="qris"
+              title={qrisDraft?.label || 'QRIS'}
+              description={l10n.getString('restaurant-payment-qris-desc')}
+              badge={l10n.getString('restaurant-payment-badge-national-qr')}
+              badgeVariant="success"
+              icon={<QrisIcon />}
+              enabled={qrisDraft ? qrisDraft.is_enabled : qrisLocalEnabled}
+              onToggle={(enabled) => handleToggleCode('qris', enabled)}
+              isCore={true}
+              mountBodyWhenCollapsed={false}
+            >
+              <div className="resto-compact-form">
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-mode')}</span>
+                  <div className="resto-compact-control">
+                    <div className="resto-segmented-group" role="group" aria-label={l10n.getString('restaurant-payment-qr-mode')}>
+                      <button
+                        type="button"
+                        className={`resto-segmented-btn ${qrisMode === 'static' ? 'resto-segmented-btn--active' : ''}`}
+                        onClick={() => {
+                          setQrisMode('static');
+                          updateRailParams('qris', { mode: 'static' });
+                        }}
+                        data-testid="qris-mode-static"
+                      >
+                        {l10n.getString('restaurant-payment-qr-static')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`resto-segmented-btn ${qrisMode === 'dynamic' ? 'resto-segmented-btn--active' : ''}`}
+                        onClick={() => {
+                          setQrisMode('dynamic');
+                          updateRailParams('qris', { mode: 'dynamic' });
+                        }}
+                        data-testid="qris-mode-dynamic"
+                      >
+                        {l10n.getString('restaurant-payment-qr-dynamic')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="resto-compact-block">
+                  <label htmlFor="resto-static-qris" className="resto-compact-block-title">
+                    <Localized id="settings-localpay-static-qr-label">Static QR payload (EMVCo string)</Localized>
+                  </label>
+                  <div className="restaurant-static-qr-box">
+                    <textarea
+                      id="resto-static-qris"
+                      className="settings-input"
+                      rows={2}
+                      placeholder={l10n.getString('restaurant-payment-qr-payload-placeholder')}
+                      value={staticQrValue}
+                      onChange={(e) => handleStaticQrChange(e.target.value)}
+                      aria-label={l10n.getString('restaurant-payment-qr-payload')}
+                      spellCheck={false}
+                      data-testid="qris-static-payload-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="qris-nmid" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-midtrans-nmid')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="qris-nmid"
+                      type="text"
+                      className="settings-input"
+                      value={qrisNmid}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQrisNmid(val);
+                        updateRailParams('qris', { nmid: val });
+                      }}
+                      placeholder={l10n.getString('restaurant-payment-midtrans-nmid-placeholder')}
+                      data-testid="qris-nmid-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="qris-surcharge" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-midtrans-mdr')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="qris-surcharge"
+                      type="text"
+                      className="settings-input"
+                      value={qrisSurcharge}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQrisSurcharge(val);
+                        // Only a rate the fee engine can parse reaches the bag. An
+                        // empty field clears the intent and writes nothing; an
+                        // unreadable one stays on screen (aria-invalid, error below)
+                        // so the operator can see and fix it instead of losing it.
+                        const parsed = parseMdrPercent(val);
+                        if (parsed !== null) updateRailParams('qris', { surcharge: parsed });
+                      }}
+                      placeholder="0.7"
+                      aria-invalid={mdrInvalid ? true : undefined}
+                      aria-describedby={mdrInvalid ? 'qris-surcharge-error' : 'qris-surcharge-hint'}
+                      data-testid="qris-surcharge-input"
+                    />
+                  </div>
+                </div>
+                <p id="qris-surcharge-hint" className="resto-compact-hint" data-testid="qris-surcharge-hint">
+                  <Localized id="restaurant-payment-midtrans-mdr-hint">
+                    Saved for your records. QRIS sales are not charged this rate.
+                  </Localized>
+                </p>
+                {mdrInvalid && (
+                  <p
+                    id="qris-surcharge-error"
+                    className="resto-compact-error"
+                    role="alert"
+                    data-testid="qris-surcharge-error"
+                  >
+                    <Localized id="restaurant-payment-midtrans-mdr-invalid">
+                      Enter a percentage like 0.7, with up to 4 decimal places.
+                    </Localized>
+                  </p>
+                )}
+
+
+              </div>
+            </PaymentMethodCard>
+
+    </>
+  );
+}
+
+interface EdcPaymentCardProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  handleToggleCode: (code: string, checked: boolean) => void;
+  updateRailParams: (code: string, newParams: Record<string, unknown>) => void;
+  cardDraft: DraftRail | undefined;
+  cardLocalEnabled: boolean;
+  edcTerminals: EdcTerminalDto[];
+  defaultEdcTerminalId: string;
+  setDefaultEdcTerminalId: (id: string) => void;
+  testingEdc: boolean;
+  handleTestEdc: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EdcPaymentCard({ l10n, handleToggleCode, updateRailParams, cardDraft, cardLocalEnabled, edcTerminals, defaultEdcTerminalId, setDefaultEdcTerminalId, testingEdc, handleTestEdc }: EdcPaymentCardProps) {
+  return (
+    <>
+            {/* ── 3. EDC Terminal Card ────────────────────────────── */}
+            <PaymentMethodCard
+              id="card"
+              code="card"
+              title={cardDraft?.label || 'Card / EDC Terminal'}
+              description={l10n.getString('restaurant-payment-card-desc')}
+              badge={l10n.getString('restaurant-payment-badge-hardware')}
+              badgeVariant="primary"
+              icon={<EdcIcon />}
+              enabled={cardDraft ? cardDraft.is_enabled : cardLocalEnabled}
+              onToggle={(enabled) => handleToggleCode('card', enabled)}
+              isCore={true}
+              mountBodyWhenCollapsed={true}
+            >
+              <div className="resto-compact-form">
+                <div className="resto-compact-row">
+                  <label htmlFor="resto-default-edc" className="resto-compact-label">
+                    <Localized id="settings-edc-default-select">Default EDC</Localized>
+                  </label>
+                  <div className="resto-compact-control">
+                    <SettingsSelect
+                      id="resto-default-edc"
+                      data-testid="edc-default-select"
+                      value={defaultEdcTerminalId}
+                      onChange={(v: string) => {
+                        setDefaultEdcTerminalId(v);
+                        updateRailParams('card', { defaultTerminalId: v });
+                      }}
+                      options={[
+                        { value: '', label: l10n.getString('restaurant-payment-edc-none') },
+                        ...edcTerminals.map((t) => ({
+                          value: t.id,
+                          label: `${t.name} (${t.transport} - ${t.address})`,
+                        })),
+                      ]}
+                    />
+                    {defaultEdcTerminalId && (
+                      <button
+                        type="button"
+                        className="resto-compact-btn"
+                        onClick={handleTestEdc}
+                        disabled={testingEdc}
+                        data-testid="edc-test-connection-btn"
+                      >
+                        <Localized id="settings-edc-test">Test Connection</Localized>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+
+              </div>
+            </PaymentMethodCard>
+
+    </>
+  );
+}
+
+interface MidtransPaymentCardProps {
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  handleToggleCode: (code: string, checked: boolean) => void;
+  updateRailParams: (code: string, newParams: Record<string, unknown>) => void;
+  midtransDraft: DraftRail | undefined;
+  midtransLocalEnabled: boolean;
+  midtransEnv: 'sandbox' | 'production';
+  setMidtransEnv: (env: 'sandbox' | 'production') => void;
+  midtransMerchantId: string;
+  setMidtransMerchantId: (id: string) => void;
+  midtransClientKey: string;
+  setMidtransClientKey: (key: string) => void;
+  midtransServerKey: string;
+  setMidtransServerKey: (key: string) => void;
+  midtransChannels: Record<string, boolean>;
+  setMidtransChannels: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MidtransPaymentCard({ addToast, l10n, handleToggleCode, updateRailParams, midtransDraft, midtransLocalEnabled, midtransEnv, setMidtransEnv, midtransMerchantId, setMidtransMerchantId, midtransClientKey, setMidtransClientKey, midtransServerKey, setMidtransServerKey, midtransChannels, setMidtransChannels }: MidtransPaymentCardProps) {
+  return (
+    <>
+            {/* ── 4. Midtrans Gateway Card ─────────────────────────── */}
+            <PaymentMethodCard
+              id="midtrans"
+              code="midtrans"
+              title={midtransDraft?.label || 'Midtrans Gateway'}
+              description={l10n.getString('restaurant-payment-midtrans-desc')}
+              badge={l10n.getString('restaurant-payment-badge-cloud')}
+              badgeVariant="warning"
+              icon={<MidtransIcon />}
+              enabled={midtransDraft ? midtransDraft.is_enabled : midtransLocalEnabled}
+              onToggle={(enabled) => handleToggleCode('midtrans', enabled)}
+              isCore={true}
+            >
+              <div className="resto-compact-form">
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-environment')}</span>
+                  <div className="resto-compact-control">
+                    <div className="resto-segmented-group" role="group" aria-label={l10n.getString('restaurant-payment-midtrans-env')}>
+                      <button
+                        type="button"
+                        className={`resto-segmented-btn ${midtransEnv === 'sandbox' ? 'resto-segmented-btn--active' : ''}`}
+                        onClick={() => {
+                          setMidtransEnv('sandbox');
+                          updateRailParams('midtrans', { env: 'sandbox' });
+                        }}
+                        data-testid="midtrans-env-sandbox"
+                      >
+                        {l10n.getString('restaurant-payment-midtrans-sandbox')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`resto-segmented-btn ${midtransEnv === 'production' ? 'resto-segmented-btn--active' : ''}`}
+                        onClick={() => {
+                          setMidtransEnv('production');
+                          updateRailParams('midtrans', { env: 'production' });
+                        }}
+                        data-testid="midtrans-env-production"
+                      >
+                        {l10n.getString('restaurant-payment-midtrans-production')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="midtrans-merchant-id" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-midtrans-merchant-id')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="midtrans-merchant-id"
+                      type="text"
+                      className="settings-input"
+                      value={midtransMerchantId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMidtransMerchantId(val);
+                        updateRailParams('midtrans', { merchantId: val });
+                      }}
+                      placeholder={l10n.getString('restaurant-payment-midtrans-merchant-id-placeholder')}
+                      data-testid="midtrans-merchant-id-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="midtrans-client-key" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-midtrans-client-key')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="midtrans-client-key"
+                      type="text"
+                      className="settings-input"
+                      value={midtransClientKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMidtransClientKey(val);
+                        updateRailParams('midtrans', { clientKey: val });
+                      }}
+                      placeholder={l10n.getString('restaurant-payment-midtrans-client-key-placeholder')}
+                      data-testid="midtrans-client-key-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="midtrans-server-key" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-midtrans-server-key')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="midtrans-server-key"
+                      type="password"
+                      className="settings-input"
+                      value={midtransServerKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setMidtransServerKey(val);
+                        updateRailParams('midtrans', { serverKey: val });
+                      }}
+                      placeholder={l10n.getString('restaurant-payment-midtrans-server-key-placeholder')}
+                      data-testid="midtrans-server-key-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-block">
+                  <span className="resto-compact-block-title">{l10n.getString('restaurant-payment-payment-channels')}</span>
+                  <div className="resto-compact-chips">
+                    {[
+                      { key: 'gopay', label: l10n.getString('restaurant-payment-midtrans-channel-gopay') },
+                      { key: 'shopeepay', label: l10n.getString('restaurant-payment-midtrans-channel-shopeepay') },
+                      { key: 'bca_va', label: l10n.getString('restaurant-payment-midtrans-channel-bca') },
+                      { key: 'mandiri_va', label: l10n.getString('restaurant-payment-midtrans-channel-mandiri') },
+                      { key: 'bni_va', label: l10n.getString('restaurant-payment-midtrans-channel-bni') },
+                      { key: 'bri_va', label: l10n.getString('restaurant-payment-midtrans-channel-bri') },
+                    ].map((ch) => {
+                      const active = Boolean(midtransChannels[ch.key]);
+                      return (
+                        <button
+                          key={ch.key}
+                          type="button"
+                          className={`resto-compact-chip ${active ? 'resto-compact-chip--active' : ''}`}
+                          onClick={() => {
+                            const next = { ...midtransChannels, [ch.key]: !midtransChannels[ch.key] };
+                            setMidtransChannels(next);
+                            updateRailParams('midtrans', { channels: next });
+                          }}
+                          aria-pressed={active}
+                          data-testid={`midtrans-channel-${ch.key}`}
+                        >
+                          {ch.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+
+
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-connection')}</span>
+                  <div className="resto-compact-control">
+                    <button
+                      type="button"
+                      className="resto-compact-btn"
+                      onClick={() => {
+                        const isConfigured = Boolean(midtransClientKey && midtransServerKey);
+                        addToast({
+                          // Mirrors the Stripe branch just below, which was already
+                          // localized: this screen's credential checks are one pattern
+                          // applied per provider, and only Midtrans was left as literals.
+                          message: isConfigured
+                            ? l10n.getString('restaurant-payment-midtrans-keys-valid', {
+                                env: midtransEnv.toUpperCase(),
+                              })
+                            : l10n.getString('restaurant-payment-midtrans-keys-missing'),
+                          type: isConfigured ? 'success' : 'warning',
+                        });
+                      }}
+                      data-testid="midtrans-test-api-btn"
+                    >
+                      {l10n.getString('restaurant-payment-midtrans-test-keys')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </PaymentMethodCard>
+
+    </>
+  );
+}
+
+interface StripePaymentCardProps {
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  handleToggleCode: (code: string, checked: boolean) => void;
+  updateRailParams: (code: string, newParams: Record<string, unknown>) => void;
+  stripeDraft: DraftRail | undefined;
+  stripeLocalEnabled: boolean;
+  stripeMode: 'test' | 'live';
+  setStripeMode: (mode: 'test' | 'live') => void;
+  stripePublishableKey: string;
+  setStripePublishableKey: (key: string) => void;
+  stripeSecretKey: string;
+  setStripeSecretKey: (key: string) => void;
+  stripeReader: string;
+  setStripeReader: (reader: string) => void;
+  stripeCurrency: string;
+  setStripeCurrency: (currency: string) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StripePaymentCard({ addToast, l10n, handleToggleCode, updateRailParams, stripeDraft, stripeLocalEnabled, stripeMode, setStripeMode, stripePublishableKey, setStripePublishableKey, stripeSecretKey, setStripeSecretKey, stripeReader, setStripeReader, stripeCurrency, setStripeCurrency }: StripePaymentCardProps) {
+  return (
+    <>
+            {/* ── 5. Stripe Processing Card ────────────────────────── */}
+            <PaymentMethodCard
+              id="stripe"
+              code="stripe"
+              title={stripeDraft?.label || 'Stripe Processing'}
+              description={l10n.getString('restaurant-payment-stripe-desc')}
+              badge={l10n.getString('restaurant-payment-badge-global')}
+              badgeVariant="default"
+              icon={<StripeIcon />}
+              enabled={stripeDraft ? stripeDraft.is_enabled : stripeLocalEnabled}
+              onToggle={(enabled) => handleToggleCode('stripe', enabled)}
+              isCore={true}
+            >
+              <div className="resto-compact-form">
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-mode')}</span>
+                  <div className="resto-compact-control">
+                    <div className="resto-segmented-group" role="group" aria-label={l10n.getString('restaurant-payment-stripe-mode')}>
+                      <button
+                        type="button"
+                        className={`resto-segmented-btn ${stripeMode === 'test' ? 'resto-segmented-btn--active' : ''}`}
+                        onClick={() => {
+                          setStripeMode('test');
+                          updateRailParams('stripe', { mode: 'test' });
+                        }}
+                        data-testid="stripe-mode-test"
+                      >
+                        {l10n.getString('restaurant-payment-stripe-test')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`resto-segmented-btn ${stripeMode === 'live' ? 'resto-segmented-btn--active' : ''}`}
+                        onClick={() => {
+                          setStripeMode('live');
+                          updateRailParams('stripe', { mode: 'live' });
+                        }}
+                        data-testid="stripe-mode-live"
+                      >
+                        {l10n.getString('restaurant-payment-stripe-live')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="stripe-pub-key" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-stripe-pub-key')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="stripe-pub-key"
+                      type="text"
+                      className="settings-input"
+                      value={stripePublishableKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStripePublishableKey(val);
+                        updateRailParams('stripe', { publishableKey: val });
+                      }}
+                      placeholder="pk_test_51..."
+                      data-testid="stripe-pub-key-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="stripe-sec-key" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-stripe-sec-key')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <input
+                      id="stripe-sec-key"
+                      type="password"
+                      className="settings-input"
+                      value={stripeSecretKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStripeSecretKey(val);
+                        updateRailParams('stripe', { secretKey: val });
+                      }}
+                      placeholder="sk_test_51..."
+                      data-testid="stripe-sec-key-input"
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="stripe-reader" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-stripe-reader')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <SettingsSelect
+                      id="stripe-reader"
+                      data-testid="stripe-reader-select"
+                      value={stripeReader}
+                      onChange={(v: string) => {
+                        setStripeReader(v);
+                        updateRailParams('stripe', { reader: v });
+                      }}
+                      options={[
+                        { value: 'wisepos_e', label: l10n.getString('restaurant-payment-reader-wisepos') },
+                        { value: 'reader_s700', label: l10n.getString('restaurant-payment-reader-s700') },
+                        { value: 'tap_to_pay', label: l10n.getString('restaurant-payment-reader-tap-to-pay') },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <label htmlFor="stripe-currency" className="resto-compact-label">
+                    {l10n.getString('restaurant-payment-currency-label')}
+                  </label>
+                  <div className="resto-compact-control">
+                    <SettingsSelect
+                      id="stripe-currency"
+                      data-testid="stripe-currency-select"
+                      value={stripeCurrency}
+                      onChange={(v: string) => {
+                        setStripeCurrency(v);
+                        updateRailParams('stripe', { currency: v });
+                      }}
+                      options={[
+                        { value: 'IDR', label: l10n.getString('restaurant-payment-currency-idr') },
+                        { value: 'USD', label: l10n.getString('restaurant-payment-currency-usd') },
+                        { value: 'SGD', label: l10n.getString('restaurant-payment-currency-sgd') },
+                        { value: 'EUR', label: l10n.getString('restaurant-payment-currency-eur') },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <div className="resto-compact-row">
+                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-connection')}</span>
+                  <div className="resto-compact-control">
+                    <button
+                      type="button"
+                      className="resto-compact-btn"
+                      onClick={() => {
+                        const isConfigured = Boolean(stripePublishableKey && stripeSecretKey);
+                        addToast({
+                          message: isConfigured
+                            ? l10n.getString('restaurant-payment-stripe-keys-valid', { mode: stripeMode.toUpperCase() })
+                            : l10n.getString('restaurant-payment-stripe-keys-missing'),
+                          type: isConfigured ? 'success' : 'warning',
+                        });
+                      }}
+                      data-testid="stripe-verify-keys-btn"
+                    >
+                      {l10n.getString('restaurant-payment-verify-keys')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </PaymentMethodCard>
+
+    </>
+  );
+}
+
+interface OtherRailsCardsProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  otherRails: DraftRail[];
+  drafts: DraftRail[];
+  handleToggleRail: (index: number, checked: boolean) => void;
+  handleRemoveRail: (index: number) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function OtherRailsCards({ l10n, otherRails, drafts, handleToggleRail, handleRemoveRail }: OtherRailsCardsProps) {
+  return (
+    <>
+            {/* ── Other Configured Rails (e.g. open_bill, credit, or custom rails like gopay) ── */}
+            {otherRails.map((rail) => {
+              const railIndex = drafts.indexOf(rail);
+              const isCore = isCoreRail(rail.rail_code);
+              return (
+                <PaymentMethodCard
+                  key={rail.rail_code}
+                  id={rail.rail_code}
+                  code={rail.rail_code}
+                  title={rail.label}
+                  description={l10n.getString('restaurant-payment-configured-desc', { name: rail.label })}
+                  badge={isCore ? l10n.getString('restaurant-payment-badge-core') : l10n.getString('restaurant-payment-badge-custom')}
+                  badgeVariant={isCore ? 'default' : 'warning'}
+                  icon={<GenericRailIcon />}
+                  enabled={rail.is_enabled}
+                  onToggle={(enabled) => handleToggleRail(railIndex, enabled)}
+                  isCore={isCore}
+                  onRemove={!isCore ? () => handleRemoveRail(railIndex) : undefined}
+                  removeAriaLabel={`Remove ${rail.label}`}
+                >
+                  <p className="settings-hint">
+                    {l10n.getString('restaurant-payment-custom-rail-hint')}
+                  </p>
+                </PaymentMethodCard>
+              );
+            })}
+
+    </>
+  );
+}
+
+interface AddCustomRailCardProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  newRailCode: string;
+  setNewRailCode: (code: string) => void;
+  newRailLabel: string;
+  setNewRailLabel: (label: string) => void;
+  handleAddCustomRail: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function AddCustomRailCard({ l10n, newRailCode, setNewRailCode, newRailLabel, setNewRailLabel, handleAddCustomRail }: AddCustomRailCardProps) {
+  return (
+    <>
+            {/* ── Add Custom Payment Method ── */}
+            <div className="resto-payment-card-wrapper" data-testid="add-custom-rail-card">
+              <div className="resto-payment-card resto-payment-card--expanded">
+                <div className="restaurant-settings-card-header resto-payment-card-header">
+                  <div className="resto-payment-card-title-group">
+                    <span className="restaurant-settings-header-icon" aria-hidden="true">
+                      <GenericRailIcon />
+                    </span>
+                    <span className="resto-payment-card-title">
+                      <Localized id="settings-localpay-add">Add Custom Payment Method</Localized>
+                    </span>
+                  </div>
+                </div>
+                <div className="resto-payment-card-body">
+                  <div className="resto-compact-form">
+                    <div className="resto-compact-row">
+                      <label htmlFor="new-rail-code" className="resto-compact-label">
+                        <Localized id="settings-localpay-code-label">Method Code</Localized>
+                      </label>
+                      <div className="resto-compact-control">
+                        <input
+                          id="new-rail-code"
+                          type="text"
+                          className="settings-input"
+                          value={newRailCode}
+                          onChange={(e) => setNewRailCode(e.target.value)}
+                          placeholder={l10n.getString('restaurant-payment-custom-code-example')}
+                          data-testid="new-rail-code-input"
+                        />
+                      </div>
+                    </div>
+                    <div className="resto-compact-row">
+                      <label htmlFor="new-rail-label" className="resto-compact-label">
+                        <Localized id="settings-localpay-label-label">Display Name</Localized>
+                      </label>
+                      <div className="resto-compact-control">
+                        <input
+                          id="new-rail-label"
+                          type="text"
+                          className="settings-input"
+                          value={newRailLabel}
+                          onChange={(e) => setNewRailLabel(e.target.value)}
+                          placeholder={l10n.getString('restaurant-payment-custom-label-example')}
+                          data-testid="new-rail-label-input"
+                        />
+                      </div>
+                    </div>
+                    <div className="resto-compact-row">
+                      <span className="resto-compact-label" />
+                      <div className="resto-compact-control">
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--md"
+                          onClick={() => handleAddCustomRail()}
+                          disabled={!newRailCode.trim()}
+                          data-testid="add-custom-rail-btn"
+                        >
+                          <Localized id="settings-localpay-add">Add Method</Localized>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+    </>
+  );
+}
+
 export interface RestaurantPaymentsScreenProps {
   terminalId?: string;
   onSaved?: () => void;
@@ -391,6 +1633,30 @@ export function RestaurantPaymentsScreen({
 
   useEffect(() => {
     let cancelled = false;
+  const hydrationSetters: PaymentHydrationSetters = {
+    setCashLocalEnabled,
+    setCashCustomLabel,
+    setCashDrawerAutoKick,
+    setActiveCashPresets,
+    setQrisLocalEnabled,
+    setQrisMode,
+    setQrisNmid,
+    setQrisSurcharge,
+    setCardLocalEnabled,
+    setMidtransLocalEnabled,
+    setMidtransEnv,
+    setMidtransMerchantId,
+    setMidtransClientKey,
+    setMidtransServerKey,
+    setMidtransChannels,
+    setStripeLocalEnabled,
+    setStripeMode,
+    setStripePublishableKey,
+    setStripeSecretKey,
+    setStripeReader,
+    setStripeCurrency,
+  };
+
 
     const loadAll = async () => {
       if (!sessionToken) return;
@@ -401,7 +1667,7 @@ export function RestaurantPaymentsScreen({
       try {
         const [primary, edcList] = await Promise.all([
           getPrimaryLocationScoped(sessionToken),
-          // Same doctrine as the gateway reads below (:496-503): a swallowed EDC
+          // Same doctrine as the gateway reads in hydrateGatewayConfigs (:432-439): a swallowed EDC
           // read left the card showing an empty terminal list with no banner, a
           // green "All changes saved" header and an ENABLED Save — so saving
           // wrote a default/no EDC binding over the real one. Flag it instead.
@@ -439,114 +1705,12 @@ export function RestaurantPaymentsScreen({
           loadedDraftsRef.current = fullDrafts;
           originalsRef.current.drafts = fullDrafts.map((d) => ({ ...d }));
 
-          // Hydrate card configurations from merged parameters
-          const cash = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'cash');
-          if (cash) {
-            setCashLocalEnabled(cash.is_enabled);
-            setCashCustomLabel(cash.label || 'Cash');
-            try {
-              const p = JSON.parse(cash.parameters);
-              if (typeof p.autoKick === 'boolean') setCashDrawerAutoKick(p.autoKick);
-              if (Array.isArray(p.presets) && p.presets.length > 0) setActiveCashPresets(p.presets);
-            } catch {
-              // Ignore parse error, keep defaults
-            }
-          }
+          hydrateCashRail(fullDrafts, hydrationSetters);
+          hydrateQrisAndCardRails(fullDrafts, hydrationSetters);
+          hydrateMidtransRail(fullDrafts, hydrationSetters);
+          hydrateStripeRail(fullDrafts, hydrationSetters);
 
-          const qris = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'qris');
-          if (qris) {
-            setQrisLocalEnabled(qris.is_enabled);
-            try {
-              const p = JSON.parse(qris.parameters);
-              if (p.mode === 'static' || p.mode === 'dynamic') setQrisMode(p.mode);
-              if (p.nmid) setQrisNmid(p.nmid);
-              if (p.surcharge) setQrisSurcharge(p.surcharge);
-            } catch {
-              // Ignore parse error, keep defaults
-            }
-          }
-
-          const card = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'card');
-          if (card) {
-            setCardLocalEnabled(card.is_enabled);
-          }
-
-          const midtrans = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'midtrans');
-          if (midtrans) {
-            setMidtransLocalEnabled(midtrans.is_enabled);
-            try {
-              const p = JSON.parse(midtrans.parameters);
-              if (p.env === 'sandbox' || p.env === 'production') setMidtransEnv(p.env);
-              if (p.merchantId) setMidtransMerchantId(p.merchantId);
-              if (p.clientKey) setMidtransClientKey(p.clientKey);
-              if (p.serverKey) setMidtransServerKey(p.serverKey);
-              if (p.channels && typeof p.channels === 'object') setMidtransChannels(p.channels);
-            } catch {
-              // Ignore parse error, keep defaults
-            }
-          }
-
-          const stripe = fullDrafts.find((d) => d.rail_code.toLowerCase() === 'stripe');
-          if (stripe) {
-            setStripeLocalEnabled(stripe.is_enabled);
-            try {
-              const p = JSON.parse(stripe.parameters);
-              if (p.mode === 'test' || p.mode === 'live') setStripeMode(p.mode);
-              if (p.publishableKey) setStripePublishableKey(p.publishableKey);
-              if (p.secretKey) setStripeSecretKey(p.secretKey);
-              if (p.reader) setStripeReader(p.reader);
-              if (p.currency) setStripeCurrency(p.currency);
-            } catch {
-              // Ignore parse error, keep defaults
-            }
-          }
-
-          // Load payment gateway credentials (stored separately in payment_gateways).
-          //
-          // F4: these two used to `.catch(() => null)` INDEPENDENTLY, which swallowed a
-          // failed read. Combined with the `if (midtransGw)` / `if (stripeGw)` guards
-          // and the baseline seeded on the success path (the `originalsRef.current.drafts =`
-          // assignment) or in the load effect's `finally` (the `draftsRef.current.map` one),
-          // both before this point, a failure left the
-          // screen looking CLEAN while showing empty fields — so saving wrote the
-          // blanks over the stored credentials. The flag is what makes that visible.
-          try {
-            const [midtransGw, stripeGw] = await Promise.all([
-              getPaymentGatewayConfigScoped(sessionToken, 'midtrans').catch(() => {
-                setLoadFailed(true);
-                return null;
-              }),
-              getPaymentGatewayConfigScoped(sessionToken, 'stripe').catch(() => {
-                setLoadFailed(true);
-                return null;
-              }),
-            ]);
-            if (midtransGw) {
-              setMidtransLocalEnabled(midtransGw.isActive);
-              try {
-                const p = JSON.parse(midtransGw.configJson);
-                if (p.env === 'sandbox' || p.env === 'production') setMidtransEnv(p.env);
-                if (p.merchantId) setMidtransMerchantId(p.merchantId);
-                if (p.clientKey) setMidtransClientKey(p.clientKey);
-                if (p.serverKey) setMidtransServerKey(p.serverKey);
-              } catch {
-                // Ignore parse error
-              }
-            }
-            if (stripeGw) {
-              setStripeLocalEnabled(stripeGw.isActive);
-              try {
-                const p = JSON.parse(stripeGw.configJson);
-                if (p.mode === 'test' || p.mode === 'live') setStripeMode(p.mode);
-                if (p.publishableKey) setStripePublishableKey(p.publishableKey);
-                if (p.secretKey) setStripeSecretKey(p.secretKey);
-              } catch {
-                // Ignore parse error
-              }
-            }
-          } catch {
-            // Ignore error
-          }
+          await hydrateGatewayConfigs(sessionToken, hydrationSetters, setLoadFailed);
         }
       } catch {
         // The whole load failed, so the drafts are defaults too — same F4 exposure.
@@ -576,21 +1740,15 @@ export function RestaurantPaymentsScreen({
         // subsequent edit correctly dirty, which is the behaviour the loaded path
         // already has. It is deliberately `drafts` and not a fresh literal: the
         // rendered values and the baseline must be the same list.
-        if (!cancelled) {
-          if (originalsRef.current.drafts.length === 0) {
-            // Seed from the list the load RECEIVED when there is one. `draftsRef` is
-            // mirrored during render, so on the first load it still holds the `useState`
-            // initializer — the default rails, not the server's — and seeding that made an
-            // untouched screen read dirty, so Back popped the unsaved-changes dialog and
-            // Discard could throw away work against a baseline that never existed.
-            const seed = loadedDraftsRef.current ?? draftsRef.current;
-            draftsRef.current = seed;
-            originalsRef.current.drafts = seed.map((d) => ({ ...d }));
-            originalsRef.current.defaultEdcTerminalId = defaultEdcTerminalIdRef.current;
-            setDirtyVersion((v) => v + 1);
-          }
-          setLoading(false);
-        }
+        seedPaymentsDirtyBaseline({
+          cancelled,
+          originalsRef,
+          loadedDraftsRef,
+          draftsRef,
+          defaultEdcTerminalIdRef,
+          setDirtyVersion,
+          setLoading,
+        });
       }
     };
 
@@ -952,118 +2110,21 @@ export function RestaurantPaymentsScreen({
 
   return (
     <div className="restaurant-settings-screen">
-      <header className="restaurant-settings-header" data-testid="restaurant-payments-header">
-        <div className="restaurant-settings-header-lead">
-          {onBack && (
-            <button
-              type="button"
-              className="restaurant-settings-back-btn"
-              onClick={handleRequestBack}
-              aria-label={requiredLocalized(l10n, 'back')}
-              data-testid="restaurant-payments-back-btn"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                width="18"
-                height="18"
-                aria-hidden="true"
-              >
-                <line x1="19" y1="12" x2="5" y2="12" />
-                <polyline points="12 19 5 12 12 5" />
-              </svg>
-            </button>
-          )}
-          <div className="restaurant-settings-header-title-group">
-            <span
-              className="restaurant-settings-header-icon"
-              data-testid="restaurant-payments-icon"
-              aria-hidden="true"
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                width="20"
-                height="20"
-                aria-hidden="true"
-              >
-                <rect x="2" y="5" width="20" height="14" rx="2" />
-                <line x1="2" y1="10" x2="22" y2="10" />
-              </svg>
-            </span>
-            <Localized id="restaurant-payments-title">
-              <h1 className="restaurant-settings-title" data-testid="restaurant-payments-title">
-                Payment Settings
-              </h1>
-            </Localized>
-          </div>
-        </div>
-
-        {!loading && (
-          <div className="restaurant-settings-header-actions">
-            <span
-              className="restaurant-settings-header-dirty"
-              style={{ color: dirty || loadFailed ? 'var(--color-warning)' : 'var(--color-fg-muted)' }}
-            >
-              {/* F4/F18: on `loadFailed` the drafts are DEFAULTS, so "All changes saved"
-                  would be a claim about values that were never read. Say what is true. */}
-              {loadFailed ? (
-                <Localized id="settings-load-failed">
-                  <span>Failed to load settings</span>
-                </Localized>
-              ) : dirty ? (
-                <Localized id="restaurant-unsaved-changes">Unsaved changes</Localized>
-              ) : (
-                <Localized id="restaurant-all-saved">All changes saved</Localized>
-              )}
-            </span>
-            <button
-              type="button"
-              className={`btn btn--primary btn--md resto-anim-btn ${saving ? 'resto-anim-btn--loading' : ''}`}
-              disabled={!dirty || saving || loadFailed || mdrInvalid}
-              aria-busy={saving || undefined}
-              onClick={handleSave}
-              data-testid="restaurant-payments-save-btn"
-            >
-              <span className="resto-anim-btn__spinner-wrap" aria-hidden="true">
-                <span className="resto-anim-btn__spinner" />
-              </span>
-              <span className="resto-anim-btn__content">
-                <Localized id="save">Save Changes</Localized>
-              </span>
-            </button>
-          </div>
-        )}
-      </header>
-
-      {/* F4: the read failed, so the values shown are defaults. Without Retry the
-          flag is a one-way latch and Save could never return this session. */}
-      {loadFailed && (
-        <div className="settings-error-banner" role="alert" data-testid="restaurant-payments-load-error">
-          <span>
-            <Localized id="settings-load-failed">
-              <span>Failed to load settings</span>
-            </Localized>
-          </span>
-          <button
-            type="button"
-            className="btn btn--secondary btn--sm"
-            data-testid="restaurant-payments-load-retry-btn"
-            onClick={() => setReloadNonce((n) => n + 1)}
-          >
-            <Localized id="retry"><span>Retry</span></Localized>
-          </button>
-        </div>
-      )}
-
+      <PaymentsHeader
+        loading={loading}
+        l10n={l10n}
+        onBack={onBack}
+        handleRequestBack={handleRequestBack}
+        dirty={dirty}
+        loadFailed={loadFailed}
+        saving={saving}
+        mdrInvalid={mdrInvalid}
+        handleSave={handleSave}
+      />
+      <PaymentsLoadFailedBanner
+        loadFailed={loadFailed}
+        setReloadNonce={setReloadNonce}
+      />
       <div className="restaurant-settings-main">
         {loading ? (
           <p className="restaurant-settings-loading">
@@ -1072,697 +2133,99 @@ export function RestaurantPaymentsScreen({
         ) : (
           <div className="resto-payment-cards-list">
 
-            {/* ── 1. Cash Payment Card ────────────────────────────── */}
-            <PaymentMethodCard
-              id="cash"
-              code="cash"
-              title={cashDraft?.label || 'Cash'}
-              description={l10n.getString('restaurant-payment-cash-desc')}
-              badge={l10n.getString('restaurant-payment-badge-core')}
-              badgeVariant="primary"
-              icon={<CashIcon />}
-              enabled={cashDraft ? cashDraft.is_enabled : cashLocalEnabled}
-              onToggle={(enabled) => handleToggleCode('cash', enabled)}
-              isCore={true}
-            >
-              <div className="resto-compact-form">
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-display-label')}</span>
-                  <div className="resto-compact-control">
-                    <input
-                      id="cash-custom-label"
-                      type="text"
-                      className="settings-input"
-                      value={cashCustomLabel}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setCashCustomLabel(val);
-                        updateRailLabel('cash', val);
-                      }}
-                      placeholder={l10n.getString('restaurant-payment-cash-placeholder')}
-                      aria-label={l10n.getString('restaurant-payment-display-label')}
-                      data-testid="cash-custom-label-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-auto-cash-drawer')}</span>
-                  <div className="resto-compact-control">
-                    {/* The shared control (round 181) rather than a THIRD hand-written copy
-                        of this markup. The inline version is where round 179 found `aria-checked`
-                        missing while the rail switch above had it; the requirement now lives
-                        once, in the component, and is pinned by SwitchToggle.test.tsx. */}
-                    <SwitchToggle
-                      id="cash-drawer-kick"
-                      label={l10n.getString('restaurant-payment-auto-cash-drawer')}
-                      checked={cashDrawerAutoKick}
-                      onChange={(val) => {
-                        setCashDrawerAutoKick(val);
-                        updateRailParams('cash', { autoKick: val });
-                      }}
-                      testId="cash-drawer-kick-toggle"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-block">
-                  <span className="resto-compact-block-title">{l10n.getString('restaurant-payment-cash-presets')}</span>
-                  <div className="resto-compact-chips">
-                    {['exact', '1000', '2000', '5000', '10000', '20000', '50000', '100000'].map((preset) => {
-                      const active = activeCashPresets.some((p) => p.toLowerCase() === preset.toLowerCase());
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          className={`resto-compact-chip ${active ? 'resto-compact-chip--active' : ''}`}
-                          onClick={() => {
-                            const next = active
-                              ? activeCashPresets.filter((p) => p.toLowerCase() !== preset.toLowerCase())
-                              : [...activeCashPresets, preset];
-                            setActiveCashPresets(next);
-                            updateRailParams('cash', { presets: next });
-                          }}
-                          aria-pressed={active}
-                          data-testid={`cash-preset-${preset.toLowerCase().replace('.', '')}`}
-                        >
-                          {preset}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-
-              </div>
-            </PaymentMethodCard>
-
-            {/* ── 2. QRIS Payment Card ────────────────────────────── */}
-            <PaymentMethodCard
-              id="qris"
-              code="qris"
-              title={qrisDraft?.label || 'QRIS'}
-              description={l10n.getString('restaurant-payment-qris-desc')}
-              badge={l10n.getString('restaurant-payment-badge-national-qr')}
-              badgeVariant="success"
-              icon={<QrisIcon />}
-              enabled={qrisDraft ? qrisDraft.is_enabled : qrisLocalEnabled}
-              onToggle={(enabled) => handleToggleCode('qris', enabled)}
-              isCore={true}
-              mountBodyWhenCollapsed={false}
-            >
-              <div className="resto-compact-form">
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-mode')}</span>
-                  <div className="resto-compact-control">
-                    <div className="resto-segmented-group" role="group" aria-label={l10n.getString('restaurant-payment-qr-mode')}>
-                      <button
-                        type="button"
-                        className={`resto-segmented-btn ${qrisMode === 'static' ? 'resto-segmented-btn--active' : ''}`}
-                        onClick={() => {
-                          setQrisMode('static');
-                          updateRailParams('qris', { mode: 'static' });
-                        }}
-                        data-testid="qris-mode-static"
-                      >
-                        {l10n.getString('restaurant-payment-qr-static')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`resto-segmented-btn ${qrisMode === 'dynamic' ? 'resto-segmented-btn--active' : ''}`}
-                        onClick={() => {
-                          setQrisMode('dynamic');
-                          updateRailParams('qris', { mode: 'dynamic' });
-                        }}
-                        data-testid="qris-mode-dynamic"
-                      >
-                        {l10n.getString('restaurant-payment-qr-dynamic')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="resto-compact-block">
-                  <label htmlFor="resto-static-qris" className="resto-compact-block-title">
-                    <Localized id="settings-localpay-static-qr-label">Static QR payload (EMVCo string)</Localized>
-                  </label>
-                  <div className="restaurant-static-qr-box">
-                    <textarea
-                      id="resto-static-qris"
-                      className="settings-input"
-                      rows={2}
-                      placeholder={l10n.getString('restaurant-payment-qr-payload-placeholder')}
-                      value={staticQrValue}
-                      onChange={(e) => handleStaticQrChange(e.target.value)}
-                      aria-label={l10n.getString('restaurant-payment-qr-payload')}
-                      spellCheck={false}
-                      data-testid="qris-static-payload-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="qris-nmid" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-midtrans-nmid')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="qris-nmid"
-                      type="text"
-                      className="settings-input"
-                      value={qrisNmid}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setQrisNmid(val);
-                        updateRailParams('qris', { nmid: val });
-                      }}
-                      placeholder={l10n.getString('restaurant-payment-midtrans-nmid-placeholder')}
-                      data-testid="qris-nmid-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="qris-surcharge" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-midtrans-mdr')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="qris-surcharge"
-                      type="text"
-                      className="settings-input"
-                      value={qrisSurcharge}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setQrisSurcharge(val);
-                        // Only a rate the fee engine can parse reaches the bag. An
-                        // empty field clears the intent and writes nothing; an
-                        // unreadable one stays on screen (aria-invalid, error below)
-                        // so the operator can see and fix it instead of losing it.
-                        const parsed = parseMdrPercent(val);
-                        if (parsed !== null) updateRailParams('qris', { surcharge: parsed });
-                      }}
-                      placeholder="0.7"
-                      aria-invalid={mdrInvalid ? true : undefined}
-                      aria-describedby={mdrInvalid ? 'qris-surcharge-error' : 'qris-surcharge-hint'}
-                      data-testid="qris-surcharge-input"
-                    />
-                  </div>
-                </div>
-                <p id="qris-surcharge-hint" className="resto-compact-hint" data-testid="qris-surcharge-hint">
-                  <Localized id="restaurant-payment-midtrans-mdr-hint">
-                    Saved for your records. QRIS sales are not charged this rate.
-                  </Localized>
-                </p>
-                {mdrInvalid && (
-                  <p
-                    id="qris-surcharge-error"
-                    className="resto-compact-error"
-                    role="alert"
-                    data-testid="qris-surcharge-error"
-                  >
-                    <Localized id="restaurant-payment-midtrans-mdr-invalid">
-                      Enter a percentage like 0.7, with up to 4 decimal places.
-                    </Localized>
-                  </p>
-                )}
-
-
-              </div>
-            </PaymentMethodCard>
-
-            {/* ── 3. EDC Terminal Card ────────────────────────────── */}
-            <PaymentMethodCard
-              id="card"
-              code="card"
-              title={cardDraft?.label || 'Card / EDC Terminal'}
-              description={l10n.getString('restaurant-payment-card-desc')}
-              badge={l10n.getString('restaurant-payment-badge-hardware')}
-              badgeVariant="primary"
-              icon={<EdcIcon />}
-              enabled={cardDraft ? cardDraft.is_enabled : cardLocalEnabled}
-              onToggle={(enabled) => handleToggleCode('card', enabled)}
-              isCore={true}
-              mountBodyWhenCollapsed={true}
-            >
-              <div className="resto-compact-form">
-                <div className="resto-compact-row">
-                  <label htmlFor="resto-default-edc" className="resto-compact-label">
-                    <Localized id="settings-edc-default-select">Default EDC</Localized>
-                  </label>
-                  <div className="resto-compact-control">
-                    <SettingsSelect
-                      id="resto-default-edc"
-                      data-testid="edc-default-select"
-                      value={defaultEdcTerminalId}
-                      onChange={(v: string) => {
-                        setDefaultEdcTerminalId(v);
-                        updateRailParams('card', { defaultTerminalId: v });
-                      }}
-                      options={[
-                        { value: '', label: l10n.getString('restaurant-payment-edc-none') },
-                        ...edcTerminals.map((t) => ({
-                          value: t.id,
-                          label: `${t.name} (${t.transport} - ${t.address})`,
-                        })),
-                      ]}
-                    />
-                    {defaultEdcTerminalId && (
-                      <button
-                        type="button"
-                        className="resto-compact-btn"
-                        onClick={handleTestEdc}
-                        disabled={testingEdc}
-                        data-testid="edc-test-connection-btn"
-                      >
-                        <Localized id="settings-edc-test">Test Connection</Localized>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-
-              </div>
-            </PaymentMethodCard>
-
-            {/* ── 4. Midtrans Gateway Card ─────────────────────────── */}
-            <PaymentMethodCard
-              id="midtrans"
-              code="midtrans"
-              title={midtransDraft?.label || 'Midtrans Gateway'}
-              description={l10n.getString('restaurant-payment-midtrans-desc')}
-              badge={l10n.getString('restaurant-payment-badge-cloud')}
-              badgeVariant="warning"
-              icon={<MidtransIcon />}
-              enabled={midtransDraft ? midtransDraft.is_enabled : midtransLocalEnabled}
-              onToggle={(enabled) => handleToggleCode('midtrans', enabled)}
-              isCore={true}
-            >
-              <div className="resto-compact-form">
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-environment')}</span>
-                  <div className="resto-compact-control">
-                    <div className="resto-segmented-group" role="group" aria-label={l10n.getString('restaurant-payment-midtrans-env')}>
-                      <button
-                        type="button"
-                        className={`resto-segmented-btn ${midtransEnv === 'sandbox' ? 'resto-segmented-btn--active' : ''}`}
-                        onClick={() => {
-                          setMidtransEnv('sandbox');
-                          updateRailParams('midtrans', { env: 'sandbox' });
-                        }}
-                        data-testid="midtrans-env-sandbox"
-                      >
-                        {l10n.getString('restaurant-payment-midtrans-sandbox')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`resto-segmented-btn ${midtransEnv === 'production' ? 'resto-segmented-btn--active' : ''}`}
-                        onClick={() => {
-                          setMidtransEnv('production');
-                          updateRailParams('midtrans', { env: 'production' });
-                        }}
-                        data-testid="midtrans-env-production"
-                      >
-                        {l10n.getString('restaurant-payment-midtrans-production')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="midtrans-merchant-id" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-midtrans-merchant-id')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="midtrans-merchant-id"
-                      type="text"
-                      className="settings-input"
-                      value={midtransMerchantId}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setMidtransMerchantId(val);
-                        updateRailParams('midtrans', { merchantId: val });
-                      }}
-                      placeholder={l10n.getString('restaurant-payment-midtrans-merchant-id-placeholder')}
-                      data-testid="midtrans-merchant-id-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="midtrans-client-key" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-midtrans-client-key')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="midtrans-client-key"
-                      type="text"
-                      className="settings-input"
-                      value={midtransClientKey}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setMidtransClientKey(val);
-                        updateRailParams('midtrans', { clientKey: val });
-                      }}
-                      placeholder={l10n.getString('restaurant-payment-midtrans-client-key-placeholder')}
-                      data-testid="midtrans-client-key-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="midtrans-server-key" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-midtrans-server-key')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="midtrans-server-key"
-                      type="password"
-                      className="settings-input"
-                      value={midtransServerKey}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setMidtransServerKey(val);
-                        updateRailParams('midtrans', { serverKey: val });
-                      }}
-                      placeholder={l10n.getString('restaurant-payment-midtrans-server-key-placeholder')}
-                      data-testid="midtrans-server-key-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-block">
-                  <span className="resto-compact-block-title">{l10n.getString('restaurant-payment-payment-channels')}</span>
-                  <div className="resto-compact-chips">
-                    {[
-                      { key: 'gopay', label: l10n.getString('restaurant-payment-midtrans-channel-gopay') },
-                      { key: 'shopeepay', label: l10n.getString('restaurant-payment-midtrans-channel-shopeepay') },
-                      { key: 'bca_va', label: l10n.getString('restaurant-payment-midtrans-channel-bca') },
-                      { key: 'mandiri_va', label: l10n.getString('restaurant-payment-midtrans-channel-mandiri') },
-                      { key: 'bni_va', label: l10n.getString('restaurant-payment-midtrans-channel-bni') },
-                      { key: 'bri_va', label: l10n.getString('restaurant-payment-midtrans-channel-bri') },
-                    ].map((ch) => {
-                      const active = Boolean(midtransChannels[ch.key]);
-                      return (
-                        <button
-                          key={ch.key}
-                          type="button"
-                          className={`resto-compact-chip ${active ? 'resto-compact-chip--active' : ''}`}
-                          onClick={() => {
-                            const next = { ...midtransChannels, [ch.key]: !midtransChannels[ch.key] };
-                            setMidtransChannels(next);
-                            updateRailParams('midtrans', { channels: next });
-                          }}
-                          aria-pressed={active}
-                          data-testid={`midtrans-channel-${ch.key}`}
-                        >
-                          {ch.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-
-
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-connection')}</span>
-                  <div className="resto-compact-control">
-                    <button
-                      type="button"
-                      className="resto-compact-btn"
-                      onClick={() => {
-                        const isConfigured = Boolean(midtransClientKey && midtransServerKey);
-                        addToast({
-                          // Mirrors the Stripe branch just below, which was already
-                          // localized: this screen's credential checks are one pattern
-                          // applied per provider, and only Midtrans was left as literals.
-                          message: isConfigured
-                            ? l10n.getString('restaurant-payment-midtrans-keys-valid', {
-                                env: midtransEnv.toUpperCase(),
-                              })
-                            : l10n.getString('restaurant-payment-midtrans-keys-missing'),
-                          type: isConfigured ? 'success' : 'warning',
-                        });
-                      }}
-                      data-testid="midtrans-test-api-btn"
-                    >
-                      {l10n.getString('restaurant-payment-midtrans-test-keys')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </PaymentMethodCard>
-
-            {/* ── 5. Stripe Processing Card ────────────────────────── */}
-            <PaymentMethodCard
-              id="stripe"
-              code="stripe"
-              title={stripeDraft?.label || 'Stripe Processing'}
-              description={l10n.getString('restaurant-payment-stripe-desc')}
-              badge={l10n.getString('restaurant-payment-badge-global')}
-              badgeVariant="default"
-              icon={<StripeIcon />}
-              enabled={stripeDraft ? stripeDraft.is_enabled : stripeLocalEnabled}
-              onToggle={(enabled) => handleToggleCode('stripe', enabled)}
-              isCore={true}
-            >
-              <div className="resto-compact-form">
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-mode')}</span>
-                  <div className="resto-compact-control">
-                    <div className="resto-segmented-group" role="group" aria-label={l10n.getString('restaurant-payment-stripe-mode')}>
-                      <button
-                        type="button"
-                        className={`resto-segmented-btn ${stripeMode === 'test' ? 'resto-segmented-btn--active' : ''}`}
-                        onClick={() => {
-                          setStripeMode('test');
-                          updateRailParams('stripe', { mode: 'test' });
-                        }}
-                        data-testid="stripe-mode-test"
-                      >
-                        {l10n.getString('restaurant-payment-stripe-test')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`resto-segmented-btn ${stripeMode === 'live' ? 'resto-segmented-btn--active' : ''}`}
-                        onClick={() => {
-                          setStripeMode('live');
-                          updateRailParams('stripe', { mode: 'live' });
-                        }}
-                        data-testid="stripe-mode-live"
-                      >
-                        {l10n.getString('restaurant-payment-stripe-live')}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="stripe-pub-key" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-stripe-pub-key')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="stripe-pub-key"
-                      type="text"
-                      className="settings-input"
-                      value={stripePublishableKey}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setStripePublishableKey(val);
-                        updateRailParams('stripe', { publishableKey: val });
-                      }}
-                      placeholder="pk_test_51..."
-                      data-testid="stripe-pub-key-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="stripe-sec-key" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-stripe-sec-key')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <input
-                      id="stripe-sec-key"
-                      type="password"
-                      className="settings-input"
-                      value={stripeSecretKey}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setStripeSecretKey(val);
-                        updateRailParams('stripe', { secretKey: val });
-                      }}
-                      placeholder="sk_test_51..."
-                      data-testid="stripe-sec-key-input"
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="stripe-reader" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-stripe-reader')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <SettingsSelect
-                      id="stripe-reader"
-                      data-testid="stripe-reader-select"
-                      value={stripeReader}
-                      onChange={(v: string) => {
-                        setStripeReader(v);
-                        updateRailParams('stripe', { reader: v });
-                      }}
-                      options={[
-                        { value: 'wisepos_e', label: l10n.getString('restaurant-payment-reader-wisepos') },
-                        { value: 'reader_s700', label: l10n.getString('restaurant-payment-reader-s700') },
-                        { value: 'tap_to_pay', label: l10n.getString('restaurant-payment-reader-tap-to-pay') },
-                      ]}
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <label htmlFor="stripe-currency" className="resto-compact-label">
-                    {l10n.getString('restaurant-payment-currency-label')}
-                  </label>
-                  <div className="resto-compact-control">
-                    <SettingsSelect
-                      id="stripe-currency"
-                      data-testid="stripe-currency-select"
-                      value={stripeCurrency}
-                      onChange={(v: string) => {
-                        setStripeCurrency(v);
-                        updateRailParams('stripe', { currency: v });
-                      }}
-                      options={[
-                        { value: 'IDR', label: l10n.getString('restaurant-payment-currency-idr') },
-                        { value: 'USD', label: l10n.getString('restaurant-payment-currency-usd') },
-                        { value: 'SGD', label: l10n.getString('restaurant-payment-currency-sgd') },
-                        { value: 'EUR', label: l10n.getString('restaurant-payment-currency-eur') },
-                      ]}
-                    />
-                  </div>
-                </div>
-
-                <div className="resto-compact-row">
-                  <span className="resto-compact-label">{l10n.getString('restaurant-payment-connection')}</span>
-                  <div className="resto-compact-control">
-                    <button
-                      type="button"
-                      className="resto-compact-btn"
-                      onClick={() => {
-                        const isConfigured = Boolean(stripePublishableKey && stripeSecretKey);
-                        addToast({
-                          message: isConfigured
-                            ? l10n.getString('restaurant-payment-stripe-keys-valid', { mode: stripeMode.toUpperCase() })
-                            : l10n.getString('restaurant-payment-stripe-keys-missing'),
-                          type: isConfigured ? 'success' : 'warning',
-                        });
-                      }}
-                      data-testid="stripe-verify-keys-btn"
-                    >
-                      {l10n.getString('restaurant-payment-verify-keys')}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </PaymentMethodCard>
-
-            {/* ── Other Configured Rails (e.g. open_bill, credit, or custom rails like gopay) ── */}
-            {otherRails.map((rail) => {
-              const railIndex = drafts.indexOf(rail);
-              const isCore = isCoreRail(rail.rail_code);
-              return (
-                <PaymentMethodCard
-                  key={rail.rail_code}
-                  id={rail.rail_code}
-                  code={rail.rail_code}
-                  title={rail.label}
-                  description={l10n.getString('restaurant-payment-configured-desc', { name: rail.label })}
-                  badge={isCore ? l10n.getString('restaurant-payment-badge-core') : l10n.getString('restaurant-payment-badge-custom')}
-                  badgeVariant={isCore ? 'default' : 'warning'}
-                  icon={<GenericRailIcon />}
-                  enabled={rail.is_enabled}
-                  onToggle={(enabled) => handleToggleRail(railIndex, enabled)}
-                  isCore={isCore}
-                  onRemove={!isCore ? () => handleRemoveRail(railIndex) : undefined}
-                  removeAriaLabel={`Remove ${rail.label}`}
-                >
-                  <p className="settings-hint">
-                    {l10n.getString('restaurant-payment-custom-rail-hint')}
-                  </p>
-                </PaymentMethodCard>
-              );
-            })}
-
-            {/* ── Add Custom Payment Method ── */}
-            <div className="resto-payment-card-wrapper" data-testid="add-custom-rail-card">
-              <div className="resto-payment-card resto-payment-card--expanded">
-                <div className="restaurant-settings-card-header resto-payment-card-header">
-                  <div className="resto-payment-card-title-group">
-                    <span className="restaurant-settings-header-icon" aria-hidden="true">
-                      <GenericRailIcon />
-                    </span>
-                    <span className="resto-payment-card-title">
-                      <Localized id="settings-localpay-add">Add Custom Payment Method</Localized>
-                    </span>
-                  </div>
-                </div>
-                <div className="resto-payment-card-body">
-                  <div className="resto-compact-form">
-                    <div className="resto-compact-row">
-                      <label htmlFor="new-rail-code" className="resto-compact-label">
-                        <Localized id="settings-localpay-code-label">Method Code</Localized>
-                      </label>
-                      <div className="resto-compact-control">
-                        <input
-                          id="new-rail-code"
-                          type="text"
-                          className="settings-input"
-                          value={newRailCode}
-                          onChange={(e) => setNewRailCode(e.target.value)}
-                          placeholder={l10n.getString('restaurant-payment-custom-code-example')}
-                          data-testid="new-rail-code-input"
-                        />
-                      </div>
-                    </div>
-                    <div className="resto-compact-row">
-                      <label htmlFor="new-rail-label" className="resto-compact-label">
-                        <Localized id="settings-localpay-label-label">Display Name</Localized>
-                      </label>
-                      <div className="resto-compact-control">
-                        <input
-                          id="new-rail-label"
-                          type="text"
-                          className="settings-input"
-                          value={newRailLabel}
-                          onChange={(e) => setNewRailLabel(e.target.value)}
-                          placeholder={l10n.getString('restaurant-payment-custom-label-example')}
-                          data-testid="new-rail-label-input"
-                        />
-                      </div>
-                    </div>
-                    <div className="resto-compact-row">
-                      <span className="resto-compact-label" />
-                      <div className="resto-compact-control">
-                        <button
-                          type="button"
-                          className="btn btn--primary btn--md"
-                          onClick={() => handleAddCustomRail()}
-                          disabled={!newRailCode.trim()}
-                          data-testid="add-custom-rail-btn"
-                        >
-                          <Localized id="settings-localpay-add">Add Method</Localized>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
+            <CashPaymentCard
+              l10n={l10n}
+              cashDraft={cashDraft}
+              cashLocalEnabled={cashLocalEnabled}
+              handleToggleCode={handleToggleCode}
+              cashCustomLabel={cashCustomLabel}
+              setCashCustomLabel={setCashCustomLabel}
+              updateRailLabel={updateRailLabel}
+              cashDrawerAutoKick={cashDrawerAutoKick}
+              setCashDrawerAutoKick={setCashDrawerAutoKick}
+              updateRailParams={updateRailParams}
+              activeCashPresets={activeCashPresets}
+              setActiveCashPresets={setActiveCashPresets}
+            />
+            <QrisPaymentCard
+              l10n={l10n}
+              mdrInvalid={mdrInvalid}
+              handleToggleCode={handleToggleCode}
+              updateRailParams={updateRailParams}
+              qrisDraft={qrisDraft}
+              qrisLocalEnabled={qrisLocalEnabled}
+              qrisMode={qrisMode}
+              setQrisMode={setQrisMode}
+              qrisNmid={qrisNmid}
+              setQrisNmid={setQrisNmid}
+              qrisSurcharge={qrisSurcharge}
+              setQrisSurcharge={setQrisSurcharge}
+              staticQrValue={staticQrValue}
+              handleStaticQrChange={handleStaticQrChange}
+            />
+            <EdcPaymentCard
+              l10n={l10n}
+              handleToggleCode={handleToggleCode}
+              updateRailParams={updateRailParams}
+              cardDraft={cardDraft}
+              cardLocalEnabled={cardLocalEnabled}
+              edcTerminals={edcTerminals}
+              defaultEdcTerminalId={defaultEdcTerminalId}
+              setDefaultEdcTerminalId={setDefaultEdcTerminalId}
+              testingEdc={testingEdc}
+              handleTestEdc={handleTestEdc}
+            />
+            <MidtransPaymentCard
+              addToast={addToast}
+              l10n={l10n}
+              handleToggleCode={handleToggleCode}
+              updateRailParams={updateRailParams}
+              midtransDraft={midtransDraft}
+              midtransLocalEnabled={midtransLocalEnabled}
+              midtransEnv={midtransEnv}
+              setMidtransEnv={setMidtransEnv}
+              midtransMerchantId={midtransMerchantId}
+              setMidtransMerchantId={setMidtransMerchantId}
+              midtransClientKey={midtransClientKey}
+              setMidtransClientKey={setMidtransClientKey}
+              midtransServerKey={midtransServerKey}
+              setMidtransServerKey={setMidtransServerKey}
+              midtransChannels={midtransChannels}
+              setMidtransChannels={setMidtransChannels}
+            />
+            <StripePaymentCard
+              addToast={addToast}
+              l10n={l10n}
+              handleToggleCode={handleToggleCode}
+              updateRailParams={updateRailParams}
+              stripeDraft={stripeDraft}
+              stripeLocalEnabled={stripeLocalEnabled}
+              stripeMode={stripeMode}
+              setStripeMode={setStripeMode}
+              stripePublishableKey={stripePublishableKey}
+              setStripePublishableKey={setStripePublishableKey}
+              stripeSecretKey={stripeSecretKey}
+              setStripeSecretKey={setStripeSecretKey}
+              stripeReader={stripeReader}
+              setStripeReader={setStripeReader}
+              stripeCurrency={stripeCurrency}
+              setStripeCurrency={setStripeCurrency}
+            />
+            <OtherRailsCards
+              l10n={l10n}
+              otherRails={otherRails}
+              drafts={drafts}
+              handleToggleRail={handleToggleRail}
+              handleRemoveRail={handleRemoveRail}
+            />
+            <AddCustomRailCard
+              l10n={l10n}
+              newRailCode={newRailCode}
+              setNewRailCode={setNewRailCode}
+              newRailLabel={newRailLabel}
+              setNewRailLabel={setNewRailLabel}
+              handleAddCustomRail={handleAddCustomRail}
+            />
           </div>
         )}
       </div>

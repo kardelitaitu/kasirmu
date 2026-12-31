@@ -2829,7 +2829,7 @@ const SCREENS: ScreenEntry[] = [
     // :677. It claims NO page of its own — the route 'promotions' bound at
     // promotions/register.tsx:8/:10 belongs to PromotionManagementScreen, and the two
     // cards naming that route (setup/components/LiveSetupPreview.tsx:84,
-    // ui/src/features/workspaces/tools.tsx:164) are that screen's, so nothing here says a registered
+  // ui/src/features/workspaces/tools.tsx:164) are that screen's, so nothing here says a registered
     // page exists for the modal.
     //
     // Its seventh name is a decision, not a coverage win: promo-picker-item is a real
@@ -2995,6 +2995,84 @@ const CENSUS: {
   runs: number;
 } = { dead: [], credit: [], widened: [], undefined: [], seen: new Set(), runs: 0 };
 
+function recordDeadClassCredits(
+  name: string,
+  ownIndex: Map<string, string[]>,
+  used: Set<string>,
+  composed: Set<string>,
+  prefixes: string[],
+  external: Set<string>,
+): void {
+  // The other half of the number, and the half the suite cannot fail on:
+  // names for which a PREFIX is the only claim that they are used. These
+  // are not findings today -- a dynamicClassPrefixes entry is a legal
+  // claim -- but they are precisely what the guard stopped calling dead,
+  // and no deletion is defensible while they stay invisible. A whole-name
+  // entry (p === cls) is not a credit here: it is graded by name in the
+  // externalClasses/ledger cases instead. UNIT: name-and-entry pairs.
+  for (const [cls] of ownIndex) {
+    // THE WIDENING'S OWN BILL, counted here rather than argued (RULED 2026-10-14,
+    // ruling 3 of todo-open-debt-program.md box 3: "THE WIDENING IS PERMISSIVE, SAY IT
+    // IN THE SAME BREATH AS THE DROP"). resolveComposedClassNames is a PERMISSIVE
+    // change -- it can only remove a dead-class finding, never create one -- so every
+    // name it rescues is coverage the guard no longer exercises. Counted SEPARATELY
+    // from the prefix credits because they are different claims: a prefix credit rests
+    // on a legal dynamicClassPrefixes entry; a widened credit on a template literal
+    // with no rule behind it. Before this the only record was prose in
+    // screenExtraction.utils.ts:301-303.
+    if (composed.has(cls) && !used.has(cls) && !external.has(cls)) {
+      CENSUS.widened.push([name, cls]);
+    }
+    if (used.has(cls) || composed.has(cls) || external.has(cls)) continue;
+    const by = prefixes.find((p) => p !== cls && cls.startsWith(p));
+    if (by) CENSUS.credit.push([name, cls, by]);
+  }
+}
+
+function collectDeadClasses(
+  name: string,
+  ownIndex: Map<string, string[]>,
+  used: Set<string>,
+  composed: Set<string>,
+  prefixes: string[],
+  external: Set<string>,
+): string[] {
+  const dead: string[] = [];
+  // Own css ONLY — grading this over the union would make every shared
+  // parent sheet unsatisfiable. See the two maps above.
+  //
+  // `composed` joins the excusal list here and nowhere else. Before it, a name
+  // like role-badge--owner survived only because the prefix `role-badge--`
+  // covered it -- a whole family excused by a string prefix, which is the same
+  // shape as the file-wide reduced-motion amnesty. After it, the name survives
+  // because a literal in this file reaches a className sink. Nothing is added to
+  // `used`, so a name the resolver cannot see stays exactly as dead as it was.
+  for (const [cls] of ownIndex) {
+    if (
+      !used.has(cls) &&
+      !composed.has(cls) &&
+      !external.has(cls) &&
+      !prefixes.some((p) => cls.startsWith(p))
+    ) {
+      dead.push(cls);
+    }
+  }
+  // Soft in NAME only. `expect.soft` does NOT "log a warning
+  // rather than hard-fail" — it records a real failed assertion and
+  // the run exits non-zero, so a dead class here fails the suite as
+  // surely as cases 1 and 2 do. What soft actually buys is
+  // sequencing: it lets this case report every dead class (and lets
+  // the other two cases in this entry still run) instead of
+  // aborting the file on the first one. The `console.warn` below is
+  // the informative half; this line is the gate. Do not read the
+  // word "soft", or that warn, as "advisory".
+  CENSUS.seen.add(name);
+  CENSUS.runs += 1;
+  for (const cls of dead) CENSUS.dead.push([name, cls]);
+  recordDeadClassCredits(name, ownIndex, used, composed, prefixes, external);
+  return dead;
+}
+
 describe.each(SCREENS)(
   'CSS class integrity — $name',
   ({ name, tsx, css, parentCss, dynamicClassPrefixes, externalClasses, knownDynamicFragments, additionalTsx, selectorOnlyClasses }: ScreenEntry) => {
@@ -3120,62 +3198,7 @@ describe.each(SCREENS)(
     it(`every className defined in CSS is reachable from ${name} (no dead classes)`, () => {
       const prefixes = dynamicClassPrefixes ?? [];
       const external = new Set(externalClasses ?? []);
-      const dead: string[] = [];
-      // Own css ONLY — grading this over the union would make every shared
-      // parent sheet unsatisfiable. See the two maps above.
-      //
-      // `composed` joins the excusal list here and nowhere else. Before it, a name
-      // like role-badge--owner survived only because the prefix `role-badge--`
-      // covered it -- a whole family excused by a string prefix, which is the same
-      // shape as the file-wide reduced-motion amnesty. After it, the name survives
-      // because a literal in this file reaches a className sink. Nothing is added to
-      // `used`, so a name the resolver cannot see stays exactly as dead as it was.
-      for (const [cls] of ownIndex) {
-        if (
-          !used.has(cls) &&
-          !composed.has(cls) &&
-          !external.has(cls) &&
-          !prefixes.some((p) => cls.startsWith(p))
-        ) {
-          dead.push(cls);
-        }
-      }
-      // Soft in NAME only. `expect.soft` does NOT "log a warning
-      // rather than hard-fail" — it records a real failed assertion and
-      // the run exits non-zero, so a dead class here fails the suite as
-      // surely as cases 1 and 2 do. What soft actually buys is
-      // sequencing: it lets this case report every dead class (and lets
-      // the other two cases in this entry still run) instead of
-      // aborting the file on the first one. The `console.warn` below is
-      // the informative half; this line is the gate. Do not read the
-      // word "soft", or that warn, as "advisory".
-      CENSUS.seen.add(name);
-      CENSUS.runs += 1;
-      for (const cls of dead) CENSUS.dead.push([name, cls]);
-      // The other half of the number, and the half the suite cannot fail on:
-      // names for which a PREFIX is the only claim that they are used. These
-      // are not findings today -- a dynamicClassPrefixes entry is a legal
-      // claim -- but they are precisely what the guard stopped calling dead,
-      // and no deletion is defensible while they stay invisible. A whole-name
-      // entry (p === cls) is not a credit here: it is graded by name in the
-      // externalClasses/ledger cases instead. UNIT: name-and-entry pairs.
-      for (const [cls] of ownIndex) {
-        // THE WIDENING'S OWN BILL, counted here rather than argued (RULED 2026-10-14,
-        // ruling 3 of todo-open-debt-program.md box 3: "THE WIDENING IS PERMISSIVE, SAY IT
-        // IN THE SAME BREATH AS THE DROP"). resolveComposedClassNames is a PERMISSIVE
-        // change -- it can only remove a dead-class finding, never create one -- so every
-        // name it rescues is coverage the guard no longer exercises. Counted SEPARATELY
-        // from the prefix credits because they are different claims: a prefix credit rests
-        // on a legal dynamicClassPrefixes entry; a widened credit on a template literal
-        // with no rule behind it. Before this the only record was prose in
-        // screenExtraction.utils.ts:301-303.
-        if (composed.has(cls) && !used.has(cls) && !external.has(cls)) {
-          CENSUS.widened.push([name, cls]);
-        }
-        if (used.has(cls) || composed.has(cls) || external.has(cls)) continue;
-        const by = prefixes.find((p) => p !== cls && cls.startsWith(p));
-        if (by) CENSUS.credit.push([name, cls, by]);
-      }
+      const dead = collectDeadClasses(name, ownIndex, used, composed, prefixes, external);
       if (dead.length > 0) {
         console.warn(
           `[WARN] ${name}: className(s) defined in CSS but never referenced ` +
@@ -3446,6 +3469,77 @@ const BASELINE_UNCITED: string[] = [
   'settings/WorkspaceSettingsModal.module.css',
 ];
 
+function parentDefinedClasses(
+  entry: ScreenEntry,
+  parents: string[],
+  findings: string[],
+): Set<string> {
+  const parentDefined = new Set<string>();
+  for (const p of parents) {
+    const file = p.startsWith('../theme/')
+      ? path.resolve(FEATURES_DIR, p)
+      : path.join(FEATURES_DIR, p);
+    if (!fs.existsSync(file)) {
+      findings.push(`${entry.name}: parentCss names a sheet that does not exist: ${p}`);
+      continue;
+    }
+    for (const cls of extractClassSelectors(fs.readFileSync(file, 'utf8'))) {
+      parentDefined.add(cls);
+    }
+  }
+  return parentDefined;
+}
+
+function entryLeanerClasses(entry: ScreenEntry): string[] {
+  let source = fs.readFileSync(path.join(FEATURES_DIR, entry.tsx), 'utf8');
+  for (const extraTsx of entry.additionalTsx ?? []) {
+    source += fs.readFileSync(path.join(FEATURES_DIR, extraTsx), 'utf8');
+  }
+  const ownDefined = new Set<string>();
+  for (const c of entry.css) {
+    for (const cls of extractClassSelectors(fs.readFileSync(path.join(FEATURES_DIR, c), 'utf8'))) {
+      ownDefined.add(cls);
+    }
+  }
+  const fragments = new Set(entry.knownDynamicFragments ?? []);
+  const external = new Set(entry.externalClasses ?? []);
+  const prefixes = entry.dynamicClassPrefixes ?? [];
+  const leaners = [...extractUsedClassNames(source)].filter(
+    (u) =>
+      !ownDefined.has(u) &&
+      !fragments.has(u) &&
+      !external.has(u) &&
+      !prefixes.some((pre) => u.startsWith(pre)),
+  );
+  return leaners;
+}
+
+function parentCssFindings(entry: ScreenEntry): string[] {
+  // A citation is a claim about provenance, so it has to be checkable
+  // rather than declarative: the named sheet must exist, and every name
+  // the entry leans on it for must actually be defined in it. "Leans on
+  // it for" = used by this entry's markup, NOT defined by the entry's own
+  // css, and not already excused by that entry's own declared exemptions
+  // (a muted or prefixed name is not being attributed to the parent).
+  const parents = entry.parentCss ?? [];
+  if (parents.length === 0) return [];
+  const findings: string[] = [];
+  const parentDefined = parentDefinedClasses(entry, parents, findings);
+  const leaners = entryLeanerClasses(entry);
+  const unbacked = leaners.filter((u) => !parentDefined.has(u)).sort();
+  if (unbacked.length > 0) {
+    findings.push(
+      `${entry.name}: cited parent sheet(s) (${parents.join(', ')}) do not define: ${unbacked.join(', ')}`,
+    );
+  }
+  if (leaners.length === 0) {
+    findings.push(
+      `${entry.name}: parentCss citation ${parents.join(', ')} is vacuous — nothing this entry uses needs it, so it teaches nothing and hides a stale cite`,
+    );
+  }
+  return findings;
+}
+
 describe('stylesheet coverage', () => {
   it('every .css under src/features is cited by an entry, or listed in BASELINE_UNCITED', () => {
     const cited = new Set<string>();
@@ -3522,64 +3616,7 @@ describe('stylesheet coverage', () => {
   });
 
   it('every parentCss citation names a sheet that defines what it is cited for', () => {
-    // A citation is a claim about provenance, so it has to be checkable
-    // rather than declarative: the named sheet must exist, and every name
-    // the entry leans on it for must actually be defined in it. "Leans on
-    // it for" = used by this entry's markup, NOT defined by the entry's own
-    // css, and not already excused by that entry's own declared exemptions
-    // (a muted or prefixed name is not being attributed to the parent).
-    const findings: string[] = [];
-    for (const entry of SCREENS) {
-      const parents = entry.parentCss ?? [];
-      if (parents.length === 0) continue;
-
-      const parentDefined = new Set<string>();
-      for (const p of parents) {
-        const file = p.startsWith('../theme/')
-          ? path.resolve(FEATURES_DIR, p)
-          : path.join(FEATURES_DIR, p);
-        if (!fs.existsSync(file)) {
-          findings.push(`${entry.name}: parentCss names a sheet that does not exist: ${p}`);
-          continue;
-        }
-        for (const cls of extractClassSelectors(fs.readFileSync(file, 'utf8'))) {
-          parentDefined.add(cls);
-        }
-      }
-
-      let source = fs.readFileSync(path.join(FEATURES_DIR, entry.tsx), 'utf8');
-      for (const extraTsx of entry.additionalTsx ?? []) {
-        source += fs.readFileSync(path.join(FEATURES_DIR, extraTsx), 'utf8');
-      }
-      const ownDefined = new Set<string>();
-      for (const c of entry.css) {
-        for (const cls of extractClassSelectors(fs.readFileSync(path.join(FEATURES_DIR, c), 'utf8'))) {
-          ownDefined.add(cls);
-        }
-      }
-      const fragments = new Set(entry.knownDynamicFragments ?? []);
-      const external = new Set(entry.externalClasses ?? []);
-      const prefixes = entry.dynamicClassPrefixes ?? [];
-      const leaners = [...extractUsedClassNames(source)].filter(
-        (u) =>
-          !ownDefined.has(u) &&
-          !fragments.has(u) &&
-          !external.has(u) &&
-          !prefixes.some((pre) => u.startsWith(pre)),
-      );
-
-      const unbacked = leaners.filter((u) => !parentDefined.has(u)).sort();
-      if (unbacked.length > 0) {
-        findings.push(
-          `${entry.name}: cited parent sheet(s) (${parents.join(', ')}) do not define: ${unbacked.join(', ')}`,
-        );
-      }
-      if (leaners.length === 0) {
-        findings.push(
-          `${entry.name}: parentCss citation ${parents.join(', ')} is vacuous — nothing this entry uses needs it, so it teaches nothing and hides a stale cite`,
-        );
-      }
-    }
+    const findings = SCREENS.flatMap((entry) => parentCssFindings(entry));
     expect(
       findings,
       `parentCss citation(s) not earning their place: ${findings.length} — ${findings.join(' | ')}`,
@@ -3786,23 +3823,193 @@ function prefixCovers(name: string, p: string): boolean {
   return p.endsWith('-') && name.startsWith(p) && name.length > p.length;
 }
 
-it('no dynamicClassPrefixes value is an inert allowance (the prefix arm)', () => {
+interface PrefixArmAccumulator {
+  inert: string[];
+  noSheets: string[];
+  credited: Map<string, string[]>;
+  parentOnly: string[];
+  uncreditedLive: string[];
+  graded: number;
+}
+
+interface PrefixArmResult extends PrefixArmAccumulator {
+  index: Map<string, Set<string>>;
+  names: string[];
+}
+
+interface OwnSheetReach {
+  own: Set<string>;
+  ownClasses: string[];
+  ownCssClasses: Set<string>;
+  parentSheetOf: Map<string, string>;
+  sheetsIndexed: number;
+}
+
+function ownSheetReach(entry: ScreenEntry, index: Map<string, Set<string>>): OwnSheetReach {
+  // OWNED sheets only -- the same scoping the dead-class census already uses
+  // (:1738 iterates ownIndex, and ruling one at :2116 counts a parent-cited
+  // shared sheet as owned). A prefix credited by a class some other screen
+  // defined is collecting credit for a family this entry does not own.
+  const own = new Set([...entry.css, ...(entry.parentCss ?? [])]);
+  const ownClasses: string[] = [];
+  // The two halves of that same citation, recorded SIDE BY SIDE and never merged. This exists
+  // only for the split print below: `ownClasses` keeps feeding `credited` / `inert` /
+  // `residual` / `graded` exactly as before, and no value is re-classified by it.
+  // `prefix credit` counts a value that credits any class in css ∪ parentCss; the dead-class
+  // walk iterates `ownIndex`, which is fed from `cssPaths` alone at :1794-1797 while
+  // `parentPaths` reach only `definedIndex` (:1798-1800) -- the field doc's own sentence at
+  // :115-118. Those are two
+  // different questions and the file has been answering them in two different ways, so a value
+  // can be credited to one half and invisible to the other IN THE SAME RUN. Which half is
+  // authoritative is an open question in the plan doc and is NOT ruled here -- the line below
+  // just makes the size of the disagreement print itself every run instead of being argued.
+  const ownCssPaths = new Set(entry.css);
+  const ownCssClasses = new Set<string>();
+  const parentSheetOf = new Map<string, string>();
+  let sheetsIndexed = 0;
+  for (const [sheet, classes] of index) {
+    if (!own.has(sheet)) continue;
+    sheetsIndexed += 1;
+    for (const cls of classes) ownClasses.push(cls);
+    if (ownCssPaths.has(sheet)) { for (const cls of classes) ownCssClasses.add(cls); }
+    else { for (const cls of classes) if (!parentSheetOf.has(cls)) parentSheetOf.set(cls, sheet); }
+  }
+  return { own, ownClasses, ownCssClasses, parentSheetOf, sheetsIndexed };
+}
+
+function noSheetsFinding(entry: ScreenEntry, reach: OwnSheetReach): string | null {
+  const declared = entry.dynamicClassPrefixes ?? [];
+  const { own, sheetsIndexed, ownClasses } = reach;
+  if (declared.length > 0 && (own.size === 0 || sheetsIndexed === 0 || ownClasses.length === 0)) {
+    return (
+      entry.name + ': declares ' + declared.length + ' dynamicClassPrefixes value(s) but reads 0 class names from its own citation (' + own.size + ' path(s) cited, ' + sheetsIndexed + ' indexed, ' + ownClasses.length + ' class names read; cited: ' + ([...own].join(', ') || 'none') + ') — its prefixes cannot be graded on the rule side at all, so they are reported HERE rather than as inert allowances'
+    );
+  }
+  return null;
+}
+
+function parentOnlyCredit(
+  entry: ScreenEntry,
+  prefix: string,
+  hits: string[],
+  reach: OwnSheetReach,
+): string | null {
+  const { ownCssClasses, parentSheetOf } = reach;
+  // The split, read off the SAME `hits` -- no second lookup, no re-classification. A value
+  // lands here when every class it credits sits in a sheet the entry cites as `parentCss`:
+  // credited under this arm's rule, unreachable by the dead walk's. Named in the census's
+  // own shape (RESCUED <entry>: <cls> (only claim: prefix 'x')), because a count of this
+  // without the membership beside it is exactly the kind of number that gets re-baselined.
+  if (hits.length > 0 && !hits.some((cls) => ownCssClasses.has(cls))) {
+    const uniq = [...new Set(hits)];
+    const via = [...new Set(uniq.map((cls) => parentSheetOf.get(cls) ?? 'unresolved sheet'))].sort();
+    return (entry.name + ': ' + prefix + ' (only credit: parentCss ' + via.join('+') + ' x' + uniq.length + ': ' + uniq.join(', ') + ')');
+  }
+  return null;
+}
+
+function residualFinding(
+  entry: ScreenEntry,
+  prefix: string,
+  hits: string[],
+  hasSite: boolean,
+  reach: OwnSheetReach,
+): string | null {
+  const { own, ownClasses, sheetsIndexed } = reach;
+  // Annotated with the entry's OWN reach, so the residual is distinguishable from a lookup
+  // miss without re-running anything: an entry that reads 0 class names from its own
+  // citation is a LEDGER HOLE and is labelled one, never left to read like a clean pass.
+  if (hits.length === 0 && hasSite) {
+    return (
+      entry.name + ' :: ' + prefix + ' [own citation resolved to ' + ownClasses.length + ' class name(s) from ' + sheetsIndexed + ' of ' + own.size + ' cited path(s)' + (sheetsIndexed === 0 ? ' — LEDGER HOLE: this entry cites nothing resolvable, so its pass rests on a composition site alone' : ' — citation resolved, so this is a site-only pass, NOT a lookup miss') + ']'
+    );
+  }
+  return null;
+}
+
+function inertFinding(
+  entry: ScreenEntry,
+  prefix: string,
+  index: Map<string, Set<string>>,
+  reach: OwnSheetReach,
+): string {
+  const { own, ownClasses, sheetsIndexed } = reach;
+  // The message has to be true about the population this arm actually graded. The old
+  // wording — "0 rules in 137 sheets" — was FALSE AS PRINTED for the four standing
+  // StockCountDetail findings: those four rules exist, in
+  // ui/src/features/inventory/StockCountsScreen.css, one of the 137. It told a reader to
+  // edit a stylesheet when the gap is a citation in this ledger. So: report the count
+  // inside the sheets THIS entry owns, and name the sibling sheet when the family is
+  // found there. Same push condition; the population it described is gone. That message
+  // stood for exactly four findings, all of them the StockCountDetail sc-badge--* copy of
+  // StockCountsScreen's family, and all four were STRUCK AT THE SOURCE 2026-09-16 · DSH —
+  // the ledger entry, not the tree (see the note at :1025: 0 rules in this entry's own
+  // sheet, a parentCss cite refused as vacuous at :2070, a css cite refused as duplicate+
+  // 17 dead). Graded fell 108 -> 104 with this branch now printing 0, which is the point:
+  // a mute that credits nothing in the citing entry's own reach is a hole, not a finding.
+  const elsewhere: string[] = [];
+  for (const [sheet, classes] of index) {
+    // Canonical spelling only: since 5cdfcd601 every shared sheet is in the map twice
+    // (bare key and ../-key, same Set object), and naming a file twice would read as two
+    // places to look. The alias can never hold a name the bare key lacks — one object.
+    if (own.has(sheet) || sheet.startsWith('../')) continue;
+    let n = 0;
+    for (const cls of classes) if (prefixCovers(cls, prefix)) n += 1;
+    if (n > 0) elsewhere.push(sheet + ' x' + n);
+  }
+  return (
+    entry.name + ': ' + prefix + ' — 0 of ' + ownClasses.length + ' class name(s) read from this entry\'s ' + sheetsIndexed + ' cited sheet(s) are covered by the prefix, and 0 composition sites in any walked source' + (elsewhere.length > 0 ? '; the family IS defined elsewhere (' + elsewhere.join(', ') + '), outside this citation — so the fix is the ledger cite or the entry, NOT a stylesheet' : '; the prefix matches no rule in any of the ' + index.size + ' indexed sheets')
+  );
+}
+
+function gradePrefix(
+  entry: ScreenEntry,
+  prefix: string,
+  index: Map<string, Set<string>>,
+  sources: string,
+  reach: OwnSheetReach,
+  acc: PrefixArmAccumulator,
+): void {
+  acc.graded += 1;
+  const hits = reach.ownClasses.filter((cls) => prefixCovers(cls, prefix)).sort();
+  if (hits.length > 0) acc.credited.set(entry.name + ' :: ' + prefix, hits);
+  const parentOnly = parentOnlyCredit(entry, prefix, hits, reach);
+  if (parentOnly) acc.parentOnly.push(parentOnly);
+  if (reach.ownClasses.length === 0) return; // ledger hole: one noSheets finding per entry, not N manufactured inert ones
+  const hasRule = hits.length > 0;
+  const hasSite = sources.includes(prefix);
+  const residual = residualFinding(entry, prefix, hits, hasSite, reach);
+  if (residual) acc.uncreditedLive.push(residual);
+  if (!hasRule && !hasSite) acc.inert.push(inertFinding(entry, prefix, index, reach));
+}
+
+function gradeEntryPrefixes(
+  entry: ScreenEntry,
+  index: Map<string, Set<string>>,
+  sources: string,
+  acc: PrefixArmAccumulator,
+): void {
+  const reach = ownSheetReach(entry, index);
+  const hole = noSheetsFinding(entry, reach);
+  if (hole) acc.noSheets.push(hole);
+  for (const prefix of entry.dynamicClassPrefixes ?? []) {
+    gradePrefix(entry, prefix, index, sources, reach, acc);
+  }
+}
+
+function runPrefixArm(): PrefixArmResult {
   const index = allSheetIndex();
   const defined = new Set<string>();
   for (const classes of index.values()) for (const cls of classes) defined.add(cls);
   const names = [...defined];
   const sources = walkedSourceText();
-  const inert: string[] = [];
   // A LEDGER HOLE, kept in its own list on purpose: an entry that cites no sheet whose
   // classes are indexed can never produce a hit, so every prefix it declares would land in
   // `inert` looking exactly like a real unowned allowance. A guard that cannot tell missing
   // data from bad data gets blamed on the data, so the hole is named per entry instead.
-  const noSheets: string[] = [];
-  const credited = new Map<string, string[]>();
   // Graded values whose EVERY credit lives in a parent-cited sheet -- see the split print below.
   // A LIST AND A LINE, nothing more: it feeds no assertion, so it cannot decide which reading of
   // the citation is authoritative. Unit: values, named per value (the census's unit is names).
-  const parentOnly: string[] = [];
   // Graded values that passed ONLY because some source string contains the prefix, with no
   // class of their own inside the entry's cited sheets. Printed by name: the identity this
   // line exists to keep auditable is graded = credited + inert + residual, and every term
@@ -3813,98 +4020,21 @@ it('no dynamicClassPrefixes value is an inert allowance (the prefix arm)', () =>
   // -- seven whole-name mutes that the census never credited as a sole claim removed, with
   // inert and residual both still zero, so the shrink is the ledger getting thinner, not a
   // term going missing.
-  const uncreditedLive: string[] = [];
-  let graded = 0;
-  for (const entry of SCREENS) {
-    // OWNED sheets only -- the same scoping the dead-class census already uses
-    // (:1738 iterates ownIndex, and ruling one at :2116 counts a parent-cited
-    // shared sheet as owned). A prefix credited by a class some other screen
-    // defined is collecting credit for a family this entry does not own.
-    const own = new Set([...entry.css, ...(entry.parentCss ?? [])]);
-    const ownClasses: string[] = [];
-    // The two halves of that same citation, recorded SIDE BY SIDE and never merged. This exists
-    // only for the split print below: `ownClasses` keeps feeding `credited` / `inert` /
-    // `residual` / `graded` exactly as before, and no value is re-classified by it.
-    // `prefix credit` counts a value that credits any class in css ∪ parentCss; the dead-class
-    // walk iterates `ownIndex`, which is fed from `cssPaths` alone at :1794-1797 while
-    // `parentPaths` reach only `definedIndex` (:1798-1800) -- the field doc's own sentence at
-    // :115-118. Those are two
-    // different questions and the file has been answering them in two different ways, so a value
-    // can be credited to one half and invisible to the other IN THE SAME RUN. Which half is
-    // authoritative is an open question in the plan doc and is NOT ruled here -- the line below
-    // just makes the size of the disagreement print itself every run instead of being argued.
-    const ownCssPaths = new Set(entry.css);
-    const ownCssClasses = new Set<string>();
-    const parentSheetOf = new Map<string, string>();
-    let sheetsIndexed = 0;
-    for (const [sheet, classes] of index) {
-      if (!own.has(sheet)) continue;
-      sheetsIndexed += 1;
-      for (const cls of classes) ownClasses.push(cls);
-      if (ownCssPaths.has(sheet)) { for (const cls of classes) ownCssClasses.add(cls); }
-      else { for (const cls of classes) if (!parentSheetOf.has(cls)) parentSheetOf.set(cls, sheet); }
-    }
-    const declared = entry.dynamicClassPrefixes ?? [];
-    if (declared.length > 0 && (own.size === 0 || sheetsIndexed === 0 || ownClasses.length === 0)) {
-      noSheets.push(
-        entry.name + ': declares ' + declared.length + ' dynamicClassPrefixes value(s) but reads 0 class names from its own citation (' + own.size + ' path(s) cited, ' + sheetsIndexed + ' indexed, ' + ownClasses.length + ' class names read; cited: ' + ([...own].join(', ') || 'none') + ') — its prefixes cannot be graded on the rule side at all, so they are reported HERE rather than as inert allowances',
-      );
-    }
-    for (const prefix of entry.dynamicClassPrefixes ?? []) {
-      graded += 1;
-      const hits = ownClasses.filter((cls) => prefixCovers(cls, prefix)).sort();
-      if (hits.length > 0) credited.set(entry.name + ' :: ' + prefix, hits);
-      // The split, read off the SAME `hits` -- no second lookup, no re-classification. A value
-      // lands here when every class it credits sits in a sheet the entry cites as `parentCss`:
-      // credited under this arm's rule, unreachable by the dead walk's. Named in the census's
-      // own shape (RESCUED <entry>: <cls> (only claim: prefix 'x')), because a count of this
-      // without the membership beside it is exactly the kind of number that gets re-baselined.
-      if (hits.length > 0 && !hits.some((cls) => ownCssClasses.has(cls))) {
-        const uniq = [...new Set(hits)];
-        const via = [...new Set(uniq.map((cls) => parentSheetOf.get(cls) ?? 'unresolved sheet'))].sort();
-        parentOnly.push(entry.name + ': ' + prefix + ' (only credit: parentCss ' + via.join('+') + ' x' + uniq.length + ': ' + uniq.join(', ') + ')');
-      }
-      if (ownClasses.length === 0) continue; // ledger hole: one noSheets finding per entry, not N manufactured inert ones
-      const hasRule = hits.length > 0;
-      const hasSite = sources.includes(prefix);
-      // Annotated with the entry's OWN reach, so the residual is distinguishable from a lookup
-      // miss without re-running anything: an entry that reads 0 class names from its own
-      // citation is a LEDGER HOLE and is labelled one, never left to read like a clean pass.
-      if (hits.length === 0 && hasSite) {
-        uncreditedLive.push(
-          entry.name + ' :: ' + prefix + ' [own citation resolved to ' + ownClasses.length + ' class name(s) from ' + sheetsIndexed + ' of ' + own.size + ' cited path(s)' + (sheetsIndexed === 0 ? ' — LEDGER HOLE: this entry cites nothing resolvable, so its pass rests on a composition site alone' : ' — citation resolved, so this is a site-only pass, NOT a lookup miss') + ']',
-        );
-      }
-      if (!hasRule && !hasSite) {
-        // The message has to be true about the population this arm actually graded. The old
-        // wording — "0 rules in 137 sheets" — was FALSE AS PRINTED for the four standing
-        // StockCountDetail findings: those four rules exist, in
-        // ui/src/features/inventory/StockCountsScreen.css, one of the 137. It told a reader to
-        // edit a stylesheet when the gap is a citation in this ledger. So: report the count
-        // inside the sheets THIS entry owns, and name the sibling sheet when the family is
-        // found there. Same push condition; the population it described is gone. That message
-      // stood for exactly four findings, all of them the StockCountDetail sc-badge--* copy of
-      // StockCountsScreen's family, and all four were STRUCK AT THE SOURCE 2026-09-16 · DSH —
-      // the ledger entry, not the tree (see the note at :1025: 0 rules in this entry's own
-      // sheet, a parentCss cite refused as vacuous at :2070, a css cite refused as duplicate+
-      // 17 dead). Graded fell 108 -> 104 with this branch now printing 0, which is the point:
-      // a mute that credits nothing in the citing entry's own reach is a hole, not a finding.
-        const elsewhere: string[] = [];
-        for (const [sheet, classes] of index) {
-          // Canonical spelling only: since 5cdfcd601 every shared sheet is in the map twice
-          // (bare key and ../-key, same Set object), and naming a file twice would read as two
-          // places to look. The alias can never hold a name the bare key lacks — one object.
-          if (own.has(sheet) || sheet.startsWith('../')) continue;
-          let n = 0;
-          for (const cls of classes) if (prefixCovers(cls, prefix)) n += 1;
-          if (n > 0) elsewhere.push(sheet + ' x' + n);
-        }
-        inert.push(
-          entry.name + ': ' + prefix + ' — 0 of ' + ownClasses.length + ' class name(s) read from this entry\'s ' + sheetsIndexed + ' cited sheet(s) are covered by the prefix, and 0 composition sites in any walked source' + (elsewhere.length > 0 ? '; the family IS defined elsewhere (' + elsewhere.join(', ') + '), outside this citation — so the fix is the ledger cite or the entry, NOT a stylesheet' : '; the prefix matches no rule in any of the ' + index.size + ' indexed sheets'),
-        );
-      }
-    }
-  }
+  const acc: PrefixArmAccumulator = {
+    inert: [],
+    noSheets: [],
+    credited: new Map<string, string[]>(),
+    parentOnly: [],
+    uncreditedLive: [],
+    graded: 0,
+  };
+  for (const entry of SCREENS) gradeEntryPrefixes(entry, index, sources, acc);
+  return { ...acc, index, names };
+}
+
+it('no dynamicClassPrefixes value is an inert allowance (the prefix arm)', () => {
+  const { index, names, inert, noSheets, credited, parentOnly, uncreditedLive, graded } =
+    runPrefixArm();
   console.log(
     'inert-prefix arm: ' + graded + ' dynamicClassPrefixes values graded against ' + names.length + ' defined class names over ' + indexFileCount(index) + ' sheet FILES (' + index.size + ' index keys: shared sheets are spelled two ways on purpose); ' + inert.length + ' inert; ' + noSheets.length + ' entries cite no indexed sheet; floor 100 of baseline 108',
   );
@@ -3984,7 +4114,7 @@ it('every sheet a ledger entry cites is an allSheetIndex key the prefix arm can 
       if (index.has(p)) continue;
       const stripped = p.replace(/^(\.\.\/)+/, ''); // ../ is what parentCss may legitimately carry; the key never does
       unresolvable.push(
-        entry.name + ': cites ' + p + ' — not a key among the ' + index.size + ' indexed sheets' + (index.has(stripped) ? ' (the same sheet IS indexed as ' + stripped + ', so nothing about the family is missing: only the lookup misses)' : ' (no sheet of that name is indexed at all)') + '; the prefix arm therefore graded this entry WITHOUT that shared sheet in ownClasses. Rewrite the string to the bare key form is NOT the fix — the citation case at :1653/:2050 joins cites onto FEATURES_DIR and special-cases only the ../theme/ grammar, so the bare key throws ENOENT there. Make the arm resolve a cite the way those two do (or index it under both), and do not strike the prefix.',
+        entry.name + ': cites ' + p + ' — not a key among the ' + index.size + ' indexed sheets' + (index.has(stripped) ? ' (the same sheet IS indexed as ' + stripped + ', so nothing about the family is missing: only the lookup misses)' : ' (no sheet of that name is indexed at all)') + '; the prefix arm therefore graded this entry WITHOUT that shared sheet in ownClasses. Rewrite the string to the bare key form is NOT the fix — the citation case at :1653/:2050 joins cites onto FEATURES_DIR and special-cases only the ../theme/ grammar, so the bare key throws ENOENT there. Make the arm resolve a cite the way those two do (or index it under both), and do not strike the prefix.'
       );
     }
   }

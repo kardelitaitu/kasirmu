@@ -179,6 +179,129 @@ const DEBOUNCE_MS = 300;
 
 // ── Provider ─────────────────────────────────────────────────────────
 
+type LoadAllResults = [
+  PromiseSettledResult<Awaited<ReturnType<typeof getReceiptSettingsScoped>>>,
+  PromiseSettledResult<Awaited<ReturnType<typeof getStoreSettingsScoped>>>,
+  PromiseSettledResult<Awaited<ReturnType<typeof listCurrenciesScoped>>>,
+  PromiseSettledResult<Awaited<ReturnType<typeof getSyncSettingsScoped>>>,
+  PromiseSettledResult<Awaited<ReturnType<typeof getUserPreferencesScoped>>>,
+  PromiseSettledResult<Awaited<ReturnType<typeof getBrandSettingsScoped>>>,
+  PromiseSettledResult<Awaited<ReturnType<typeof getVersionScoped>>>,
+];
+type SetSettingsFn = (updater: (prev: SettingsState) => SettingsState) => void;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyLoadAllCore(results: LoadAllResults, setSettings: SetSettingsFn): boolean {
+  const [rR, sR, cR, syncR] = results;
+  let hasAnyFailure = false;
+  if (rR.status === 'fulfilled' && rR.value) {
+    setSettings((prev) => ({ ...prev, receipt: rR.value }));
+  } else if (rR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+  if (sR.status === 'fulfilled' && sR.value) {
+    setSettings((prev) => ({ ...prev, store: sR.value }));
+    // Write-through for the thousands separator.
+    //
+    // The store setting `currency.thousands_separator` is honoured by the PRINTER
+    // through `ReceiptConfig.grouping` (receipt.rs:236) and, since e84ccdc62, arrives
+    // on this DTO. `formatMoney` is synchronous and is called from 149 non-test
+    // sites, so it cannot await this load -- it reads localStorage instead, exactly
+    // as `getDecimalSep` does for the decimal separator. Without this write the
+    // preview keeps grouping by locale and disagrees with the paper.
+    //
+    // Total by construction: `thousandsSepFor` maps a fresh store's seeded
+    // 'comma' and an absent/older value to the same 'none' default, so this
+    // cannot restyle a store that never set a separator.
+    setThousandsSep(thousandsSepFor(sR.value.thousandsSeparator));
+  } else if (sR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+  if (cR.status === 'fulfilled' && cR.value) {
+    setSettings((prev) => ({ ...prev, currencies: cR.value }));
+  } else if (cR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+  if (syncR.status === 'fulfilled' && syncR.value) {
+    setSettings((prev) => ({ ...prev, sync: withSyncDefaults(syncR.value) }));
+  } else if (syncR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+  return hasAnyFailure;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function parsePreferences(p: NonNullable<Awaited<ReturnType<typeof getUserPreferencesScoped>>>): SettingsPreferencesState {
+  const cardSize = p['cardsize'] !== undefined
+    ? Math.min(4, Math.max(0, parseInt(p['cardsize'], 10) || 0))
+    : 0;
+  const fontSize = p['fontsize'] !== undefined
+    ? Math.min(4, Math.max(0, parseInt(p['fontsize'], 10) || 0))
+    : 0;
+  const fontSmoothing = p['font-smoothing'] ?? 'antialiased';
+  return { cardSize, fontSize, fontSmoothing };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyLoadAllRest(
+  results: LoadAllResults,
+  setSettings: SetSettingsFn,
+  initialHasAnyFailure: boolean,
+  setError: (value: string | null) => void,
+  setHasPartialError: (value: boolean) => void,
+): boolean {
+  let hasAnyFailure = initialHasAnyFailure;
+  const [, , , , prefsR, brandR, verR] = results;
+  if (prefsR.status === 'fulfilled' && prefsR.value) {
+    const preferences = parsePreferences(prefsR.value);
+    setSettings((prev) => ({
+      ...prev,
+      preferences,
+    }));
+  } else if (prefsR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+  if (brandR.status === 'fulfilled' && brandR.value) {
+    setSettings((prev) => ({
+      ...prev,
+      brand: {
+        colour: brandR.value.primary_colour,
+        storeName: brandR.value.store_name,
+      },
+    }));
+  } else if (brandR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+  if (verR.status === 'fulfilled' && verR.value) {
+    setSettings((prev) => ({ ...prev, appVersion: verR.value.version }));
+  } else if (verR.status === 'rejected') {
+    // fulfilled with null/undefined = the row is ABSENT on this store;
+    // the defaults already in state stand. Not a failure.
+    hasAnyFailure = true;
+  }
+
+  if (results.every((r) => r.status === 'rejected')) {
+    setError('settings-load-failed');
+    setHasPartialError(false);
+  } else {
+    setHasPartialError(hasAnyFailure);
+  }
+  return hasAnyFailure;
+}
+
+
 interface SettingsProviderProps {
   children: ReactNode;
 }
@@ -361,99 +484,13 @@ export function SettingsProvider({ children }: SettingsProviderProps) {
       getBrandSettingsScoped(sessionToken),
       getVersionScoped(sessionToken),
     ]);
-    const [rR, sR, cR, syncR, prefsR, brandR, verR] = results;
 
-    let hasAnyFailure = false;
     try {
       // A store switch during this load supersedes it entirely: applying any part
       // of it would mix two stores' receipt, tax and currency settings.
       if (stale()) return;
-      if (rR.status === 'fulfilled' && rR.value) {
-        setSettings((prev) => ({ ...prev, receipt: rR.value }));
-      } else if (rR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-      if (sR.status === 'fulfilled' && sR.value) {
-        setSettings((prev) => ({ ...prev, store: sR.value }));
-        // Write-through for the thousands separator.
-        //
-        // The store setting `currency.thousands_separator` is honoured by the PRINTER
-        // through `ReceiptConfig.grouping` (receipt.rs:236) and, since e84ccdc62, arrives
-        // on this DTO. `formatMoney` is synchronous and is called from 149 non-test
-        // sites, so it cannot await this load -- it reads localStorage instead, exactly
-        // as `getDecimalSep` does for the decimal separator. Without this write the
-        // preview keeps grouping by locale and disagrees with the paper.
-        //
-        // Total by construction: `thousandsSepFor` maps a fresh store's seeded
-        // 'comma' and an absent/older value to the same 'none' default, so this
-        // cannot restyle a store that never set a separator.
-        setThousandsSep(thousandsSepFor(sR.value.thousandsSeparator));
-      } else if (sR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-      if (cR.status === 'fulfilled' && cR.value) {
-        setSettings((prev) => ({ ...prev, currencies: cR.value }));
-      } else if (cR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-      if (syncR.status === 'fulfilled' && syncR.value) {
-        setSettings((prev) => ({ ...prev, sync: withSyncDefaults(syncR.value) }));
-      } else if (syncR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-      if (prefsR.status === 'fulfilled' && prefsR.value) {
-        const p = prefsR.value;
-        const cardSize = p['cardsize'] !== undefined
-          ? Math.min(4, Math.max(0, parseInt(p['cardsize'], 10) || 0))
-          : 0;
-        const fontSize = p['fontsize'] !== undefined
-          ? Math.min(4, Math.max(0, parseInt(p['fontsize'], 10) || 0))
-          : 0;
-        const fontSmoothing = p['font-smoothing'] ?? 'antialiased';
-        setSettings((prev) => ({
-          ...prev,
-          preferences: { cardSize, fontSize, fontSmoothing },
-        }));
-      } else if (prefsR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-      if (brandR.status === 'fulfilled' && brandR.value) {
-        setSettings((prev) => ({
-          ...prev,
-          brand: {
-            colour: brandR.value.primary_colour,
-            storeName: brandR.value.store_name,
-          },
-        }));
-      } else if (brandR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-      if (verR.status === 'fulfilled' && verR.value) {
-        setSettings((prev) => ({ ...prev, appVersion: verR.value.version }));
-      } else if (verR.status === 'rejected') {
-        // fulfilled with null/undefined = the row is ABSENT on this store;
-        // the defaults already in state stand. Not a failure.
-        hasAnyFailure = true;
-      }
-
-      if (results.every((r) => r.status === 'rejected')) {
-        setError('settings-load-failed');
-        setHasPartialError(false);
-      } else {
-        setHasPartialError(hasAnyFailure);
-      }
+      const hasAnyFailure = applyLoadAllCore(results, setSettings);
+      applyLoadAllRest(results, setSettings, hasAnyFailure, setError, setHasPartialError);
     } finally {
       // Same invariant as loadScoped (see its tail): a load the token swap
       // superseded must not clear the CURRENT load's spinner. Measured via

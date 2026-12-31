@@ -81,7 +81,7 @@ function key(uid: string, name: string) {
 //   * the server key is `restaurant.unavailable.<locationId>` (`unavailableSettingKey`);
 //   * the fetch effect below rehydrates from it and flips `unavailableLoadedRef` on a
 //     successful read, so a failed read leaves the gate shut and the write effect
-//     cannot push `[]` over the real list (the guard at :517). The visibility re-poll
+//     cannot push `[]` over the real list (the guard at :695). The visibility re-poll
 //     flips it too, so a transient first-read failure does not disarm 86 persistence
 //     for the life of the mount;
 //   * `refetchUnavailable` re-polls on tab visibility, so another terminal's 86 turns
@@ -174,6 +174,186 @@ function sortPinnedFirst(items: Product[], pinned: Set<string>): Product[] {
  * and a responsive product grid. Right-click any item to pin it to
  * the top of the grid.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RestaurantMenuHeader({
+  menuOpen,
+  setMenuOpen,
+  sidebarButtonRef,
+  preferencesOpen,
+  setPreferencesOpen,
+  hamburgerDropdownRef,
+  sortMode,
+  handleSelectSort,
+  cardSize,
+  changeCardSize,
+  fontSize,
+  changeFontSize,
+  searchQuery,
+  setSearchQuery,
+  contextMenuOpenRef,
+}: {
+  menuOpen: boolean;
+  setMenuOpen: (action: boolean | ((prev: boolean) => boolean)) => void;
+  sidebarButtonRef: React.RefObject<HTMLButtonElement | null>;
+  preferencesOpen: boolean;
+  setPreferencesOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  hamburgerDropdownRef: React.RefObject<HTMLDivElement | null>;
+  sortMode: SortMode;
+  handleSelectSort: (mode: SortMode) => void;
+  cardSize: number;
+  changeCardSize: (delta: number) => void;
+  fontSize: number;
+  changeFontSize: (delta: number) => void;
+  searchQuery: string;
+  setSearchQuery: (value: string) => void;
+  contextMenuOpenRef: React.RefObject<boolean>;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    <header className="restaurant-header">
+      <div className="restaurant-header-left">
+        <button
+          type="button"
+          className={`restaurant-sidebar-btn${menuOpen ? ' restaurant-sidebar-btn--active' : ''}`}
+          ref={sidebarButtonRef}
+          onClick={() => setMenuOpen((prev) => !prev)}
+          aria-label={l10n.getString('restaurant-sidebar-toggle-aria')}
+          aria-expanded={menuOpen}
+          aria-controls="restaurant-sidebar-panel"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="20" height="20" style={{ pointerEvents: 'none' }}>
+            <rect width="18" height="18" x="3" y="3" rx="4" />
+            <line x1="9" y1="3" x2="9" y2="21" />
+          </svg>
+        </button>
+
+        <MenuPreferencesMenu
+          open={preferencesOpen}
+          onOpenChange={setPreferencesOpen}
+          dropdownRef={hamburgerDropdownRef}
+          sortMode={sortMode}
+          onSelectSort={handleSelectSort}
+          cardSize={cardSize}
+          onCardSizeStep={changeCardSize}
+          fontSize={fontSize}
+          onFontSizeStep={changeFontSize}
+        />
+      </div>
+
+      <MenuSearchBar
+        value={searchQuery}
+        onChange={setSearchQuery}
+        menuOpen={menuOpen || preferencesOpen}
+        contextMenuOpenRef={contextMenuOpenRef}
+        popoverRef={hamburgerDropdownRef}
+      />
+    </header>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyNumericMenuPreference(
+  prefs: Record<string, string>,
+  userId: string,
+  locallyModified: Set<string>,
+  preferenceKey: string,
+  setValue: (value: number) => void,
+): void {
+  const raw = prefs[preferenceKey];
+  if (raw !== undefined && !locallyModified.has(preferenceKey)) {
+    const v = Math.min(4, Math.max(0, parseInt(raw, 10) || 0));
+    setValue(v);
+    try { localStorage.setItem(key(userId, preferenceKey), String(v)); } catch { /* noop */ }
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyMenuPreferences(
+  prefs: Record<string, string>,
+  userId: string,
+  locallyModified: Set<string>,
+  setCardSize: (value: number) => void,
+  setFontSize: (value: number) => void,
+  setSortMode: (value: SortMode) => void,
+): void {
+  applyNumericMenuPreference(prefs, userId, locallyModified, 'cardsize', setCardSize);
+  applyNumericMenuPreference(prefs, userId, locallyModified, 'fontsize', setFontSize);
+  const savedSort = prefs['sort'];
+  if (!locallyModified.has('sort') && (savedSort === 'manual' || savedSort === 'a-z' || savedSort === 'date' || savedSort === 'popularity')) {
+    setSortMode(savedSort);
+    try { localStorage.setItem(key(userId, 'sort'), savedSort); } catch { /* noop */ }
+  }
+  const fsm = prefs['font-smoothing'];
+  if (fsm === 'antialiased' || fsm === 'subpixel') {
+    document.documentElement.setAttribute('data-font-smoothing', fsm);
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RestaurantMenuGrid({
+  loading,
+  isTransientSessionError,
+  sessionError,
+  error,
+  reload,
+  handleGridRetry,
+  filtered,
+  effectiveCategory,
+  searchQuery,
+  handleClearFilter,
+  pinned,
+  unavailable,
+  colors,
+  catMetaMap,
+  addedSku,
+  handleItemAdd,
+  handleContextMenu,
+}: {
+  loading: boolean;
+  isTransientSessionError: boolean;
+  sessionError: string | null | undefined;
+  error: string | null;
+  reload: () => void;
+  handleGridRetry: () => void;
+  filtered: Product[];
+  effectiveCategory: Category;
+  searchQuery: string;
+  handleClearFilter: () => void;
+  pinned: Set<string>;
+  unavailable: Set<string>;
+  colors: Record<string, string>;
+  catMetaMap: Map<string, { colour: string; icon: string }>;
+  addedSku: string | null;
+  handleItemAdd: (product: Product) => void;
+  handleContextMenu: (sku: string, e: React.MouseEvent, trigger?: HTMLElement, fromKeyboard?: boolean, sourceInStock?: boolean) => void;
+}) {
+  return (
+    <>
+    <div className="restaurant-grid-area">
+      <LocalizedErrorBoundary onReset={reload} resetKeys={[String(filtered.length), effectiveCategory]}>
+      <MenuItemGrid
+        loading={loading || isTransientSessionError}
+        error={isTransientSessionError ? null : (sessionError ?? error)}
+        onRetry={handleGridRetry}
+        items={filtered}
+        hasActiveFilter={effectiveCategory !== 'All' || searchQuery.trim().length > 0}
+        onClearFilter={handleClearFilter}
+        pinned={pinned}
+        unavailable={unavailable}
+        colors={colors}
+        catMetaMap={catMetaMap}
+        addedSku={addedSku}
+        onAdd={handleItemAdd}
+        onContextMenu={handleContextMenu}
+      />
+      </LocalizedErrorBoundary>
+    </div>
+    </>
+  );
+}
+
 export default function RestaurantMenu({
   onAddProduct,
   sidebarOpen: controlledSidebarOpen,
@@ -487,27 +667,14 @@ export default function RestaurantMenu({
     let cancelled = false;
     settingsApi.getUserPreferencesScoped(sessionToken).then((prefs) => {
       if (cancelled) return;
-      const cs = prefs['cardsize'];
-      if (cs !== undefined && !locallyModifiedPreferencesRef.current.has('cardsize')) {
-        const v = Math.min(4, Math.max(0, parseInt(cs, 10) || 0));
-        setCardSize(v);
-        try { localStorage.setItem(key(userId, 'cardsize'), String(v)); } catch { /* noop */ }
-      }
-      const fs = prefs['fontsize'];
-      if (fs !== undefined && !locallyModifiedPreferencesRef.current.has('fontsize')) {
-        const v = Math.min(4, Math.max(0, parseInt(fs, 10) || 0));
-        setFontSize(v);
-        try { localStorage.setItem(key(userId, 'fontsize'), String(v)); } catch { /* noop */ }
-      }
-      const savedSort = prefs['sort'];
-      if (!locallyModifiedPreferencesRef.current.has('sort') && (savedSort === 'manual' || savedSort === 'a-z' || savedSort === 'date' || savedSort === 'popularity')) {
-        setSortMode(savedSort);
-        try { localStorage.setItem(key(userId, 'sort'), savedSort); } catch { /* noop */ }
-      }
-      const fsm = prefs['font-smoothing'];
-      if (fsm === 'antialiased' || fsm === 'subpixel') {
-        document.documentElement.setAttribute('data-font-smoothing', fsm);
-      }
+      applyMenuPreferences(
+        prefs,
+        userId,
+        locallyModifiedPreferencesRef.current,
+        setCardSize,
+        setFontSize,
+        setSortMode,
+      );
     }).catch(() => { /* offline — keep localStorage values */ });
     return () => { cancelled = true; };
   }, [userId, sessionToken]);
@@ -568,7 +735,7 @@ export default function RestaurantMenu({
   //
   // The canonical guard, not a hand-rolled comparison. The old spelling accepted
   // `'standard'` and `'both'` — values that exist in NEITHER the union
-  // (`Product.productType` is `'retail' | 'restaurant' | 'service'`, domain.ts:150) nor
+  // (`Product.productType` is `'retail' | 'restaurant' | 'service'`, domain.ts:197) nor
   // the database: migration 20261020_product_type_check.sql backfills every legacy /
   // NULL / `both` row to `'retail'` and closes the set to those three. The only reason
   // two impossible comparisons sat here for years is the `as string` cast that
@@ -688,45 +855,23 @@ export default function RestaurantMenu({
       style={{ '--card-size': cardSize, '--font-size': fontSize } as React.CSSProperties}
       aria-label={requiredLocalized(l10n, 'restaurant-menu-items-aria')}
     >
-      {/* ── Header row: sidebar + preferences hamburger + search ── */}
-      <header className="restaurant-header">
-        <div className="restaurant-header-left">
-          <button
-            type="button"
-            className={`restaurant-sidebar-btn${menuOpen ? ' restaurant-sidebar-btn--active' : ''}`}
-            ref={sidebarButtonRef}
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-label={l10n.getString('restaurant-sidebar-toggle-aria')}
-            aria-expanded={menuOpen}
-            aria-controls="restaurant-sidebar-panel"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="20" height="20" style={{ pointerEvents: 'none' }}>
-              <rect width="18" height="18" x="3" y="3" rx="4" />
-              <line x1="9" y1="3" x2="9" y2="21" />
-            </svg>
-          </button>
-
-          <MenuPreferencesMenu
-            open={preferencesOpen}
-            onOpenChange={setPreferencesOpen}
-            dropdownRef={hamburgerDropdownRef}
-            sortMode={sortMode}
-            onSelectSort={handleSelectSort}
-            cardSize={cardSize}
-            onCardSizeStep={changeCardSize}
-            fontSize={fontSize}
-            onFontSizeStep={changeFontSize}
-          />
-        </div>
-
-        <MenuSearchBar
-          value={searchQuery}
-          onChange={setSearchQuery}
-          menuOpen={menuOpen || preferencesOpen}
-          contextMenuOpenRef={contextMenuOpenRef}
-          popoverRef={hamburgerDropdownRef}
-        />
-      </header>
+      <RestaurantMenuHeader
+        menuOpen={menuOpen}
+        setMenuOpen={setMenuOpen}
+        sidebarButtonRef={sidebarButtonRef}
+        preferencesOpen={preferencesOpen}
+        setPreferencesOpen={setPreferencesOpen}
+        hamburgerDropdownRef={hamburgerDropdownRef}
+        sortMode={sortMode}
+        handleSelectSort={handleSelectSort}
+        cardSize={cardSize}
+        changeCardSize={changeCardSize}
+        fontSize={fontSize}
+        changeFontSize={changeFontSize}
+        searchQuery={searchQuery}
+        setSearchQuery={setSearchQuery}
+        contextMenuOpenRef={contextMenuOpenRef}
+      />
 
       {/* Crash isolation (F9). The sidebar is a panel over a LIVE sale: a throw
           inside it must not take the POS screen with it, or the cashier loses the
@@ -763,25 +908,25 @@ export default function RestaurantMenu({
           POS screen, taking the cart with it mid-service. `resetKeys` clears the
           caught error when the item list changes, so a bad row does not brick the
           grid for the rest of the shift. */}
-      <div className="restaurant-grid-area">
-        <LocalizedErrorBoundary onReset={reload} resetKeys={[String(filtered.length), effectiveCategory]}>
-        <MenuItemGrid
-          loading={loading || isTransientSessionError}
-          error={isTransientSessionError ? null : (sessionError ?? error)}
-          onRetry={handleGridRetry}
-          items={filtered}
-          hasActiveFilter={effectiveCategory !== 'All' || searchQuery.trim().length > 0}
-          onClearFilter={handleClearFilter}
-          pinned={pinned}
-          unavailable={unavailable}
-          colors={colors}
-          catMetaMap={catMetaMap}
-          addedSku={addedSku}
-          onAdd={handleItemAdd}
-          onContextMenu={handleContextMenu}
-        />
-        </LocalizedErrorBoundary>
-      </div>
+      <RestaurantMenuGrid
+        loading={loading}
+        isTransientSessionError={isTransientSessionError}
+        sessionError={sessionError}
+        error={error}
+        reload={reload}
+        handleGridRetry={handleGridRetry}
+        filtered={filtered}
+        effectiveCategory={effectiveCategory}
+        searchQuery={searchQuery}
+        handleClearFilter={handleClearFilter}
+        pinned={pinned}
+        unavailable={unavailable}
+        colors={colors}
+        catMetaMap={catMetaMap}
+        addedSku={addedSku}
+        handleItemAdd={handleItemAdd}
+        handleContextMenu={handleContextMenu}
+      />
 
       {/* ── Context menu ─────────────────────────────── */}
       {contextMenu && (

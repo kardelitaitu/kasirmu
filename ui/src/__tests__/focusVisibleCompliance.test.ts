@@ -206,16 +206,41 @@ const GLOBAL_COVERED = new Set([
   '.toggle-switch',
 ]);
 
-function scanCSS(filePath: string): Violation[] {
-  const content = readFileSync(filePath, 'utf-8');
-  const violations: Violation[] = [];
-  const stripped = content.replace(/\/\*[\s\S]*?\*\//g, '');
-  const rules = stripped.match(/[^{}]*\{[^{}]*\}/g) || [];
+/**
+ * Split a comma-separated CSS selector group into individual selectors.
+ */
+function splitSelectors(selGroup: string): string[] {
+  return selGroup
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
-  // Track which interactive selectors already have :focus-visible in this file
-  const covered = new Set(GLOBAL_COVERED);
+/** Check if an individual selector is covered by an existing :focus-visible rule. */
+function selectorIsCovered(sel: string, covered: Set<string>): boolean {
+  if (covered.has(sel)) { S.waivedExact++; return true; }
+  // A waiver must name the selector it waives. A covered base legitimately
+  // reaches a compound (.btn:focus), a descendant (.btn .x) or a sibling of it,
+  // but it must NOT reach a longer name that merely begins with it: GLOBAL_COVERED
+  // seeds the bare '.btn', '.card', '.modal-panel' and '.toast', so the raw
+  // startsWith this line carried waived every .btn-* class in the tree whether or
+  // not it had a focus style. Exact-or-boundary is the convention this repo already
+  // chose at scripts/verify/verify-ftl-orphans.py:410, n == p or n.startswith(p + "-").
+  const boundary = [...covered].some(
+    (base) => sel === base || /^[ >+~:.#[,]/.test(sel.slice(base.length)),
+  );
+  if (boundary) {
+    S.waivedBoundary++;
+    if (!covered.has(sel)) BOUNDARY_WAIVED.add(sel);
+  }
+  return boundary;
+}
 
-  // First pass: find all :focus-visible rules and track covered selectors
+/** First pass: find all :focus-visible rules and track covered selectors. */
+function collectFocusCoverage(
+  rules: string[],
+  covered: Set<string>,
+): { focusRules: string[]; sheetRules: string[] } {
   const focusRules: string[] = [];
   const sheetRules: string[] = [];
 
@@ -237,44 +262,18 @@ function scanCSS(filePath: string): Violation[] {
       if (baseSelector) covered.add(baseSelector);
     }
   }
+  return { focusRules, sheetRules };
+}
 
-  // The rightmost-compound credit, and the one hop through a credited ancestor.
-  for (const name of focusCredits(focusRules, sheetRules)) {
-    covered.add(name);
-    S.rightmostCredits++;
-  }
+/** Count a rule group the scan skips, by the selectors it names. */
+function countSkippedGroup(selectors: string): void {
+  S.skipGroups++;
+  S.skipSelectors += splitSelectors(selectors).length;
+}
 
-  /**
-   * Split a comma-separated CSS selector group into individual selectors.
-   */
-  function splitSelectors(selGroup: string): string[] {
-    return selGroup
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-
-  /** Check if an individual selector is covered by an existing :focus-visible rule. */
-  function selectorIsCovered(sel: string): boolean {
-    if (covered.has(sel)) { S.waivedExact++; return true; }
-    // A waiver must name the selector it waives. A covered base legitimately
-    // reaches a compound (.btn:focus), a descendant (.btn .x) or a sibling of it,
-    // but it must NOT reach a longer name that merely begins with it: GLOBAL_COVERED
-    // seeds the bare '.btn', '.card', '.modal-panel' and '.toast', so the raw
-    // startsWith this line carried waived every .btn-* class in the tree whether or
-    // not it had a focus style. Exact-or-boundary is the convention this repo already
-    // chose at scripts/verify/verify-ftl-orphans.py:410, n == p or n.startswith(p + "-").
-    const boundary = [...covered].some(
-      (base) => sel === base || /^[ >+~:.#[,]/.test(sel.slice(base.length)),
-    );
-    if (boundary) {
-      S.waivedBoundary++;
-      if (!covered.has(sel)) BOUNDARY_WAIVED.add(sel);
-    }
-    return boundary;
-  }
-
-  // Second pass: find interactive selectors that DON'T have :focus-visible
+/** Second pass: find interactive selectors that DON'T have :focus-visible. */
+function collectFocusViolations(filePath: string, rules: string[], covered: Set<string>): Violation[] {
+  const violations: Violation[] = [];
   for (const rule of rules) {
     const braceIdx = rule.indexOf('{');
     const selectors = rule.slice(0, braceIdx).trim();
@@ -286,18 +285,14 @@ function scanCSS(filePath: string): Violation[] {
     // INTERACTIVE_SELECTORS itself names. Non-interactive groups still leave through
     // the full gate, so the census keeps counting what it counted.
     if (!isInteractiveSelector(selectors)) {
-      if (isSkipSelector(selectors)) {
-        S.skipGroups++;
-        S.skipSelectors += splitSelectors(selectors).length;
-      }
+      if (isSkipSelector(selectors)) countSkippedGroup(selectors);
       continue;
     }
     // An interactive group may still be excused by a STATE waiver (.btn:hover,
     // :disabled, ::before, a descendant svg/img) -- those are not the base focus
     // contract -- but not by a container-class waiver written for another element.
     if (isSkipSelector(selectors, true)) {
-      S.skipGroups++;
-      S.skipSelectors += splitSelectors(selectors).length;
+      countSkippedGroup(selectors);
       continue;
     }
 
@@ -306,7 +301,7 @@ function scanCSS(filePath: string): Violation[] {
     S.interactive += individualSelectors.length;
     for (const sel of individualSelectors) GRADED.add(sel);
     const uncoveredSelectors = individualSelectors.filter(
-      (sel) => !selectorIsCovered(sel),
+      (sel) => !selectorIsCovered(sel, covered),
     );
 
     if (uncoveredSelectors.length === 0) {
@@ -329,8 +324,26 @@ function scanCSS(filePath: string): Violation[] {
       });
     }
   }
-
   return violations;
+}
+
+function scanCSS(filePath: string): Violation[] {
+  const content = readFileSync(filePath, 'utf-8');
+  const stripped = content.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = stripped.match(/[^{}]*\{[^{}]*\}/g) || [];
+
+  // Track which interactive selectors already have :focus-visible in this file
+  const covered = new Set(GLOBAL_COVERED);
+
+  const { focusRules, sheetRules } = collectFocusCoverage(rules, covered);
+
+  // The rightmost-compound credit, and the one hop through a credited ancestor.
+  for (const name of focusCredits(focusRules, sheetRules)) {
+    covered.add(name);
+    S.rightmostCredits++;
+  }
+
+  return collectFocusViolations(filePath, rules, covered);
 }
 
 const CSS_FILES = [
