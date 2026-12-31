@@ -1283,6 +1283,66 @@ fn report_email_hourly_heatmap_text() {
     assert!(email.text_body.contains("15 sales"));
 }
 
+#[test]
+fn report_email_hourly_peak_aggregates_currency_rows_in_one_cell() {
+    // REP-06: hourly_heatmap carries one row per (day, hour, currency),
+    // so the peak cell is the SUM of its currency rows. Picking the
+    // largest single row reports day 1 hour 12 (15 USD sales) here,
+    // while day 1 hour 9 actually sold 10 + 8 = 18 across currencies.
+    let mut bundle = minimal_bundle();
+    bundle.hourly_heatmap = vec![
+        HourlyHeatmapRow {
+            currency: "USD".into(),
+            day_of_week: 1,
+            hour: 9,
+            total_minor: 5000,
+            sale_count: 10,
+        },
+        HourlyHeatmapRow {
+            currency: "IDR".into(),
+            day_of_week: 1,
+            hour: 9,
+            total_minor: 900_000,
+            sale_count: 8,
+        },
+        HourlyHeatmapRow {
+            currency: "USD".into(),
+            day_of_week: 1,
+            hour: 12,
+            total_minor: 8000,
+            sale_count: 15,
+        },
+    ];
+    let email = ReportEmailBuilder::build(&bundle, "Store", "today");
+    assert!(
+        email.html_body.contains("Day 1 at 09:00"),
+        "html peak must be the aggregated cell:\n{}",
+        email.html_body
+    );
+    assert!(email.html_body.contains("18 sales"));
+    assert!(
+        email.text_body.contains("Day 1 at 09:00"),
+        "text peak must be the aggregated cell:\n{}",
+        email.text_body
+    );
+    assert!(email.text_body.contains("18 sales"));
+
+    // A tie between cells resolves to the earliest day/hour whatever
+    // order the rows arrive in, so reordering the query cannot move
+    // the reported peak.
+    bundle.hourly_heatmap.reverse();
+    bundle.hourly_heatmap.push(HourlyHeatmapRow {
+        currency: "USD".into(),
+        day_of_week: 2,
+        hour: 9,
+        total_minor: 8000,
+        sale_count: 18,
+    });
+    let email = ReportEmailBuilder::build(&bundle, "Store", "today");
+    assert!(email.html_body.contains("Day 1 at 09:00"));
+    assert!(email.text_body.contains("Day 1 at 09:00"));
+}
+
 // ── Category Breakdown section ───────────────────────────────────────────────
 
 #[test]
