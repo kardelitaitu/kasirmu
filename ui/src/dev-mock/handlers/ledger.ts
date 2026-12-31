@@ -80,6 +80,7 @@ const mockJournals: LedgerJournalDetail[] = [];
  * The bridge's `mapping_key`: normalise (purpose, method) or refuse with
  * the same messages, so the tender form's failure path is reachable here.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function mappingKey(
   purpose: unknown,
   method: unknown,
@@ -106,6 +107,7 @@ function mappingKey(
 }
 
 /** The bridge's `day_start` validation: a real YYYY-MM-DD calendar date. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function checkDate(value: unknown): string {
   const text = typeof value === 'string' ? value.trim() : '';
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
@@ -151,6 +153,7 @@ interface ReverseJournalArgs {
 }
 
 /** Header projection for the list, like `LedgerJournalDto::from_summary`. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function journalHeader(journal: LedgerJournalDetail): LedgerJournal {
   return {
     id: journal.id,
@@ -163,11 +166,13 @@ function journalHeader(journal: LedgerJournalDetail): LedgerJournal {
 }
 
 /** A copy, so a caller mutating lines cannot rewrite the stored journal. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function journalDetail(journal: LedgerJournalDetail): LedgerJournalDetail {
   return { ...journal, lines: journal.lines.map((line) => ({ ...line })) };
 }
 
 /** Bridge pagination: limit defaults to 50 and clamps to [1, 200]. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function pageWindow(args: ListJournalsArgs): { limit: number; offset: number } {
   const limit =
     typeof args.limit === 'number' && Number.isFinite(args.limit)
@@ -181,6 +186,7 @@ function pageWindow(args: ListJournalsArgs): { limit: number; offset: number } {
 }
 
 /** The journal a reversal may post against, or the bridge's refusal. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function reversibleJournal(journalId: unknown): LedgerJournalDetail {
   const original = mockJournals.find((entry) => entry.id === journalId);
   if (!original) {
@@ -197,6 +203,7 @@ function reversibleJournal(journalId: unknown): LedgerJournalDetail {
 }
 
 /** The mirrored journal a reversal posts, lines flipped debit/credit. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function reversalJournal(
   original: LedgerJournalDetail,
   reversalId: string,

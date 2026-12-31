@@ -118,6 +118,7 @@ interface PosScreenProps {
   onNavigate?: (route: string) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function PosScreen({ onNavigate }: PosScreenProps) {
   const {
     lines,
@@ -2479,6 +2480,7 @@ interface RestoredDraft {
  * price at the till is not. Both keys go, or the refusal would be undone on
  * the next mount by whichever key survived.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function restoreDraftLines(
   data: RestoredDraft,
   storeCurrency: string,
@@ -2498,6 +2500,7 @@ function restoreDraftLines(
   return true;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function restoreDraftCharges(
   data: RestoredDraft,
   setters: {
@@ -2521,6 +2524,7 @@ function restoreDraftCharges(
   }
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function restoreDraftIdentity(
   data: RestoredDraft,
   setters: {
@@ -2543,6 +2547,7 @@ function restoreDraftIdentity(
 // ── Print-bill receipt ───────────────────────────────────────────────────
 // The pre-checkout bill's figures, assembled from the cart's own derived
 // amounts. `billTable` arrives already dine-in-gated by the handler.
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function buildPrintBillReceipt(args: {
   billTable: string;
   lines: CartLine[];
@@ -2593,6 +2598,7 @@ interface OpenBillCartDataArgs {
   orderType: 'dine_in' | 'takeaway' | 'delivery';
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function serializeOpenBillLines(lines: CartLine[]) {
   return lines.map((l) => ({
     sku: l.sku,
@@ -2607,6 +2613,7 @@ function serializeOpenBillLines(lines: CartLine[]) {
   }));
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function openBillChargeFields(args: OpenBillCartDataArgs) {
   return {
     ...(typeof args.tipPercent === 'number' && args.tipPercent > 0 ? { tipPercent: args.tipPercent } : {}),
@@ -2620,6 +2627,7 @@ function openBillChargeFields(args: OpenBillCartDataArgs) {
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function serializeOpenBillCartData(args: OpenBillCartDataArgs): string {
   return JSON.stringify({
     lines: serializeOpenBillLines(args.lines),
@@ -2634,6 +2642,7 @@ function serializeOpenBillCartData(args: OpenBillCartDataArgs): string {
 }
 
 /** The split-bill remaining tab's hold payload figures. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function buildSplitRemainingTab(args: {
   remainingLines: CartLine[];
   trimmedTable: string;
@@ -2666,6 +2675,7 @@ function buildSplitRemainingTab(args: {
 // ── Station chit ─────────────────────────────────────────────────────────
 // One station's kitchen/bar ticket. `chitTable` arrives already
 // dine-in-gated by the dispatch handler (`tableNumber` is the chit table).
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function buildStationChit(args: {
   cartLines: CartLine[];
   subtotal: Money | null;
@@ -2691,6 +2701,7 @@ function buildStationChit(args: {
 
 // ── Kitchen dispatch arithmetic ──────────────────────────────────────────
 /** The undispatched remainder of each line, as the delta to send. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function computeKitchenDelta(lines: CartLine[]): CartLine[] {
   return lines
     .filter((l) => (l.qty - (l.dispatchedQty ?? 0)) > 0)
@@ -2702,6 +2713,7 @@ function computeKitchenDelta(lines: CartLine[]): CartLine[] {
  * by line id (see the handler: one SKU can occupy two lines). Lines the
  * delta did not carry are returned untouched.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function advanceDispatchedQty(lines: CartLine[], sentById: Map<LineId, number>): CartLine[] {
   return lines.map((l) => {
     const sentQty = sentById.get(l.id);
@@ -2711,6 +2723,7 @@ function advanceDispatchedQty(lines: CartLine[], sentById: Map<LineId, number>):
 }
 
 /** The send-to-kitchen tab's hold payload, parked at the footer's figure. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function buildKitchenTabHold(args: {
   persistedLines: CartLine[];
   lineCount: number;
@@ -2750,6 +2763,7 @@ function buildKitchenTabHold(args: {
  * was not), so re-read the open bills before reporting — best-effort, since
  * a second failure must not mask the one being reported.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function reportKitchenDispatchFailure(
   err: unknown,
   loadOpenBills: ReturnType<typeof usePosHeldCarts>['loadOpenBills'],
@@ -2773,6 +2787,7 @@ async function reportKitchenDispatchFailure(
  * else the product's inferred course, and only while course firing is on.
  * No course and no modifiers means no meta at all, matching the plain add.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function restaurantAddMeta(
   product: Product,
   meta: { courseId?: CourseId; modifiers?: ModifierSelection[] } | undefined,
@@ -2787,6 +2802,7 @@ function restaurantAddMeta(
     : undefined;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function resolveDefaultCourse(
   product: Product,
   meta: { courseId?: CourseId; modifiers?: ModifierSelection[] } | undefined,
@@ -2802,6 +2818,7 @@ function resolveDefaultCourse(
  * (after its session guard): already-sending, empty cart, empty delta,
  * then the chits-off warning the handler's comment describes.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function guardKitchenSend(args: {
   sending: boolean;
   lineCount: number;
@@ -2824,6 +2841,7 @@ function guardKitchenSend(args: {
  * re-read the open bills before reporting — best-effort, since a second
  * failure must not mask the one being reported.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function reportSplitTabFailure(
   loadOpenBills: ReturnType<typeof usePosHeldCarts>['loadOpenBills'],
   addToast: ReturnType<typeof useToast>['addToast'],
@@ -2839,11 +2857,13 @@ async function reportSplitTabFailure(
 
 // ── Derived screen values ────────────────────────────────────────────────
 /** The operator locale for printed dates/numbers, from the l10n bundles. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function resolveNumLocale(l10n: ReturnType<typeof useLocalization>['l10n']): string {
   return Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
 }
 
 /** Currency precedence: provider, then the store read, then the cart. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function resolveActiveCurrency(
   currencyCtx: ReturnType<typeof useOptionalCurrency>,
   storeCurrency: string,
@@ -2853,6 +2873,7 @@ function resolveActiveCurrency(
 }
 
 /** A sub-screen replaces the sale view; shortcuts belong to the sale view. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function isSaleViewVisible(showTables: boolean, showSalesHistory: boolean, showStockInquiry: boolean): boolean {
   return !showTables && !showSalesHistory && !showStockInquiry;
 }
@@ -2863,6 +2884,7 @@ function isSaleViewVisible(showTables: boolean, showSalesHistory: boolean, showS
  * as the total itself, or a bill would print a tax row its total does not
  * contain; a stale estimate is displayed but never added to the amount due.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function computeCartTaxFigures(lines: CartLine[], taxState: CartTaxCacheState) {
   const cartTax = taxState.taxMinor;
   const cartTaxExclusive = taxState.hasExclusive ?? false;
@@ -2879,6 +2901,7 @@ function computeCartTaxFigures(lines: CartLine[], taxState: CartTaxCacheState) {
  * naming its table; the split remaining tab does not (its table, when it
  * has one, already rides in cart_data and customer_name).
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function openBillLabelAndCustomer(
   trimmedTable: string,
   trimmedName: string,
@@ -2919,10 +2942,12 @@ interface PosSubScreenArgs {
   onCloseRestaurantSettings: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function renderPosSubScreen(args: PosSubScreenArgs): ReactNode {
   return renderPosSubScreenA(args) ?? renderPosSubScreenB(args);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function renderPosSubScreenA(args: PosSubScreenArgs): ReactNode {
 // ── Sub-screen: Table Management ─────────────────────────────
 if (args.showTables) {
@@ -2996,6 +3021,7 @@ if (args.showMenuEditor) {
   return null;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function renderPosSubScreenB(args: PosSubScreenArgs): ReactNode {
 // ── Sub-screen: Restaurant Receipts Settings ─────────────────
 if (args.showReceiptsSettings) {
@@ -3107,6 +3133,7 @@ interface PosCartPropsArgs extends Omit<
   handleRequestExit: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function buildPosCartProps(args: PosCartPropsArgs): {
   cartPanelProps: CartPanelProps;
   restaurantCartActions: RestaurantSidebarActions;
@@ -3395,6 +3422,7 @@ interface PosSessionBannerProps {
   goToWorkspacePicker: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosSessionBanner(props: PosSessionBannerProps) {
   const { showSessionBanner, l10nRef, goToWorkspacePicker } = props;
   return (
@@ -3442,6 +3470,7 @@ interface PosMenuSectionProps {
   handleAddProduct: ReturnType<typeof usePosCartActions>['handleAddProduct'];
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosMenuSection(props: PosMenuSectionProps) {
   const { activeWorkspace, menuRevision, handleRestaurantAddProduct, restaurantSidebarOpen, setRestaurantSidebarOpen, restaurantCartActions, restaurantProfile, handleChangePhoto, handleRequestExit, isManager, isPortraitRestaurant, handleAddProduct } = props;
   return (
@@ -3492,6 +3521,7 @@ interface PosCartSectionProps {
   setCartSheetOpen: Dispatch<SetStateAction<boolean>>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosCartSection(props: PosCartSectionProps) {
   const { isPortraitRestaurant, cartPanelProps, activeWorkspace, restaurantSidebarOpen, lines, total, tableNumber, orderType, cartSheetOpen, setCartSheetOpen } = props;
   return (
@@ -3568,6 +3598,7 @@ interface PosPaymentSectionProps {
   handlePaymentComplete: () => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosPaymentSection(props: PosPaymentSectionProps) {
   const { total, payableTotal, setShowPayment, cartTaxExclusive, showPayment, lines, discountPercent, discountLabel, userId, tipAmount, serviceChargeAmount, tipPercent, serviceChargeEnabled, serviceChargePercent, appliedPromotions, includedTaxMinor, taxEstimated, sessionToken, tableNumber, orderType, tenderPresets, autoPrintKitchen, deductionLocationId, handlePaymentComplete } = props;
   return (
@@ -3636,6 +3667,7 @@ interface PosOverridePromotionsSectionProps {
   handleSelectPromotions: ReturnType<typeof usePosCartActions>['handleSelectPromotions'];
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosOverridePromotionsSection(props: PosOverridePromotionsSectionProps) {
   const { overrideTarget, setOverrideTarget, handleOverrideConfirm, showPromotions, setShowPromotions, sessionToken, subtotal, activeCurrency, appliedPromotions, handleSelectPromotions } = props;
   return (
@@ -3687,6 +3719,7 @@ interface PosExitModifierSectionProps {
   handleConfirmEditModifiers: (selections: ModifierSelection[], totalPriceMinor: number) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosExitModifierSection(props: PosExitModifierSectionProps) {
   const { showExitConfirm, setShowExitConfirm, goToWorkspacePicker, l10n, activeShift, editingCartLine, editingProduct, setEditingCartLine, setEditingProduct, editingModifierGroups, handleConfirmEditModifiers } = props;
   return (
@@ -3755,6 +3788,7 @@ interface PosCartTaxWatcherProps {
   setTaxState: Dispatch<SetStateAction<CartTaxCacheState>>;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function PosCartTaxWatcher(props: PosCartTaxWatcherProps) {
   const { taxRetryNonce, rawToken, taxLines, subtotal, setTaxState } = props;
   return (
@@ -3772,6 +3806,7 @@ function PosCartTaxWatcher(props: PosCartTaxWatcherProps) {
 }
 
 /** The send's success toast, naming the table or the plain order. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function toastKitchenDispatched(
   tableNumber: string,
   addToast: ReturnType<typeof useToast>['addToast'],
@@ -3788,6 +3823,7 @@ function toastKitchenDispatched(
  * Only ever called after the replacement hold succeeded, so a failure here
  * leaves two tabs, not none.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 async function deleteReplacedKitchenTab(
   activeOpenBillId: string | null,
   sessionToken: string,
