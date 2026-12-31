@@ -85,6 +85,64 @@ export interface TaxConfigurationScreenProps {
 
 /** Tax configuration screen — CRUD for tax rates, inclusive/exclusive toggle, and per-category tax rate assignment. */
 
+
+/** Seed the edit form from a stored rate (scope/window/rounding arms). */
+function formFromRate(r: TaxRateDto, roundingModes: Record<string, RoundingModeKey | null>): TaxFormData {
+  return {
+    name: r.name,
+    rateBps: String(r.rate_bps),
+    isDefault: r.is_default,
+    isInclusive: r.is_inclusive,
+    legalEntityId: r.scope?.scope === 'legal_entity' ? (r.scope?.legalEntityId ?? '') : '',
+    locationId: r.scope?.scope === 'location' ? (r.scope?.locationId ?? '') : '',
+    effectiveFrom: r.window?.effectiveFrom ?? '',
+    effectiveTo: r.window?.effectiveTo ?? '',
+    // E1-6: seed from the E1-5 batch read; null (no directive)
+    // maps to '' = the preference arm.
+    roundingMode: roundingModes[r.id] ?? '',
+  };
+}
+
+/** The scope the edit dialog opened with, for tier-move detection. */
+function scopeOfRate(r: TaxRateDto): { legalEntityId: string; locationId: string } {
+  return {
+    legalEntityId: r.scope?.scope === 'legal_entity' ? (r.scope?.legalEntityId ?? '') : '',
+    locationId: r.scope?.scope === 'location' ? (r.scope?.locationId ?? '') : '',
+  };
+}
+
+/**
+ * Build the write payload from the form. Scope + window are additive
+ * and optional: omitting every scope arm writes the tenant-global
+ * tier, omitting a date arm leaves it unbounded. E1-6: '' (the
+ * preference arm) is OMITTED, never sent.
+ */
+function buildSaveArgs(form: TaxFormData, rateBps: number): CreateTaxRateArgs {
+  return {
+    name: form.name.trim(),
+    rateBps,
+    isDefault: form.isDefault,
+    isInclusive: form.isInclusive,
+    ...(form.legalEntityId.trim() ? { legalEntityId: form.legalEntityId.trim() } : {}),
+    ...(form.locationId.trim() ? { locationId: form.locationId.trim() } : {}),
+    ...(form.effectiveFrom ? { effectiveFrom: form.effectiveFrom } : {}),
+    ...(form.effectiveTo ? { effectiveTo: form.effectiveTo } : {}),
+    ...(form.roundingMode ? { roundingMode: form.roundingMode } : {}),
+  };
+}
+
+/** Whether the form moves the rate to a different tier than it opened in. */
+function tierMoved(
+  original: { legalEntityId: string; locationId: string } | null,
+  form: TaxFormData,
+): boolean {
+  return (
+    original !== null &&
+    (original.legalEntityId !== (form.legalEntityId.trim() || '') ||
+      original.locationId !== (form.locationId.trim() || ''))
+  );
+}
+
 type L10n = ReturnType<typeof useLocalization>['l10n'];
 
 interface TaxRatesTableProps {
@@ -317,6 +375,105 @@ function CategoryTaxSection({ l10n, categories, catTaxRates, rates, onEdit }: Ca
   );
 }
 
+
+interface TaxDeleteDialogsProps {
+  l10n: L10n;
+  pendingDelete: TaxRateDto | null;
+  pendingDeleteCounts: TaxRateDependencyCounts | null;
+  loadingDeleteCounts: boolean;
+  deleting: string | null;
+  deleteRefusal: boolean;
+  pendingTierMove: CreateTaxRateArgs | null;
+  saving: boolean;
+  onCancelDelete: () => void;
+  onConfirmDelete: () => void;
+  onCancelRefusal: () => void;
+  onReplaceAfterRefusal: () => void;
+  onCancelTierMove: () => void;
+  onConfirmTierMove: () => void;
+}
+
+/** Delete / refusal / tier-move consent dialogs, split for complexity. */
+function TaxDeleteDialogs(props: TaxDeleteDialogsProps) {
+  const {
+    l10n, pendingDelete, pendingDeleteCounts, loadingDeleteCounts, deleting,
+    deleteRefusal, pendingTierMove, saving,
+  } = props;
+  const confirmDelete = props.onConfirmDelete;
+  const replaceAfterRefusal = props.onReplaceAfterRefusal;
+  const confirmTierMove = props.onConfirmTierMove;
+  return (
+    <>
+{/* ── Delete confirmation (TAX-03/07) ──────────────────────── */}
+<ConfirmDialog
+  open={pendingDelete !== null && !loadingDeleteCounts}
+  onCancel={props.onCancelDelete}
+  onConfirm={confirmDelete}
+  title={
+    pendingDeleteCounts && pendingDeleteCounts.sale_lines > 0
+      ? l10n.getString('tax-config-delete-blocked-title', { name: pendingDelete?.name ?? '' })
+      : l10n.getString('tax-config-delete-confirm-title', { name: pendingDelete?.name ?? '' })
+  }
+  message={
+    pendingDeleteCounts && pendingDeleteCounts.sale_lines > 0 ? (
+      l10n.getString('tax-config-delete-blocked-message', {
+        name: pendingDelete?.name ?? '',
+        count: String(pendingDeleteCounts.sale_lines),
+      })
+    ) : (
+      <>
+        {l10n.getString('tax-config-delete-confirm-message', { name: pendingDelete?.name ?? '' })}
+        {pendingDeleteCounts &&
+          (pendingDeleteCounts.products > 0 || pendingDeleteCounts.categories > 0) && (
+            <span className="tax-config-delete-deps">
+              {l10n.getString('tax-config-delete-deps-products', {
+                count: String(pendingDeleteCounts.products),
+              })}
+              {' \u00b7 '}
+              {l10n.getString('tax-config-delete-deps-categories', {
+                count: String(pendingDeleteCounts.categories),
+              })}
+            </span>
+          )}
+      </>
+    )
+  }
+  variant="danger"
+  loading={deleting !== null}
+  disabled={(pendingDeleteCounts?.sale_lines ?? 0) > 0}
+  confirmLabel={l10n.getString('tax-config-btn-delete')}
+  cancelLabel={l10n.getString('tax-config-btn-cancel')}
+/>
+
+{/* ── Delete refusal (F1: last-covering-row guard remedy) ──── */}
+<ConfirmDialog
+  open={deleteRefusal && pendingDelete !== null}
+  onCancel={props.onCancelRefusal}
+  onConfirm={replaceAfterRefusal}
+  title={l10n.getString('tax-config-delete-refusal-title', { name: pendingDelete?.name ?? '' })}
+  message={l10n.getString('tax-config-delete-refusal-message', { name: pendingDelete?.name ?? '' })}
+  variant="warning"
+  confirmLabel={l10n.getString('tax-config-delete-refusal-replace')}
+  cancelLabel={l10n.getString('tax-config-btn-cancel')}
+/>
+
+{/* ── Tier-move consent (F1 debt; replaces the native confirm) ── */}
+<ConfirmDialog
+  open={pendingTierMove !== null}
+  onCancel={props.onCancelTierMove}
+  onConfirm={() => void confirmTierMove()}
+  title={l10n.getString('confirm')}
+  message={l10n.getString('tax-config-tier-change-warning')}
+  variant="warning"
+  confirmLabel={l10n.getString('tax-config-btn-save')}
+  cancelLabel={l10n.getString('tax-config-btn-cancel')}
+  loading={saving}
+/>
+
+    </>
+  );
+}
+
 export default function TaxConfigurationScreen({ embedded = false }: TaxConfigurationScreenProps = {}) {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
@@ -490,23 +647,8 @@ export default function TaxConfigurationScreen({ embedded = false }: TaxConfigur
   }, []);
 
   const openEdit = useCallback((r: TaxRateDto) => {
-    setForm({
-      name: r.name,
-      rateBps: String(r.rate_bps),
-      isDefault: r.is_default,
-      isInclusive: r.is_inclusive,
-      legalEntityId: r.scope?.scope === 'legal_entity' ? (r.scope?.legalEntityId ?? '') : '',
-      locationId: r.scope?.scope === 'location' ? (r.scope?.locationId ?? '') : '',
-      effectiveFrom: r.window?.effectiveFrom ?? '',
-      effectiveTo: r.window?.effectiveTo ?? '',
-      // E1-6: seed from the E1-5 batch read; null (no directive)
-      // maps to '' = the preference arm.
-      roundingMode: roundingModes[r.id] ?? '',
-    });
-    originalScopeRef.current = {
-      legalEntityId: r.scope?.scope === 'legal_entity' ? (r.scope?.legalEntityId ?? '') : '',
-      locationId: r.scope?.scope === 'location' ? (r.scope?.locationId ?? '') : '',
-    };
+    setForm(formFromRate(r, roundingModes));
+    originalScopeRef.current = scopeOfRate(r);
     setEditingId(r.id);
     setShowModal(true);
     // Depends on the E1-5 batch map — the editor seeds the rounding
@@ -567,34 +709,14 @@ export default function TaxConfigurationScreen({ embedded = false }: TaxConfigur
         return;
       }
 
-      // Scope + window are additive and optional: omitting every scope arm
-      // writes the tenant-global tier, omitting a date arm leaves it unbounded.
-      const args = {
-        name: form.name.trim(),
-        rateBps,
-        isDefault: form.isDefault,
-        isInclusive: form.isInclusive,
-        ...(form.legalEntityId.trim() ? { legalEntityId: form.legalEntityId.trim() } : {}),
-        ...(form.locationId.trim() ? { locationId: form.locationId.trim() } : {}),
-        ...(form.effectiveFrom ? { effectiveFrom: form.effectiveFrom } : {}),
-        ...(form.effectiveTo ? { effectiveTo: form.effectiveTo } : {}),
-        // E1-6: '' (the preference arm) is OMITTED, never sent — the
-        // backend column accepts ''|half_up|truncate, and omitting keeps
-        // the payload free of a claimed directive when none was chosen.
-        ...(form.roundingMode ? { roundingMode: form.roundingMode } : {}),
-      };
+      const args = buildSaveArgs(form, rateBps);
       // F1 debt: moving a rate between tiers empties the vacated tier's
       // default silently — warn before the write, not after the damage.
       // Consent is asked by the in-app <ConfirmDialog> (native-dialog
       // compliance): stash the payload and stop here — confirming continues
       // the identical write, cancelling drops the stash (old semantics:
       // proceed ? write : return).
-      if (
-        editingId &&
-        originalScopeRef.current &&
-        (originalScopeRef.current.legalEntityId !== (form.legalEntityId.trim() || '') ||
-          originalScopeRef.current.locationId !== (form.locationId.trim() || ''))
-      ) {
+      if (editingId && tierMoved(originalScopeRef.current, form)) {
         setPendingTierMove(args);
         return;
       }
@@ -1049,81 +1171,32 @@ export default function TaxConfigurationScreen({ embedded = false }: TaxConfigur
         )}
       </SettingsPopup>
 
-      {/* ── Delete confirmation (TAX-03/07) ──────────────────────── */}
-      <ConfirmDialog
-        open={pendingDelete !== null && !loadingDeleteCounts}
-        onCancel={() => {
+      <TaxDeleteDialogs
+        l10n={l10n}
+        pendingDelete={pendingDelete}
+        pendingDeleteCounts={pendingDeleteCounts}
+        loadingDeleteCounts={loadingDeleteCounts}
+        deleting={deleting}
+        deleteRefusal={deleteRefusal}
+        pendingTierMove={pendingTierMove}
+        saving={saving}
+        onCancelDelete={() => {
           pendingDeleteIdRef.current = null;
           setPendingDelete(null);
           setPendingDeleteCounts(null);
           setLoadingDeleteCounts(false);
         }}
-        onConfirm={confirmDelete}
-        title={
-          pendingDeleteCounts && pendingDeleteCounts.sale_lines > 0
-            ? l10n.getString('tax-config-delete-blocked-title', { name: pendingDelete?.name ?? '' })
-            : l10n.getString('tax-config-delete-confirm-title', { name: pendingDelete?.name ?? '' })
-        }
-        message={
-          pendingDeleteCounts && pendingDeleteCounts.sale_lines > 0 ? (
-            l10n.getString('tax-config-delete-blocked-message', {
-              name: pendingDelete?.name ?? '',
-              count: String(pendingDeleteCounts.sale_lines),
-            })
-          ) : (
-            <>
-              {l10n.getString('tax-config-delete-confirm-message', { name: pendingDelete?.name ?? '' })}
-              {pendingDeleteCounts &&
-                (pendingDeleteCounts.products > 0 || pendingDeleteCounts.categories > 0) && (
-                  <span className="tax-config-delete-deps">
-                    {l10n.getString('tax-config-delete-deps-products', {
-                      count: String(pendingDeleteCounts.products),
-                    })}
-                    {' \u00b7 '}
-                    {l10n.getString('tax-config-delete-deps-categories', {
-                      count: String(pendingDeleteCounts.categories),
-                    })}
-                  </span>
-                )}
-            </>
-          )
-        }
-        variant="danger"
-        loading={deleting !== null}
-        disabled={(pendingDeleteCounts?.sale_lines ?? 0) > 0}
-        confirmLabel={l10n.getString('tax-config-btn-delete')}
-        cancelLabel={l10n.getString('tax-config-btn-cancel')}
-      />
-
-      {/* ── Delete refusal (F1: last-covering-row guard remedy) ──── */}
-      <ConfirmDialog
-        open={deleteRefusal && pendingDelete !== null}
-        onCancel={() => {
+        onConfirmDelete={confirmDelete}
+        onCancelRefusal={() => {
           setDeleteRefusal(false);
           setPendingDelete(null);
           setPendingDeleteCounts(null);
           setLoadingDeleteCounts(false);
           pendingDeleteIdRef.current = null;
         }}
-        onConfirm={replaceAfterRefusal}
-        title={l10n.getString('tax-config-delete-refusal-title', { name: pendingDelete?.name ?? '' })}
-        message={l10n.getString('tax-config-delete-refusal-message', { name: pendingDelete?.name ?? '' })}
-        variant="warning"
-        confirmLabel={l10n.getString('tax-config-delete-refusal-replace')}
-        cancelLabel={l10n.getString('tax-config-btn-cancel')}
-      />
-
-      {/* ── Tier-move consent (F1 debt; replaces the native confirm) ── */}
-      <ConfirmDialog
-        open={pendingTierMove !== null}
-        onCancel={() => setPendingTierMove(null)}
-        onConfirm={() => void confirmTierMove()}
-        title={l10n.getString('confirm')}
-        message={l10n.getString('tax-config-tier-change-warning')}
-        variant="warning"
-        confirmLabel={l10n.getString('tax-config-btn-save')}
-        cancelLabel={l10n.getString('tax-config-btn-cancel')}
-        loading={saving}
+        onReplaceAfterRefusal={replaceAfterRefusal}
+        onCancelTierMove={() => setPendingTierMove(null)}
+        onConfirmTierMove={() => void confirmTierMove()}
       />
 
       {/* ── Category Tax Rates Modal ─────────────────────────────── */}
