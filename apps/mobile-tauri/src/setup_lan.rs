@@ -15,7 +15,7 @@ use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::lan_table_lease::{
     TableLeaseAnnouncement, apply_table_lease_event, reconcile_discovered_leases,
 };
-use crate::lan_table_status::TableStatusOutcome;
+use crate::lan_table_status::{TableStatusOutcome, table_status_stamp_may_apply};
 use crate::state::AppState;
 use crate::{clear_lan_client_handle, install_lan_client_handle};
 use tauri::{Emitter, Manager};
@@ -184,7 +184,20 @@ pub(crate) fn configure<R: tauri::Runtime>(
                             // `tabs:changed` that forced a pointless reload
                             // of the floor plan and the open bills. The
                             // decision lives in `lan_table_status`.
-                            let outcome = {
+                            // A garbled stamp refuses whole before the
+                            // store: core's text-order fallback would
+                            // apply it, store it as `updated_at`, and
+                            // wedge the floor plan against every later
+                            // legitimate transition. The decision lives
+                            // in `lan_table_status`.
+                            let outcome = if !table_status_stamp_may_apply(&sc.occurred_at) {
+                                tracing::warn!(
+                                    table_id = %sc.table.id,
+                                    occurred_at = %sc.occurred_at,
+                                    "refusing a replicated table status transition with a garbled stamp"
+                                );
+                                TableStatusOutcome::NotApplied
+                            } else {
                                 let db = lan_db.lock().await;
                                 let store = kasirmu_core::db::Store::new(&db);
                                 TableStatusOutcome::from_apply_result(

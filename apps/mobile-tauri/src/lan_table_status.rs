@@ -14,6 +14,23 @@
 //! ignores, paired with a `tabs:changed` that forced a pointless reload of
 //! the floor plan and the open bills.
 
+/// Whether a received transition's stamp may reach the store at all.
+///
+/// The stamp must parse: core's freshness rule falls back to text
+/// order for an unparseable stamp, so one that sorts after the
+/// stored stamp ("zzzz..." beats every RFC-3339 year) applied,
+/// stored itself as `updated_at`, and beat every later legitimate
+/// transition the same way, wedging the tablet floor plan on the
+/// garbled frame's status (the desktop uplink arm refuses the same
+/// frame). Blank and padded spellings refuse with it: no producer
+/// mints a non-RFC-3339 stamp, and a stamp is never trimmed into a
+/// different instant. A parseable stamp keeps core's rule whole,
+/// including its stale refusal and five-minute future clamp, so
+/// only parseability gates here.
+pub(crate) fn table_status_stamp_may_apply(occurred_at: &str) -> bool {
+    foundation::timestamp::parse_stamp(occurred_at).is_some()
+}
+
 /// What happened to one received table-status transition.
 pub(crate) enum TableStatusOutcome<T, E> {
     /// The transition was newer than the local row and applied; carries the
