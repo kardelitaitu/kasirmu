@@ -103,7 +103,11 @@ next: none — crate stable | perf: N/A
 //!   string through `table.unpack` ran thousands of host calls
 //!   (about 2.5 s) or about a gigabyte of parsing (about 1.45 s)
 //!   inside a single call past a 50 ms budget; over-budget calls
-//!   refuse before the first conversion.
+//!   refuse before the first conversion. The other variadic
+//!   doors that coerce every argument the same way
+//!   (`string.char`, `utf8.char`, `math.max`/`min`, and
+//!   `string.pack`'s numeric options) carry the same summed
+//!   coerced-bytes budget.
 //! - **Move range budget**: `table.move` copies element by
 //!   element in C, nils included, over a range no memory cap
 //!   bounds (measured about 310 ms for 10M nils, tens of seconds

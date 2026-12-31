@@ -4491,3 +4491,108 @@ fn format_budgets_numeric_string_coercion_per_call() {
         "numeric conversions must charge coerced bytes, %q/%s must not"
     );
 }
+
+/// The variadic twins of the `string.format` coercion budget:
+/// `string.char`, `utf8.char`, `math.max`/`min`, and the numeric
+/// options of `string.pack` each coerce every argument through
+/// Lua's C number parser inside one C call. Repeating one 1 MB
+/// digit string through `table.unpack` into 1 024 arguments
+/// therefore parses about 1 GB per call -- measured about
+/// 1.13 s (`string.char`), 1.19 s (`utf8.char`, `string.pack`),
+/// and 70 ms at this size for `math.max`, scaling to about
+/// 425 ms at 65 536 arguments of a 100 KB digit string, all
+/// against a 50 ms hook budget with small outputs the memory
+/// cap never bounds. Each variadic door must budget the total
+/// coerced bytes per call, as `string.format` now does.
+#[test]
+fn variadic_doors_budget_numeric_string_coercion_per_call() {
+    let lua = LuaRuntime::with_hook_budget(Duration::from_millis(50)).unwrap();
+    lua.load_str(
+        "big = string.rep('0', 1000000) .. '65' \
+         t = {big} \
+         table.move(t, 1, 1, 2) table.move(t, 1, 2, 3) \
+         table.move(t, 1, 4, 5) table.move(t, 1, 8, 9) \
+         table.move(t, 1, 16, 17) table.move(t, 1, 32, 33) \
+         table.move(t, 1, 64, 65) table.move(t, 1, 128, 129) \
+         table.move(t, 1, 256, 257) table.move(t, 1, 512, 513)",
+    )
+    .unwrap();
+    for (door, call) in [
+        ("string.char", "local out = string.char(table.unpack(t))"),
+        ("utf8.char", "local out = utf8.char(table.unpack(t))"),
+        ("math.max", "local out = math.max(table.unpack(t))"),
+        ("math.min", "local out = math.min(table.unpack(t))"),
+        (
+            "string.pack",
+            "local out = string.pack(string.rep('b', 1024), table.unpack(t))",
+        ),
+    ] {
+        lua.load_str(&format!(
+            "function validate_order(_, _, _) {call} return {{}} end"
+        ))
+        .unwrap();
+        let started = std::time::Instant::now();
+        let result = lua.validate_order(&[], 0, "USD");
+        let elapsed = started.elapsed();
+        let err = result.expect_err(&format!("{door} over-budget coercion must refuse"));
+        assert!(
+            err.to_string().contains(&format!("{door} refused")),
+            "{door} refusal must name the door budget, got: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "{door} must refuse near the hook budget, took {elapsed:?}"
+        );
+    }
+
+    // Ordinary variadic use is unaffected: many short numeric
+    // strings, plain numbers, and pack string options (whose
+    // bytes are copied to the output, not parsed) all pass.
+    lua.load_str(
+        "local short = {} for i = 1, 512 do short[i] = '65' end \
+         probe_char = #string.char(table.unpack(short)) \
+         probe_utf8 = #utf8.char(table.unpack(short)) \
+         probe_max = math.max(table.unpack(short)) \
+         probe_min = math.min(3, 1, 2) \
+         probe_pack_i = string.pack('>i2', '65') == string.pack('>i2', 65) \
+         local payload = string.rep('x', 200000) \
+         probe_pack_s = #string.pack('s', payload) \
+         probe_pack_cz = #string.pack('c10z', 'abcdefghij', 'tail') \
+         probe_pack_x = #string.pack('xXi2i2', 1)",
+    )
+    .unwrap();
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<i64>("probe_char").unwrap(), 512);
+    assert_eq!(globals.get::<i64>("probe_utf8").unwrap(), 512);
+    assert_eq!(globals.get::<i64>("probe_max").unwrap(), 65);
+    assert_eq!(globals.get::<i64>("probe_min").unwrap(), 1);
+    assert!(globals.get::<bool>("probe_pack_i").unwrap());
+    assert_eq!(globals.get::<i64>("probe_pack_s").unwrap(), 200_008);
+    assert_eq!(globals.get::<i64>("probe_pack_cz").unwrap(), 15);
+    assert_eq!(globals.get::<i64>("probe_pack_x").unwrap(), 3);
+
+    // Boundary and pack-alignment pins: exactly the byte cap
+    // passes and one byte over refuses at a variadic door, and
+    // a pack string option consumes its argument without
+    // charging it, so the numeric option after it still aligns.
+    lua.load_str(
+        "local at_cap = string.rep('0', 65534) .. '65' \
+         local over_cap = string.rep('0', 65535) .. '65' \
+         probe_at_cap = string.char(at_cap) \
+         local ok_over = pcall(string.char, over_cap) \
+         local payload = string.rep('x', 200000) \
+         probe_pack_sb = #string.pack('sb', payload, '65') \
+         local ok_pack_over = pcall(string.pack, 'sb', payload, over_cap) \
+         probe_variadic_bounds = tostring(ok_over) .. '/' \
+           .. tostring(ok_pack_over)",
+    )
+    .unwrap();
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<String>("probe_at_cap").unwrap(), "A");
+    assert_eq!(globals.get::<i64>("probe_pack_sb").unwrap(), 200_009);
+    assert_eq!(
+        globals.get::<String>("probe_variadic_bounds").unwrap(),
+        "false/false",
+        "one byte over the coerced-bytes cap must refuse at variadic doors"
+    );
+}
