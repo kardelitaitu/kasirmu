@@ -52,6 +52,8 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Sync batch sizing charges every string field**: the batch byte estimate now charges the exact JSON-escaped size of every queue-item string field (`id`, `action`, `last_error`, `tenant_id`, timestamps, origin terminal, sale id) on top of the payload bound, instead of letting a fixed envelope absorb them — a long stored `last_error` or peer-minted id can no longer push a supposedly-fitting batch past the 64 KiB body limit; such batches simply split earlier.
+- **PKCE verifier never prints**: `Pkce` `Debug` redacts the verifier, the secret half of the device-link pair; the public challenge stays visible.
 - **Merged corrupted crypto envelopes refuse like the window form**: a stored value whose brand/version separator was corrupted away, leaving a `v` tail of at most four characters (digits or not) behind the stem, classifies `Malformed` and fails closed instead of passing through as legacy plaintext or being sealed over by a rotation sweep; past that bar the shape stays a legacy lookalike.
 - **In-memory keyring never prints secrets, and blank legacy entries stay unconfigured**: `InMemoryKeyring` `Debug` renders `<redacted>`; rotation no longer archives a blank legacy key over a real `-prev` slot, and a blank `-created-at` companion reads as absent.
 - **WhatsApp template parameters refuse whitespace-only text**: text parameters and currency fallback text that are whitespace-only refuse locally before any network call.
