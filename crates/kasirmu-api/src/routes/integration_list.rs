@@ -10,7 +10,8 @@
 //!
 //! Why the SQLite queries live here and not in `kasirmu-core`: the
 //! core sale mapper (`Store::get_sale_for_tenant`) returns the domain
-//! [`Sale`], whose `status` is the [`SaleStatus`] enum — and that
+//! [`kasirmu_core::Sale`], whose `status` is the
+//! [`kasirmu_core::SaleStatus`] enum — and that
 //! enum does not model the stored value `refunded`, let alone a
 //! label a future writer may store; its mappers default unknown
 //! values to `Pending`. ADR-87 D1 rules the API boundary returns the

@@ -511,14 +511,10 @@ pub fn compute_topology_plan_diff(
 
 // ── Handlers ───────────────────────────────────────────────────────────
 
-/// `POST /api/v1/topology/plan` — validate desired-state and compute diff preview.
-pub async fn topology_plan_handler(
-    State(state): State<AppState>,
-    Extension(claims): Extension<ApiTokenClaims>,
-    Json(body): Json<TopologyPlanRequest>,
-) -> Response {
-    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
-
+/// The plan handler's two admission gates: kill switch, then multi-store
+/// eligibility. `Some(response)` is the refusal to send; `None` admits.
+/// An unreadable setting is a failed check, not an inactive switch.
+async fn plan_admission_refusal(state: &AppState, tenant_id: &str) -> Option<Response> {
     // 0. Kill switch check (Phase 5)
     // An unreadable setting is a failed check, not an inactive switch: the
     // handler refuses the request while the emergency brake is undetermined.
@@ -527,22 +523,24 @@ pub async fn topology_plan_handler(
         match is_topology_web_authoring_disabled(&db) {
             Ok(false) => {}
             Ok(true) => {
-                return (
+                return Some((
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(serde_json::json!({
                         "error": "kill_switch_active",
                         "message": "Centralized topology web authoring is temporarily disabled by administrative kill switch"
                     })),
                 )
-                    .into_response();
+                    .into_response());
             }
             Err(e) => {
                 tracing::error!(error = %e, tenant_id, "failed to read the topology kill switch");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": "rollout_control_check_failed"})),
-                )
-                    .into_response();
+                return Some(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": "rollout_control_check_failed"})),
+                    )
+                        .into_response(),
+                );
             }
         }
     }
@@ -553,24 +551,43 @@ pub async fn topology_plan_handler(
         match check_tenant_multi_store_eligibility(&db, tenant_id) {
             Ok(true) => {}
             Ok(false) => {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({
-                        "error": "plan_gate_exceeded",
-                        "message": "Centralized topology authoring requires Pro plan or above"
-                    })),
-                )
-                    .into_response();
+                return Some(
+                    (
+                        StatusCode::FORBIDDEN,
+                        Json(serde_json::json!({
+                            "error": "plan_gate_exceeded",
+                            "message": "Centralized topology authoring requires Pro plan or above"
+                        })),
+                    )
+                        .into_response(),
+                );
             }
             Err(e) => {
                 tracing::error!(error = %e, tenant_id, "failed to check tenant multi-store eligibility");
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": "eligibility_check_failed"})),
-                )
-                    .into_response();
+                return Some(
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": "eligibility_check_failed"})),
+                    )
+                        .into_response(),
+                );
             }
         }
+    }
+
+    None
+}
+
+/// `POST /api/v1/topology/plan` — validate desired-state and compute diff preview.
+pub async fn topology_plan_handler(
+    State(state): State<AppState>,
+    Extension(claims): Extension<ApiTokenClaims>,
+    Json(body): Json<TopologyPlanRequest>,
+) -> Response {
+    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
+
+    if let Some(refusal) = plan_admission_refusal(&state, tenant_id).await {
+        return refusal;
     }
 
     // 2. Location containment & branch profile verification (D6, T9)

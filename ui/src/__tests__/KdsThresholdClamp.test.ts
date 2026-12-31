@@ -62,7 +62,7 @@ describe('KDS threshold clamping — 4 core scenarios', () => {
    * Red never moves.
    */
   it('yellow increases — follows input up to min(YELLOW_MAX_MIN, red-1), red never moves', () => {
-    let yellow = 5;
+    let yellow: number;
     const red = 10;
 
     // 5 → 8: passes through (8 < min(14, 9) = 9)
@@ -90,7 +90,7 @@ describe('KDS threshold clamping — 4 core scenarios', () => {
   });
 
   it('yellow increases — even a maximal red caps yellow at the engine ceiling 14, not 30', () => {
-    let yellow = 3;
+    let yellow: number;
     const red = clampRedThreshold(120); // input far above the ceiling → 15
     expect(red).toBe(RED_MAX_MIN);
 
@@ -111,7 +111,7 @@ describe('KDS threshold clamping — 4 core scenarios', () => {
    * Red never moves.
    */
   it('yellow decreases — follows input down to min=3, red never moves', () => {
-    let yellow = YELLOW_MAX_MIN;
+    let yellow: number;
     const red = RED_MAX_MIN;
 
     yellow = clampYellowThreshold(15, red);
@@ -137,7 +137,7 @@ describe('KDS threshold clamping — 4 core scenarios', () => {
    */
   it('red increases — follows input up to the ceiling, yellow unchanged (more room)', () => {
     let yellow = 8;
-    let red = clampRedThreshold(10);
+    let red: number;
 
     // Red 10 → 12: yellow stays 8 (min(8, 11) = 8)
     red = clampRedThreshold(12);
@@ -169,7 +169,7 @@ describe('KDS threshold clamping — 4 core scenarios', () => {
    */
   it('red decreases — follows input, yellow clamps to maintain yellow < red', () => {
     let yellow = 13;
-    let red = RED_MAX_MIN;
+    let red: number;
 
     // Red 15 → 10: yellow clamps to 9 (min(13, 9) = 9)
     red = clampRedThreshold(10);

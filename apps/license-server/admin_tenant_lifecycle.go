@@ -148,6 +148,20 @@ type tenantUpdateRequest struct {
 // handleAdminUpdateTenant edits a tenant's contact details.
 // Email changes are normalized, validated, and uniqueness-checked (409 on
 // collision). The admin tenant's email is immutable (adminAuth maps to it).
+// lockAndRefetchTenant takes the per-tenant lock and re-fetches the
+// tenant row under it, so a handler that saves the whole record edits
+// the fresh row rather than a snapshot fetched before the lock. The
+// caller defers unlock only when handled is false.
+func lockAndRefetchTenant(app core.App, e *core.RequestEvent, tenantID string) (*core.Record, func(), error, bool) {
+	unlock := tenantLocks.lock(tenantID)
+	fresh, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		unlock()
+		return nil, nil, e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"}), true
+	}
+	return fresh, unlock, nil, false
+}
+
 func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
@@ -230,12 +244,11 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		// below is the one re-fetched here, so oldEmail and the
 		// admin-tenant guard also read the fresh row. Mirrors
 		// handleAdminGrantSubscription below.
-		unlock := tenantLocks.lock(tenant.Id)
-		defer unlock()
-		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
-		if freshErr != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
 		}
+		defer unlock()
 		tenant = fresh
 
 		oldEmail := normalizeEmail(tenant.GetString("email"))
@@ -472,12 +485,11 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		// above only proves existence for the 404/body-validation
 		// order; the row checked, audited and saved below is the one
 		// re-fetched here. Mirrors handleAdminUpdateTenant above.
-		unlock := tenantLocks.lock(tenant.Id)
-		defer unlock()
-		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
-		if freshErr != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
 		}
+		defer unlock()
 		tenant = fresh
 
 		// An EMPTY stored region is "not yet set", not "already global". Those
@@ -767,12 +779,11 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		// proves existence for the 404/body-validation order; the
 		// row saved below is the one re-fetched here. Mirrors
 		// handleAdminRenew (admin_dashboard.go).
-		unlock := tenantLocks.lock(tenant.Id)
-		defer unlock()
-		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
-		if freshErr != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
 		}
+		defer unlock()
 		tenant = fresh
 
 		// Conflict: stacking a manual grant on an active subscription
@@ -1105,12 +1116,12 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			// Identity links naming the erased email at the provider
 			// but never linked to this tenant (or linked elsewhere)
 			// are still the erased person's identity rows.
-			if n, err := deleteErasureRows(txApp, identityCollection,
-				"email_at_provider = {:email}", map[string]any{"email": email}); err != nil {
+			n, err := deleteErasureRows(txApp, identityCollection,
+				"email_at_provider = {:email}", map[string]any{"email": email})
+			if err != nil {
 				return err
-			} else {
-				counts.identities += n
 			}
+			counts.identities += n
 
 			// Subscriptions before their trial-email log rows (the log keys
 			// on the subscription id as plain text, so the ids are captured

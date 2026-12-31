@@ -17,7 +17,8 @@
 //!   layer above it) and re-derives the verdict from the documented
 //!   rules: at most 512 central-directory entries (directories
 //!   included in the count, then skipped — but their names are
-//!   sanitised like any other entry), entry-name sanitisation
+//!   sanitised like any other entry), unreadable (non-UTF-8) entry
+//!   names refuse, entry-name sanitisation
 //!   (absolute/UNC/drive prefixes, empty/dot/dotdot components,
 //!   Windows-rewritten components, reserved device names including
 //!   `CONIN$`/`CONOUT$` and `COM0`/`LPT0`, control/bidi/Windows-
@@ -286,6 +287,10 @@ fn reference(data: &[u8]) -> Option<RefArchive> {
         }
         let mut file = archive.by_index(i).ok()?;
 
+        // zip 9: `name()` is fallible — a name that is not valid
+        // UTF-8 refuses, mirroring the production parser.
+        let raw_name = file.name().ok()?;
+
         // A recorded unix file type must be regular or directory;
         // symlink/fifo/device/socket entries refuse. Writers that
         // record only permission bits (type bits zero) stay legal.
@@ -299,11 +304,11 @@ fn reference(data: &[u8]) -> Option<RefArchive> {
         if file.is_dir() {
             // Directories are skipped, not stored — but the name is
             // still sanitised (one trailing slash stripped).
-            reference_sanitise(file.name().strip_suffix('/').unwrap_or(file.name()))?;
+            reference_sanitise(raw_name.strip_suffix('/').unwrap_or(&raw_name))?;
             continue;
         }
 
-        let name = reference_sanitise(file.name())?;
+        let name = reference_sanitise(&raw_name)?;
         let filename = name.rsplit('/').next().unwrap_or(&name).to_string();
 
         if entries.iter().any(|e| e.name == name) {

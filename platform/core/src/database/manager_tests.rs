@@ -548,12 +548,12 @@ fn pc4_delete_store_db_directory_at_db_path_is_err() {
 #[test]
 fn pc4_close_unknown_store_and_open_store_ids() {
     let (manager, _dir) = setup();
-    assert!(manager.open_store_ids().is_empty());
+    assert_eq!(manager.open_store_ids(), [] as [std::string::String; 0]);
     // Closing a store that was never opened is a no-op, not a panic
     // and not an eviction of anything else.
     manager.close_store("never-opened");
     manager.close_all();
-    assert!(manager.open_store_ids().is_empty());
+    assert_eq!(manager.open_store_ids(), [] as [std::string::String; 0]);
 
     drop(manager.open_store("store-one").unwrap()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop(manager.open_store("store-two").unwrap()); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing

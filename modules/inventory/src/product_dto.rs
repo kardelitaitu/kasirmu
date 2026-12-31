@@ -34,7 +34,7 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// code rather than relabelling the price, and a negative price
 /// or cost, or a non-finite/negative popularity score, rather
 /// than laundering any of them onto the wire (see
-/// [`product_dto`]).
+/// `product_dto`).
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,

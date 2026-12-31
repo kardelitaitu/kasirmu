@@ -118,7 +118,10 @@ fn eod_report_serialize() {
     assert_eq!(json["currency"], "USD");
     assert_eq!(json["receivable_collections_count"], 1);
     assert_eq!(json["receivable_collections_total"], 50000);
-    assert!(!json["payment_breakdown"].as_array().unwrap().is_empty());
+    assert_ne!(
+        json["payment_breakdown"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
     assert_eq!(json["mixed_currency"].as_bool(), Some(false));
     assert_eq!(json["totals_by_currency"][0]["currency"], "USD");
 }
@@ -803,7 +806,7 @@ fn eod_exact_discount_receivable_hourly_and_mixed_figures() {
 
 /// Mutation pin: equal tender totals order by method name ascending,
 /// so the sheet order is a function of the data alone (the fold
-/// comes out of a BTreeMap keyed by method, then sorts by total).
+/// comes out of a `BTreeMap` keyed by method, then sorts by total).
 #[test]
 fn eod_fold_orders_equal_tender_totals_by_method_name() {
     let rows = fold_method_rows(

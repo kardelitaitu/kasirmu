@@ -105,46 +105,9 @@ func normalizeHardwareFingerprint(fp string) string {
 // a trial — the anti-reset gate.
 func handleTrial(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)
-		var req trialClaimRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "malformed JSON"})
-		}
-		fp := normalizeHardwareFingerprint(req.HardwareFingerprint)
-		if fp == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "hardware_fingerprint must be the 15-char machine_id or the hw_<hex> form",
-			})
-		}
-		platform := strings.ToLower(strings.TrimSpace(req.Platform))
-		if platform == "" {
-			platform = "unknown"
-		}
-		// Refuse values the collection cannot store as a clean 400
-		// instead of a 500 at save time (platform is a select field,
-		// app_version is capped at 32 chars in the schema).
-		switch platform {
-		case "windows", "android", "linux", "macos", "unknown":
-		default:
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "platform must be one of windows, android, linux, macos",
-			})
-		}
-		appVersion := strings.TrimSpace(req.AppVersion)
-		if appVersion == "" {
-			appVersion = "unknown"
-		}
-		if len(appVersion) > 32 {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "app_version is too long",
-			})
-		}
-		if email := strings.ToLower(strings.TrimSpace(req.Email)); email != "" {
-			if addr, err := netmail.ParseAddress(email); err != nil || addr.Address != email {
-				return e.JSON(http.StatusBadRequest, map[string]any{
-					"error": "invalid email address",
-				})
-			}
+		req, fp, platform, appVersion, handled, err := parseTrialClaim(e)
+		if handled {
+			return err
 		}
 
 		// ── Rate limit: shared persisted per-IP token bucket (5/hr) ──
@@ -252,6 +215,53 @@ func handleTrial(app core.App) func(e *core.RequestEvent) error {
 			"days_remaining":       trialDays,
 		})
 	}
+}
+
+// parseTrialClaim decodes and validates the trial claim body. When
+// handled is true the refusal response has already been written and
+// err is that write's result.
+func parseTrialClaim(e *core.RequestEvent) (req trialClaimRequest, fp, platform, appVersion string, handled bool, err error) {
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)
+	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		return req, fp, platform, appVersion, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "malformed JSON"})
+	}
+	fp = normalizeHardwareFingerprint(req.HardwareFingerprint)
+	if fp == "" {
+		return req, fp, platform, appVersion, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "hardware_fingerprint must be the 15-char machine_id or the hw_<hex> form",
+		})
+	}
+	platform = strings.ToLower(strings.TrimSpace(req.Platform))
+	if platform == "" {
+		platform = "unknown"
+	}
+	// Refuse values the collection cannot store as a clean 400
+	// instead of a 500 at save time (platform is a select field,
+	// app_version is capped at 32 chars in the schema).
+	switch platform {
+	case "windows", "android", "linux", "macos", "unknown":
+	default:
+		return req, fp, platform, appVersion, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "platform must be one of windows, android, linux, macos",
+		})
+	}
+	appVersion = strings.TrimSpace(req.AppVersion)
+	if appVersion == "" {
+		appVersion = "unknown"
+	}
+	if len(appVersion) > 32 {
+		return req, fp, platform, appVersion, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "app_version is too long",
+		})
+	}
+	if email := strings.ToLower(strings.TrimSpace(req.Email)); email != "" {
+		if addr, err := netmail.ParseAddress(email); err != nil || addr.Address != email {
+			return req, fp, platform, appVersion, true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "invalid email address",
+			})
+		}
+	}
+	return req, fp, platform, appVersion, false, nil
 }
 
 // trialClaimHash is the lightweight repeat-claim fingerprint: SHA-256 of

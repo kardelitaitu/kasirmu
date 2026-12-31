@@ -820,6 +820,48 @@ fn create_sale_tx_refuses_money_in_another_currency() {
     }
 }
 
+/// The money/qty sign class every other sale door refuses must refuse
+/// here too: this repository inserts the header and lines directly, and
+/// its coherence guard checked only that the parts agree with each other,
+/// so a hand-built sale with a negative total (or a non-positive line
+/// qty) landed verbatim while `create_sale`, the settlement doors and the
+/// cloud materializer all refuse the same shape.
+#[test]
+fn create_sale_tx_refuses_negative_money_and_non_positive_qty() {
+    type SaleMutation = Box<dyn Fn(&mut Sale)>;
+    let mutations: Vec<(&str, SaleMutation)> = vec![
+        ("total", Box::new(|s: &mut Sale| s.total.minor_units = -1)),
+        (
+            "subtotal",
+            Box::new(|s: &mut Sale| s.subtotal.minor_units = -1),
+        ),
+        (
+            "line_total",
+            Box::new(|s: &mut Sale| s.lines[0].line_total.minor_units = -1),
+        ),
+        ("qty", Box::new(|s: &mut Sale| s.lines[0].qty = 0)),
+    ];
+
+    for (field, mutate) in mutations {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        mutate(&mut sale);
+
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("negative money / non-positive qty must be refused");
+        tx.commit().unwrap();
+
+        assert!(
+            matches!(err, SalesError::Validation { field: got, .. } if got == field),
+            "expected a Validation error on `{field}`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{field}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{field}: lines written");
+    }
+}
+
 /// `line_count` is persisted verbatim and read back as the sale's own
 /// count, so a count that disagrees with the lines actually inserted is a
 /// stored lie every later reader trusts. Refuse it before writing.
@@ -1004,8 +1046,11 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
     sale.tip_minor = 33;
     sale.service_charge_minor = 44;
     sale.base_currency = Some("EUR".to_string());
-    sale.base_total_minor = Some(1_000);
-    sale.tender_rate_millionths = Some(1_200_000);
+    sale.base_total_minor = Some(999);
+    // Distinct from every other column, but a real conversion of the
+    // 1200 total (1200 * 1e6 / 999): the door validates the tender
+    // triple, so an arbitrary rate is a sale no door could produce.
+    sale.tender_rate_millionths = Some(1_201_201);
 
     let tx = conn.transaction().unwrap();
     SalesRepository::new(&tx)
@@ -1024,8 +1069,8 @@ fn create_sale_roundtrips_every_header_money_column_distinctly() {
     assert_eq!(fetched.tip_minor, 33);
     assert_eq!(fetched.service_charge_minor, 44);
     assert_eq!(fetched.base_currency.as_deref(), Some("EUR"));
-    assert_eq!(fetched.base_total_minor, Some(1_000));
-    assert_eq!(fetched.tender_rate_millionths, Some(1_200_000));
+    assert_eq!(fetched.base_total_minor, Some(999));
+    assert_eq!(fetched.tender_rate_millionths, Some(1_201_201));
 }
 
 #[test]

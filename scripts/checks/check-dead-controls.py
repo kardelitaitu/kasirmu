@@ -180,9 +180,8 @@ _IN_SHELL = False   # r175: main() runs self_test() as a preflight before EVERY
                     # preflight needs.
 
 
-def self_test():
-    global _IN_SHELL
-    """Run SELF_TEST_CASES over scan_text; report every failure, not just the first."""
+def _detector_and_verdict_failures():
+    """Failure rows from the detector cases and the verdict cases."""
     bad = []
     for name, src, expected in SELF_TEST_CASES:
         got = len(scan_text(src))
@@ -196,59 +195,70 @@ def self_test():
         if got != expected:
             bad.append("  verdict(%d file(s), %d candidate(s)): expected %d, got %d"
                        % (scanned, candidates, expected, got))
+    return bad
+
+
+def _shell_case_failures():
+    """Failure rows from the shell cases (empty on a nested preflight)."""
     # r175: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166..r174 pattern. The design/ exemption and the empty-corpus
     # refusal are graded THROUGH main, not reimplemented in the cases.
+    global _IN_SHELL
     import contextlib as _ctxlib
     import io as _io
     import tempfile
     from pathlib import Path
     if _IN_SHELL:
-        pass   # nested preflight: detector cases above suffice
-    else:
-      def _shell(files):
-        global _IN_SHELL
-        with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                             ignore_cleanup_errors=True) as td:
-            root = Path(td)
-            for rel, content in files.items():
-                f = root / rel
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text(content, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
-                _IN_SHELL = True
-                try:
-                    rc = main(argv=[], root=root)
-                finally:
-                    _IN_SHELL = False
-            return rc, out.getvalue() + err.getvalue()
-      GOOD = "export const A = () => <Button onClick={go()}>ok</Button>\n"
-      rc, text = _shell({"ui/src/features/x/Screen.tsx": GOOD})
-      if rc != 0 or "0 candidate(s)" not in text or "1 file(s) read" not in text:
-        bad.append("a handled button must sweep clean (rc=%d text=%r)" % (rc, text[-120:]))
-      rc, text = _shell({"ui/src/features/x/Screen.tsx":
-                       "export const A = () => <Button>Details</Button>\n"})
-      if rc != 1 or "x/Screen.tsx:1" not in text:
-        bad.append("an inert button must exit 1 naming file:line (rc=%d text=%r)"
-                   % (rc, text[-120:]))
-      rc, text = _shell({"ui/src/features/x/DesignSystem.tsx":
-                       "export const D = () => <Button>show</Button>\n"})
-      if rc != 0 or "0 candidate(s)" not in text:
-        bad.append("a design showcase button must be exempt, not reported (rc=%d text=%r)"
-                   % (rc, text[-120:]))
+        return []   # nested preflight: detector cases above suffice
+    bad = []
+    def _shell(files):
+      global _IN_SHELL
       with tempfile.TemporaryDirectory(dir=fixture_root(),
                                            ignore_cleanup_errors=True) as td:
-        out, err = _io.StringIO(), _io.StringIO()
-        with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
-            _IN_SHELL = True
-            try:
-                rc = main(argv=[], root=td)
-            finally:
-                _IN_SHELL = False
-        if rc != 2 or "read no .tsx" not in (out.getvalue() + err.getvalue()):
-            bad.append("an empty corpus must refuse with exit 2 (rc=%d)" % rc)
+          root = Path(td)
+          for rel, content in files.items():
+              f = root / rel
+              f.parent.mkdir(parents=True, exist_ok=True)
+              f.write_text(content, encoding="utf-8")
+          out, err = _io.StringIO(), _io.StringIO()
+          with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
+              _IN_SHELL = True
+              try:
+                  rc = main(argv=[], root=root)
+              finally:
+                  _IN_SHELL = False
+          return rc, out.getvalue() + err.getvalue()
+    GOOD = "export const A = () => <Button onClick={go()}>ok</Button>\n"
+    rc, text = _shell({"ui/src/features/x/Screen.tsx": GOOD})
+    if rc != 0 or "0 candidate(s)" not in text or "1 file(s) read" not in text:
+      bad.append("a handled button must sweep clean (rc=%d text=%r)" % (rc, text[-120:]))
+    rc, text = _shell({"ui/src/features/x/Screen.tsx":
+                     "export const A = () => <Button>Details</Button>\n"})
+    if rc != 1 or "x/Screen.tsx:1" not in text:
+      bad.append("an inert button must exit 1 naming file:line (rc=%d text=%r)"
+                 % (rc, text[-120:]))
+    rc, text = _shell({"ui/src/features/x/DesignSystem.tsx":
+                     "export const D = () => <Button>show</Button>\n"})
+    if rc != 0 or "0 candidate(s)" not in text:
+      bad.append("a design showcase button must be exempt, not reported (rc=%d text=%r)"
+                 % (rc, text[-120:]))
+    with tempfile.TemporaryDirectory(dir=fixture_root(),
+                                         ignore_cleanup_errors=True) as td:
+      out, err = _io.StringIO(), _io.StringIO()
+      with _ctxlib.redirect_stdout(out), _ctxlib.redirect_stderr(err):
+          _IN_SHELL = True
+          try:
+              rc = main(argv=[], root=td)
+          finally:
+              _IN_SHELL = False
+      if rc != 2 or "read no .tsx" not in (out.getvalue() + err.getvalue()):
+          bad.append("an empty corpus must refuse with exit 2 (rc=%d)" % rc)
+    return bad
 
+
+def self_test():
+    """Run SELF_TEST_CASES over scan_text; report every failure, not just the first."""
+    bad = _detector_and_verdict_failures() + _shell_case_failures()
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n" + "\n".join(bad) + "\n")
         return 2

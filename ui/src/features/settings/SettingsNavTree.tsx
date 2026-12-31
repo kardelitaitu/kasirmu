@@ -328,6 +328,55 @@ function renderTierBadge(
   );
 }
 
+// ── Flat-list keyboard navigation helpers ─────────────────────────
+// Extracted from the keydown handler so the scope rules and the
+// destination arithmetic are readable (and gradable) on their own.
+
+/** True when focus is on a form field: typing must not move the nav. */
+function isFormFieldTarget(target: Node | null): boolean {
+  const tEl = target as HTMLElement | null;
+  return !!tEl && (tEl.tagName === 'INPUT' || tEl.tagName === 'SELECT'
+    || tEl.tagName === 'TEXTAREA' || tEl.isContentEditable);
+}
+
+/**
+ * Scope for arrow/Home/End navigation: only events originating inside the
+ * sidebar, or when no specific control is focused (document / body), so
+ * the handler never hijacks arrow keys while focus rests elsewhere.
+ */
+function isNavKeyEventInScope(target: Node | null, sidebar: HTMLElement | null): boolean {
+  const inSidebar = !!sidebar && (target === sidebar
+    || (target != null && sidebar.contains(target)));
+  const noFocus = target === null || target === document
+    || target === document.body || target === document.documentElement;
+  return inSidebar || noFocus;
+}
+
+/**
+ * Destination key for a nav keypress, in the flat visible order.
+ * `undefined` = not a nav key (or nothing to navigate); `null` = a nav
+ * key that is handled but has no destination.
+ */
+function navKeyDestination(
+  key: string,
+  flatKeys: string[],
+  activeSection: string,
+): string | null | undefined {
+  // P60-2b: Guard against empty search results
+  if (flatKeys.length === 0) return undefined;
+  const idx = flatKeys.indexOf(activeSection);
+  if (idx === -1) return undefined;
+  if (key === 'Home') return flatKeys[0] ?? null;
+  if (key === 'End') return flatKeys[flatKeys.length - 1] ?? null;
+  if (key === 'ArrowDown' || key === 'ArrowUp') {
+    const next = key === 'ArrowDown'
+      ? (idx + 1) % flatKeys.length
+      : (idx - 1 + flatKeys.length) % flatKeys.length;
+    return flatKeys[next] ?? null;
+  }
+  return undefined;
+}
+
 // ── Component ─────────────────────────────────────────────────────
 
 const SettingsNavTree = function SettingsNavTree({
@@ -642,47 +691,12 @@ const SettingsNavTree = function SettingsNavTree({
 
     function handleKeyDown(e: KeyboardEvent) {
       const target = e.target as Node | null;
-      const tEl = target as HTMLElement | null;
-      // Skip when focus is on a form field (typing must not move the nav).
-      if (tEl && (tEl.tagName === 'INPUT' || tEl.tagName === 'SELECT' || tEl.tagName === 'TEXTAREA' || tEl.isContentEditable)) return;
-
-      // Scope: only act for events originating inside the sidebar, or when no
-      // specific control is focused (document / body). This prevents the handler
-      // from hijacking arrow keys while focus rests on a control elsewhere.
-      const sidebar = sidebarRef.current;
-      const inSidebar = !!sidebar && (target === sidebar || (target != null && sidebar.contains(target)));
-      const noFocus = target === null || target === document || target === document.body || target === document.documentElement;
-      if (!inSidebar && !noFocus) return;
-
-      // P60-2b: Guard against empty search results
-      if (flatKeys.length === 0) return;
-
-      const idx = flatKeys.indexOf(activeSection);
-      if (idx === -1) return;
-
-      // Home / End → first / last item
-      if (e.key === 'Home') {
-        e.preventDefault();
-        if (flatKeys[0]) onNavigate(flatKeys[0]);
-        return;
-      }
-      if (e.key === 'End') {
-        e.preventDefault();
-        const lastKey = flatKeys[flatKeys.length - 1];
-        if (lastKey) onNavigate(lastKey);
-        return;
-      }
-
-      // ArrowDown / ArrowUp → cycle the flat visible order
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const next = e.key === 'ArrowDown'
-          ? (idx + 1) % flatKeys.length
-          : (idx - 1 + flatKeys.length) % flatKeys.length;
-        const nextKey = flatKeys[next];
-        if (!nextKey) return;
-        onNavigate(nextKey);
-      }
+      if (isFormFieldTarget(target)) return;
+      if (!isNavKeyEventInScope(target, sidebarRef.current)) return;
+      const destination = navKeyDestination(e.key, flatKeys, activeSection);
+      if (destination === undefined) return;
+      e.preventDefault();
+      if (destination) onNavigate(destination);
     }
 
     document.addEventListener('keydown', handleKeyDown);

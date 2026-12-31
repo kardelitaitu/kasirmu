@@ -613,14 +613,16 @@ impl Store<'_> {
                 RefundLedger::Explicit(tenders, returns_account_id, tender_accounts) => {
                     crate::ledger_store::post_refund_journal_in_tx(
                         &tx,
-                        tenant_id,
-                        &refund.id,
-                        &refund.sale_id,
-                        &cur_str,
-                        refund.total.minor_units,
-                        tenders,
-                        returns_account_id,
-                        tender_accounts,
+                        crate::ledger::RefundJournalParams {
+                            tenant_id,
+                            refund_id: &refund.id,
+                            sale_id: &refund.sale_id,
+                            currency: &cur_str,
+                            refund_total_minor: refund.total.minor_units,
+                            tenders,
+                            returns_account_id,
+                            tender_accounts,
+                        },
                     )
                 }
                 RefundLedger::Mapped(tenders) => {
@@ -636,7 +638,7 @@ impl Store<'_> {
                 }
             }
             .map_err(|error| CoreError::Validation {
-                field: "ledger".into(),
+                field: "ledger",
                 message: error.to_string(),
             })?;
         }

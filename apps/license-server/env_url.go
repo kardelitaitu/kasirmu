@@ -55,8 +55,7 @@ func parseEnvURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+	if err != nil || hasForbiddenURLParts(u) {
 		return nil, false
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
@@ -65,27 +64,14 @@ func parseEnvURL(raw string) (*url.URL, bool) {
 	if u.Hostname() == "" {
 		return nil, false
 	}
-	if port := u.Port(); port != "" {
-		// Canonical decimal only: a leading-zero port (":0443",
-		// ":03099") is refused rather than normalized, so the origin
-		// string handed to the HTTP client names exactly the port
-		// that was validated — no downstream parser gets to read it
-		// as a different number.
-		if len(port) > 1 && port[0] == '0' {
-			return nil, false
-		}
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return nil, false
-		}
+	if !validEnvURLPort(u.Port()) {
+		return nil, false
 	}
 	// Dot segments can route the request to a different path than the
 	// one the shape checks below validated ("/pfx/../admin", a Discord
 	// token of ".."); legitimate env values never need them.
-	for _, segment := range strings.Split(u.Path, "/") {
-		if segment == "." || segment == ".." {
-			return nil, false
-		}
+	if hasDotSegment(u.Path) {
+		return nil, false
 	}
 	// An escaped path can smuggle a different path past the shape
 	// checks below than the one the server routes on; the legitimate
@@ -94,6 +80,39 @@ func parseEnvURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	return u, true
+}
+
+// hasForbiddenURLParts reports whether u carries any part an env URL
+// must not: opaque form, missing host, userinfo, query, or fragment.
+func hasForbiddenURLParts(u *url.URL) bool {
+	return u.Opaque != "" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != ""
+}
+
+// validEnvURLPort reports whether port is empty or a canonical decimal
+// port in range. A leading-zero port (":0443", ":03099") is refused
+// rather than normalized, so the origin string handed to the HTTP
+// client names exactly the port that was validated — no downstream
+// parser gets to read it as a different number.
+func validEnvURLPort(port string) bool {
+	if port == "" {
+		return true
+	}
+	if len(port) > 1 && port[0] == '0' {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+// hasDotSegment reports whether path contains a "." or ".." segment.
+func hasDotSegment(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // isLoopbackHost reports whether host is localhost or a loopback IP

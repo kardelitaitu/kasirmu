@@ -39,7 +39,9 @@ use foundation::webhook_destination::{IpClass, classify_ip};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use crate::webhook_destination::{DestinationClass, validate_destination_shape};
+use crate::webhook_destination::{
+    DestinationClass, ValidatedDestination, validate_destination_shape,
+};
 
 /// Total per-attempt timeout (ADR-89 D5).
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -313,6 +315,46 @@ impl<R: Resolver> ReqwestSender<R> {
                 };
             }
         };
+        let (addrs, literal) = match self.vetted_addrs(&req, &destination).await {
+            Ok(vetted) => vetted,
+            Err(outcome) => return outcome,
+        };
+        let client = match pinned_client(&destination, &addrs, literal) {
+            Ok(client) => client,
+            Err(outcome) => return outcome,
+        };
+        let signature = signature_header(&req.secret, &req.body, req.now);
+        let sent = client
+            .post(&destination.url)
+            .header("Content-Type", "application/json")
+            .header("X-OZ-Event", &req.event_type)
+            .header("X-OZ-Event-Id", &req.event_id)
+            .header("X-OZ-Delivery-Id", &req.delivery_id)
+            .header("X-OZ-Store-Id", store_header)
+            .header("X-OZ-Signature", signature)
+            .body(req.body)
+            .send()
+            .await;
+        let resp = match sent {
+            Ok(resp) => resp,
+            Err(e) => {
+                return SendOutcome::Transport {
+                    code: if e.is_timeout() {
+                        "timeout"
+                    } else {
+                        "connect_failed"
+                    },
+                };
+            }
+        };
+        outcome_from_response(resp, req.now).await
+    }
+
+    async fn vetted_addrs(
+        &self,
+        req: &SendRequest,
+        destination: &ValidatedDestination,
+    ) -> Result<(Vec<SocketAddr>, bool), SendOutcome> {
         let scheme = if destination.url.starts_with("https://") {
             "https"
         } else {
@@ -329,20 +371,20 @@ impl<R: Resolver> ReqwestSender<R> {
             {
                 Ok(Ok(answers)) => answers,
                 Ok(Err(())) | Err(_) => {
-                    return SendOutcome::Transport {
+                    return Err(SendOutcome::Transport {
                         code: "unresolvable",
-                    };
+                    });
                 }
             },
         };
         if let Err(code) = classify_answers(req.class, scheme, &answers) {
             // An empty answer set is a resolution failure, not a
             // policy refusal; keep the ledger code honest.
-            return if code == "unresolvable" {
+            return Err(if code == "unresolvable" {
                 SendOutcome::Transport { code }
             } else {
                 SendOutcome::Refused { code }
-            };
+            });
         }
         let mut addrs: Vec<SocketAddr> = answers
             .iter()
@@ -350,71 +392,58 @@ impl<R: Resolver> ReqwestSender<R> {
             .collect();
         addrs.sort();
         addrs.dedup();
+        Ok((addrs, literal.is_some()))
+    }
+}
 
-        let mut builder = reqwest::Client::builder()
-            .timeout(SEND_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy();
-        if literal.is_none() {
-            // Pin every vetted address; the client must not resolve
-            // again (that second resolution is the rebind window).
-            builder = builder.resolve_to_addrs(&destination.host, &addrs);
+fn pinned_client(
+    destination: &ValidatedDestination,
+    addrs: &[SocketAddr],
+    literal: bool,
+) -> Result<reqwest::Client, SendOutcome> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(SEND_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
+    if !literal {
+        // Pin every vetted address; the client must not resolve
+        // again (that second resolution is the rebind window).
+        builder = builder.resolve_to_addrs(&destination.host, addrs);
+    }
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(_) => {
+            return Err(SendOutcome::Transport {
+                code: "client_build_failed",
+            });
         }
-        let client = match builder.build() {
-            Ok(c) => c,
-            Err(_) => {
-                return SendOutcome::Transport {
-                    code: "client_build_failed",
-                };
-            }
-        };
-        let signature = signature_header(&req.secret, &req.body, req.now);
-        let sent = client
-            .post(&destination.url)
-            .header("Content-Type", "application/json")
-            .header("X-OZ-Event", &req.event_type)
-            .header("X-OZ-Event-Id", &req.event_id)
-            .header("X-OZ-Delivery-Id", &req.delivery_id)
-            .header("X-OZ-Store-Id", store_header)
-            .header("X-OZ-Signature", signature)
-            .body(req.body)
-            .send()
-            .await;
-        let mut resp = match sent {
-            Ok(resp) => resp,
-            Err(e) => {
-                return SendOutcome::Transport {
-                    code: if e.is_timeout() {
-                        "timeout"
-                    } else {
-                        "connect_failed"
-                    },
-                };
-            }
-        };
-        let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| parse_retry_after(v, req.now));
-        // Read at most the cap and discard; success is decided by
-        // status, and a body-read error after a 2xx must not retry
-        // an already-delivered event.
-        let mut total = 0usize;
-        while let Ok(Some(chunk)) = resp.chunk().await {
-            total += chunk.len();
-            if total >= MAX_RESPONSE_BYTES {
-                break;
-            }
+    };
+    Ok(client)
+}
+
+async fn outcome_from_response(mut resp: reqwest::Response, now: DateTime<Utc>) -> SendOutcome {
+    let status = resp.status().as_u16();
+    let retry_after = resp
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| parse_retry_after(v, now));
+    // Read at most the cap and discard; success is decided by
+    // status, and a body-read error after a 2xx must not retry
+    // an already-delivered event.
+    let mut total = 0usize;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        total += chunk.len();
+        if total >= MAX_RESPONSE_BYTES {
+            break;
         }
-        if (200..300).contains(&status) {
-            SendOutcome::Delivered { status }
-        } else {
-            SendOutcome::HttpFailure {
-                status,
-                retry_after,
-            }
+    }
+    if (200..300).contains(&status) {
+        SendOutcome::Delivered { status }
+    } else {
+        SendOutcome::HttpFailure {
+            status,
+            retry_after,
         }
     }
 }

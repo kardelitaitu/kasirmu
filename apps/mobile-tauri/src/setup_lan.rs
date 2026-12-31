@@ -52,7 +52,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
     let image_cache_dir = crate::image_download::resolve_image_download_cache_dir(
         state.app.as_ref().map(|h| h.path().app_cache_dir()),
     );
-    drop(state);
+    // `state` is a borrowed guard with no Drop; it ends here.
     // ── Background image download daemon (spec 0046b §3.7) ──
     // Computes the missing-hash set at each cycle (referenced
     // minus present on disk) and downloads primaries first,

@@ -93,27 +93,38 @@ def check_text(name: str, text: str, commands: list[str]) -> list[str]:
 
 def check_registry(name: str, text: str, src: str | None = None) -> list[str]:
     """PILOT_COMMANDS == collect_commands! == generated; events likewise."""
+    # The registry splits across ipc_specta*.rs siblings on both shells:
+    # collect_commands! in ipc_specta_builder.rs, PILOT_COMMANDS in
+    # ipc_specta.rs (local) or ipc_specta_pilot.rs (desktop, main). Grade
+    # every PILOT_COMMANDS definition across the siblings (union), anchored
+    # on the typed definition so doc mentions and re-exports cannot shadow
+    # the registry. The src parameter lets the self-test grade a synthetic registry.
     if src is None:
-        # The registry splits across ipc_specta*.rs siblings (builder in
-        # ipc_specta_builder.rs since the 1000-line split, both shells);
-        # PILOT_COMMANDS stays in ipc_specta.rs, which sorts first.
         shell = ROOT / SHELLS[name]
-        src = "\n".join(f.read_text() for f in sorted(shell.parent.glob("ipc_specta*.rs")))
-    # Anchored on the definition/macro bracket so doc mentions of
-    # PILOT_COMMANDS / collect_commands! cannot shadow the registry.
+        texts = [f.read_text()
+                 for f in sorted(shell.parent.glob("ipc_specta*.rs"))]
+        src = "\n".join(texts)
+    else:
+        texts = [src]
+    pilot = set()
+    pilot_found = False
+    for sibling_text in texts:
+        for match in re.finditer(
+                r"(?:const\s+)?PILOT_COMMANDS\s*:[^=]*=\s*&\[(.*?)\];",
+                sibling_text, re.S):
+            pilot_found = True
+            pilot |= set(re.findall(r'"([a-z0-9_]+)"', match.group(1)))
+    collect_m = re.search(r"collect_commands!\[(.*?)\]\)", src, re.S)
     # A registry source with no definition at all is a finding, not a
     # crash: .group(1) on a failed search raised AttributeError, so the
     # gate died with a traceback naming neither shell nor registry.
-    pilot_m = re.search(r"PILOT_COMMANDS[^=]*=\s*&\[(.*?)\];", src, re.S)
-    collect_m = re.search(r"collect_commands!\[(.*?)\]\)", src, re.S)
     errs = []
-    if pilot_m is None:
+    if not pilot_found:
         errs.append(f"{name}: no PILOT_COMMANDS definition in registry source")
     if collect_m is None:
         errs.append(f"{name}: no collect_commands! invocation in registry source")
     if errs:
         return errs
-    pilot = set(re.findall(r'"([a-z0-9_]+)"', pilot_m.group(1)))
     collect = set(re.findall(r"commands::\w+::([a-z0-9_]+)", collect_m.group(1)))
     generated = set(re.findall(r'__TAURI_INVOKE(?:<[^>]*>)?\("([a-z0-9_]+)"', text))
     if pilot != collect:

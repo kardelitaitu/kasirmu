@@ -946,7 +946,7 @@ fn fire_snapshot_single_huge_callback_error_is_truncated() {
 fn mutation_pin_clone_depth_cap_is_exact_for_values_and_keys() {
     let lua = make_lua();
     let wrapped = |wraps: usize| -> Value {
-        lua.load(&format!(
+        lua.load(format!(
             "local t = {{ leaf = 1 }} for _ = 1, {wraps} do t = {{ child = t }} end return t"
         ))
         .eval::<Value>()

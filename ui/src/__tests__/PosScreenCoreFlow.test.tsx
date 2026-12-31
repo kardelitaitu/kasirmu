@@ -2702,11 +2702,13 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
   // ── Undo must restore the line WHERE IT WAS ─────────────────────────
   //
-  // `handleUndoRemove` re-inserts with `setLines((prev) => [popped, ...prev])`
-  // (usePosCartActions.ts:289) — always at the TOP. `useAnimatedUndoStack` stores
-  // the bare `CartLine` (getId is `line.id`) and `CartLine` has no position field
-  // (types/domain.ts:109-128), so the original index is not recorded anywhere and
-  // cannot be restored.
+  // `handleUndoRemove` used to re-insert at the TOP: `CartLine` has no
+  // position field, so the original index was recorded nowhere. The undo
+  // stack now carries the removed line's index and the id of the line above
+  // it, captured synchronously from the rendered list at removal time --
+  // capturing it inside the `setLines` updater instead reintroduced this
+  // defect intermittently, because React only runs an updater eagerly when
+  // no update is pending (see `handleRemoveLine`).
   //
   // WHY IT MATTERS ON A RESTAURANT TICKET: line order is the order the items were
   // added, and the kitchen reads the ticket top-down. Removing the 3rd of 5 lines

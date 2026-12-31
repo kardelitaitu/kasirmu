@@ -31,7 +31,8 @@ pub use foundation::topology_revision::{
 };
 
 /// Tenant default, following the per-command-module convention in
-/// `commands/memo.rs:33` and `commands/legal_entities.rs:17`.
+/// `apps/desktop-tauri/src/commands/memo.rs:46` and
+/// `apps/desktop-tauri/src/commands/legal_entities.rs:13-15`.
 ///
 /// `topology_revisions.tenant_id` is stamped but the table is deliberately NOT
 /// in `RLS_TABLES` yet — exactly where `memo_revisions` sits. Enabling RLS is a

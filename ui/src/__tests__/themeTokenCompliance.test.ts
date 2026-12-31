@@ -186,10 +186,9 @@ const EXEMPT_VALUES = new Set([
 const ZERO_RE = /^0(px|rem|em|%|vh|vw|vmin|vmax|cm|mm|in|pt|pc)?$/;
 const GRADIENT_RE = /^(linear-gradient|radial-gradient|conic-gradient|repeating-linear-gradient|repeating-radial-gradient|repeating-conic-gradient)/;
 const INSET_ZERO_RE = /^inset\s+0$/;
-/** Check if a value string should be exempted from token enforcement. */
-function isExemptValue(value: string): boolean {
-  const trimmed = value.trim().toLowerCase();
-
+/** Exempt by shape alone: zero, a listed keyword, a gradient, a percentage,
+ *  a sub-token fraction, or a dynamic/reference function. */
+function isExemptValueShape(trimmed: string): boolean {
   // Zero-length values are universal
   if (ZERO_RE.test(trimmed)) return true;
   // Exempt set
@@ -206,16 +205,6 @@ function isExemptValue(value: string): boolean {
   // e.g. 0.0625rem (1px), 0.125rem (2px), 0.03125rem (0.5px hairline)
   if (/^0\.(03125|0625|125|1875|25)(px|rem|em)?$/i.test(trimmed)) return true;
 
-  // Negative or positive sub-token spacing values (<10px or <0.75rem) used for
-  // functional positioning: tooltip arrows (-9px), icon alignment (-0.5px),
-  // sr-only (-1px), dropdown gaps (1px), QR grid gaps (1px).
-  if (/^-?\d+(\.\d+)?(px|rem|em)$/.test(trimmed)) {
-    const absVal = Math.abs(parseFloat(trimmed));
-    const unit = trimmed.replace(/[-\d.]/g, '');
-    if (unit === 'px' && absVal <= 10) return true;
-    if ((unit === 'rem' || unit === 'em') && absVal <= 0.75) return true;
-  }
-
   // calc(), min(), max(), clamp(), env() — these are dynamic
   if (/^(calc|min|max|clamp|env)\(/.test(trimmed)) return true;
 
@@ -228,6 +217,28 @@ function isExemptValue(value: string): boolean {
   // currentColor used in box-shadow functional borders (inset borders on badges)
   // trimmed is lowercased, so check for lowercase 'currentcolor'
   if (trimmed.includes('currentcolor')) return true;
+
+  return false;
+}
+
+/** Negative or positive sub-token spacing values (<10px or <0.75rem) used for
+ *  functional positioning: tooltip arrows (-9px), icon alignment (-0.5px),
+ *  sr-only (-1px), dropdown gaps (1px), QR grid gaps (1px). */
+function isSubTokenLength(trimmed: string): boolean {
+  if (!/^-?\d+(\.\d+)?(px|rem|em)$/.test(trimmed)) return false;
+  const absVal = Math.abs(parseFloat(trimmed));
+  const unit = trimmed.replace(/[-\d.]/g, '');
+  if (unit === 'px' && absVal <= 10) return true;
+  if ((unit === 'rem' || unit === 'em') && absVal <= 0.75) return true;
+  return false;
+}
+
+/** Check if a value string should be exempted from token enforcement. */
+function isExemptValue(value: string): boolean {
+  const trimmed = value.trim().toLowerCase();
+
+  if (isExemptValueShape(trimmed)) return true;
+  if (isSubTokenLength(trimmed)) return true;
 
   // Hex colours used in SVG stroke/fill on non-color-token properties
   if (/^#[0-9a-f]{3,8}$/i.test(trimmed)) return false; // hex colours are violations unless exempted below
@@ -274,6 +285,210 @@ const SPACING_PROPERTIES = new Set([
   'scroll-margin', 'scroll-padding',
 ]);
 
+/** One declaration under grading, with where it was found. */
+interface DeclarationContext {
+  filePath: string;
+  line: number;
+  property: string;
+  value: string;
+}
+
+/** A checker's verdict: a violation, 'handled' (this property's check ran and
+ *  no later check may grade it), or null (not this checker's property). */
+type DeclarationCheck = Violation | 'handled' | null;
+
+function declarationViolation(ctx: DeclarationContext, reason: string): Violation {
+  return {
+    file: ctx.filePath,
+    line: ctx.line,
+    property: ctx.property,
+    value: ctx.value.slice(0, 80),
+    reason,
+  };
+}
+
+/** Split one raw declaration into property/value, or null when it is not one. */
+function parseDeclaration(decl: string): { trimmed: string; property: string; value: string } | null {
+  const trimmed = decl.trim();
+  if (!trimmed) return null;
+
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx < 0) return null;
+
+  const property = trimmed.slice(0, colonIdx).trim();
+  // `!important` is a cascade flag, not part of the value, so it is stripped
+  // ONCE here and every comparison below (isDesignToken / isExemptValue / the
+  // `value !== 'none'` and `/^\d/` tests) sees the bare value. Without this the
+  // scanner is blind to the flag: `box-shadow: none !important` read as a
+  // hardcoded shadow while `transition: none !important` and
+  // `transform: none !important` only escaped because those properties sit in
+  // NON_TOKEN_PROPS — the escape was a property accident, not a value reading.
+  // The strip is strictly PERMISSIVE: every exemption below is an exact-match
+  // or prefix test, so removing the suffix can only turn a violation into a
+  // pass, never the reverse.
+  const value = trimmed.slice(colonIdx + 1).replace(/!\s*important\s*$/i, '').trim();
+  return { trimmed, property, value };
+}
+
+/** Vendor-prefixed properties are skipped, except the colour/shadow ones. */
+function isSkippedVendorProperty(property: string): boolean {
+  // Skip vendor-prefixed properties (except -webkit-appearance which is covered)
+  if (property.startsWith('-webkit-') || property.startsWith('-moz-') || property.startsWith('-ms-') || property.startsWith('-o-')) {
+    // Still check colour on -webkit-text-fill-color etc
+    if (!property.includes('color') && !property.includes('shadow')) return true;
+  }
+  return false;
+}
+
+/** Exempt font-size: 16px (root rem base), relative em values, and common icon sizes. */
+function isExemptFontSize(property: string, value: string): boolean {
+  if (property !== 'font-size') return false;
+  return value === '16px' || /^\d+(\.\d+)?em$/.test(value) || value === '2rem';
+}
+
+/** Whether a declaration is exempt from grading before any property check. */
+function isSkippedDeclaration(property: string, value: string): boolean {
+  // Skip non-token-able properties
+  if (NON_TOKEN_PROPS.has(property)) return true;
+  if (isSkippedVendorProperty(property)) return true;
+
+  // Skip if value is already a var() reference
+  if (isDesignToken(value)) return true;
+
+  if (isExemptFontSize(property, value)) return true;
+
+  // Skip if value is exempt
+  if (isExemptValue(value)) return true;
+
+  // Skip if this is a multi-value with some var() refs and some constants
+  // e.g., `var(--shadow-glow, var(--shadow-2xl)), var(--shadow-sm)`
+  if (value.includes('var(--')) return true;
+
+  return false;
+}
+
+/** Check colours. A colour property with no hardcoded colour falls through
+ *  to the later checks, exactly as the inline version did. */
+function checkColourDeclaration(ctx: DeclarationContext): DeclarationCheck {
+  if (COLOR_PROPERTIES.has(ctx.property) && hasHardcodedColor(ctx.value)) {
+    return declarationViolation(ctx, 'Hardcoded colour should use --color-* token');
+  }
+  return null;
+}
+
+/** Check font-size. */
+function checkFontSizeDeclaration(ctx: DeclarationContext): DeclarationCheck {
+  if (ctx.property !== 'font-size') return null;
+  if (/^\d/.test(ctx.value) && !isDesignToken(ctx.value) && !isExemptValue(ctx.value)) {
+    return declarationViolation(ctx, 'Hardcoded font-size should use --text-* token');
+  }
+  return 'handled';
+}
+
+/** Check font-family. */
+function checkFontFamilyDeclaration(ctx: DeclarationContext): DeclarationCheck {
+  if (ctx.property !== 'font-family') return null;
+  if (!ctx.value.includes('var(--font-')) {
+    return declarationViolation(ctx, 'Hardcoded font-family should use --font-* token');
+  }
+  return 'handled';
+}
+
+/** Check border-radius. */
+function checkBorderRadiusDeclaration(ctx: DeclarationContext): DeclarationCheck {
+  const isRadius = ctx.property === 'border-radius'
+    || (ctx.property.startsWith('border-') && ctx.property.endsWith('-radius'));
+  if (!isRadius) return null;
+  if (/^\d/.test(ctx.value) && !isDesignToken(ctx.value) && !isExemptValue(ctx.value)) {
+    return declarationViolation(ctx, 'Hardcoded border-radius should use --radius-* token');
+  }
+  return 'handled';
+}
+
+/** Check box-shadow. */
+function checkShadowDeclaration(ctx: DeclarationContext): DeclarationCheck {
+  if (ctx.property !== 'box-shadow' && ctx.property !== 'text-shadow') return null;
+  if (!isDesignToken(ctx.value) && !isExemptValue(ctx.value) && ctx.value !== 'none') {
+    return declarationViolation(ctx, 'Hardcoded shadow should use --shadow-* token');
+  }
+  return 'handled';
+}
+
+/** Check spacing values that aren't `0`. */
+function checkSpacingDeclaration(ctx: DeclarationContext): DeclarationCheck {
+  if (!SPACING_PROPERTIES.has(ctx.property)) return null;
+  // Skip multi-value properties that include var() references
+  if (ctx.value.includes('var(--')) return 'handled';
+
+  // Check if value has a dimension that should use --space-* token
+  const hasUnitValue = /\d+(px|rem|em|%)/.test(ctx.value);
+  if (hasUnitValue && !isExemptValue(ctx.value)) {
+    // Skip if it's a simple `auto` or similar
+    if (EXEMPT_VALUES.has(ctx.value.trim().toLowerCase())) return 'handled';
+
+    // Check for multi-value with mix of tokens and hardcoded
+    const parts = ctx.value.split(/\s+/).filter(Boolean);
+    const allTokenOrExempt = parts.every(
+      (part) => isDesignToken(part) || isExemptValue(part),
+    );
+
+    if (!allTokenOrExempt && !ctx.value.includes('var(--')) {
+      return declarationViolation(ctx, 'Hardcoded spacing/dimension should use --space-* token');
+    }
+  }
+  return 'handled';
+}
+
+const DECLARATION_CHECKS: Array<(ctx: DeclarationContext) => DeclarationCheck> = [
+  checkColourDeclaration,
+  checkFontSizeDeclaration,
+  checkFontFamilyDeclaration,
+  checkBorderRadiusDeclaration,
+  checkShadowDeclaration,
+  checkSpacingDeclaration,
+];
+
+/** Grade one raw declaration; the violation it earns, or null. */
+function gradeDeclaration(filePath: string, content: string, decl: string): Violation | null {
+  const parsed = parseDeclaration(decl);
+  if (!parsed) return null;
+  const { trimmed, property, value } = parsed;
+
+  if (isSkippedDeclaration(property, value)) return null;
+
+  // Calculate line number for error reporting
+  const declPos = content.indexOf(trimmed);
+  const line = declPos >= 0
+    ? content.slice(0, declPos).split('\n').length
+    : 1;
+
+  const ctx: DeclarationContext = { filePath, line, property, value };
+  for (const check of DECLARATION_CHECKS) {
+    const verdict = check(ctx);
+    if (verdict === 'handled') return null;
+    if (verdict !== null) return verdict;
+  }
+  return null;
+}
+
+/** Whether a rule's selectors name something other than a style rule. */
+function isSkippedRuleSelectors(selectors: string): boolean {
+  // Skip @keyframes and @media wrappers (we scan their contents)
+  if (selectors.startsWith('@')) return true;
+
+  // Skip percentage selectors inside @keyframes (e.g. 0%, 70%, 100%)
+  // and the `from` / `to` keywords. These are animation keyframe stops,
+  // not real CSS selectors — their values are animation intermediates
+  // that don't need design-token compliance.
+  // Also handles compound selectors like `0%, 100%`.
+  if (/^(\d+%(\s*,\s*\d+%)*|from|to)$/.test(selectors)) return true;
+
+  // Skip custom property definitions (:root blocks and --token: value)
+  if (/:root|\[data-theme/.test(selectors)) return true;
+
+  return false;
+}
+
 /** Parse a CSS file and find potential token compliance violations. */
 function scanCSS(filePath: string): Violation[] {
   const content = readFileSync(filePath, 'utf-8');
@@ -290,170 +505,12 @@ function scanCSS(filePath: string): Violation[] {
     const selectors = rule.slice(0, braceIdx).trim();
     const body = rule.slice(braceIdx + 1, -1).trim();
 
-    // Skip @keyframes and @media wrappers (we scan their contents)
-    if (selectors.startsWith('@')) continue;
-
-    // Skip percentage selectors inside @keyframes (e.g. 0%, 70%, 100%)
-    // and the `from` / `to` keywords. These are animation keyframe stops,
-    // not real CSS selectors — their values are animation intermediates
-    // that don't need design-token compliance.
-    // Also handles compound selectors like `0%, 100%`.
-    if (/^(\d+%(\s*,\s*\d+%)*|from|to)$/.test(selectors)) continue;
-
-    // Skip custom property definitions (:root blocks and --token: value)
-    if (/:root|\[data-theme/.test(selectors)) continue;
+    if (isSkippedRuleSelectors(selectors)) continue;
 
     // Parse each CSS declaration in the body
-    const decls = body.split(';');
-    for (const decl of decls) {
-      const trimmed = decl.trim();
-      if (!trimmed) continue;
-
-      const colonIdx = trimmed.indexOf(':');
-      if (colonIdx < 0) continue;
-
-      const property = trimmed.slice(0, colonIdx).trim();
-      // `!important` is a cascade flag, not part of the value, so it is stripped
-      // ONCE here and every comparison below (isDesignToken / isExemptValue / the
-      // `value !== 'none'` and `/^\d/` tests) sees the bare value. Without this the
-      // scanner is blind to the flag: `box-shadow: none !important` read as a
-      // hardcoded shadow while `transition: none !important` and
-      // `transform: none !important` only escaped because those properties sit in
-      // NON_TOKEN_PROPS — the escape was a property accident, not a value reading.
-      // The strip is strictly PERMISSIVE: every exemption below is an exact-match
-      // or prefix test, so removing the suffix can only turn a violation into a
-      // pass, never the reverse.
-      const value = trimmed.slice(colonIdx + 1).replace(/!\s*important\s*$/i, '').trim();
-
-      // Skip non-token-able properties
-      if (NON_TOKEN_PROPS.has(property)) continue;
-
-      // Skip vendor-prefixed properties (except -webkit-appearance which is covered)
-      if (property.startsWith('-webkit-') || property.startsWith('-moz-') || property.startsWith('-ms-') || property.startsWith('-o-')) {
-        // Still check colour on -webkit-text-fill-color etc
-        if (!property.includes('color') && !property.includes('shadow')) continue;
-      }
-
-  // Skip if value is already a var() reference
-  if (isDesignToken(value)) continue;
-
-  // Exempt font-size: 16px (root rem base), relative em values, and common icon sizes
-  if (property === 'font-size') {
-    if (value === '16px' || /^\d+(\.\d+)?em$/.test(value) || value === '2rem') {
-      continue;
-    }
-  }
-
-      // Skip if value is exempt
-      if (isExemptValue(value)) continue;
-
-      // Skip if this is a multi-value with some var() refs and some constants
-      // e.g., `var(--shadow-glow, var(--shadow-2xl)), var(--shadow-sm)`
-      if (value.includes('var(--')) continue;
-
-      // Calculate line number for error reporting
-      const declPos = content.indexOf(trimmed);
-      const line = declPos >= 0
-        ? content.slice(0, declPos).split('\n').length
-        : 1;
-
-      // Check colours
-      if (COLOR_PROPERTIES.has(property) && hasHardcodedColor(value)) {
-        violations.push({
-          file: filePath,
-          line,
-          property,
-          value: value.slice(0, 80),
-          reason: 'Hardcoded colour should use --color-* token',
-        });
-        continue;
-      }
-
-      // Check font-size
-      if (property === 'font-size') {
-        if (/^\d/.test(value) && !isDesignToken(value) && !isExemptValue(value)) {
-          violations.push({
-            file: filePath,
-            line,
-            property,
-            value: value.slice(0, 80),
-            reason: 'Hardcoded font-size should use --text-* token',
-          });
-        }
-        continue;
-      }
-
-      // Check font-family
-      if (property === 'font-family') {
-        if (!value.includes('var(--font-')) {
-          violations.push({
-            file: filePath,
-            line,
-            property,
-            value: value.slice(0, 80),
-            reason: 'Hardcoded font-family should use --font-* token',
-          });
-        }
-        continue;
-      }
-
-      // Check border-radius
-      if (property === 'border-radius' || property.startsWith('border-') && property.endsWith('-radius')) {
-        if (/^\d/.test(value) && !isDesignToken(value) && !isExemptValue(value)) {
-          violations.push({
-            file: filePath,
-            line,
-            property,
-            value: value.slice(0, 80),
-            reason: 'Hardcoded border-radius should use --radius-* token',
-          });
-        }
-        continue;
-      }
-
-      // Check box-shadow
-      if (property === 'box-shadow' || property === 'text-shadow') {
-        if (!isDesignToken(value) && !isExemptValue(value) && value !== 'none') {
-          violations.push({
-            file: filePath,
-            line,
-            property,
-            value: value.slice(0, 80),
-            reason: 'Hardcoded shadow should use --shadow-* token',
-          });
-        }
-        continue;
-      }
-
-      // Check spacing values that aren't `0`
-      if (SPACING_PROPERTIES.has(property)) {
-        // Skip multi-value properties that include var() references
-        if (value.includes('var(--')) continue;
-
-        // Check if value has a dimension that should use --space-* token
-        const hasUnitValue = /\d+(px|rem|em|%)/.test(value);
-        if (hasUnitValue && !isExemptValue(value)) {
-          // Skip if it's a simple `auto` or similar
-          if (EXEMPT_VALUES.has(value.trim().toLowerCase())) continue;
-
-          // Check for multi-value with mix of tokens and hardcoded
-          const parts = value.split(/\s+/).filter(Boolean);
-          const allTokenOrExempt = parts.every(
-            (p) => isDesignToken(p) || isExemptValue(p),
-          );
-
-          if (!allTokenOrExempt && !value.includes('var(--')) {
-            violations.push({
-              file: filePath,
-              line,
-              property,
-              value: value.slice(0, 80),
-              reason: 'Hardcoded spacing/dimension should use --space-* token',
-            });
-          }
-        }
-        continue;
-      }
+    for (const decl of body.split(';')) {
+      const violation = gradeDeclaration(filePath, content, decl);
+      if (violation) violations.push(violation);
     }
   }
 
@@ -1139,7 +1196,7 @@ function shellFontSrc(): ShellFontSrc[] {
   const out: ShellFontSrc[] = [];
   for (const s of SHELL_CONFIGS) {
     if (!existsSync(s.file)) continue;
-    let sec: Record<string, unknown> = {};
+    let sec: Record<string, unknown>;
     try {
       sec = (JSON.parse(readFileSync(s.file, 'utf-8'))?.app?.security ?? {}) as Record<string, unknown>;
     } catch {
@@ -2442,7 +2499,7 @@ const JS_WALK_ABANDONED: { dir: string; reason: string }[] = [];
 /** .ts/.tsx under dir -- production code only: no __tests__, no *.test.*, no spec. */
 function collectScriptFiles(dir: string): string[] {
   const out: string[] = [];
-  let entries: Dirent[] = [];
+  let entries: Dirent[];
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch (e) {

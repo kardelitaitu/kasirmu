@@ -244,12 +244,15 @@ impl<'a> SalesRepository<'a> {
     /// figure that never existed. Checked sums, refused pre-write,
     /// after the per-line guards so their field errors win.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
-        kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
-            kasirmu_core::CoreError::Validation { field, message } => {
-                SalesError::Validation { field, message }
-            }
-            other => SalesError::validation("sale", other.to_string()),
-        })?;
+        // The money/qty sign-and-ceiling class, shared with every other
+        // sale door rather than restated: coherence alone (parts agreeing
+        // with each other) let a negative total land verbatim.
+        // `validate_sale_money` is the non-positive-qty rule plus
+        // `validate_sale_charges` (sign, ceiling, discount range, tender
+        // and base-conversion coherence), so this door refuses exactly
+        // what the kasirmu-core settlement doors refuse.
+        foundation::sales::validate_sale_money(sale)
+            .map_err(|e| SalesError::validation(e.field, e.message))?;
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
             return Err(SalesError::validation(
                 "line_count",

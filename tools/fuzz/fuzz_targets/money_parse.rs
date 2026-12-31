@@ -208,17 +208,27 @@ impl<'de> serde::Deserialize<'de> for MoneyFields {
             {
                 let mut fields = MoneyFields::default();
                 while let Some(key) = access.next_key::<String>()? {
-                    let value = access.next_value::<serde_json::Value>()?;
                     match key.as_str() {
                         "minor_units" => {
                             fields.minor_count += 1;
-                            fields.minor_units = Some(value);
+                            fields.minor_units = Some(access.next_value::<serde_json::Value>()?);
                         }
                         "currency" => {
                             fields.currency_count += 1;
-                            fields.currency = Some(value);
+                            fields.currency = Some(access.next_value::<serde_json::Value>()?);
                         }
-                        _ => fields.unknown_count += 1,
+                        // Unknown fields are skipped unmaterialised,
+                        // exactly as production's `Money` deserializer
+                        // skips them: that skip accepts numbers
+                        // outside `f64` range, lone-surrogate
+                        // escapes, and deep nesting that a `Value`
+                        // parse refuses, so materialising one here
+                        // would make the census (and the verdicts
+                        // derived from it) stricter than the door.
+                        _ => {
+                            fields.unknown_count += 1;
+                            access.next_value::<serde::de::IgnoredAny>()?;
+                        }
                     }
                 }
                 Ok(fields)
@@ -377,7 +387,14 @@ fuzz_target!(|data: &[u8]| {
                 "money with missing/duplicate/invalid known field must refuse: {s:?}"
             );
         }
-        if value.is_none() {
+        // A `Value` re-parse can refuse an object production
+        // accepts when an unknown field carries a value only the
+        // ignored-any skip tolerates (see the census above); the
+        // census succeeding proves the input is such an object,
+        // and the known-field verdicts above already judge it.
+        // Only when neither reading parses is the input non-JSON
+        // (or a known field unreadable, which also refuses).
+        if value.is_none() && fields.is_none() {
             assert!(
                 serde_json::from_str::<Money>(s).is_err(),
                 "non-JSON money must refuse: {s:?}"

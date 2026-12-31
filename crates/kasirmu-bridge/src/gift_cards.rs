@@ -1,46 +1,41 @@
-//! Gift card management — headless command bodies (Wave D / D4b).
+//! Gift card command doors — the tauri-free half of the shells'
+//! `commands/gift_cards.rs` (Wave D / D4b).
 //!
-//! CRUD operations for gift cards including:
-//! - Issue new gift cards with an initial balance
-//! - Look up cards by number or ID
-//! - List cards with optional filtering
-//! - Get current balance
-//! - Redeem (spend) card balance at POS
-//! - Top up (add value) to existing cards
-//! - Freeze/unfreeze cards (e.g., for fraud prevention)
+//! The balance DTO and pure `&Connection` bodies live in
+//! `modules_giftcards::commands` (PR 189 bridge-size repair,
+//! 2026-12-31) and are re-exported / delegated to below, so shell
+//! imports, Specta registration and wire shapes are unchanged. What
+//! stays here is the door wiring: the eight session-scoped
+//! operations (issue, look up, list, balance, redeem, top up,
+//! freeze, unfreeze), each consuming a
+//! [`BridgeCtx`](crate::ctx::BridgeCtx) and gating on its F-017
+//! permission before the store connection is locked. The module
+//! bodies return `CoreError`, mapped through `From<CoreError>` onto
+//! the exact `BridgeError::Core` variant they produced before.
 //!
 //! Shims in `apps/desktop-tauri/src/commands/gift_cards.rs` keep the
 //! exact `#[tauri::command]` names/signatures/`Result<_, AppError>`
 //! wire contract and delegate here.
 
-use serde::Serialize;
-
-use kasirmu_core::db::Store;
 use kasirmu_core::gift_card::{
     GiftCard, GiftCardFilter, GiftCardWithTransactions, IssueGiftCardInput, RedeemGiftCardResult,
 };
 use kasirmu_core::permissions;
+use modules_giftcards::commands;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-/// Result of a balance inquiry for a gift card.
-///
-/// Returned by `get_gift_card_balance` to show the card's
-/// current balance, currency, and active status.
-#[derive(Debug, Serialize, specta::Type)]
-pub struct BalanceResult {
-    /// Current balance in minor units (cents).
-    pub balance_minor: i64,
-    /// ISO-4217 currency code (e.g., "USD", "IDR").
-    pub currency: String,
-    /// Card status: "active", "frozen", or "redeemed".
-    pub status: String,
-}
-
-// ── Scoped variants (ADR #7) ────────────────────────────────────────
+// The balance DTO lives in `modules_giftcards::commands`;
+// re-exported here so shell imports and wire shapes are unchanged.
+pub use modules_giftcards::commands::BalanceResult;
 
 /// Issue a new gift card (scoped — requires valid session).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:issue`, and [`BridgeError::Core`] on store errors.
 pub async fn issue_gift_card_scoped(
     ctx: &BridgeCtx<'_>,
     input: IssueGiftCardInput,
@@ -53,13 +48,15 @@ pub async fn issue_gift_card_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.issue_gift_card(input)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    Ok(commands::run_issue_gift_card(&db, input)?)
 }
 
 /// Get a gift card by its card number or internal ID (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:manage`, and [`BridgeError::Core`] on store errors.
 pub async fn get_gift_card_scoped(
     ctx: &BridgeCtx<'_>,
     card_number_or_id: &str,
@@ -72,13 +69,15 @@ pub async fn get_gift_card_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.get_gift_card_detail(card_number_or_id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    Ok(commands::run_get_gift_card(&db, card_number_or_id)?)
 }
 
 /// List all gift cards with optional filtering by status (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:manage`, and [`BridgeError::Core`] on store errors.
 pub async fn list_gift_cards_scoped(
     ctx: &BridgeCtx<'_>,
     filter: GiftCardFilter,
@@ -91,13 +90,15 @@ pub async fn list_gift_cards_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.list_gift_cards(filter)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    Ok(commands::run_list_gift_cards(&db, filter)?)
 }
 
 /// Get the current balance of a gift card (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:manage`, and [`BridgeError::Core`] on store errors.
 pub async fn get_gift_card_balance_scoped(
     ctx: &BridgeCtx<'_>,
     card_number_or_id: &str,
@@ -110,19 +111,15 @@ pub async fn get_gift_card_balance_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.get_gift_card_balance(card_number_or_id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(
-        result.map(|(balance_minor, currency, status)| BalanceResult {
-            balance_minor,
-            currency,
-            status,
-        }),
-    )
+    Ok(commands::run_get_gift_card_balance(&db, card_number_or_id)?)
 }
 
 /// Redeem (spend) a gift card balance against a sale (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:redeem`, and [`BridgeError::Core`] on store errors.
 pub async fn redeem_gift_card_scoped(
     ctx: &BridgeCtx<'_>,
     card_number_or_id: &str,
@@ -138,28 +135,25 @@ pub async fn redeem_gift_card_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    // The caller supplies the currency it entered amount_minor in, and the store
-    // refuses a mismatch (round 247): a bare minor-unit integer means different
-    // money on a 0-exponent currency than on a 3-exponent one.
-    // ADR-82: the standalone lane refuses unconditionally today, so a
-    // `let result = ...?; drop(db); Ok(result)` tail would be dead
-    // lines no fixture can reach. Returning the mapped result
-    // directly keeps the refusal (and a future success, if the core
-    // lane ever reopens) on the one line every call executes; the
-    // lock guard lives until the call returns either way.
-    store
-        .redeem_gift_card_with_actor(
-            card_number_or_id,
-            amount_minor,
-            sale_id,
-            Some(currency),
-            &session.user_id,
-        )
-        .map_err(BridgeError::from)
+    // ADR-82: the standalone lane refuses unconditionally today; the
+    // mapped result returns directly, as before the move.
+    commands::run_redeem_gift_card(
+        &db,
+        card_number_or_id,
+        amount_minor,
+        currency,
+        sale_id,
+        &session.user_id,
+    )
+    .map_err(BridgeError::from)
 }
 
 /// Add value (top up) to an existing gift card (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:issue`, and [`BridgeError::Core`] on store errors.
 pub async fn top_up_gift_card_scoped(
     ctx: &BridgeCtx<'_>,
     card_number_or_id: &str,
@@ -174,13 +168,20 @@ pub async fn top_up_gift_card_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.top_up_gift_card(card_number_or_id, amount_minor, Some(currency))?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    Ok(commands::run_top_up_gift_card(
+        &db,
+        card_number_or_id,
+        amount_minor,
+        currency,
+    )?)
 }
 
 /// Freeze a gift card (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:manage`, and [`BridgeError::Core`] on store errors.
 pub async fn freeze_gift_card_scoped(
     ctx: &BridgeCtx<'_>,
     card_number_or_id: &str,
@@ -193,13 +194,15 @@ pub async fn freeze_gift_card_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.freeze_gift_card(card_number_or_id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    Ok(commands::run_freeze_gift_card(&db, card_number_or_id)?)
 }
 
 /// Unfreeze a previously frozen gift card (scoped).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `giftcards:manage`, and [`BridgeError::Core`] on store errors.
 pub async fn unfreeze_gift_card_scoped(
     ctx: &BridgeCtx<'_>,
     card_number_or_id: &str,
@@ -212,10 +215,7 @@ pub async fn unfreeze_gift_card_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let result = store.unfreeze_gift_card(card_number_or_id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(result)
+    Ok(commands::run_unfreeze_gift_card(&db, card_number_or_id)?)
 }
 
 #[cfg(test)]

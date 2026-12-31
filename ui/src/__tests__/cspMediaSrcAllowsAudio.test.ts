@@ -76,7 +76,7 @@ function shellMediaSrc(): Clause[] {
   const out: Clause[] = [];
   for (const s of SHELL_CONFIGS) {
     if (!existsSync(s.file)) continue;
-    let sec: Record<string, unknown> = {};
+    let sec: Record<string, unknown>;
     try {
       sec = JSON.parse(readFileSync(s.file, 'utf-8')) as Record<string, unknown>;
     } catch {

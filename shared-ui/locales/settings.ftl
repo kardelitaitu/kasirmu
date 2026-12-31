@@ -1558,6 +1558,7 @@ settings-ledger-posting-off = Posting is OFF: no active revenue mapping, so chec
 settings-ledger-mappings-empty = No mappings configured yet.
 settings-ledger-col-purpose = Purpose
 settings-ledger-col-method = Tender method
+settings-ledger-method-placeholder = e.g. cash
 settings-ledger-col-account = Account
 settings-ledger-col-actions = Actions
 settings-ledger-purpose-revenue = Revenue

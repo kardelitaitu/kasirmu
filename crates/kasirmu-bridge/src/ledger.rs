@@ -13,6 +13,7 @@
 
 use chrono::{Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use kasirmu_core::ledger::Account;
+use kasirmu_core::ledger_journals::{JournalDetail, journal_detail, reverse_journal};
 use kasirmu_core::ledger_mapping::{
     LedgerAccountMapping, LedgerMappingKey, list_ledger_account_mappings,
     set_ledger_account_mapping_active, upsert_ledger_account_mapping,
@@ -21,7 +22,6 @@ use kasirmu_core::ledger_reports::{
     BalanceSheet, IncomeStatement, TrialBalanceRow, balance_sheet, income_statement, trial_balance,
 };
 use kasirmu_core::ledger_seed::seed_chart_of_accounts;
-use kasirmu_core::ledger_journals::{JournalDetail, journal_detail, reverse_journal};
 use kasirmu_core::ledger_store::{JournalSummary, PostStatus, list_accounts, list_journals};
 use kasirmu_core::{Settings, permissions};
 use serde::{Deserialize, Serialize};
@@ -341,6 +341,8 @@ impl LedgerBalanceSheetDto {
 fn day_start(date: &str) -> Result<chrono::DateTime<Utc>, BridgeError> {
     let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
         .map_err(|_| BridgeError::Invalid(format!("invalid date {date:?}: expected YYYY-MM-DD")))?;
+    // INVARIANT: 00:00:00 is a valid time on every NaiveDate, so
+    // and_hms_opt(0, 0, 0) cannot return None for a parsed date.
     Ok(Utc.from_utc_datetime(&parsed.and_hms_opt(0, 0, 0).expect("midnight is valid")))
 }
 
@@ -650,8 +652,8 @@ pub async fn list_ledger_journals_scoped(
     let currency = store_currency(&db)?;
     let limit = args.limit.unwrap_or(50).clamp(1, 200);
     let offset = args.offset.unwrap_or(0);
-    let journals = list_journals(&db, DEFAULT_TENANT_ID, &currency, limit, offset)
-        .map_err(ledger_error)?;
+    let journals =
+        list_journals(&db, DEFAULT_TENANT_ID, &currency, limit, offset).map_err(ledger_error)?;
     Ok(journals
         .into_iter()
         .map(LedgerJournalDto::from_summary)
@@ -689,8 +691,7 @@ pub async fn reverse_ledger_journal_scoped(
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let status = reverse_journal(&db, &args.journal_id, args.reason.as_deref())
-        .map_err(ledger_error)?;
+    let status =
+        reverse_journal(&db, &args.journal_id, args.reason.as_deref()).map_err(ledger_error)?;
     Ok(matches!(status, PostStatus::Posted))
 }
-

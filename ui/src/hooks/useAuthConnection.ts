@@ -67,6 +67,27 @@ type ProbeResult = AuthPingResult | PingResult;
 /** Shell-aware probe: picked before the first call, never after a failure. */
 type Probe = () => Promise<ProbeResult>;
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function interpretProbeResult(result: ProbeResult) {
+  // A degraded server answers, so it is reachable: keep the normal
+  // poll cadence rather than dropping to the 5 s retry loop, which
+  // would have the client hammering a server that is already talking
+  // to us and just wants its database fixed.
+  // Only the auth payload declares a health reading. The tablet's ping
+  // sends neither field, and reading them off a shape that never had
+  // them would invent health — so it falls through `fromWireHealth`'s
+  // own default: the reachability answer, which is what it measured.
+  const wireState = 'state' in result ? result.state : undefined;
+  const wireCause = 'cause' in result ? result.cause : undefined;
+  const health = fromWireHealth(wireState, result.ok);
+  return {
+    health,
+    cause: health === 'degraded' ? (wireCause ?? null) : null,
+    latencyMs: health === 'disconnected' ? null : result.latencyMs,
+    nextDelay: result.ok || health === 'degraded' ? POLL_INTERVAL_MS : RETRY_INTERVAL_MS,
+  };
+}
+
 /**
  * Poll the auth server's health endpoint on mount and every 60 s while
  * connected. Retry every 5 s while disconnected so the login screen can
@@ -131,25 +152,11 @@ export function useAuthConnection(): AuthConnectionStatus {
         const result = await probe();
         if (!mountedRef.current || seq !== probeSeqRef.current) return;
 
-        // A degraded server answers, so it is reachable: keep the normal
-        // poll cadence rather than dropping to the 5 s retry loop, which
-        // would have the client hammering a server that is already talking
-        // to us and just wants its database fixed.
-        // Only the auth payload declares a health reading. The tablet's ping
-        // sends neither field, and reading them off a shape that never had
-        // them would invent health — so it falls through `fromWireHealth`'s
-        // own default: the reachability answer, which is what it measured.
-        const wireState = 'state' in result ? result.state : undefined;
-        const wireCause = 'cause' in result ? result.cause : undefined;
-        const health = fromWireHealth(wireState, result.ok);
-        setState(health);
-        setCause(health === 'degraded' ? (wireCause ?? null) : null);
-        if (health === 'disconnected') {
-          setLatencyMs(null);
-        } else {
-          setLatencyMs(result.latencyMs);
-        }
-        nextDelay = result.ok || health === 'degraded' ? POLL_INTERVAL_MS : RETRY_INTERVAL_MS;
+        const interpreted = interpretProbeResult(result);
+        setState(interpreted.health);
+        setCause(interpreted.cause);
+        setLatencyMs(interpreted.latencyMs);
+        nextDelay = interpreted.nextDelay;
       } catch (err) {
         if (!mountedRef.current || seq !== probeSeqRef.current) return;
 

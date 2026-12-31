@@ -1649,3 +1649,21 @@ HEAD 0f649fda7 (changelog + release-workflow gate since c5aa25980; neither touch
 **Commits:** c5aa25980, 0f649fda7, 41e57d6d8, 7717296cd, 356920494, e2c5dc744, 3579b2c95, d81f60627. Nothing pushed.
 **Test counts:** bridge terminals 77, kds 100; core audit 148+17, loyalty 84+1 pre-existing stale reversal test (owning-lane ruling), payout 39; desktop_link 19, products 14, subscription 17; mobile nextest regional/desktop_link 27; Go Renew pass, vet/gofmt clean; qris-core notification 39. Scoped only, no llvm-cov under load, no floor proposal.
 **Remaining risks:** Gradle/Android compile unverified for the Kotlin parser (no SDK); verify-agents-mirrors self-test red on committed docs/CI drift (docs lane); LanPeers synchronous latch owed; bridge local open/lock copies remain in inventory/sync/pos/receipt_format.
+
+## 2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)
+
+**Problem:** Coverage Floors shards 1, 5 and 6 of PR #189 run 52912969684 each failed on one test, before any floor grading: `desktop_command_census_matches_pin` (the `ledger` module gates permissions on disk but was not in the pinned census: 8 gate calls, keys SETTINGS_EDIT/SETTINGS_READ), `drift_pin_registration_floor_is_met` (the handler list registers 522 commands, the floor said 514), and `tablet_command_census_matches_pin` (tablet `receipt_format` pinned 2/SETTINGS_EDIT against source 0, and tablet `ledger` absent from the pinned census). The eight additions are `37c04998f` ("feat(bridge): expose ledger settings and statements over ipc", 2026-12-31), registered on both shells:
+
+- `commands::ledger::list_ledger_accounts_scoped` (SETTINGS_READ)
+- `commands::ledger::seed_ledger_chart_scoped` (SETTINGS_EDIT)
+- `commands::ledger::list_ledger_mappings_scoped` (SETTINGS_READ)
+- `commands::ledger::upsert_ledger_mapping_scoped` (SETTINGS_EDIT)
+- `commands::ledger::set_ledger_mapping_active_scoped` (SETTINGS_EDIT)
+- `commands::ledger::get_ledger_trial_balance_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_income_statement_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_balance_sheet_scoped` (SETTINGS_READ)
+
+All eight arrived already gated in `kasirmu_bridge::ledger`, so they moved no debt row — which is exactly the blind spot the floor and census exist for. The tablet `receipt_format` drift is `b3b597bae` delegating the tablet bodies to `kasirmu_bridge::receipt_format`: the gates moved to the bridge (pinned under the desktop row, 6 calls), they did not disappear.
+**Solution:** raised `REGISTERED_FLOOR` 514 -> 522 with a dated doc paragraph naming all eight; regenerated the generated debt ledger in the same pass (`REGISTERED_TOTAL` 497 -> 522, debt rows unchanged) because 522 - 497 exceeds `REGISTERED_SLACK`; pinned desktop census `ledger` at (8, SETTINGS_EDIT/SETTINGS_READ), tablet `ledger` at (0, &[]) and tablet `receipt_format` at (0, &[]), each with its provenance comment. Raising the floor records what landed; it does not approve it. No coverage floor was lowered and no production code changed.
+The tablet registration floor was the same drift one shell over and no shard had reached it yet (fail-fast cancelled first): measured red locally at 436 registered against `REGISTERED_FLOOR` 428 in `apps/mobile-tauri/src/commands/registration_gate_tests.rs`, exactly the eight ledger doors. Pre-cleared in the same pass: floor 428 -> 436 with a dated history paragraph naming all eight, generated ledger regenerated (`REGISTERED_TOTAL` 428 -> 436, 50 debt rows unchanged).
+**Commits:** none yet — edit-only repair in the pr-189-reconcile worktree, awaiting the parent lane's pathspec commit.

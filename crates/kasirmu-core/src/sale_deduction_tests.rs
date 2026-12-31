@@ -146,7 +146,7 @@ fn resolved_shortfall_empty_allocations() {
     let json = serde_json::to_string(&rs).unwrap();
     let back: ResolvedShortfall = serde_json::from_str(&json).unwrap();
     assert_eq!(back.sku, "EMPTY-SKU");
-    assert!(back.allocations.is_empty());
+    assert_eq!(back.allocations, []);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn allocate_zero_qty_returns_empty() {
         qty_available: 100,
     }];
     let result = allocate_stock_in_route_order(0, &locations).unwrap();
-    assert!(result.is_empty());
+    assert_eq!(result, []);
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn shortfall_no_alternatives() {
         primary_location_id: LocationId::from("loc-1"),
         alternatives: vec![],
     };
-    assert!(shortfall.alternatives.is_empty());
+    assert_eq!(shortfall.alternatives, []);
 }
 
 #[test]

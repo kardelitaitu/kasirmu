@@ -60,6 +60,150 @@ export interface CloseShiftConfirmProps {
   sessionToken?: string;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ExpectedCashRecon({
+  expected,
+  expectedFailed,
+  storeCurrency,
+}: {
+  expected: ShiftExpectedCashDto | null;
+  expectedFailed: boolean;
+  storeCurrency: string;
+}) {
+  return (
+    <>
+      {/* POS-CLOSE-SHIFT-BLIND-01: the drawer expectation this close will diff
+          the count against. Numbers come from the backend (the same five terms
+          `close_shift` sums); nothing here is derived locally. */}
+      {expected && (
+        <div className="pos-close-shift-recon" data-testid="pos-close-shift-recon">
+          <div className="pos-close-shift-info-row">
+            <Localized id="shift-recon-cash-sales">
+              <span>+ Cash sales</span>
+            </Localized>
+            <span>{formatMoney({ minor_units: expected.totalCashMinor, currency: storeCurrency })}</span>
+          </div>
+          <div className="pos-close-shift-info-row" data-testid="pos-close-shift-receivable-cash">
+            <Localized id="shift-recon-receivable-cash">
+              <span>+ Kasbon cash collected</span>
+            </Localized>
+            <span>{formatMoney({ minor_units: expected.receivableCashMinor, currency: storeCurrency })}</span>
+          </div>
+          <div className="pos-close-shift-info-row" data-testid="pos-close-shift-cash-refunds">
+            <Localized id="shift-recon-cash-refunds">
+              <span>− Cash refunds</span>
+            </Localized>
+            <span>−{formatMoney({ minor_units: expected.cashRefundsMinor, currency: storeCurrency })}</span>
+          </div>
+          <div className="pos-close-shift-info-row" data-testid="pos-close-shift-payouts">
+            <Localized id="shift-recon-payouts">
+              <span>− Payouts</span>
+            </Localized>
+            <span>−{formatMoney({ minor_units: expected.totalPayoutsMinor, currency: storeCurrency })}</span>
+          </div>
+          <div className="pos-close-shift-info-row pos-close-shift-recon-total" data-testid="pos-close-shift-expected">
+            <Localized id="shift-recon-expected">
+              <span>Expected cash</span>
+            </Localized>
+            <span>{formatMoney({ minor_units: expected.expectedCashMinor, currency: storeCurrency })}</span>
+          </div>
+        </div>
+      )}
+
+      {expectedFailed && (
+        <p className="pos-close-shift-recon-unavailable" role="alert" data-testid="pos-close-shift-expected-unavailable">
+          <Localized id="shift-recon-expected-unavailable">
+            <span>
+              Could not read the expected cash for this shift. Check the connection
+              and reopen this window; the drawer total is recorded when the shift
+              closes.
+            </span>
+          </Localized>
+        </p>
+      )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function closeShiftConfirmDisabled(
+  closingShift: boolean,
+  closingBalance: string,
+  storeCurrency: string,
+): boolean {
+  return (
+    closingShift ||
+    !closingBalance.trim() ||
+    parseBalanceInput(closingBalance, storeCurrency) === null ||
+    (parseBalanceInput(closingBalance, storeCurrency) ?? -1) < 0
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CloseShiftFields({
+  closingBalance,
+  setClosingBalance,
+  shiftNotes,
+  setShiftNotes,
+  storeCurrency,
+}: {
+  closingBalance: string;
+  setClosingBalance: Dispatch<SetStateAction<string>>;
+  shiftNotes: string;
+  setShiftNotes: Dispatch<SetStateAction<string>>;
+  storeCurrency: string;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+      <div className="pos-close-shift-field">
+        <Localized id="pos-close-shift-counted-label">
+          <label htmlFor="closing-balance" className="pos-close-shift-label">
+            Counted cash in drawer
+          </label>
+        </Localized>
+        <Localized id="pos-close-shift-counted-placeholder" attrs={{ placeholder: true }}>
+          <input
+            id="closing-balance"
+            type="number"
+            step="any"
+            className="pos-close-shift-input"
+            min="0"
+            placeholder={minorUnitExponent(storeCurrency) > 0 ? "e.g. 150.00" : "e.g. 150000"}
+            value={closingBalance}
+            onChange={(e) => setClosingBalance(e.target.value)}
+            aria-label={l10n.getString('pos-close-shift-balance-aria')}
+          />
+        </Localized>
+      </div>
+
+      <div className="pos-close-shift-field">
+        <Localized id="pos-close-shift-notes-label">
+          <label htmlFor="shift-notes" className="pos-close-shift-label">
+            Notes (optional)
+          </label>
+        </Localized>
+        <Localized id="pos-close-shift-notes-placeholder" attrs={{ placeholder: true }}>
+          <textarea
+            id="shift-notes"
+            className="pos-close-shift-textarea"
+            rows={3}
+            placeholder="Any notes about this shift…"
+            value={shiftNotes}
+            onChange={(e) => setShiftNotes(e.target.value)}
+            aria-label={l10n.getString('pos-close-shift-notes-aria')}
+          />
+        </Localized>
+      </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function bundleLocale(l10n: ReturnType<typeof useLocalization>['l10n']): string {
+  return Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
+}
+
 /**
  * Close-shift confirmation dialog: opened-at + opening balance readout,
  * counted-cash and notes inputs, Cancel / Close Shift. Escape dismisses
@@ -84,7 +228,7 @@ export function CloseShiftConfirm({
   // The shift OPENED at a store instant; the close dialog is reconciled against paper
   // and the expected-cash figure, so its clock must be the store's (round 96).
   const storeTz = useStoreTimezone(sessionToken);
-  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
+  const numLocale = bundleLocale(l10n);
   const storeCurrency = currency ?? 'IDR';
   // POS-CLOSE-SHIFT-BLIND-01. The close stores an expected figure and diffs the
   // counted drawer against it (crates/kasirmu-core/src/db/shifts.rs:
@@ -180,95 +324,15 @@ export function CloseShiftConfirm({
               </div>
             </div>
 
-            {/* POS-CLOSE-SHIFT-BLIND-01: the drawer expectation this close will diff
-                the count against. Numbers come from the backend (the same five terms
-                `close_shift` sums); nothing here is derived locally. */}
-            {expected && (
-              <div className="pos-close-shift-recon" data-testid="pos-close-shift-recon">
-                <div className="pos-close-shift-info-row">
-                  <Localized id="shift-recon-cash-sales">
-                    <span>+ Cash sales</span>
-                  </Localized>
-                  <span>{formatMoney({ minor_units: expected.totalCashMinor, currency: storeCurrency })}</span>
-                </div>
-                <div className="pos-close-shift-info-row" data-testid="pos-close-shift-receivable-cash">
-                  <Localized id="shift-recon-receivable-cash">
-                    <span>+ Kasbon cash collected</span>
-                  </Localized>
-                  <span>{formatMoney({ minor_units: expected.receivableCashMinor, currency: storeCurrency })}</span>
-                </div>
-                <div className="pos-close-shift-info-row" data-testid="pos-close-shift-cash-refunds">
-                  <Localized id="shift-recon-cash-refunds">
-                    <span>− Cash refunds</span>
-                  </Localized>
-                  <span>−{formatMoney({ minor_units: expected.cashRefundsMinor, currency: storeCurrency })}</span>
-                </div>
-                <div className="pos-close-shift-info-row" data-testid="pos-close-shift-payouts">
-                  <Localized id="shift-recon-payouts">
-                    <span>− Payouts</span>
-                  </Localized>
-                  <span>−{formatMoney({ minor_units: expected.totalPayoutsMinor, currency: storeCurrency })}</span>
-                </div>
-                <div className="pos-close-shift-info-row pos-close-shift-recon-total" data-testid="pos-close-shift-expected">
-                  <Localized id="shift-recon-expected">
-                    <span>Expected cash</span>
-                  </Localized>
-                  <span>{formatMoney({ minor_units: expected.expectedCashMinor, currency: storeCurrency })}</span>
-                </div>
-              </div>
-            )}
+            <ExpectedCashRecon expected={expected} expectedFailed={expectedFailed} storeCurrency={storeCurrency} />
 
-            {expectedFailed && (
-              <p className="pos-close-shift-recon-unavailable" role="alert" data-testid="pos-close-shift-expected-unavailable">
-                <Localized id="shift-recon-expected-unavailable">
-                  <span>
-                    Could not read the expected cash for this shift. Check the connection
-                    and reopen this window; the drawer total is recorded when the shift
-                    closes.
-                  </span>
-                </Localized>
-              </p>
-            )}
-
-            <div className="pos-close-shift-field">
-              <Localized id="pos-close-shift-counted-label">
-                <label htmlFor="closing-balance" className="pos-close-shift-label">
-                  Counted cash in drawer
-                </label>
-              </Localized>
-              <Localized id="pos-close-shift-counted-placeholder" attrs={{ placeholder: true }}>
-                <input
-                  id="closing-balance"
-                  type="number"
-                  step="any"
-                  className="pos-close-shift-input"
-                  min="0"
-                  placeholder={minorUnitExponent(storeCurrency) > 0 ? "e.g. 150.00" : "e.g. 150000"}
-                  value={closingBalance}
-                  onChange={(e) => setClosingBalance(e.target.value)}
-                  aria-label={l10n.getString('pos-close-shift-balance-aria')}
-                />
-              </Localized>
-            </div>
-
-            <div className="pos-close-shift-field">
-              <Localized id="pos-close-shift-notes-label">
-                <label htmlFor="shift-notes" className="pos-close-shift-label">
-                  Notes (optional)
-                </label>
-              </Localized>
-              <Localized id="pos-close-shift-notes-placeholder" attrs={{ placeholder: true }}>
-                <textarea
-                  id="shift-notes"
-                  className="pos-close-shift-textarea"
-                  rows={3}
-                  placeholder="Any notes about this shift…"
-                  value={shiftNotes}
-                  onChange={(e) => setShiftNotes(e.target.value)}
-                  aria-label={l10n.getString('pos-close-shift-notes-aria')}
-                />
-              </Localized>
-            </div>
+            <CloseShiftFields
+              closingBalance={closingBalance}
+              setClosingBalance={setClosingBalance}
+              shiftNotes={shiftNotes}
+              setShiftNotes={setShiftNotes}
+              storeCurrency={storeCurrency}
+            />
 
             <footer className="pos-close-shift-actions">
               <Localized id="cancel">
@@ -289,12 +353,7 @@ export function CloseShiftConfirm({
                 type="button"
                 className="pos-close-shift-confirm-btn"
                 onClick={handleConfirmCloseShift}
-                disabled={
-                  closingShift ||
-                  !closingBalance.trim() ||
-                  parseBalanceInput(closingBalance, storeCurrency) === null ||
-                  (parseBalanceInput(closingBalance, storeCurrency) ?? -1) < 0
-                }
+                disabled={closeShiftConfirmDisabled(closingShift, closingBalance, storeCurrency)}
               >
                 <Localized id={closingShift ? 'pos-close-shift-closing' : 'pos-close-shift-confirm'}>
                   <span>{closingShift ? 'Closing…' : 'Close Shift'}</span>
@@ -314,6 +373,89 @@ export interface ShiftSummaryProps {
   /** The shift that just closed - null until a close succeeds. */
   closedShiftSummary: ShiftDto | null;
   currency?: string;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ShiftSummaryGrid({
+  closedShiftSummary,
+  storeCurrency,
+}: {
+  closedShiftSummary: ShiftDto;
+  storeCurrency: string;
+}) {
+  return (
+      <div className="pos-close-shift-summary-grid">
+        <div className="pos-close-shift-summary-item">
+          <Localized id="pos-shift-total-sales">
+            <span className="pos-close-shift-summary-label">Total Sales</span>
+          </Localized>
+          <span className="pos-close-shift-summary-value">
+            {formatMoney({ minor_units: closedShiftSummary.totalSalesMinor, currency: storeCurrency })}
+          </span>
+        </div>
+        <div className="pos-close-shift-summary-item">
+          <Localized id="pos-shift-cash-sales">
+            <span className="pos-close-shift-summary-label">Cash Sales</span>
+          </Localized>
+          <span className="pos-close-shift-summary-value">
+            {formatMoney({ minor_units: closedShiftSummary.totalCashMinor, currency: storeCurrency })}
+          </span>
+        </div>
+        <div className="pos-close-shift-summary-item">
+          <Localized id="pos-shift-card-sales">
+            <span className="pos-close-shift-summary-label">Card Sales</span>
+          </Localized>
+          <span className="pos-close-shift-summary-value">
+            {formatMoney({ minor_units: closedShiftSummary.totalCardMinor, currency: storeCurrency })}
+          </span>
+        </div>
+        <div className="pos-close-shift-summary-item">
+          <Localized id="pos-shift-expected-cash">
+            <span className="pos-close-shift-summary-label">Expected Cash</span>
+          </Localized>
+          <span className="pos-close-shift-summary-value">
+            {closedShiftSummary.expectedCashMinor !== null
+              ? formatMoney({ minor_units: closedShiftSummary.expectedCashMinor, currency: storeCurrency })
+              : '—'}
+          </span>
+        </div>
+        <div className="pos-close-shift-summary-item">
+          <Localized id="pos-shift-counted">
+            <span className="pos-close-shift-summary-label">Counted</span>
+          </Localized>
+          <span className="pos-close-shift-summary-value">
+            {closedShiftSummary.closingBalanceMinor !== null
+              ? formatMoney({ minor_units: closedShiftSummary.closingBalanceMinor, currency: storeCurrency })
+              : '—'}
+          </span>
+        </div>
+        <div className="pos-close-shift-summary-item">
+          <Localized id="pos-shift-difference">
+            <span className="pos-close-shift-summary-label">Difference</span>
+          </Localized>
+          <span
+            className={`pos-close-shift-summary-value ${
+              closedShiftSummary.cashDifferenceMinor !== null && closedShiftSummary.cashDifferenceMinor < 0
+                ? 'pos-close-shift-diff--negative'
+                : closedShiftSummary.cashDifferenceMinor !== null && closedShiftSummary.cashDifferenceMinor > 0
+                  ? 'pos-close-shift-diff--positive'
+                  : ''
+            }`}
+          >
+            {closedShiftSummary.cashDifferenceMinor !== null
+              ? formatMoney({ minor_units: closedShiftSummary.cashDifferenceMinor, currency: storeCurrency })
+              : '—'}
+            {closedShiftSummary.cashDifferenceMinor !== null && closedShiftSummary.cashDifferenceMinor !== 0 && (
+              <span className="pos-close-shift-diff-tag">
+                <Localized id={closedShiftSummary.cashDifferenceMinor > 0 ? 'pos-shift-over' : 'pos-shift-short'}>
+                  <span>{closedShiftSummary.cashDifferenceMinor > 0 ? 'Over' : 'Short'}</span>
+                </Localized>
+              </span>
+            )}
+          </span>
+        </div>
+      </div>
+  );
 }
 
 /**
@@ -350,77 +492,7 @@ export function ShiftSummary({
               </h3>
             </Localized>
 
-            <div className="pos-close-shift-summary-grid">
-              <div className="pos-close-shift-summary-item">
-                <Localized id="pos-shift-total-sales">
-                  <span className="pos-close-shift-summary-label">Total Sales</span>
-                </Localized>
-                <span className="pos-close-shift-summary-value">
-                  {formatMoney({ minor_units: closedShiftSummary.totalSalesMinor, currency: storeCurrency })}
-                </span>
-              </div>
-              <div className="pos-close-shift-summary-item">
-                <Localized id="pos-shift-cash-sales">
-                  <span className="pos-close-shift-summary-label">Cash Sales</span>
-                </Localized>
-                <span className="pos-close-shift-summary-value">
-                  {formatMoney({ minor_units: closedShiftSummary.totalCashMinor, currency: storeCurrency })}
-                </span>
-              </div>
-              <div className="pos-close-shift-summary-item">
-                <Localized id="pos-shift-card-sales">
-                  <span className="pos-close-shift-summary-label">Card Sales</span>
-                </Localized>
-                <span className="pos-close-shift-summary-value">
-                  {formatMoney({ minor_units: closedShiftSummary.totalCardMinor, currency: storeCurrency })}
-                </span>
-              </div>
-              <div className="pos-close-shift-summary-item">
-                <Localized id="pos-shift-expected-cash">
-                  <span className="pos-close-shift-summary-label">Expected Cash</span>
-                </Localized>
-                <span className="pos-close-shift-summary-value">
-                  {closedShiftSummary.expectedCashMinor !== null
-                    ? formatMoney({ minor_units: closedShiftSummary.expectedCashMinor, currency: storeCurrency })
-                    : '—'}
-                </span>
-              </div>
-              <div className="pos-close-shift-summary-item">
-                <Localized id="pos-shift-counted">
-                  <span className="pos-close-shift-summary-label">Counted</span>
-                </Localized>
-                <span className="pos-close-shift-summary-value">
-                  {closedShiftSummary.closingBalanceMinor !== null
-                    ? formatMoney({ minor_units: closedShiftSummary.closingBalanceMinor, currency: storeCurrency })
-                    : '—'}
-                </span>
-              </div>
-              <div className="pos-close-shift-summary-item">
-                <Localized id="pos-shift-difference">
-                  <span className="pos-close-shift-summary-label">Difference</span>
-                </Localized>
-                <span
-                  className={`pos-close-shift-summary-value ${
-                    closedShiftSummary.cashDifferenceMinor !== null && closedShiftSummary.cashDifferenceMinor < 0
-                      ? 'pos-close-shift-diff--negative'
-                      : closedShiftSummary.cashDifferenceMinor !== null && closedShiftSummary.cashDifferenceMinor > 0
-                        ? 'pos-close-shift-diff--positive'
-                        : ''
-                  }`}
-                >
-                  {closedShiftSummary.cashDifferenceMinor !== null
-                    ? formatMoney({ minor_units: closedShiftSummary.cashDifferenceMinor, currency: storeCurrency })
-                    : '—'}
-                  {closedShiftSummary.cashDifferenceMinor !== null && closedShiftSummary.cashDifferenceMinor !== 0 && (
-                    <span className="pos-close-shift-diff-tag">
-                      <Localized id={closedShiftSummary.cashDifferenceMinor > 0 ? 'pos-shift-over' : 'pos-shift-short'}>
-                        <span>{closedShiftSummary.cashDifferenceMinor > 0 ? 'Over' : 'Short'}</span>
-                      </Localized>
-                    </span>
-                  )}
-                </span>
-              </div>
-            </div>
+            <ShiftSummaryGrid closedShiftSummary={closedShiftSummary} storeCurrency={storeCurrency} />
 
             {closedShiftSummary.notes && (
               <div className="pos-close-shift-notes-display">

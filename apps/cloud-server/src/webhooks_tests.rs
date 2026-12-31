@@ -1329,7 +1329,7 @@ async fn customer_mapping_never_regresses_to_an_older_tenant_event() {
     // deliveries race concurrently: the settled mapping is the
     // newest event's tenant whichever handler runs first.
     let state = test_state_with_stripe("whsec_sub_test");
-    let grant = |tenant: &str| {
+    fn grant(tenant: &str) -> serde_json::Value {
         serde_json::json!({
             "id": "sub_shared",
             "customer": "cus_shared",
@@ -1337,22 +1337,14 @@ async fn customer_mapping_never_regresses_to_an_older_tenant_event() {
             "metadata": { "tenant_id": tenant },
             "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         })
-    };
-    let (status, _) = post_stripe_subscription_at(
-        &state,
-        "customer.subscription.created",
-        3000,
-        grant("tenant-b"),
-    )
-    .await;
+    }
+    let grant_b = grant("tenant-b");
+    let (status, _) =
+        post_stripe_subscription_at(&state, "customer.subscription.created", 3000, grant_b).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = post_stripe_subscription_at(
-        &state,
-        "customer.subscription.created",
-        1000,
-        grant("tenant-a"),
-    )
-    .await;
+    let grant_a = grant("tenant-a");
+    let (status, _) =
+        post_stripe_subscription_at(&state, "customer.subscription.created", 1000, grant_a).await;
     assert_eq!(status, StatusCode::OK);
     // An unchanged-plan event for tenant A newer than its own
     // watermark but older than tenant B's mapping claim must not
@@ -3689,7 +3681,7 @@ async fn enqueue_failure_sqlite_is_500() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let admin_pool = match crate::db::DbPool::connect_postgres(&url, false, 5, false).await {
         Ok(crate::db::DbPool::Postgres(p)) => p,
@@ -3880,9 +3872,9 @@ async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
         "got {message:?}"
     );
 
-    drop(state);
-    drop(schema_pool);
-    drop(admin_pool);
+    drop(state); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(schema_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(admin_pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
         .await

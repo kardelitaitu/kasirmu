@@ -103,6 +103,1115 @@ const RETAIL_SAMPLE_CATEGORIES: CategoryDto[] = [
   { id: 'cat-cooling', name: 'Cooling & Cases', colour: '#34495e', icon: 'cool-1' },
 ];
 
+interface RetailProductUpdateArgsParams {
+  updatedProduct: ProductDto;
+  categories: CategoryDto[];
+  canEditCost: boolean;
+  prev: ProductDto | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailProductUpdateArgs({
+  updatedProduct,
+  categories,
+  canEditCost,
+  prev,
+}: RetailProductUpdateArgsParams) {
+  // Resolve the category id from the display name so the base update
+  // does not NULL an existing category the modal never edits.
+  const categoryId = categories.find((c) => c.name === updatedProduct.category)?.id ?? null;
+  return {
+        sku: updatedProduct.sku,
+        name: updatedProduct.name,
+        priceMinor: updatedProduct.price.minor_units,
+        currency: updatedProduct.price.currency,
+        categoryId,
+        barcode: updatedProduct.barcode ?? null,
+        productType: updatedProduct.product_type,
+        taxRateIds: updatedProduct.tax_rate_ids,
+        // PATCH attributes (ADR #36): absent/null keeps for cost, null clears
+        // the text fields. Cost is omitted entirely without products:edit_cost
+        // (the backend rejects cost writes for staff regardless).
+        costMinor: canEditCost ? (updatedProduct.cost_minor ?? null) : null,
+        brand: updatedProduct.brand ?? null,
+        rackLocation: updatedProduct.rack_location ?? null,
+        notes: updatedProduct.notes ?? null,
+        unit: updatedProduct.unit ?? null,
+        isActive: updatedProduct.is_active ?? prev?.is_active ?? true,
+        defaultSupplierId: updatedProduct.default_supplier_id ?? null,
+  };
+}
+
+interface RetailOverlayFlags {
+  sidebarOpen: boolean;
+  showCustomerSearch: boolean;
+  showHeldCartsList: boolean;
+  showQuickReturn: boolean;
+  showDiscount: boolean;
+  showQtyPicker: boolean;
+  showShortcuts: boolean;
+  showCreditList: boolean;
+  showClearConfirm: boolean;
+  showOpenShift: boolean;
+  showCloseShift: boolean;
+  closedShiftSummary: unknown;
+  editingProduct: ProductDto | null;
+  isAddCategoryOpen: boolean;
+  isAddProductOpen: boolean;
+  deleteHeldTarget: unknown;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function anyRetailOverlayOpen(flags: RetailOverlayFlags): boolean {
+  return retailDialogOverlayOpen(flags) || retailShiftOverlayOpen(flags);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailDialogOverlayOpen(flags: RetailOverlayFlags): boolean {
+  return flags.sidebarOpen || flags.showCustomerSearch || flags.showHeldCartsList || flags.showQuickReturn ||
+    flags.showDiscount || flags.showQtyPicker || flags.showShortcuts || flags.showCreditList || flags.showClearConfirm;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailShiftOverlayOpen(flags: RetailOverlayFlags): boolean {
+  return flags.showOpenShift || (flags.showCloseShift && !flags.closedShiftSummary) || !!flags.closedShiftSummary ||
+    !!flags.editingProduct || flags.isAddCategoryOpen || flags.isAddProductOpen || !!flags.deleteHeldTarget;
+}
+
+interface RetailEscapeParams {
+  showSalesHistory: boolean;
+  setShowSalesHistory: (show: boolean) => void;
+  showTables: boolean;
+  setShowTables: (show: boolean) => void;
+  showStockInquiry: boolean;
+  setShowStockInquiry: (show: boolean) => void;
+  showCreditList: boolean;
+  setShowCreditList: (show: boolean) => void;
+  showQuickReturn: boolean;
+  setShowQuickReturn: (show: boolean) => void;
+  showCustomerSearch: boolean;
+  setShowCustomerSearch: (show: boolean) => void;
+  showHeldCartsList: boolean;
+  setShowHeldCartsList: (show: boolean) => void;
+  showShortcuts: boolean;
+  setShowShortcuts: (show: boolean) => void;
+  sidebarOpen: boolean;
+  setSidebarOpen: (open: boolean) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleRetailEscape(e: KeyboardEvent, params: RetailEscapeParams): boolean {
+  const {
+    showSalesHistory,
+    setShowSalesHistory,
+    showTables,
+    setShowTables,
+    showStockInquiry,
+    setShowStockInquiry,
+    showCreditList,
+    setShowCreditList,
+    showQuickReturn,
+    setShowQuickReturn,
+    showCustomerSearch,
+    setShowCustomerSearch,
+    showHeldCartsList,
+    setShowHeldCartsList,
+    showShortcuts,
+    setShowShortcuts,
+    sidebarOpen,
+    setSidebarOpen,
+  } = params;
+  if (e.key !== 'Escape') return false;
+        e.preventDefault();
+        // A sub-view is the outermost thing on screen, so it closes first.
+        if (showSalesHistory) { setShowSalesHistory(false); return true; }
+        if (showTables) { setShowTables(false); return true; }
+        if (showStockInquiry) { setShowStockInquiry(false); return true; }
+        // Then the local overlays, in the order they stack.
+        if (showCreditList) { setShowCreditList(false); return true; }
+        if (showQuickReturn) { setShowQuickReturn(false); return true; }
+        if (showCustomerSearch) { setShowCustomerSearch(false); return true; }
+        if (showHeldCartsList) { setShowHeldCartsList(false); return true; }
+        if (showShortcuts) { setShowShortcuts(false); return true; }
+        if (sidebarOpen) { setSidebarOpen(false); return true; }
+        return true;
+}
+
+interface RetailHotkeyParams {
+  typing: boolean;
+  linesLength: number;
+  heldCartId: string | null;
+  activeShift: ShiftDto | null;
+  skuInputRef: React.RefObject<HTMLInputElement | null>;
+  handlePay: () => void;
+  handleRequestClear: () => void;
+  setShowDiscount: (show: boolean) => void;
+  showHeldCartList: () => void;
+  handleResume: () => void;
+  handleHold: () => void;
+  goToSubView: (setter: (v: boolean) => void) => void;
+  setShowSalesHistory: (show: boolean) => void;
+  setShowCustomerSearch: (show: boolean) => void;
+  setShowStockInquiry: (show: boolean) => void;
+  setShowOpenShift: (show: boolean) => void;
+  setShowCloseShift: (show: boolean) => void;
+  setShowQuickReturn: (show: boolean) => void;
+  setShowShortcuts: React.Dispatch<React.SetStateAction<boolean>>;
+  onNavigate: ((route: string) => void) | undefined;
+  setFilterLowStock: React.Dispatch<React.SetStateAction<boolean>>;
+  setShowCreditList: (show: boolean) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleRetailPayHotkeys(e: KeyboardEvent, params: RetailHotkeyParams): void {
+  const {
+    typing,
+    linesLength,
+    handlePay,
+    handleRequestClear,
+    setShowDiscount,
+  } = params;
+  switch (e.key) {
+        case 'F1': if (typing) break; if (e.cancelable) e.preventDefault(); handlePay(); break;
+        case 'F2': if (typing) break; if (e.cancelable) e.preventDefault(); if (linesLength > 0) handleRequestClear(); break;
+        case 'F3': if (typing) break; if (e.cancelable) e.preventDefault(); if (linesLength > 0) setShowDiscount(true); break;
+        // F4: with a cart in progress the intent is unambiguous — hold it, or
+        // update/clear the tab it was resumed from. With an EMPTY cart there is
+        // nothing to hold and nothing to update, so F4 can only mean "show me the
+        // held carts". Sending that to `handleResume` auto-resumed a lone hold
+        // with no modal, no confirmation and no toast — browsing silently became
+        // a committing action. `handleResume` is therefore gated on there being
+        // something to resume INTO.
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleRetailNavHotkeys(e: KeyboardEvent, params: RetailHotkeyParams): void {
+  const {
+    typing,
+    linesLength,
+    heldCartId,
+    skuInputRef,
+    showHeldCartList,
+    handleResume,
+    handleHold,
+    goToSubView,
+    setShowSalesHistory,
+  } = params;
+  switch (e.key) {
+        // F4: with a cart in progress the intent is unambiguous — hold it, or
+        // update/clear the tab it was resumed from. With an EMPTY cart there is
+        // nothing to hold and nothing to update, so F4 can only mean "show me the
+        // held carts". Sending that to `handleResume` auto-resumed a lone hold
+        // with no modal, no confirmation and no toast — browsing silently became
+        // a committing action. `handleResume` is therefore gated on there being
+        // something to resume INTO.
+        case 'F4': if (typing) break; if (e.cancelable) e.preventDefault(); if (linesLength === 0) showHeldCartList(); else if (heldCartId) handleResume(); else handleHold(); break;
+        case 'F5': if (e.cancelable) e.preventDefault(); skuInputRef.current?.focus(); break;
+        case 'F6': if (typing) break; if (e.cancelable) e.preventDefault(); goToSubView(setShowSalesHistory); break;
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleRetailShiftHotkeys(e: KeyboardEvent, params: RetailHotkeyParams): void {
+  const {
+    typing,
+    activeShift,
+    goToSubView,
+    setShowCustomerSearch,
+    setShowStockInquiry,
+    setShowOpenShift,
+    setShowCloseShift,
+  } = params;
+  switch (e.key) {
+        case 'F7': if (typing) break; if (e.cancelable) e.preventDefault(); setShowCustomerSearch(true); break;
+        case 'F8': if (typing) break; if (e.cancelable) e.preventDefault(); goToSubView(setShowStockInquiry); break;
+        case 'F9': if (typing) break; if (e.cancelable) e.preventDefault(); if (activeShift) setShowCloseShift(true); else setShowOpenShift(true); break;
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleRetailSystemHotkeys(e: KeyboardEvent, params: RetailHotkeyParams): void {
+  const {
+    typing,
+    setShowQuickReturn,
+    setShowShortcuts,
+    onNavigate,
+  } = params;
+  switch (e.key) {
+        // F10 is handled globally by AppShell.tsx — opens the WorkspaceSettingsModal.
+        // The button-based settings navigation (onOpenSettings) still works via RetailFnBar.
+        // F10 is handled globally by AppShell.tsx — opens the WorkspaceSettingsModal.
+        // The button-based settings navigation (onOpenSettings) still works via RetailFnBar.
+        case 'F11': if (typing) break; if (e.cancelable) e.preventDefault(); setShowQuickReturn(true); break;
+        case '?': if (typing) break; setShowShortcuts((v) => !v); break;
+        case 'F12': if (typing) break; if (e.cancelable) e.preventDefault(); onNavigate?.('kds'); break;
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleRetailSearchHotkeys(e: KeyboardEvent, params: RetailHotkeyParams): void {
+  const { setFilterLowStock, setShowCreditList } = params;
+  switch (e.key) {
+        // Ctrl+L / Ctrl+K: full editable-target guard (not just INPUT) —
+        // textarea/select/contenteditable are covered too (KEY-03); Meta
+        // accepted on macOS-like keyboards (KEY-08).
+        // Ctrl+L / Ctrl+K: full editable-target guard (not just INPUT) —
+        // textarea/select/contenteditable are covered too (KEY-03); Meta
+        // accepted on macOS-like keyboards (KEY-08).
+        case 'l': if (isCommandModifier(e) && !isEditableTarget(document.activeElement)) { e.preventDefault(); setFilterLowStock((prev) => !prev); } break;
+        case 'k': if (isCommandModifier(e) && !isEditableTarget(document.activeElement)) { e.preventDefault(); setShowCreditList(true); } break;
+  }
+}
+
+interface RetailPaymentViewProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  addToast: ReturnType<typeof useToast>['addToast'];
+  isEnabled: ReturnType<typeof useFeatures>['isEnabled'];
+  cartTaxExclusive: boolean;
+  lines: CartLine[];
+  total: Money;
+  cartTax: number;
+  cartTaxFresh: boolean;
+  discountPercent: number;
+  discountLabel: string;
+  userId: string;
+  tipAmount: Money | null;
+  serviceChargeAmount: Money | null;
+  taxEstimated: boolean;
+  sessionToken: string;
+  selectedCustomer: CustomerDto | null;
+  serialNumbers: Record<string, string>;
+  setSelectedCustomer: (customer: CustomerDto | null) => void;
+  tenderPresets: number[];
+  setShowPayment: (show: boolean) => void;
+  resetCart: () => void;
+  playSuccess: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailPaymentView({ l10n, addToast, isEnabled, cartTaxExclusive, lines, total, cartTax, cartTaxFresh, discountPercent, discountLabel, userId, tipAmount, serviceChargeAmount, taxEstimated, sessionToken, selectedCustomer, serialNumbers, setSelectedCustomer, tenderPresets, setShowPayment, resetCart, playSuccess }: RetailPaymentViewProps) {
+  return (
+    <>
+      <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
+      <PaymentModal
+        cartTaxExclusive={cartTaxExclusive}
+        open
+        lineItems={lines.map((l) => ({
+          ...l, sku: l.sku, name: l.name ?? '', qty: l.qty, unit_price: l.unit_price,
+        }))}
+        total={total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
+          ? { minor_units: total.minor_units + cartTax, currency: total.currency }
+          : total}
+        discountPercent={discountPercent}
+        discountLabel={discountLabel}
+        userId={userId}
+        tipMinor={tipAmount?.minor_units ?? 0}
+        serviceChargeMinor={serviceChargeAmount?.minor_units ?? 0}
+        taxEstimated={taxEstimated}
+        {...(sessionToken ? { sessionToken } : {})}
+        selectedCustomer={selectedCustomer}
+        {...(isEnabled(FEATURES.SERIAL_TRACKING) ? { serialNumbers } : {})}
+        onCustomerChange={(c) => setSelectedCustomer(c)}
+        tenderPresets={tenderPresets}
+        onComplete={() => { setShowPayment(false); resetCart(); setSelectedCustomer(null); playSuccess(); addToast({ message: requiredLocalized(l10n, 'retail-toast-sale-complete'), type: 'success' }); }}
+        onClose={() => setShowPayment(false)}
+      />
+      </LocalizedErrorBoundary>
+    </>
+  );
+}
+
+interface RetailProductsColumnProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  isEnabled: ReturnType<typeof useFeatures>['isEnabled'];
+  sessionToken: string;
+  filterLowStock: boolean;
+  lowStockCount: number;
+  setFilterLowStock: React.Dispatch<React.SetStateAction<boolean>>;
+  loadError: string | null;
+  handleRetryLoad: () => void;
+  setLoadError: (error: string | null) => void;
+  productsLoading: boolean;
+  categoriesLoading: boolean;
+  retailCategories: CategoryDto[];
+  activeCategory: string | null;
+  searchQuery: string;
+  filteredProducts: ProductDto[];
+  pagedProducts: ProductDto[];
+  totalPages: number;
+  productPage: number;
+  sortField: SortField;
+  sortOrder: SortOrder;
+  allLabel: string;
+  catLabels: Map<string, string>;
+  skuInput: string;
+  weighTarget: { sku: Sku; name: string } | null;
+  colPrefs: ReturnType<typeof useRetailColumnPrefs>['prefs'];
+  setActiveCategory: (catId: string | null) => void;
+  setSearchQuery: (query: string) => void;
+  handleSort: (field: SortField) => void;
+  setProductPage: React.Dispatch<React.SetStateAction<number>>;
+  handleAdd: (p: ProductDto) => void;
+  handleEditProduct: (p: ProductDto) => void;
+  handleOpenQtyPicker: (p: ProductDto) => void;
+  handleSetWeighTarget: (p: ProductDto) => void;
+  setWeighTarget: (target: { sku: Sku; name: string } | null) => void;
+  setIsAddCategoryOpen: (open: boolean) => void;
+  setIsAddProductOpen: (open: boolean) => void;
+  setSkuInput: (value: string) => void;
+  handleSkuSubmit: () => void;
+  handleWeighAdd: (sku: Sku, weightGrams: number) => void;
+  onToggleColumn: ReturnType<typeof useRetailColumnPrefs>['toggleColumn'];
+  onToggleHideInactive: ReturnType<typeof useRetailColumnPrefs>['setHideInactive'];
+  onSetViewMode: ReturnType<typeof useRetailColumnPrefs>['setViewMode'];
+  handleRowContextMenu: (p: ProductDto, x: number, y: number) => void;
+  catHue: (catId: string | null) => number;
+  skuInputRef: React.RefObject<HTMLInputElement | null>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailProductsColumn({ l10n, isEnabled, sessionToken, filterLowStock, lowStockCount, setFilterLowStock, loadError, handleRetryLoad, setLoadError, productsLoading, categoriesLoading, retailCategories, activeCategory, searchQuery, filteredProducts, pagedProducts, totalPages, productPage, sortField, sortOrder, allLabel, catLabels, skuInput, weighTarget, colPrefs, setActiveCategory, setSearchQuery, handleSort, setProductPage, handleAdd, handleEditProduct, handleOpenQtyPicker, handleSetWeighTarget, setWeighTarget, setIsAddCategoryOpen, setIsAddProductOpen, setSkuInput, handleSkuSubmit, handleWeighAdd, onToggleColumn, onToggleHideInactive, onSetViewMode, handleRowContextMenu, catHue, skuInputRef }: RetailProductsColumnProps) {
+  return (
+    <>
+        <div className="retail-products-column">
+        {filterLowStock && (
+          // The strip is the filter's ONLY pointer affordance: Ctrl+L and the
+          // reminder popup are keyboard/timing dependent (the popup can be
+          // dismissed). Keep the live region on the text only, so the Clear
+          // control is not nested inside a status announcement.
+          <div className="retail-filter-indicator">
+            <div className="retail-filter-status" role="status" aria-label={requiredLocalized(l10n, 'retail-filter-indicator-aria')}>
+              <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
+                <path fillRule="evenodd" d="M3 3a1 1 0 011 0v12a1 1 0 11-2 0V4a1 1 0 011-1zm7.707 3.293a1 1 0 010 1.414L9.414 9H17a1 1 0 110 2H9.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" />
+              </svg>
+              <span>{requiredLocalized(l10n, 'retail-filtered-low-stock', { count: lowStockCount })}</span>
+            </div>
+            <button
+              type="button"
+              className="retail-filter-clear-btn"
+              onClick={() => setFilterLowStock(false)}
+              aria-label={requiredLocalized(l10n, 'retail-filter-clear-aria')}
+            >
+              {requiredLocalized(l10n, 'retail-filter-clear')}
+            </button>
+          </div>
+        )}
+        {/* ── Error banner ──────────────── */}
+        {loadError && (
+          <div className="retail-load-error" role="alert">
+            <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
+              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
+            </svg>
+            <span className="retail-load-error-text">{loadError}</span>
+            <button
+              type="button"
+              className="retail-load-error-retry"
+              onClick={handleRetryLoad}
+              aria-label={requiredLocalized(l10n, 'retail-load-error-retry-aria')}
+            >
+              {requiredLocalized(l10n, 'retry')}
+            </button>
+            <button
+              type="button"
+              className="retail-load-error-dismiss"
+              onClick={() => setLoadError(null)}
+              aria-label={requiredLocalized(l10n, 'dismiss')}
+            >
+              <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
+                <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
+              </svg>
+            </button>
+          </div>
+        )}
+        <RetailProductGrid
+          sessionToken={sessionToken}
+          data={{
+            productsLoading,
+            categoriesLoading,
+            categories: retailCategories,
+            activeCategory,
+            searchQuery,
+            filteredProducts,
+            pagedProducts,
+            totalPages,
+            productPage,
+            sortField,
+            sortOrder,
+            allLabel,
+            catLabels,
+            skuInput,
+            weighTarget,
+            filterLowStock,
+            visibleColumns: colPrefs.visibleColumns,
+            hideInactive: colPrefs.hideInactive,
+            viewMode: colPrefs.viewMode,
+          }}
+          actions={{
+            onSetActiveCategory: setActiveCategory,
+            onSetSearchQuery: setSearchQuery,
+            onSort: handleSort,
+            onSetProductPage: setProductPage,
+            onAddProduct: handleAdd,
+            onEditProduct: handleEditProduct,
+            onOpenQtyPicker: handleOpenQtyPicker,
+            onSetWeighTarget: handleSetWeighTarget,
+            onClearWeighTarget: () => setWeighTarget(null),
+            onAddCategory: () => setIsAddCategoryOpen(true),
+            onAddNewProduct: () => setIsAddProductOpen(true),
+            onSkuInputChange: setSkuInput,
+            onSkuSubmit: handleSkuSubmit,
+            onWeighAdd: handleWeighAdd,
+            onToggleColumn,
+            onToggleHideInactive,
+            onSetViewMode,
+            onRowContextMenu: handleRowContextMenu,
+          }}
+          isScaleEnabled={isEnabled(FEATURES.USB_SCALE)}
+          catHue={catHue}
+          skuInputRef={skuInputRef}
+        />
+        </div>
+
+    </>
+  );
+}
+
+interface RetailCartSectionProps {
+  isEnabled: ReturnType<typeof useFeatures>['isEnabled'];
+  cartTaxExclusive: boolean;
+  lines: CartLine[];
+  total: Money | null;
+  cartTax: number;
+  discountPercent: number;
+  selectedCustomer: CustomerDto | null;
+  serialNumbers: Record<string, string>;
+  setSelectedCustomer: (customer: CustomerDto | null) => void;
+  lineCount: number;
+  taxState: CartTaxCacheState;
+  setTaxRetryNonce: React.Dispatch<React.SetStateAction<number>>;
+  subtotal: Money | null;
+  discountAmount: Money | null;
+  retailCartWidth: number;
+  trackSerialMap: Record<string, boolean>;
+  overrideTarget: Parameters<typeof RetailCartPanel>[0]['overrideTarget'];
+  undoStack: Parameters<typeof RetailCartPanel>[0]['undoStack'];
+  undoBarExit: ReturnType<typeof useExitAnimation>;
+  isManager: boolean;
+  activeShift: ShiftDto | null;
+  heldCartId: string | null;
+  setRetailCartWidth: React.Dispatch<React.SetStateAction<number>>;
+  startResize: (e: React.MouseEvent) => void;
+  cartSwipe: ReturnType<typeof useSwipe>;
+  handleRemoveLine: Parameters<typeof RetailCartPanel>[0]['lineActions']['onRemoveLine'];
+  handleIncreaseQty: Parameters<typeof RetailCartPanel>[0]['lineActions']['onIncreaseQty'];
+  updateQty: Parameters<typeof RetailCartPanel>[0]['lineActions']['onUpdateQty'];
+  handleSerialChange: Parameters<typeof RetailCartPanel>[0]['lineActions']['onSerialChange'];
+  setOverrideTarget: Parameters<typeof RetailCartPanel>[0]['lineActions']['onSetOverrideTarget'];
+  handleEditModifiers: Parameters<typeof RetailCartPanel>[0]['lineActions']['onEditModifiers'];
+  handlePay: () => void;
+  setShowDiscount: (show: boolean) => void;
+  handleResume: () => void;
+  handleHold: () => void;
+  handleRequestClear: () => void;
+  setShowCreditList: (show: boolean) => void;
+  loadCreditSales: () => void;
+  handleUndoRemove: () => void;
+  handleDismissUndo: () => void;
+  ensureCart: (currency: string) => Promise<CartId | null>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailCartSection({ isEnabled, cartTaxExclusive, lines, total, cartTax, discountPercent, selectedCustomer, serialNumbers, setSelectedCustomer, lineCount, taxState, setTaxRetryNonce, subtotal, discountAmount, retailCartWidth, trackSerialMap, overrideTarget, undoStack, undoBarExit, isManager, activeShift, heldCartId, setRetailCartWidth, startResize, cartSwipe, handleRemoveLine, handleIncreaseQty, updateQty, handleSerialChange, setOverrideTarget, handleEditModifiers, handlePay, setShowDiscount, handleResume, handleHold, handleRequestClear, setShowCreditList, loadCreditSales, handleUndoRemove, handleDismissUndo, ensureCart }: RetailCartSectionProps) {
+  return (
+    <>
+        {/* ── Resize handle ────────────────── */}
+        <RetailCartPanel
+          lines={lines}
+          lineCount={lineCount}
+          taxSeverity={taxState.severity}
+          onRetryTaxEstimate={() => setTaxRetryNonce((n) => n + 1)}
+          selectedCustomer={selectedCustomer}
+          onClearCustomer={() => setSelectedCustomer(null)}
+          totals={{
+            subtotal,
+            total,
+            discountPercent,
+            discountAmount,
+            cartTax,
+            cartTaxExclusive,
+          }}
+          retailCartWidth={retailCartWidth}
+          serialNumbers={serialNumbers}
+          trackSerialMap={trackSerialMap}
+          overrideTarget={overrideTarget}
+          undoStack={undoStack}
+          undoBarExit={{
+            shouldRender: undoBarExit.shouldRender,
+            exiting: undoBarExit.exiting,
+            requestClose: undoBarExit.requestClose,
+          }}
+          isSerialTracking={isEnabled(FEATURES.SERIAL_TRACKING)}
+          isManager={isManager}
+          activeShift={!!activeShift}
+          heldCartId={heldCartId}
+          cartWidthMin={RETAIL_CART_WIDTH_MIN}
+          cartWidthMaxCap={RETAIL_CART_WIDTH_MAX_CAP}
+          onResizeWidth={setRetailCartWidth}
+          onStartResize={startResize}
+          cartSwipe={cartSwipe as Record<string, unknown>}
+          lineActions={{
+            onRemoveLine: handleRemoveLine,
+            onIncreaseQty: handleIncreaseQty,
+            onUpdateQty: updateQty,
+            onSerialChange: handleSerialChange,
+            onSetOverrideTarget: setOverrideTarget,
+            onEditModifiers: handleEditModifiers,
+          }}
+          panelActions={{
+            onPay: handlePay,
+            onShowDiscount: () => setShowDiscount(true),
+            onHoldResume: heldCartId ? handleResume : handleHold,
+            onRequestClear: handleRequestClear,
+            onShowCreditList: () => setShowCreditList(true),
+            onLoadCreditSales: loadCreditSales,
+          }}
+          onUndoRemove={handleUndoRemove}
+          onDismissUndo={handleDismissUndo}
+          onEnsureCart={ensureCart}
+        />
+    </>
+  );
+}
+
+interface RetailFnSectionProps {
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  lines: CartLine[];
+  filterLowStock: boolean;
+  lowStockCount: number;
+  setFilterLowStock: React.Dispatch<React.SetStateAction<boolean>>;
+  skuInputRef: React.RefObject<HTMLInputElement | null>;
+  activeShift: ShiftDto | null;
+  heldCartId: string | null;
+  handlePay: () => void;
+  setShowDiscount: (show: boolean) => void;
+  handleResume: () => void;
+  handleHold: () => void;
+  handleRequestClear: () => void;
+  setShowCreditList: (show: boolean) => void;
+  isAnyOverlayOpen: () => boolean;
+  goToSubView: (setter: (v: boolean) => void) => void;
+  setShowSalesHistory: (show: boolean) => void;
+  setShowCustomerSearch: (show: boolean) => void;
+  setShowStockInquiry: (show: boolean) => void;
+  setShowCloseShift: (show: boolean) => void;
+  setShowOpenShift: (show: boolean) => void;
+  handleOpenSettings: () => void;
+  setShowQuickReturn: (show: boolean) => void;
+  setShowTables: (show: boolean) => void;
+  onNavigate: ((route: string) => void) | undefined;
+  creditSales: CreditSaleDto[];
+  heldCartsList: HeldCartRow[];
+  setShowHeldCartsList: (show: boolean) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailFnSection({ l10n, lines, filterLowStock, lowStockCount, setFilterLowStock, skuInputRef, activeShift, heldCartId, handlePay, setShowDiscount, handleResume, handleHold, handleRequestClear, setShowCreditList, isAnyOverlayOpen, goToSubView, setShowSalesHistory, setShowCustomerSearch, setShowStockInquiry, setShowCloseShift, setShowOpenShift, handleOpenSettings, setShowQuickReturn, setShowTables, onNavigate, creditSales, heldCartsList, setShowHeldCartsList }: RetailFnSectionProps) {
+  return (
+    <>
+      {/* ── Function bar (bottom) ──────────── */}
+      <section className="retail-fn-region" aria-label={requiredLocalized(l10n, 'retail-fn-bar-aria')}>
+      <RetailFnBar
+        linesLength={lines.length}
+        heldCartId={heldCartId}
+        activeShift={!!activeShift}
+        onPay={handlePay}
+        onRequestClear={() => { if (!isAnyOverlayOpen()) handleRequestClear(); }}
+        onShowDiscount={() => { if (!isAnyOverlayOpen()) setShowDiscount(true); }}
+        onHoldResume={heldCartId ? handleResume : handleHold}
+        onShowSalesHistory={() => goToSubView(setShowSalesHistory)}
+        onShowCustomerSearch={() => { if (!isAnyOverlayOpen()) setShowCustomerSearch(true); }}
+        onShowStockInquiry={() => goToSubView(setShowStockInquiry)}
+        onToggleShift={() => { if (!isAnyOverlayOpen()) { if (activeShift) setShowCloseShift(true); else setShowOpenShift(true); } }}
+        onOpenSettings={handleOpenSettings}
+        onShowQuickReturn={() => { if (!isAnyOverlayOpen()) setShowQuickReturn(true); }}
+        onShowTables={() => goToSubView(setShowTables)}
+        onNavigateKds={() => onNavigate?.('kds')}
+        skuInputRef={skuInputRef}
+      />
+      </section>
+      <RetailReminderPopup
+        lowStockCount={lowStockCount}
+        creditCount={creditSales.length}
+        heldCartCount={heldCartsList.length}
+        lowStockActive={filterLowStock}
+        onClickLowStock={() => setFilterLowStock((prev) => !prev)}
+        onClickCredit={() => { if (!isAnyOverlayOpen()) setShowCreditList(true); }}
+        onClickHeldCarts={() => { if (!isAnyOverlayOpen()) setShowHeldCartsList(true); }}
+      />
+    </>
+  );
+}
+
+interface RetailModalsSectionProps {
+  sessionToken: string;
+  selectedCustomer: CustomerDto | null;
+  setSelectedCustomer: (customer: CustomerDto | null) => void;
+  setIsAddCategoryOpen: (open: boolean) => void;
+  setIsAddProductOpen: (open: boolean) => void;
+  lineCount: number;
+  overrideTarget: Parameters<typeof RetailCartPanel>[0]['overrideTarget'];
+  activeShift: ShiftDto | null;
+  setOverrideTarget: Parameters<typeof RetailCartPanel>[0]['lineActions']['onSetOverrideTarget'];
+  setShowCustomerSearch: (show: boolean) => void;
+  creditSales: CreditSaleDto[];
+  heldCartsList: HeldCartRow[];
+  canEditCost: boolean;
+  retailOpenShiftExit: ReturnType<typeof useExitAnimation>;
+  retailCloseShiftExit: ReturnType<typeof useExitAnimation>;
+  retailShiftSummaryExit: ReturnType<typeof useExitAnimation>;
+  closedShiftSummary: ShiftDto | null;
+  openingBalance: string;
+  closingBalance: string;
+  shiftNotes: string;
+  openingShift: boolean;
+  closingShift: boolean;
+  closeShiftError: string | null;
+  storeSettings: StoreSettingsDto;
+  setOpeningBalance: (value: string) => void;
+  setClosingBalance: (value: string) => void;
+  setShiftNotes: (value: string) => void;
+  handleOpenShift: () => void;
+  handleCloseShift: () => void;
+  retailDiscountExit: ReturnType<typeof useExitAnimation>;
+  discountTab: 'pct' | 'rp';
+  discountInput: string;
+  discountRpInput: string;
+  setDiscountTab: (tab: 'pct' | 'rp') => void;
+  setDiscountInput: (value: string) => void;
+  setDiscountRpInput: (value: string) => void;
+  handleApplyDiscount: () => void;
+  handleApplyDiscountRp: () => void;
+  retailCustomerExit: ReturnType<typeof useExitAnimation>;
+  customerSearchQuery: string;
+  customerSearchResults: CustomerDto[];
+  loadingCustomers: boolean;
+  setCustomerSearchQuery: (value: string) => void;
+  retailQtyExit: ReturnType<typeof useExitAnimation>;
+  pendingProduct: ProductDto | null;
+  qtyInput: string;
+  handleQtyInputChange: (value: string) => void;
+  handleConfirmQty: () => void;
+  retailHeldCartsExit: ReturnType<typeof useExitAnimation>;
+  handleResumeCart: (cartId: string) => void;
+  setDeleteHeldTarget: (target: HeldCartRow | null) => void;
+  retailDeleteHeldExit: ReturnType<typeof useExitAnimation>;
+  deleteHeldTarget: HeldCartRow | null;
+  handleDeleteHeldCart: (id: string) => void;
+  retailCreditListExit: ReturnType<typeof useExitAnimation>;
+  settlingId: string | null;
+  handleSettleCredit: (id: string) => void;
+  retailQuickReturnExit: ReturnType<typeof useExitAnimation>;
+  quickReturnBarcode: string;
+  quickReturnLoading: boolean;
+  setQuickReturnBarcode: (value: string) => void;
+  handleQuickReturnSubmit: () => void;
+  retailClearConfirmExit: ReturnType<typeof useExitAnimation>;
+  handleConfirmClear: () => void;
+  retailShortcutsExit: ReturnType<typeof useExitAnimation>;
+  handleOverrideConfirm: Parameters<typeof RetailModals>[0]['override']['onConfirm'];
+  editingProduct: ProductDto | null;
+  setEditingProduct: (product: ProductDto | null) => void;
+  handleSaveProductEdit: (product: ProductDto) => void;
+  isAddCategoryOpen: boolean;
+  handleSaveNewCategory: (cat: CategoryDto) => void;
+  categories: CategoryDto[];
+  isAddProductOpen: boolean;
+  handleSaveNewProduct: (product: ProductDto) => void;
+  showQuickReturnRefund: boolean;
+  quickReturnSale: SaleDetail | null;
+  handleQuickReturnRefundDone: () => void;
+  scanFlash: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailModalsSection({ sessionToken, selectedCustomer, setSelectedCustomer, setIsAddCategoryOpen, setIsAddProductOpen, lineCount, overrideTarget, activeShift, setOverrideTarget, setShowCustomerSearch, creditSales, heldCartsList, canEditCost, retailOpenShiftExit, retailCloseShiftExit, retailShiftSummaryExit, closedShiftSummary, openingBalance, closingBalance, shiftNotes, openingShift, closingShift, closeShiftError, storeSettings, setOpeningBalance, setClosingBalance, setShiftNotes, handleOpenShift, handleCloseShift, retailDiscountExit, discountTab, discountInput, discountRpInput, setDiscountTab, setDiscountInput, setDiscountRpInput, handleApplyDiscount, handleApplyDiscountRp, retailCustomerExit, customerSearchQuery, customerSearchResults, loadingCustomers, setCustomerSearchQuery, retailQtyExit, pendingProduct, qtyInput, handleQtyInputChange, handleConfirmQty, retailHeldCartsExit, handleResumeCart, setDeleteHeldTarget, retailDeleteHeldExit, deleteHeldTarget, handleDeleteHeldCart, retailCreditListExit, settlingId, handleSettleCredit, retailQuickReturnExit, quickReturnBarcode, quickReturnLoading, setQuickReturnBarcode, handleQuickReturnSubmit, retailClearConfirmExit, handleConfirmClear, retailShortcutsExit, handleOverrideConfirm, editingProduct, setEditingProduct, handleSaveProductEdit, isAddCategoryOpen, handleSaveNewCategory, categories, isAddProductOpen, handleSaveNewProduct, showQuickReturnRefund, quickReturnSale, handleQuickReturnRefundDone, scanFlash }: RetailModalsSectionProps) {
+  return (
+    <>
+      <RetailModals
+        canEditCost={canEditCost}
+        shift={{
+          activeShift,
+          openShiftExit: { shouldRender: retailOpenShiftExit.shouldRender, exiting: retailOpenShiftExit.exiting, requestClose: retailOpenShiftExit.requestClose },
+          closeShiftExit: { shouldRender: retailCloseShiftExit.shouldRender, exiting: retailCloseShiftExit.exiting, requestClose: retailCloseShiftExit.requestClose },
+          shiftSummaryExit: { shouldRender: retailShiftSummaryExit.shouldRender, exiting: retailShiftSummaryExit.exiting, requestClose: retailShiftSummaryExit.requestClose },
+          closedShiftSummary,
+          openingBalance,
+          closingBalance,
+          shiftNotes,
+          openingShift,
+          closingShift,
+          closeShiftError,
+          storeSettings: { currency: storeSettings.currency },
+          onOpeningBalanceChange: setOpeningBalance,
+          onClosingBalanceChange: setClosingBalance,
+          onShiftNotesChange: setShiftNotes,
+          onOpenShift: handleOpenShift,
+          onCloseShift: handleCloseShift,
+        }}
+        discount={{
+          exit: { shouldRender: retailDiscountExit.shouldRender, exiting: retailDiscountExit.exiting, requestClose: retailDiscountExit.requestClose },
+          tab: discountTab,
+          input: discountInput,
+          rpInput: discountRpInput,
+          onTabChange: setDiscountTab,
+          onInputChange: setDiscountInput,
+          onRpInputChange: setDiscountRpInput,
+          onApplyPct: handleApplyDiscount,
+          onApplyRp: handleApplyDiscountRp,
+          onCancel: () => { retailDiscountExit.requestClose(); setDiscountInput(''); setDiscountRpInput(''); },
+        }}
+        customer={{
+          exit: { shouldRender: retailCustomerExit.shouldRender, exiting: retailCustomerExit.exiting, requestClose: retailCustomerExit.requestClose },
+          query: customerSearchQuery,
+          results: customerSearchResults,
+          loading: loadingCustomers,
+          selected: selectedCustomer,
+          onQueryChange: setCustomerSearchQuery,
+          onSelect: (c) => { setSelectedCustomer(c); setShowCustomerSearch(false); setCustomerSearchQuery(''); },
+          onClear: () => { setSelectedCustomer(null); setShowCustomerSearch(false); setCustomerSearchQuery(''); },
+          onClose: () => retailCustomerExit.requestClose(),
+        }}
+        qtyPicker={{
+          exit: { shouldRender: retailQtyExit.shouldRender, exiting: retailQtyExit.exiting, requestClose: retailQtyExit.requestClose },
+          product: pendingProduct ? { name: pendingProduct.name, price: pendingProduct.price } : null,
+          input: qtyInput,
+          onInputChange: handleQtyInputChange,
+          onConfirm: handleConfirmQty,
+          onCancel: () => retailQtyExit.requestClose(),
+        }}
+        heldCarts={{
+          exit: { shouldRender: retailHeldCartsExit.shouldRender, exiting: retailHeldCartsExit.exiting, requestClose: retailHeldCartsExit.requestClose },
+          list: heldCartsList,
+          onResume: handleResumeCart,
+          onDelete: (id) => { const row = heldCartsList.find((c) => c.id === id) ?? null; setDeleteHeldTarget(row); },
+          onClose: () => retailHeldCartsExit.requestClose(),
+        }}
+        deleteHeldCartConfirm={{
+          exit: { shouldRender: retailDeleteHeldExit.shouldRender, exiting: retailDeleteHeldExit.exiting, requestClose: retailDeleteHeldExit.requestClose },
+          label: deleteHeldTarget?.label ?? '',
+          onConfirm: () => { if (deleteHeldTarget) handleDeleteHeldCart(deleteHeldTarget.id); },
+          onClose: () => retailDeleteHeldExit.requestClose(),
+        }}
+        credit={{
+          exit: { shouldRender: retailCreditListExit.shouldRender, exiting: retailCreditListExit.exiting, requestClose: retailCreditListExit.requestClose },
+          sales: creditSales,
+          settlingId,
+          onSettle: handleSettleCredit,
+          onClose: () => retailCreditListExit.requestClose(),
+        }}
+        quickReturn={{
+          exit: { shouldRender: retailQuickReturnExit.shouldRender, exiting: retailQuickReturnExit.exiting, requestClose: retailQuickReturnExit.requestClose },
+          barcode: quickReturnBarcode,
+          loading: quickReturnLoading,
+          onBarcodeChange: setQuickReturnBarcode,
+          onSubmit: handleQuickReturnSubmit,
+          onClose: () => retailQuickReturnExit.requestClose(),
+        }}
+        clearConfirm={{
+          exit: { shouldRender: retailClearConfirmExit.shouldRender, exiting: retailClearConfirmExit.exiting, requestClose: retailClearConfirmExit.requestClose },
+          lineCount,
+          onConfirm: handleConfirmClear,
+          onClose: () => retailClearConfirmExit.requestClose(),
+        }}
+        shortcuts={{
+          exit: { shouldRender: retailShortcutsExit.shouldRender, exiting: retailShortcutsExit.exiting, requestClose: retailShortcutsExit.requestClose },
+          onClose: () => retailShortcutsExit.requestClose(),
+        }}
+        override={{
+          target: overrideTarget,
+          onConfirm: handleOverrideConfirm,
+          onClose: () => setOverrideTarget(null),
+        }}
+        editProduct={{
+          product: editingProduct,
+          isOpen: Boolean(editingProduct),
+          onClose: () => setEditingProduct(null),
+          onSave: handleSaveProductEdit,
+        }}
+        addCategory={{
+          isOpen: isAddCategoryOpen,
+          onClose: () => setIsAddCategoryOpen(false),
+          onSave: handleSaveNewCategory,
+        }}
+        addProduct={{
+          categories,
+          isOpen: isAddProductOpen,
+          onClose: () => setIsAddProductOpen(false),
+          onSave: handleSaveNewProduct,
+        }}
+        showQuickReturnRefund={showQuickReturnRefund}
+        quickReturnSale={quickReturnSale}
+        quickReturnRefundDone={handleQuickReturnRefundDone}
+        scanFlash={scanFlash}
+        sessionToken={sessionToken}
+      />
+
+    </>
+  );
+}
+
+interface RetailModifierSectionProps {
+  rowMenu: ContextMenuState | null;
+  setRowMenu: (menu: ContextMenuState | null) => void;
+  handleViewProductImages: (p: ProductDto) => void;
+  modifierLine: CartLine | null;
+  modifierProduct: Product | null;
+  modifierGroups: ReturnType<typeof getProductModifierGroups>;
+  handleConfirmModifiers: Parameters<typeof ItemModifierModal>[0]['onConfirm'];
+  closeModifierModal: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailModifierSection(props: RetailModifierSectionProps) {
+  const { rowMenu, setRowMenu, handleViewProductImages } = props;
+  return (
+    <>
+      {/* ── Row context menu (ADR #38) ───── */}
+      <RetailProductContextMenu
+        menu={rowMenu}
+        onClose={() => setRowMenu(null)}
+        onViewImages={handleViewProductImages}
+      />
+
+      {/* ── Item modifier modal ──────────── */}
+      {/* Same contract as the restaurant POS: groups come from
+          `getProductModifierGroups` (product.notes JSON produced by the menu
+          editor, or product.modifierGroups), initial selections from the cart
+          line, and confirm writes the returned selections + price back through
+          `updateLineModifiers`. */}
+      <ItemModifierModal {...retailModifierModalProps(props)} />
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailModifierModalProps(props: RetailModifierSectionProps) {
+  const { modifierLine, modifierProduct, modifierGroups, handleConfirmModifiers, closeModifierModal } = props;
+  return {
+    open: !!modifierLine,
+    productName: retailModifierProductName(modifierProduct, modifierLine),
+    basePriceMinor: modifierProduct?.price.minor_units ?? modifierLine?.unit_price.minor_units ?? 0,
+    currency: modifierProduct?.price.currency ?? modifierLine?.unit_price.currency ?? 'IDR',
+    groups: modifierGroups,
+    initialSelections: modifierLine?.modifiers,
+    onConfirm: handleConfirmModifiers,
+    onClose: closeModifierModal,
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailModifierProductName(
+  modifierProduct: Product | null,
+  modifierLine: CartLine | null,
+): string {
+  return modifierProduct?.name ?? modifierLine?.name ?? modifierLine?.sku ?? '';
+}
+
+interface BuildRetailSidebarParams {
+  session: ReturnType<typeof useAuth>['session'];
+  shiftLoading: boolean;
+  activeShift: ShiftDto | null;
+  setSidebarOpen: (open: boolean) => void;
+  setShowOpenShift: (show: boolean) => void;
+  setShowCloseShift: (show: boolean) => void;
+  goToSubView: (setter: (v: boolean) => void) => void;
+  setShowSalesHistory: (show: boolean) => void;
+  setShowCustomerSearch: (show: boolean) => void;
+  setShowStockInquiry: (show: boolean) => void;
+  isEnabled: ReturnType<typeof useFeatures>['isEnabled'];
+  setShowTables: (show: boolean) => void;
+  onNavigate: ((route: string) => void) | undefined;
+  handleOpenSettings: () => void;
+  setShowShortcuts: (show: boolean) => void;
+  goToWorkspacePicker: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildRetailSidebar(params: BuildRetailSidebarParams) {
+  const {
+    session,
+    shiftLoading,
+    activeShift,
+    setSidebarOpen,
+    setShowOpenShift,
+    setShowCloseShift,
+    goToSubView,
+    setShowSalesHistory,
+    setShowCustomerSearch,
+    setShowStockInquiry,
+    isEnabled,
+    setShowTables,
+    onNavigate,
+    handleOpenSettings,
+    setShowShortcuts,
+    goToWorkspacePicker,
+  } = params;
+  const retailProfile: RetailSidebarProfile | undefined = session
+    ? { displayName: session.display_name, roleName: session.role_name }
+    : undefined;
+
+  const retailSidebarActions: RetailSidebarActions = {
+    shiftLoading,
+    hasActiveShift: activeShift !== null,
+    onOpenShift: () => { setSidebarOpen(false); setShowOpenShift(true); },
+    onCloseShift: () => { setSidebarOpen(false); setShowCloseShift(true); },
+    onOpenHistory: () => { setSidebarOpen(false); goToSubView(setShowSalesHistory); },
+    onOpenCustomers: () => { setSidebarOpen(false); setShowCustomerSearch(true); },
+    onOpenStock: () => { setSidebarOpen(false); goToSubView(setShowStockInquiry); },
+    showTables: isEnabled(FEATURES.TABLE_MANAGEMENT),
+    onOpenTables: () => { setSidebarOpen(false); goToSubView(setShowTables); },
+    showKitchenDisplay:
+      isEnabled(FEATURES.KITCHEN_DISPLAY) &&
+      isPageAccessible(getPage('kds'), session?.role_name ?? '', session?.permissions),
+    onOpenKitchenDisplay: () => { setSidebarOpen(false); onNavigate?.('kds'); },
+    onOpenOptions: () => { setSidebarOpen(false); handleOpenSettings(); },
+    onOpenShortcuts: () => { setSidebarOpen(false); setShowShortcuts(true); },
+    onRequestExit: goToWorkspacePicker,
+  };
+
+  return { retailProfile, retailSidebarActions };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailSaleViewVisible(flags: {
+  showPayment: boolean;
+  total: Money | null;
+  showSalesHistory: boolean;
+  showTables: boolean;
+  showStockInquiry: boolean;
+}): boolean {
+  return !(flags.showPayment && flags.total) && !flags.showSalesHistory &&
+    !flags.showTables && !flags.showStockInquiry;
+}
+
+interface RetailSessionBannerProps {
+  showSessionBanner: boolean;
+  l10nRef: React.RefObject<ReturnType<typeof useLocalization>['l10n']>;
+  goToWorkspacePicker: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailSessionBanner({ showSessionBanner, l10nRef, goToWorkspacePicker }: RetailSessionBannerProps) {
+  return (
+    <>
+    {showSessionBanner && (
+      <div className="retail-session-banner" role="alert" data-testid="retail-session-banner">
+        <span>{requiredLocalized(l10nRef.current, 'analytics-session-expired-message')}</span>
+        <button
+          type="button"
+          className="retail-session-banner-action"
+          onClick={goToWorkspacePicker}
+        >
+          {requiredLocalized(l10nRef.current, 'analytics-sign-in-again')}
+        </button>
+      </div>
+    )}
+    </>
+  );
+}
+
+interface RetailPosChromeProps {
+  taxRetryNonce: number;
+  rawToken: string | null;
+  taxLines: CartLineTaxInput[];
+  subtotal: Money | null;
+  setTaxState: (state: CartTaxCacheState) => void;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  storeSettings: StoreSettingsDto;
+  shiftLoading: boolean;
+  shiftLoadFailed: boolean;
+  activeShift: ShiftDto | null;
+  dateStr: string;
+  timeStr: string;
+  shiftDuration: string | null;
+  sidebarOpen: boolean;
+  setSidebarOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  sidebarButtonRef: React.RefObject<HTMLButtonElement | null>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailPosChrome(props: RetailPosChromeProps) {
+  const {
+    taxRetryNonce,
+    rawToken,
+    taxLines,
+    subtotal,
+    setTaxState,
+    l10n,
+    storeSettings,
+    shiftLoading,
+    shiftLoadFailed,
+    activeShift,
+    dateStr,
+    timeStr,
+    shiftDuration,
+    sidebarOpen,
+    setSidebarOpen,
+    sidebarButtonRef,
+  } = props;
+  return (
+    <>
+      {/* ── F2-3: cart-tax watcher — the key-bump remount below is the
+           banner retry; the banner itself renders in RetailCartPanel ── */}
+      <CartTaxWatcher
+        key={taxRetryNonce}
+        sessionToken={rawToken}
+        lines={taxLines}
+        currency={subtotal?.currency ?? 'IDR'}
+        onState={setTaxState}
+      />
+      {/* ── Skip-to-content link ─────────────── */}
+      <a href="#retail-main" className="retail-skip-link">
+        {requiredLocalized(l10n, 'retail-skip-to-main')}
+      </a>
+
+      {/* ── Header ──────────────────────────── */}
+      <RetailHeader
+        storeSettings={storeSettings}
+        shiftLoading={shiftLoading}
+        shiftLoadFailed={shiftLoadFailed}
+        activeShift={activeShift}
+        dateStr={dateStr}
+        timeStr={timeStr}
+        shiftDuration={shiftDuration}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        sidebarToggleRef={sidebarButtonRef}
+      />
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailSessionDerived(
+  session: ReturnType<typeof useAuth>['session'],
+  rawToken: string | null,
+) {
+  return {
+    // ADR #36 D7: cost editing is manager+ only (products:edit_cost). The
+    // backend enforces the write; this only gates the UI field and payload.
+    canEditCost: hasGrantedPermission(session?.permissions, 'products:edit_cost'),
+    sessionToken: rawToken || '',
+    userId: session?.user_id ?? '',
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function retailCartTaxExclusive(taxState: CartTaxCacheState): boolean {
+  return taxState.hasExclusive ?? false;
+}
+
 interface RetailPosScreenProps {
   onNavigate?: (route: string) => void;
 }
@@ -121,10 +1230,8 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   const { session, isManager } = useAuth();
   // ADR #36 D7: cost editing is manager+ only (products:edit_cost). The
   // backend enforces the write; this only gates the UI field and payload.
-  const canEditCost = hasGrantedPermission(session?.permissions, 'products:edit_cost');
   const { sessionToken: rawToken, setActiveWorkspace } = useWorkspace();
-  const sessionToken = rawToken || '';
-  const userId = session?.user_id ?? '';
+  const { canEditCost, sessionToken, userId } = retailSessionDerived(session, rawToken);
 
   // ── Screen-reader announcements (declared early — used by add handlers) ──
   const announceRef = useRef<HTMLDivElement>(null);
@@ -204,7 +1311,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         // re-fetch only happens on the next explicit cart mutation.
         for (const sku of missing) pendingTrackFetchRef.current.delete(sku);
       });
-    // sessionToken is read at :189 by the batch call below. Without it, a cart mutation after a cashier hot-swap re-ran
+    // sessionToken is read at :1297 by the batch call below. Without it, a cart mutation after a cashier hot-swap re-ran
     // this effect against the destroyed token, hit the catch above, and left trackSerialMap
     // undefined for those SKUs -- which per the comment just above keeps the serial-capture UI
     // hidden. Serial-tracked products would silently stop capturing serial numbers mid-shift,
@@ -427,7 +1534,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   // exactly 999999 units.
   //
   // WHY IT LIVES HERE AND NOT ONLY AT THE COMMIT: the modal renders its total
-  // from the raw input (RetailModals.tsx:655), so a bound applied only at
+  // from the raw input (RetailModals.tsx:741), so a bound applied only at
   // commit leaves a wrong MONEY figure on screen the cashier reads as a price.
   // Clamping on the write bounds both paths at one place, which is the point —
   // two ceilings would drift.
@@ -455,7 +1562,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     if (!pendingProduct) return;
     // CLAMPED AT THE COMMIT SITE. The lower bound alone was the old rule, so a
     // quantity typed into the picker box — which reaches `setQtyInput` raw as
-    // `onInputChange` with no validation (RetailModals.tsx:618 -> :2046) — went
+    // `onInputChange` with no validation (RetailModals.tsx:702 -> :889) — went
     // straight through for any product whose `stock_qty` is null, which is every
     // service item and anything inventory does not cover. Measured: typing
     // 999999 committed exactly 999999 units.
@@ -466,7 +1573,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // downstream would have caught it. A till quantity has no legitimate reading
     // at 10,000 units — an operator who fat-fingers a 9 into a box meaning 1
     // cannot tell 9 from 999999 on a touch screen, and the modal's own total
-    // line (RetailModals.tsx:655) multiplies the unit price by the raw value, so
+    // line (RetailModals.tsx:741) multiplies the unit price by the raw value, so
     // the wrong figure is on screen as MONEY before the confirm is even pressed.
     // Backstop: the writer above already clamps, so this only fires for a
     // value that arrived by another path.
@@ -660,27 +1767,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     try {
       // Resolve the category id from the display name so the base update
       // does not NULL an existing category the modal never edits.
-      const categoryId = categories.find((c) => c.name === updatedProduct.category)?.id ?? null;
-      await updateProductScoped(sessionToken, {
-        sku: updatedProduct.sku,
-        name: updatedProduct.name,
-        priceMinor: updatedProduct.price.minor_units,
-        currency: updatedProduct.price.currency,
-        categoryId,
-        barcode: updatedProduct.barcode ?? null,
-        productType: updatedProduct.product_type,
-        taxRateIds: updatedProduct.tax_rate_ids,
-        // PATCH attributes (ADR #36): absent/null keeps for cost, null clears
-        // the text fields. Cost is omitted entirely without products:edit_cost
-        // (the backend rejects cost writes for staff regardless).
-        costMinor: canEditCost ? (updatedProduct.cost_minor ?? null) : null,
-        brand: updatedProduct.brand ?? null,
-        rackLocation: updatedProduct.rack_location ?? null,
-        notes: updatedProduct.notes ?? null,
-        unit: updatedProduct.unit ?? null,
-        isActive: updatedProduct.is_active ?? prev?.is_active ?? true,
-        defaultSupplierId: updatedProduct.default_supplier_id ?? null,
-      });
+      await updateProductScoped(sessionToken, retailProductUpdateArgs({ updatedProduct, categories, canEditCost, prev }));
 
       // Stock change → inventory adjustment (positive delta restocks,
       // matching the cost-override flow in the edit modal).
@@ -1222,7 +2309,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     setQuickReturnSale(null);
     // ⚠️ THE REFUND MOVED MONEY ON THE SHIFT, SO THE SHIFT IS RE-READ.
     //
-    // This callback is wired to BOTH `onClose` and `onRefunded` (RetailModals.tsx:826-827)
+    // This callback is wired to BOTH `onClose` and `onRefunded` (RetailModals.tsx:956-957)
     // and used to only hide the modal. `ShiftDto` carries `totalRefundsMinor`,
     // `totalSalesMinor` and `totalCashMinor` (api/shifts.ts:18-23), and this screen read
     // the shift ONCE at mount — so the close-shift flow the till feeds showed totals that
@@ -1275,7 +2362,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     const val = parseMoneyInput(closingBalance, storeSettings.currency);
     if (val === null || val < 0) return;
     // Same re-entry shape as the open: core refuses a second close of the same shift
-    // (:193-198) and this handler renders that refusal as the close failing.
+    // (db/shifts.rs:263-269) and this handler renders that refusal as the close failing.
     if (closingShiftRef.current) return;
     closingShiftRef.current = true;
     setClosingShift(true);
@@ -1317,7 +2404,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     unit_price_minor: l.unit_price.minor_units,
   }));
   const cartTax = taxState.taxMinor;
-  const cartTaxExclusive = taxState.hasExclusive ?? false;
+  const cartTaxExclusive = retailCartTaxExclusive(taxState);
   const cartTaxFresh = taxState.cacheFresh;
   // Sale must be flagged for recompute whenever the shown tax was not
   // freshly computed (warn estimate, or unknown after a failed compute).
@@ -1351,7 +2438,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // `Math.min(100, ...)` also silently clamped an over-100 entry to a free
     // sale instead of refusing it.
     //
-    // The modal input is type="number" with min/max (RetailModals.tsx:494-502)
+    // The modal input is type="number" with min/max (RetailModals.tsx:561-569)
     // but those are advisory -- they do not stop a fractional value being
     // typed or pasted -- so the check has to live here.
     const pct = Number(discountInput);
@@ -1389,7 +2476,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     // those pairs charge the customer LESS than the cashier typed.
     //
     // That is the domain design, not a defect here, and the cart already shows
-    // the resulting percent (`Discount (0.2%)` via CartFooterTotals.tsx:115) so
+    // the resulting percent (`Discount (0.2%)` via CartFooterTotals.tsx:79) so
     // the rounding is visible after the fact. What IS fixed here is the extra
     // error the ratio round added on top of it. If this tab is ever moved to
     // store an amount, this projection is the line that stops rounding at all.
@@ -1856,7 +2943,7 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   }, [loadCreditSales]);
 
   // Re-entry guard for the credit settle. The row button already disables on
-  // `settlingId === c.saleId` (RetailModals.tsx:387), but that is STATE -- React commits it on
+  // `settlingId === c.saleId` (RetailModals.tsx:433), but that is STATE -- React commits it on
   // its next render, after the second dispatch of a real double tap. MEASURED: two clicks in
   // one act() batch both reach the handler (RetailPosScreen.test.tsx 'settles a credit sale
   // once for a double tap'), and both are SENT.
@@ -1928,28 +3015,24 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   }, [onNavigate, setActiveWorkspace]);
 
   // ── Sidebar actions (same operations as the function bar) ────────
-  const retailProfile: RetailSidebarProfile | undefined = session
-    ? { displayName: session.display_name, roleName: session.role_name }
-    : undefined;
-
-  const retailSidebarActions: RetailSidebarActions = {
+  const { retailProfile, retailSidebarActions } = buildRetailSidebar({
+    session,
     shiftLoading,
-    hasActiveShift: activeShift !== null,
-    onOpenShift: () => { setSidebarOpen(false); setShowOpenShift(true); },
-    onCloseShift: () => { setSidebarOpen(false); setShowCloseShift(true); },
-    onOpenHistory: () => { setSidebarOpen(false); goToSubView(setShowSalesHistory); },
-    onOpenCustomers: () => { setSidebarOpen(false); setShowCustomerSearch(true); },
-    onOpenStock: () => { setSidebarOpen(false); goToSubView(setShowStockInquiry); },
-    showTables: isEnabled(FEATURES.TABLE_MANAGEMENT),
-    onOpenTables: () => { setSidebarOpen(false); goToSubView(setShowTables); },
-    showKitchenDisplay:
-      isEnabled(FEATURES.KITCHEN_DISPLAY) &&
-      isPageAccessible(getPage('kds'), session?.role_name ?? '', session?.permissions),
-    onOpenKitchenDisplay: () => { setSidebarOpen(false); onNavigate?.('kds'); },
-    onOpenOptions: () => { setSidebarOpen(false); handleOpenSettings(); },
-    onOpenShortcuts: () => { setSidebarOpen(false); setShowShortcuts(true); },
-    onRequestExit: goToWorkspacePicker,
-  };
+    activeShift,
+    setSidebarOpen,
+    setShowOpenShift,
+    setShowCloseShift,
+    goToSubView,
+    setShowSalesHistory,
+    setShowCustomerSearch,
+    setShowStockInquiry,
+    isEnabled,
+    setShowTables,
+    onNavigate,
+    handleOpenSettings,
+    setShowShortcuts,
+    goToWorkspacePicker,
+  });
 
   // ── Keyboard shortcuts ────────────────────────────────────────
 
@@ -1959,11 +3042,25 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     () => isAnyAriaModalOpen(),
     []);
 
-  const isAnyOverlayOpen = useCallback(() =>
-    sidebarOpen || showCustomerSearch || showHeldCartsList || showQuickReturn ||
-    showDiscount || showQtyPicker || showShortcuts || showCreditList || showClearConfirm ||
-    showOpenShift || (showCloseShift && !closedShiftSummary) || !!closedShiftSummary ||
-    !!editingProduct || isAddCategoryOpen || isAddProductOpen || !!deleteHeldTarget,
+  const isAnyOverlayOpen = useCallback(
+    () => anyRetailOverlayOpen({
+      sidebarOpen,
+      showCustomerSearch,
+      showHeldCartsList,
+      showQuickReturn,
+      showDiscount,
+      showQtyPicker,
+      showShortcuts,
+      showCreditList,
+      showClearConfirm,
+      showOpenShift,
+      showCloseShift,
+      closedShiftSummary,
+      editingProduct,
+      isAddCategoryOpen,
+      isAddProductOpen,
+      deleteHeldTarget,
+    }),
   [sidebarOpen, showCustomerSearch, showHeldCartsList, showQuickReturn, showDiscount, showQtyPicker,
     showShortcuts, showCreditList, showClearConfirm, showOpenShift, showCloseShift,
     closedShiftSummary, editingProduct, isAddCategoryOpen, isAddProductOpen, deleteHeldTarget]);
@@ -1979,8 +3076,13 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
   //
   // `showPayment` is included for the same reason it is in the deps: without it the
   // hotkeys keep acting on the cart BEHIND the payment dialog.
-  const saleViewVisible = !(showPayment && total) && !showSalesHistory &&
-    !showTables && !showStockInquiry;
+  const saleViewVisible = retailSaleViewVisible({
+    showPayment,
+    total,
+    showSalesHistory,
+    showTables,
+    showStockInquiry,
+  });
 
   useEffect(() => {
 
@@ -2004,21 +3106,26 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // `isAnyOverlayOpen`, which is a guard named for the overlays Esc is meant to
       // close. A modal that owns the keyboard keeps it — `isAnyModalOpen` above has
       // already returned, and useFocusTrap handles the per-modal case.
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        // A sub-view is the outermost thing on screen, so it closes first.
-        if (showSalesHistory) { setShowSalesHistory(false); return; }
-        if (showTables) { setShowTables(false); return; }
-        if (showStockInquiry) { setShowStockInquiry(false); return; }
-        // Then the local overlays, in the order they stack.
-        if (showCreditList) { setShowCreditList(false); return; }
-        if (showQuickReturn) { setShowQuickReturn(false); return; }
-        if (showCustomerSearch) { setShowCustomerSearch(false); return; }
-        if (showHeldCartsList) { setShowHeldCartsList(false); return; }
-        if (showShortcuts) { setShowShortcuts(false); return; }
-        if (sidebarOpen) { setSidebarOpen(false); return; }
-        return;
-      }
+      if (handleRetailEscape(e, {
+        showSalesHistory,
+        setShowSalesHistory,
+        showTables,
+        setShowTables,
+        showStockInquiry,
+        setShowStockInquiry,
+        showCreditList,
+        setShowCreditList,
+        showQuickReturn,
+        setShowQuickReturn,
+        showCustomerSearch,
+        setShowCustomerSearch,
+        showHeldCartsList,
+        setShowHeldCartsList,
+        showShortcuts,
+        setShowShortcuts,
+        sidebarOpen,
+        setSidebarOpen,
+      })) return;
 
       // Guard: block hotkeys while local overlays/dialogs are visible
       if (isAnyOverlayOpen()) return;
@@ -2039,34 +3146,126 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // the hardware-terminal escape hatch: it only focuses the SKU input.
       const editing = isEditableTarget(e.target);
       const typing = editing && e.key !== 'F5';
-      switch (e.key) {
-        case 'F1': if (typing) break; if (e.cancelable) e.preventDefault(); handlePay(); break;
-        case 'F2': if (typing) break; if (e.cancelable) e.preventDefault(); if (lines.length > 0) handleRequestClear(); break;
-        case 'F3': if (typing) break; if (e.cancelable) e.preventDefault(); if (lines.length > 0) setShowDiscount(true); break;
-        // F4: with a cart in progress the intent is unambiguous — hold it, or
-        // update/clear the tab it was resumed from. With an EMPTY cart there is
-        // nothing to hold and nothing to update, so F4 can only mean "show me the
-        // held carts". Sending that to `handleResume` auto-resumed a lone hold
-        // with no modal, no confirmation and no toast — browsing silently became
-        // a committing action. `handleResume` is therefore gated on there being
-        // something to resume INTO.
-        case 'F4': if (typing) break; if (e.cancelable) e.preventDefault(); if (lines.length === 0) showHeldCartList(); else if (heldCartId) handleResume(); else handleHold(); break;
-        case 'F5': if (e.cancelable) e.preventDefault(); skuInputRef.current?.focus(); break;
-        case 'F6': if (typing) break; if (e.cancelable) e.preventDefault(); goToSubView(setShowSalesHistory); break;
-        case 'F7': if (typing) break; if (e.cancelable) e.preventDefault(); setShowCustomerSearch(true); break;
-        case 'F8': if (typing) break; if (e.cancelable) e.preventDefault(); goToSubView(setShowStockInquiry); break;
-        case 'F9': if (typing) break; if (e.cancelable) e.preventDefault(); if (activeShift) setShowCloseShift(true); else setShowOpenShift(true); break;
-        // F10 is handled globally by AppShell.tsx — opens the WorkspaceSettingsModal.
-        // The button-based settings navigation (onOpenSettings) still works via RetailFnBar.
-        case 'F11': if (typing) break; if (e.cancelable) e.preventDefault(); setShowQuickReturn(true); break;
-        case '?': if (typing) break; setShowShortcuts((v) => !v); break;
-        case 'F12': if (typing) break; if (e.cancelable) e.preventDefault(); onNavigate?.('kds'); break;
-        // Ctrl+L / Ctrl+K: full editable-target guard (not just INPUT) —
-        // textarea/select/contenteditable are covered too (KEY-03); Meta
-        // accepted on macOS-like keyboards (KEY-08).
-        case 'l': if (isCommandModifier(e) && !isEditableTarget(document.activeElement)) { e.preventDefault(); setFilterLowStock((prev) => !prev); } break;
-        case 'k': if (isCommandModifier(e) && !isEditableTarget(document.activeElement)) { e.preventDefault(); setShowCreditList(true); } break;
-      }
+      handleRetailPayHotkeys(e, {
+        typing,
+        linesLength: lines.length,
+        heldCartId,
+        activeShift,
+        skuInputRef,
+        handlePay,
+        handleRequestClear,
+        setShowDiscount,
+        showHeldCartList,
+        handleResume,
+        handleHold,
+        goToSubView,
+        setShowSalesHistory,
+        setShowCustomerSearch,
+        setShowStockInquiry,
+        setShowOpenShift,
+        setShowCloseShift,
+        setShowQuickReturn,
+        setShowShortcuts,
+        onNavigate,
+        setFilterLowStock,
+        setShowCreditList,
+      });
+      handleRetailNavHotkeys(e, {
+        typing,
+        linesLength: lines.length,
+        heldCartId,
+        activeShift,
+        skuInputRef,
+        handlePay,
+        handleRequestClear,
+        setShowDiscount,
+        showHeldCartList,
+        handleResume,
+        handleHold,
+        goToSubView,
+        setShowSalesHistory,
+        setShowCustomerSearch,
+        setShowStockInquiry,
+        setShowOpenShift,
+        setShowCloseShift,
+        setShowQuickReturn,
+        setShowShortcuts,
+        onNavigate,
+        setFilterLowStock,
+        setShowCreditList,
+      });
+      handleRetailSystemHotkeys(e, {
+        typing,
+        linesLength: lines.length,
+        heldCartId,
+        activeShift,
+        skuInputRef,
+        handlePay,
+        handleRequestClear,
+        setShowDiscount,
+        showHeldCartList,
+        handleResume,
+        handleHold,
+        goToSubView,
+        setShowSalesHistory,
+        setShowCustomerSearch,
+        setShowStockInquiry,
+        setShowOpenShift,
+        setShowCloseShift,
+        setShowQuickReturn,
+        setShowShortcuts,
+        onNavigate,
+        setFilterLowStock,
+        setShowCreditList,
+      });
+      handleRetailSearchHotkeys(e, {
+        typing,
+        linesLength: lines.length,
+        heldCartId,
+        activeShift,
+        skuInputRef,
+        handlePay,
+        handleRequestClear,
+        setShowDiscount,
+        showHeldCartList,
+        handleResume,
+        handleHold,
+        goToSubView,
+        setShowSalesHistory,
+        setShowCustomerSearch,
+        setShowStockInquiry,
+        setShowOpenShift,
+        setShowCloseShift,
+        setShowQuickReturn,
+        setShowShortcuts,
+        onNavigate,
+        setFilterLowStock,
+        setShowCreditList,
+      });
+      handleRetailShiftHotkeys(e, {
+        typing,
+        linesLength: lines.length,
+        heldCartId,
+        activeShift,
+        skuInputRef,
+        handlePay,
+        handleRequestClear,
+        setShowDiscount,
+        showHeldCartList,
+        handleResume,
+        handleHold,
+        goToSubView,
+        setShowSalesHistory,
+        setShowCustomerSearch,
+        setShowStockInquiry,
+        setShowOpenShift,
+        setShowCloseShift,
+        setShowQuickReturn,
+        setShowShortcuts,
+        onNavigate,
+        setFilterLowStock,
+        setShowCreditList,
+      });
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
@@ -2087,31 +3286,30 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
       // PosScreen.tsx:2636 for the boundary and :2625-2635 for the reasoning. `onReset` closes the dialog and
       // returns to the cart instead of letting AppProviders' full-page boundary
       // reload the app, which would log the cashier out mid-transaction.
-      <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
-      <PaymentModal
+      <RetailPaymentView
+        l10n={l10n}
+        addToast={addToast}
+        isEnabled={isEnabled}
         cartTaxExclusive={cartTaxExclusive}
-        open
-        lineItems={lines.map((l) => ({
-          ...l, sku: l.sku, name: l.name ?? '', qty: l.qty, unit_price: l.unit_price,
-        }))}
-        total={total && cartTaxExclusive && cartTax > 0 && cartTaxFresh
-          ? { minor_units: total.minor_units + cartTax, currency: total.currency }
-          : total}
+        lines={lines}
+        total={total}
+        cartTax={cartTax}
+        cartTaxFresh={cartTaxFresh}
         discountPercent={discountPercent}
         discountLabel={discountLabel}
         userId={userId}
-        tipMinor={tipAmount?.minor_units ?? 0}
-        serviceChargeMinor={serviceChargeAmount?.minor_units ?? 0}
+        tipAmount={tipAmount}
+        serviceChargeAmount={serviceChargeAmount}
         taxEstimated={taxEstimated}
-        {...(sessionToken ? { sessionToken } : {})}
+        sessionToken={sessionToken}
         selectedCustomer={selectedCustomer}
-        {...(isEnabled(FEATURES.SERIAL_TRACKING) ? { serialNumbers } : {})}
-        onCustomerChange={(c) => setSelectedCustomer(c)}
+        serialNumbers={serialNumbers}
+        setSelectedCustomer={setSelectedCustomer}
         tenderPresets={tenderPresets}
-        onComplete={() => { setShowPayment(false); resetCart(); setSelectedCustomer(null); playSuccess(); addToast({ message: requiredLocalized(l10n, 'retail-toast-sale-complete'), type: 'success' }); }}
-        onClose={() => setShowPayment(false)}
+        setShowPayment={setShowPayment}
+        resetCart={resetCart}
+        playSuccess={playSuccess}
       />
-      </LocalizedErrorBoundary>
     );
   }
 
@@ -2153,38 +3351,22 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
     {/* Session died MID-SHIFT — see the hook above for why AppShell's banner does not
         cover this. Styled by RetailPosScreen.css so the desktop shell, which does not
         load AnalyticsScreen.css, gets a styled alert rather than a bare one. */}
-    {showSessionBanner && (
-      <div className="retail-session-banner" role="alert" data-testid="retail-session-banner">
-        <span>{requiredLocalized(l10nRef.current, 'analytics-session-expired-message')}</span>
-        <button
-          type="button"
-          className="retail-session-banner-action"
-          onClick={goToWorkspacePicker}
-        >
-          {requiredLocalized(l10nRef.current, 'analytics-sign-in-again')}
-        </button>
-      </div>
-    )}
+    <RetailSessionBanner
+      showSessionBanner={showSessionBanner}
+      l10nRef={l10nRef}
+      goToWorkspacePicker={goToWorkspacePicker}
+    />
     <div
       className="retail-pos"
       style={{ '--retail-cart-width': `${retailCartWidth}px` } as CSSProperties}
     >
-      {/* ── F2-3: cart-tax watcher — the key-bump remount below is the
-           banner retry; the banner itself renders in RetailCartPanel ── */}
-      <CartTaxWatcher
-        key={taxRetryNonce}
-        sessionToken={rawToken}
-        lines={taxLines}
-        currency={subtotal?.currency ?? 'IDR'}
-        onState={setTaxState}
-      />
-      {/* ── Skip-to-content link ─────────────── */}
-      <a href="#retail-main" className="retail-skip-link">
-        {requiredLocalized(l10n, 'retail-skip-to-main')}
-      </a>
-
-      {/* ── Header ──────────────────────────── */}
-      <RetailHeader
+      <RetailPosChrome
+        taxRetryNonce={taxRetryNonce}
+        rawToken={rawToken}
+        taxLines={taxLines}
+        subtotal={subtotal}
+        setTaxState={setTaxState}
+        l10n={l10n}
         storeSettings={storeSettings}
         shiftLoading={shiftLoading}
         shiftLoadFailed={shiftLoadFailed}
@@ -2193,10 +3375,9 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         timeStr={timeStr}
         shiftDuration={shiftDuration}
         sidebarOpen={sidebarOpen}
-        onToggleSidebar={() => setSidebarOpen((v) => !v)}
-        sidebarToggleRef={sidebarButtonRef}
+        setSidebarOpen={setSidebarOpen}
+        sidebarButtonRef={sidebarButtonRef}
       />
-
       {/* ── Main area ───────────────────────── */}
       <main id="retail-main" className={`retail-main${sidebarOpen ? ' retail-main--sidebar-open' : ''}`} ref={retailPosRef}>
         {/* Left sidebar panel — mirrors the Restaurant POS sidebar */}
@@ -2211,333 +3392,217 @@ export default function RetailPosScreen({ onNavigate }: RetailPosScreenProps) {
         {/* Screen-reader announcement (visually hidden) */}
         <div ref={announceRef} className="retail-sr-only" data-testid="retail-sr-announce" role="status" aria-live="polite" aria-atomic="true" />
         {/* Left: product grid (with its status strips stacked above it) */}
-        <div className="retail-products-column">
-        {filterLowStock && (
-          // The strip is the filter's ONLY pointer affordance: Ctrl+L and the
-          // reminder popup are keyboard/timing dependent (the popup can be
-          // dismissed). Keep the live region on the text only, so the Clear
-          // control is not nested inside a status announcement.
-          <div className="retail-filter-indicator">
-            <div className="retail-filter-status" role="status" aria-label={requiredLocalized(l10n, 'retail-filter-indicator-aria')}>
-              <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
-                <path fillRule="evenodd" d="M3 3a1 1 0 011 0v12a1 1 0 11-2 0V4a1 1 0 011-1zm7.707 3.293a1 1 0 010 1.414L9.414 9H17a1 1 0 110 2H9.414l1.293 1.293a1 1 0 01-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0z" clipRule="evenodd" />
-              </svg>
-              <span>{requiredLocalized(l10n, 'retail-filtered-low-stock', { count: lowStockCount })}</span>
-            </div>
-            <button
-              type="button"
-              className="retail-filter-clear-btn"
-              onClick={() => setFilterLowStock(false)}
-              aria-label={requiredLocalized(l10n, 'retail-filter-clear-aria')}
-            >
-              {requiredLocalized(l10n, 'retail-filter-clear')}
-            </button>
-          </div>
-        )}
-        {/* ── Error banner ──────────────── */}
-        {loadError && (
-          <div className="retail-load-error" role="alert">
-            <svg viewBox="0 0 20 20" fill="currentColor" width="14" height="14" aria-hidden="true">
-              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-            </svg>
-            <span className="retail-load-error-text">{loadError}</span>
-            <button
-              type="button"
-              className="retail-load-error-retry"
-              onClick={handleRetryLoad}
-              aria-label={requiredLocalized(l10n, 'retail-load-error-retry-aria')}
-            >
-              {requiredLocalized(l10n, 'retry')}
-            </button>
-            <button
-              type="button"
-              className="retail-load-error-dismiss"
-              onClick={() => setLoadError(null)}
-              aria-label={requiredLocalized(l10n, 'dismiss')}
-            >
-              <svg viewBox="0 0 20 20" fill="currentColor" width="12" height="12" aria-hidden="true">
-                <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
-              </svg>
-            </button>
-          </div>
-        )}
-        <RetailProductGrid
+        <RetailProductsColumn
+          l10n={l10n}
+          isEnabled={isEnabled}
           sessionToken={sessionToken}
-          data={{
-            productsLoading,
-            categoriesLoading,
-            categories: retailCategories,
-            activeCategory,
-            searchQuery,
-            filteredProducts,
-            pagedProducts,
-            totalPages,
-            productPage,
-            sortField,
-            sortOrder,
-            allLabel,
-            catLabels,
-            skuInput,
-            weighTarget,
-            filterLowStock,
-            visibleColumns: colPrefs.visibleColumns,
-            hideInactive: colPrefs.hideInactive,
-            viewMode: colPrefs.viewMode,
-          }}
-          actions={{
-            onSetActiveCategory: setActiveCategory,
-            onSetSearchQuery: setSearchQuery,
-            onSort: handleSort,
-            onSetProductPage: setProductPage,
-            onAddProduct: handleAdd,
-            onEditProduct: handleEditProduct,
-            onOpenQtyPicker: handleOpenQtyPicker,
-            onSetWeighTarget: handleSetWeighTarget,
-            onClearWeighTarget: () => setWeighTarget(null),
-            onAddCategory: () => setIsAddCategoryOpen(true),
-            onAddNewProduct: () => setIsAddProductOpen(true),
-            onSkuInputChange: setSkuInput,
-            onSkuSubmit: handleSkuSubmit,
-            onWeighAdd: handleWeighAdd,
-            onToggleColumn,
-            onToggleHideInactive,
-            onSetViewMode,
-            onRowContextMenu: handleRowContextMenu,
-          }}
-          isScaleEnabled={isEnabled(FEATURES.USB_SCALE)}
+          filterLowStock={filterLowStock}
+          lowStockCount={lowStockCount}
+          setFilterLowStock={setFilterLowStock}
+          loadError={loadError}
+          handleRetryLoad={handleRetryLoad}
+          setLoadError={setLoadError}
+          productsLoading={productsLoading}
+          categoriesLoading={categoriesLoading}
+          retailCategories={retailCategories}
+          activeCategory={activeCategory}
+          searchQuery={searchQuery}
+          filteredProducts={filteredProducts}
+          pagedProducts={pagedProducts}
+          totalPages={totalPages}
+          productPage={productPage}
+          sortField={sortField}
+          sortOrder={sortOrder}
+          allLabel={allLabel}
+          catLabels={catLabels}
+          skuInput={skuInput}
+          weighTarget={weighTarget}
+          colPrefs={colPrefs}
+          setActiveCategory={setActiveCategory}
+          setSearchQuery={setSearchQuery}
+          handleSort={handleSort}
+          setProductPage={setProductPage}
+          handleAdd={handleAdd}
+          handleEditProduct={handleEditProduct}
+          handleOpenQtyPicker={handleOpenQtyPicker}
+          handleSetWeighTarget={handleSetWeighTarget}
+          setWeighTarget={setWeighTarget}
+          setIsAddCategoryOpen={setIsAddCategoryOpen}
+          setIsAddProductOpen={setIsAddProductOpen}
+          setSkuInput={setSkuInput}
+          handleSkuSubmit={handleSkuSubmit}
+          handleWeighAdd={handleWeighAdd}
+          onToggleColumn={onToggleColumn}
+          onToggleHideInactive={onToggleHideInactive}
+          onSetViewMode={onSetViewMode}
+          handleRowContextMenu={handleRowContextMenu}
           catHue={catHue}
           skuInputRef={skuInputRef}
         />
-        </div>
-
-        {/* ── Resize handle ────────────────── */}
-        <RetailCartPanel
+        <RetailCartSection
+          isEnabled={isEnabled}
+          cartTaxExclusive={cartTaxExclusive}
           lines={lines}
-          lineCount={lineCount}
-          taxSeverity={taxState.severity}
-          onRetryTaxEstimate={() => setTaxRetryNonce((n) => n + 1)}
+          total={total}
+          cartTax={cartTax}
+          discountPercent={discountPercent}
           selectedCustomer={selectedCustomer}
-          onClearCustomer={() => setSelectedCustomer(null)}
-          totals={{
-            subtotal,
-            total,
-            discountPercent,
-            discountAmount,
-            cartTax,
-            cartTaxExclusive,
-          }}
-          retailCartWidth={retailCartWidth}
           serialNumbers={serialNumbers}
+          setSelectedCustomer={setSelectedCustomer}
+          lineCount={lineCount}
+          taxState={taxState}
+          setTaxRetryNonce={setTaxRetryNonce}
+          subtotal={subtotal}
+          discountAmount={discountAmount}
+          retailCartWidth={retailCartWidth}
           trackSerialMap={trackSerialMap}
           overrideTarget={overrideTarget}
           undoStack={undoStack}
-          undoBarExit={{
-            shouldRender: undoBarExit.shouldRender,
-            exiting: undoBarExit.exiting,
-            requestClose: undoBarExit.requestClose,
-          }}
-          isSerialTracking={isEnabled(FEATURES.SERIAL_TRACKING)}
+          undoBarExit={undoBarExit}
           isManager={isManager}
-          activeShift={!!activeShift}
+          activeShift={activeShift}
           heldCartId={heldCartId}
-          cartWidthMin={RETAIL_CART_WIDTH_MIN}
-          cartWidthMaxCap={RETAIL_CART_WIDTH_MAX_CAP}
-          onResizeWidth={setRetailCartWidth}
-          onStartResize={startResize}
-          cartSwipe={cartSwipe as Record<string, unknown>}
-          lineActions={{
-            onRemoveLine: handleRemoveLine,
-            onIncreaseQty: handleIncreaseQty,
-            onUpdateQty: updateQty,
-            onSerialChange: handleSerialChange,
-            onSetOverrideTarget: setOverrideTarget,
-            onEditModifiers: handleEditModifiers,
-          }}
-          panelActions={{
-            onPay: handlePay,
-            onShowDiscount: () => setShowDiscount(true),
-            onHoldResume: heldCartId ? handleResume : handleHold,
-            onRequestClear: handleRequestClear,
-            onShowCreditList: () => setShowCreditList(true),
-            onLoadCreditSales: loadCreditSales,
-          }}
-          onUndoRemove={handleUndoRemove}
-          onDismissUndo={handleDismissUndo}
-          onEnsureCart={ensureCart}
+          setRetailCartWidth={setRetailCartWidth}
+          startResize={startResize}
+          cartSwipe={cartSwipe}
+          handleRemoveLine={handleRemoveLine}
+          handleIncreaseQty={handleIncreaseQty}
+          updateQty={updateQty}
+          handleSerialChange={handleSerialChange}
+          setOverrideTarget={setOverrideTarget}
+          handleEditModifiers={handleEditModifiers}
+          handlePay={handlePay}
+          setShowDiscount={setShowDiscount}
+          handleResume={handleResume}
+          handleHold={handleHold}
+          handleRequestClear={handleRequestClear}
+          setShowCreditList={setShowCreditList}
+          loadCreditSales={loadCreditSales}
+          handleUndoRemove={handleUndoRemove}
+          handleDismissUndo={handleDismissUndo}
+          ensureCart={ensureCart}
         />
       </main>
 
-      {/* ── Function bar (bottom) ──────────── */}
-      <section className="retail-fn-region" aria-label={requiredLocalized(l10n, 'retail-fn-bar-aria')}>
-      <RetailFnBar
-        linesLength={lines.length}
-        heldCartId={heldCartId}
-        activeShift={!!activeShift}
-        onPay={handlePay}
-        onRequestClear={() => { if (!isAnyOverlayOpen()) handleRequestClear(); }}
-        onShowDiscount={() => { if (!isAnyOverlayOpen()) setShowDiscount(true); }}
-        onHoldResume={heldCartId ? handleResume : handleHold}
-        onShowSalesHistory={() => goToSubView(setShowSalesHistory)}
-        onShowCustomerSearch={() => { if (!isAnyOverlayOpen()) setShowCustomerSearch(true); }}
-        onShowStockInquiry={() => goToSubView(setShowStockInquiry)}
-        onToggleShift={() => { if (!isAnyOverlayOpen()) { if (activeShift) setShowCloseShift(true); else setShowOpenShift(true); } }}
-        onOpenSettings={handleOpenSettings}
-        onShowQuickReturn={() => { if (!isAnyOverlayOpen()) setShowQuickReturn(true); }}
-        onShowTables={() => goToSubView(setShowTables)}
-        onNavigateKds={() => onNavigate?.('kds')}
-        skuInputRef={skuInputRef}
-      />
-      </section>
-      <RetailReminderPopup
+      <RetailFnSection
+        l10n={l10n}
+        lines={lines}
+        filterLowStock={filterLowStock}
         lowStockCount={lowStockCount}
-        creditCount={creditSales.length}
-        heldCartCount={heldCartsList.length}
-        lowStockActive={filterLowStock}
-        onClickLowStock={() => setFilterLowStock((prev) => !prev)}
-        onClickCredit={() => { if (!isAnyOverlayOpen()) setShowCreditList(true); }}
-        onClickHeldCarts={() => { if (!isAnyOverlayOpen()) setShowHeldCartsList(true); }}
+        setFilterLowStock={setFilterLowStock}
+        skuInputRef={skuInputRef}
+        activeShift={activeShift}
+        heldCartId={heldCartId}
+        handlePay={handlePay}
+        setShowDiscount={setShowDiscount}
+        handleResume={handleResume}
+        handleHold={handleHold}
+        handleRequestClear={handleRequestClear}
+        setShowCreditList={setShowCreditList}
+        isAnyOverlayOpen={isAnyOverlayOpen}
+        goToSubView={goToSubView}
+        setShowSalesHistory={setShowSalesHistory}
+        setShowCustomerSearch={setShowCustomerSearch}
+        setShowStockInquiry={setShowStockInquiry}
+        setShowCloseShift={setShowCloseShift}
+        setShowOpenShift={setShowOpenShift}
+        handleOpenSettings={handleOpenSettings}
+        setShowQuickReturn={setShowQuickReturn}
+        setShowTables={setShowTables}
+        onNavigate={onNavigate}
+        creditSales={creditSales}
+        heldCartsList={heldCartsList}
+        setShowHeldCartsList={setShowHeldCartsList}
       />
-      <RetailModals
+      <RetailModalsSection
+        sessionToken={sessionToken}
+        selectedCustomer={selectedCustomer}
+        setSelectedCustomer={setSelectedCustomer}
+        setIsAddCategoryOpen={setIsAddCategoryOpen}
+        setIsAddProductOpen={setIsAddProductOpen}
+        lineCount={lineCount}
+        overrideTarget={overrideTarget}
+        activeShift={activeShift}
+        setOverrideTarget={setOverrideTarget}
+        setShowCustomerSearch={setShowCustomerSearch}
+        creditSales={creditSales}
+        heldCartsList={heldCartsList}
         canEditCost={canEditCost}
-        shift={{
-          activeShift,
-          openShiftExit: { shouldRender: retailOpenShiftExit.shouldRender, exiting: retailOpenShiftExit.exiting, requestClose: retailOpenShiftExit.requestClose },
-          closeShiftExit: { shouldRender: retailCloseShiftExit.shouldRender, exiting: retailCloseShiftExit.exiting, requestClose: retailCloseShiftExit.requestClose },
-          shiftSummaryExit: { shouldRender: retailShiftSummaryExit.shouldRender, exiting: retailShiftSummaryExit.exiting, requestClose: retailShiftSummaryExit.requestClose },
-          closedShiftSummary,
-          openingBalance,
-          closingBalance,
-          shiftNotes,
-          openingShift,
-          closingShift,
-          closeShiftError,
-          storeSettings: { currency: storeSettings.currency },
-          onOpeningBalanceChange: setOpeningBalance,
-          onClosingBalanceChange: setClosingBalance,
-          onShiftNotesChange: setShiftNotes,
-          onOpenShift: handleOpenShift,
-          onCloseShift: handleCloseShift,
-        }}
-        discount={{
-          exit: { shouldRender: retailDiscountExit.shouldRender, exiting: retailDiscountExit.exiting, requestClose: retailDiscountExit.requestClose },
-          tab: discountTab,
-          input: discountInput,
-          rpInput: discountRpInput,
-          onTabChange: setDiscountTab,
-          onInputChange: setDiscountInput,
-          onRpInputChange: setDiscountRpInput,
-          onApplyPct: handleApplyDiscount,
-          onApplyRp: handleApplyDiscountRp,
-          onCancel: () => { retailDiscountExit.requestClose(); setDiscountInput(''); setDiscountRpInput(''); },
-        }}
-        customer={{
-          exit: { shouldRender: retailCustomerExit.shouldRender, exiting: retailCustomerExit.exiting, requestClose: retailCustomerExit.requestClose },
-          query: customerSearchQuery,
-          results: customerSearchResults,
-          loading: loadingCustomers,
-          selected: selectedCustomer,
-          onQueryChange: setCustomerSearchQuery,
-          onSelect: (c) => { setSelectedCustomer(c); setShowCustomerSearch(false); setCustomerSearchQuery(''); },
-          onClear: () => { setSelectedCustomer(null); setShowCustomerSearch(false); setCustomerSearchQuery(''); },
-          onClose: () => retailCustomerExit.requestClose(),
-        }}
-        qtyPicker={{
-          exit: { shouldRender: retailQtyExit.shouldRender, exiting: retailQtyExit.exiting, requestClose: retailQtyExit.requestClose },
-          product: pendingProduct ? { name: pendingProduct.name, price: pendingProduct.price } : null,
-          input: qtyInput,
-          onInputChange: handleQtyInputChange,
-          onConfirm: handleConfirmQty,
-          onCancel: () => retailQtyExit.requestClose(),
-        }}
-        heldCarts={{
-          exit: { shouldRender: retailHeldCartsExit.shouldRender, exiting: retailHeldCartsExit.exiting, requestClose: retailHeldCartsExit.requestClose },
-          list: heldCartsList,
-          onResume: handleResumeCart,
-          onDelete: (id) => { const row = heldCartsList.find((c) => c.id === id) ?? null; setDeleteHeldTarget(row); },
-          onClose: () => retailHeldCartsExit.requestClose(),
-        }}
-        deleteHeldCartConfirm={{
-          exit: { shouldRender: retailDeleteHeldExit.shouldRender, exiting: retailDeleteHeldExit.exiting, requestClose: retailDeleteHeldExit.requestClose },
-          label: deleteHeldTarget?.label ?? '',
-          onConfirm: () => { if (deleteHeldTarget) handleDeleteHeldCart(deleteHeldTarget.id); },
-          onClose: () => retailDeleteHeldExit.requestClose(),
-        }}
-        credit={{
-          exit: { shouldRender: retailCreditListExit.shouldRender, exiting: retailCreditListExit.exiting, requestClose: retailCreditListExit.requestClose },
-          sales: creditSales,
-          settlingId,
-          onSettle: handleSettleCredit,
-          onClose: () => retailCreditListExit.requestClose(),
-        }}
-        quickReturn={{
-          exit: { shouldRender: retailQuickReturnExit.shouldRender, exiting: retailQuickReturnExit.exiting, requestClose: retailQuickReturnExit.requestClose },
-          barcode: quickReturnBarcode,
-          loading: quickReturnLoading,
-          onBarcodeChange: setQuickReturnBarcode,
-          onSubmit: handleQuickReturnSubmit,
-          onClose: () => retailQuickReturnExit.requestClose(),
-        }}
-        clearConfirm={{
-          exit: { shouldRender: retailClearConfirmExit.shouldRender, exiting: retailClearConfirmExit.exiting, requestClose: retailClearConfirmExit.requestClose },
-          lineCount,
-          onConfirm: handleConfirmClear,
-          onClose: () => retailClearConfirmExit.requestClose(),
-        }}
-        shortcuts={{
-          exit: { shouldRender: retailShortcutsExit.shouldRender, exiting: retailShortcutsExit.exiting, requestClose: retailShortcutsExit.requestClose },
-          onClose: () => retailShortcutsExit.requestClose(),
-        }}
-        override={{
-          target: overrideTarget,
-          onConfirm: handleOverrideConfirm,
-          onClose: () => setOverrideTarget(null),
-        }}
-        editProduct={{
-          product: editingProduct,
-          isOpen: Boolean(editingProduct),
-          onClose: () => setEditingProduct(null),
-          onSave: handleSaveProductEdit,
-        }}
-        addCategory={{
-          isOpen: isAddCategoryOpen,
-          onClose: () => setIsAddCategoryOpen(false),
-          onSave: handleSaveNewCategory,
-        }}
-        addProduct={{
-          categories,
-          isOpen: isAddProductOpen,
-          onClose: () => setIsAddProductOpen(false),
-          onSave: handleSaveNewProduct,
-        }}
+        retailOpenShiftExit={retailOpenShiftExit}
+        retailCloseShiftExit={retailCloseShiftExit}
+        retailShiftSummaryExit={retailShiftSummaryExit}
+        closedShiftSummary={closedShiftSummary}
+        openingBalance={openingBalance}
+        closingBalance={closingBalance}
+        shiftNotes={shiftNotes}
+        openingShift={openingShift}
+        closingShift={closingShift}
+        closeShiftError={closeShiftError}
+        storeSettings={storeSettings}
+        setOpeningBalance={setOpeningBalance}
+        setClosingBalance={setClosingBalance}
+        setShiftNotes={setShiftNotes}
+        handleOpenShift={handleOpenShift}
+        handleCloseShift={handleCloseShift}
+        retailDiscountExit={retailDiscountExit}
+        discountTab={discountTab}
+        discountInput={discountInput}
+        discountRpInput={discountRpInput}
+        setDiscountTab={setDiscountTab}
+        setDiscountInput={setDiscountInput}
+        setDiscountRpInput={setDiscountRpInput}
+        handleApplyDiscount={handleApplyDiscount}
+        handleApplyDiscountRp={handleApplyDiscountRp}
+        retailCustomerExit={retailCustomerExit}
+        customerSearchQuery={customerSearchQuery}
+        customerSearchResults={customerSearchResults}
+        loadingCustomers={loadingCustomers}
+        setCustomerSearchQuery={setCustomerSearchQuery}
+        retailQtyExit={retailQtyExit}
+        pendingProduct={pendingProduct}
+        qtyInput={qtyInput}
+        handleQtyInputChange={handleQtyInputChange}
+        handleConfirmQty={handleConfirmQty}
+        retailHeldCartsExit={retailHeldCartsExit}
+        handleResumeCart={handleResumeCart}
+        setDeleteHeldTarget={setDeleteHeldTarget}
+        retailDeleteHeldExit={retailDeleteHeldExit}
+        deleteHeldTarget={deleteHeldTarget}
+        handleDeleteHeldCart={handleDeleteHeldCart}
+        retailCreditListExit={retailCreditListExit}
+        settlingId={settlingId}
+        handleSettleCredit={handleSettleCredit}
+        retailQuickReturnExit={retailQuickReturnExit}
+        quickReturnBarcode={quickReturnBarcode}
+        quickReturnLoading={quickReturnLoading}
+        setQuickReturnBarcode={setQuickReturnBarcode}
+        handleQuickReturnSubmit={handleQuickReturnSubmit}
+        retailClearConfirmExit={retailClearConfirmExit}
+        handleConfirmClear={handleConfirmClear}
+        retailShortcutsExit={retailShortcutsExit}
+        handleOverrideConfirm={handleOverrideConfirm}
+        editingProduct={editingProduct}
+        setEditingProduct={setEditingProduct}
+        handleSaveProductEdit={handleSaveProductEdit}
+        isAddCategoryOpen={isAddCategoryOpen}
+        handleSaveNewCategory={handleSaveNewCategory}
+        categories={categories}
+        isAddProductOpen={isAddProductOpen}
+        handleSaveNewProduct={handleSaveNewProduct}
         showQuickReturnRefund={showQuickReturnRefund}
         quickReturnSale={quickReturnSale}
-        quickReturnRefundDone={handleQuickReturnRefundDone}
+        handleQuickReturnRefundDone={handleQuickReturnRefundDone}
         scanFlash={scanFlash}
-        sessionToken={sessionToken}
       />
-
-      {/* ── Row context menu (ADR #38) ───── */}
-      <RetailProductContextMenu
-        menu={rowMenu}
-        onClose={() => setRowMenu(null)}
-        onViewImages={handleViewProductImages}
-      />
-
-      {/* ── Item modifier modal ──────────── */}
-      {/* Same contract as the restaurant POS: groups come from
-          `getProductModifierGroups` (product.notes JSON produced by the menu
-          editor, or product.modifierGroups), initial selections from the cart
-          line, and confirm writes the returned selections + price back through
-          `updateLineModifiers`. */}
-      <ItemModifierModal
-        open={!!modifierLine}
-        productName={modifierProduct?.name ?? modifierLine?.name ?? modifierLine?.sku ?? ''}
-        basePriceMinor={modifierProduct?.price.minor_units ?? modifierLine?.unit_price.minor_units ?? 0}
-        currency={modifierProduct?.price.currency ?? modifierLine?.unit_price.currency ?? 'IDR'}
-        groups={modifierGroups}
-        initialSelections={modifierLine?.modifiers}
-        onConfirm={handleConfirmModifiers}
-        onClose={closeModifierModal}
+      <RetailModifierSection
+        rowMenu={rowMenu}
+        setRowMenu={setRowMenu}
+        handleViewProductImages={handleViewProductImages}
+        modifierLine={modifierLine}
+        modifierProduct={modifierProduct}
+        modifierGroups={modifierGroups}
+        handleConfirmModifiers={handleConfirmModifiers}
+        closeModifierModal={closeModifierModal}
       />
     </div>
   </>

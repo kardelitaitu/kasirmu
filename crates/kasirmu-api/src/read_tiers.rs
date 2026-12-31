@@ -3,7 +3,7 @@
 //!
 //! A token may carry an optional `permissions` claim — a list of registry
 //! keys. Reads are gated through [`kasirmu_core::has_permission`] against a
-//! static route-to-key map; writes are gated against [`WRITE_KEY_MAP`] by
+//! static route-to-key map; writes are gated against [`crate::read_tiers::WRITE_KEY_MAP`] by
 //! EXACT claim membership (a wildcard claim never satisfies a write). A
 //! token without the claim = legacy: full-read on the loopback
 //! and cloud mounts, full-write only on loopback — on the cloud
@@ -14,7 +14,7 @@
 //!
 //! Presets are named key lists used at mint time: terminal client-credential
 //! tokens bind the `terminal` preset unconditionally; admin-key mints and
-//! named API keys accept a preset name (see [`PRESET_NAMES`]) or an
+//! named API keys accept a preset name (see [`PRESET_NAMES`](crate::read_tiers::PRESET_NAMES)) or an
 //! explicit permission list.
 
 use axum::{

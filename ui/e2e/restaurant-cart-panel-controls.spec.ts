@@ -57,7 +57,7 @@ test('the customer field stamps the order and survives a table change', async ({
  * `pos-cart-open-tables-btn` sits behind `isEnabled(FEATURES.TABLE_MANAGEMENT)`
  * (`CartPanel.tsx:927`), and the flag set comes from `get_enabled_features`. The dev-mock
  * answers `['sales', 'inventory', 'reporting', 'staff', 'settings']`
- * (`dev-mock/handlers/system.ts:744`) — **no `table-management`** — so the button is
+ * (`dev-mock/handlers/system.ts:1624`) — **no `table-management`** — so the button is
  * correctly absent in this preview.
  *
  * That is a deliberate fixture rather than a defect, and it is also why the TABLES screens

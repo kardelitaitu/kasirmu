@@ -1167,7 +1167,10 @@ fn parse_cors_origins_star_means_allow_all() {
 
 #[test]
 fn parse_cors_origins_blank_denies_all() {
-    assert!(parse_cors_origins(Some(" ".into())).is_empty());
+    assert_eq!(
+        parse_cors_origins(Some(" ".into())),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -3244,9 +3247,10 @@ async fn serve_refusal(
     .await
     .expect("startup refusal must return, not bind and serve");
     let _ = std::fs::remove_dir_all(&dir);
-    result
-        .expect_err("this configuration must refuse to serve")
-        .to_string()
+    match result {
+        Ok(()) => panic!("this configuration must refuse to serve"),
+        Err(e) => e.to_string(),
+    }
 }
 
 #[tokio::test]

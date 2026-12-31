@@ -289,18 +289,7 @@ def _looks_like_parse_output(reason: str) -> bool:
     return bool(re.search(r"line \d+", reason))
 
 
-def self_test() -> int:
-    """Proves the property on a file this writes under target/, then removes.
-
-    Not a pure-string case because the property is about the PARSER, not a regex:
-    a self-test that only checked argument construction would pass with a
-    check() that could not detect anything. The file is created in a directory
-    this gate already scans, so it also demonstrates that a broken file is
-    FOUND -- and it is deleted in a finally block, because a self-test that
-    leaves a broken shell script in scripts/ would fail this gate for real.
-    """
-    bad: list[str] = []
-
+def _self_test_scope_differential(bad: list[str]) -> None:
     # BOTH SCOPE PATHS MUST AGREE ON TRACKED FILES, and this is here because of what
     # happened on 2026-09-29: the no-git fallback went unexercised for its whole life
     # and held two bugs -- an undefined VENDORED that raised NameError, and a
@@ -355,6 +344,9 @@ def self_test() -> int:
                       Path(m).relative_to(ROOT).as_posix() for m in _extra[:3]) + ")",
                   file=sys.stderr)
 
+
+
+def _self_test_agents_probe(bad: list[str]) -> None:
     # THE 2026-11-08 EVENT, PINNED AS A CASE: an untracked .sh planted under .agents/
     # (the directory this repo designates as live agent scratch -- AGENTS.md's
     # clean -x measurement names it) must show up as an EXTRA of the differential,
@@ -363,6 +355,10 @@ def self_test() -> int:
     # differential, which is exactly how the r117 scratch was found. The middle
     # assertion also pins that .agents must NOT enter VENDORED: the fallback has to
     # keep seeing shell files there, tracked or not.
+    import subprocess as _sp
+    _real_run = _sp.run
+    def _no_git(*a, **k):
+        raise OSError("self-test: pretend git is absent")
     _agents = ROOT / ".agents"
     _agents.mkdir(parents=True, exist_ok=True)
     _scope_probe = _agents / "_syntax_scope_probe.sh"
@@ -399,6 +395,144 @@ def self_test() -> int:
         if _scope_probe.exists():
             _scope_probe.unlink()
 
+
+def _self_test_parse_probe(bad: list[str], scratch: Path) -> None:
+    scratch.write_text("#!/usr/bin/env sh\nset -e\necho ok\n", encoding="utf-8", newline="\n")
+    ok, why = check(scratch)
+    if not ok:
+        bad.append("a well-formed script must parse: " + why)
+
+    scratch.write_text("#!/usr/bin/env sh\nif [ 1 -eq 1 ]\nthen echo 'unterminated\n", encoding="utf-8", newline="\n")
+    ok, why = check(scratch)
+    if ok:
+        bad.append("a script with an unterminated string must NOT parse")
+    elif not why:
+        bad.append("a parse failure must carry the parser's message")
+
+    # A missing PARSE message is as much a defect as a missing detection: a gate
+    # that reports "does not parse" for a file it could not read teaches its reader
+    # to ignore it. Covered by the second case above, which asserts why is non-empty.
+
+    # THE REGRESSION THIS GATE WAS BORN FROM, kept as a case so it can never come
+    # back silently. Bash treats # as a comment only when it STARTS a word, so a
+    # "fi" written flush against its trailing comment lexes as ONE token, the
+    # enclosing if never closes, and the parser reports the failure at END OF FILE
+    # -- 65 lines away, with every keyword, quote, brace and $( in the file
+    # balancing. That is the whole reason this file exists: the defect was
+    # invisible to reading and to every balance check, and only "bash -n" saw it.
+    glued = "#!/usr/bin/env bash\nif [[ 1 -eq 1 ]]; then\n  echo yes\nfi# trailing comment\n"
+    scratch.write_text(glued, encoding="utf-8", newline="\n")
+    ok, _why = check(scratch)
+    if ok:
+        bad.append("a 'fi' glued to a trailing comment must NOT parse "
+                   "(# starts a comment only at a word boundary)")
+
+    # The same file with the separator restored DOES parse, so the case above is
+    # pinning the lexer and not something incidental about the fixture.
+    fixed = glued.replace("fi# trailing comment", "fi\n# trailing comment")
+    scratch.write_text(fixed, encoding="utf-8", newline="\n")
+    ok, why = check(scratch)
+    if not ok:
+        bad.append("the same file with fi separated from its comment must parse: " + why)
+
+    # The OTHER HALF of the same fix, and it needs a DIFFERENT kind of case. The
+    # spawn-failure case below patches subprocess.run, so it is blind to WHICH
+    # executable gets chosen and cannot see a regression to the bare name -- proven
+    # by mutation: reverting _interpreter() to `return _INTERPRETERS[name]` left the self-test green
+    # until this case existed. It reads the command off a real invocation instead.
+    # Where two `bash`es are on PATH the bare name is ambiguous by construction, so
+    # the assertion is the property rather than a literal: when the name resolves to
+    # a real file, the command must carry that file's path, not the name.
+    _cmd = parser_for(scratch)
+    _which = shutil.which(os.path.basename(_cmd[0]))
+    if _which and _cmd[0] == os.path.basename(_cmd[0]):
+        bad.append(f"parser_for spawned the bare name {_cmd[0]!r} while PATH "
+                   f"resolves it to {_which!r}; the two can be different programs")
+    del _which
+
+
+
+def _self_test_spawn_and_scope(bad: list[str], scratch: Path) -> None:
+    # A SPAWN THAT FAILED TO START MUST NOT BE REPORTED AS A PARSE ERROR, and the
+    # reason it needs a case is that the defect was a FLAKY HOST, not a broken
+    # file: on Windows a bare `bash` intermittently resolved to the WSL launcher
+    # instead of Git Bash, and the gate printed
+    #
+    #     PARSE ERROR in scripts/release/wrangler-deploy.sh
+    #     A   c   o   n   n   e   c   t   i   o   n       a   t   t   e   m   p   t
+    #     Error code: Bash/Service/0x8007274c
+    #
+    # for a script that parses, blaming a DIFFERENT file each run. So the case
+    # forces a non-parse failure and asserts the reason says UNVERIFIED. A gate
+    # that manufactures findings trains its reader to dismiss real ones.
+    _real_run2 = subprocess.run
+
+    class _DeadInterpreter:
+        returncode = 1
+        stdout = "A\x00 \x00B\x00a\x00s\x00h\x00/\x00S\x00e\x00r\x00v\x00i\x00c\x00e\x00"
+        stderr = ""
+
+    def _spawn_died(*a, **k):
+        return _DeadInterpreter()
+
+    try:
+        scratch.write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8", newline="\n")
+        subprocess.run = _spawn_died
+        ok, why = check(scratch)
+        if ok:
+            bad.append("a file whose interpreter never ran must NOT be reported "
+                       "as parsing")
+        elif "UNVERIFIED" not in why:
+            bad.append("a spawn failure must be reported as UNVERIFIED, not as a "
+                       f"parse error; got: {why[:120]}")
+        elif "did not parse" in why.lower() or "parse error" in why.lower():
+            bad.append("a spawn failure must not be worded as a parse failure: "
+                       f"{why[:120]}")
+    finally:
+        subprocess.run = _real_run2
+        scratch.write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8", newline="\n")
+
+    # The classifier is exercised directly too, because the case above can only
+    # reach it through check(), and a change to either half alone should fail.
+    for good, why_ok in (("/x.sh: line 3: unexpected end of file", True),
+                         ("scripts/x.sh: line 12: syntax error near unexpected token", True),
+                         ("A\x00 \x00E\x00r\x00r\x00o\x00r\x00 \\x00c\x00o\x00d\x00e\x00", False),
+                         ("", False),
+                         ("bash: cannot execute: required file not found", False)):
+        if _looks_like_parse_output(good) is not why_ok:
+            bad.append(f"_looks_like_parse_output({good[:48]!r}) should be {why_ok}")
+
+    # THE SCOPE RULE ITSELF. is_shell() decides WHICH files this gate parses, and it
+    # was never called by any case here -- blanking it to "return None" left this
+    # self-test green (measured 2026-10-24 by scripts/sabotage-selftests.py, which
+    # reported this file SURVIVED on exactly that function). It is not a helper: a
+    # rule that answers False for everything makes the gate parse ZERO files and
+    # report a clean tree, which is the same anti-zero shape as the digest gate.
+    #
+    # The claim is the SHEBANG, not the .sh suffix (the docstring records seven
+    # tracked scripts the suffix rule got wrong), so both directions are pinned.
+    _probe_dir = ROOT / "target" / "_syntax_selftest_scope"
+    _probe_dir.mkdir(parents=True, exist_ok=True)
+    for _name, _text, _want in (
+        ("a.sh",      "#!/usr/bin/env bash\necho ok\n", True),
+        ("b.sh",      "#!/bin/sh\necho ok\n",           True),
+        ("hooks/run", "#!/bin/sh\necho ok\n",           True),
+        ("c.sh",      "echo no shebang\n",              False),
+        ("d.sh",      "#!/usr/bin/env python3\nprint(1)\n", False),
+        ("e.txt",     "",                               False),
+    ):
+        _p = _probe_dir / _name
+        _p.parent.mkdir(parents=True, exist_ok=True)
+        _p.write_text(_text, encoding="utf-8", newline="\n")
+        if is_shell(_p) is not _want:
+            bad.append(f"is_shell({_name!r}) should be {_want}")
+    # A file that cannot be opened is not a shell script, and must not raise.
+    if is_shell(_probe_dir / "does-not-exist.sh") is not False:
+        bad.append("is_shell on a missing file must be False")
+
+
+
+def _self_test_parse_cases(bad: list[str]) -> None:
     # THE PROBE MUST NOT LAND IN THE TREE THIS GATE SCANS. It used to be
     # ROOT / "scripts" / "_syntax_selftest_tmp.sh" -- inside scripts/, which is exactly
     # what this file enumerates. Two real consequences, measured 2026-10-23:
@@ -421,135 +555,8 @@ def self_test() -> int:
     _scratch_dir.mkdir(parents=True, exist_ok=True)
     scratch = _scratch_dir / "_syntax_selftest_tmp.sh"
     try:
-        scratch.write_text("#!/usr/bin/env sh\nset -e\necho ok\n", encoding="utf-8", newline="\n")
-        ok, why = check(scratch)
-        if not ok:
-            bad.append("a well-formed script must parse: " + why)
-
-        scratch.write_text("#!/usr/bin/env sh\nif [ 1 -eq 1 ]\nthen echo 'unterminated\n", encoding="utf-8", newline="\n")
-        ok, why = check(scratch)
-        if ok:
-            bad.append("a script with an unterminated string must NOT parse")
-        elif not why:
-            bad.append("a parse failure must carry the parser's message")
-
-        # A missing PARSE message is as much a defect as a missing detection: a gate
-        # that reports "does not parse" for a file it could not read teaches its reader
-        # to ignore it. Covered by the second case above, which asserts why is non-empty.
-
-        # THE REGRESSION THIS GATE WAS BORN FROM, kept as a case so it can never come
-        # back silently. Bash treats # as a comment only when it STARTS a word, so a
-        # "fi" written flush against its trailing comment lexes as ONE token, the
-        # enclosing if never closes, and the parser reports the failure at END OF FILE
-        # -- 65 lines away, with every keyword, quote, brace and $( in the file
-        # balancing. That is the whole reason this file exists: the defect was
-        # invisible to reading and to every balance check, and only "bash -n" saw it.
-        glued = "#!/usr/bin/env bash\nif [[ 1 -eq 1 ]]; then\n  echo yes\nfi# trailing comment\n"
-        scratch.write_text(glued, encoding="utf-8", newline="\n")
-        ok, _why = check(scratch)
-        if ok:
-            bad.append("a 'fi' glued to a trailing comment must NOT parse "
-                       "(# starts a comment only at a word boundary)")
-
-        # The same file with the separator restored DOES parse, so the case above is
-        # pinning the lexer and not something incidental about the fixture.
-        fixed = glued.replace("fi# trailing comment", "fi\n# trailing comment")
-        scratch.write_text(fixed, encoding="utf-8", newline="\n")
-        ok, why = check(scratch)
-        if not ok:
-            bad.append("the same file with fi separated from its comment must parse: " + why)
-
-        # The OTHER HALF of the same fix, and it needs a DIFFERENT kind of case. The
-        # spawn-failure case below patches subprocess.run, so it is blind to WHICH
-        # executable gets chosen and cannot see a regression to the bare name -- proven
-        # by mutation: reverting _interpreter() to `return _INTERPRETERS[name]` left the self-test green
-        # until this case existed. It reads the command off a real invocation instead.
-        # Where two `bash`es are on PATH the bare name is ambiguous by construction, so
-        # the assertion is the property rather than a literal: when the name resolves to
-        # a real file, the command must carry that file's path, not the name.
-        _cmd = parser_for(scratch)
-        _which = shutil.which(os.path.basename(_cmd[0]))
-        if _which and _cmd[0] == os.path.basename(_cmd[0]):
-            bad.append(f"parser_for spawned the bare name {_cmd[0]!r} while PATH "
-                       f"resolves it to {_which!r}; the two can be different programs")
-        del _which
-
-        # A SPAWN THAT FAILED TO START MUST NOT BE REPORTED AS A PARSE ERROR, and the
-        # reason it needs a case is that the defect was a FLAKY HOST, not a broken
-        # file: on Windows a bare `bash` intermittently resolved to the WSL launcher
-        # instead of Git Bash, and the gate printed
-        #
-        #     PARSE ERROR in scripts/release/wrangler-deploy.sh
-        #     A   c   o   n   n   e   c   t   i   o   n       a   t   t   e   m   p   t
-        #     Error code: Bash/Service/0x8007274c
-        #
-        # for a script that parses, blaming a DIFFERENT file each run. So the case
-        # forces a non-parse failure and asserts the reason says UNVERIFIED. A gate
-        # that manufactures findings trains its reader to dismiss real ones.
-        _real_run2 = subprocess.run
-
-        class _DeadInterpreter:
-            returncode = 1
-            stdout = "A\x00 \x00B\x00a\x00s\x00h\x00/\x00S\x00e\x00r\x00v\x00i\x00c\x00e\x00"
-            stderr = ""
-
-        def _spawn_died(*a, **k):
-            return _DeadInterpreter()
-
-        try:
-            scratch.write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8", newline="\n")
-            subprocess.run = _spawn_died
-            ok, why = check(scratch)
-            if ok:
-                bad.append("a file whose interpreter never ran must NOT be reported "
-                           "as parsing")
-            elif "UNVERIFIED" not in why:
-                bad.append("a spawn failure must be reported as UNVERIFIED, not as a "
-                           f"parse error; got: {why[:120]}")
-            elif "did not parse" in why.lower() or "parse error" in why.lower():
-                bad.append("a spawn failure must not be worded as a parse failure: "
-                           f"{why[:120]}")
-        finally:
-            subprocess.run = _real_run2
-            scratch.write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8", newline="\n")
-
-        # The classifier is exercised directly too, because the case above can only
-        # reach it through check(), and a change to either half alone should fail.
-        for good, why_ok in (("/x.sh: line 3: unexpected end of file", True),
-                             ("scripts/x.sh: line 12: syntax error near unexpected token", True),
-                             ("A\x00 \x00E\x00r\x00r\x00o\x00r\x00 \\x00c\x00o\x00d\x00e\x00", False),
-                             ("", False),
-                             ("bash: cannot execute: required file not found", False)):
-            if _looks_like_parse_output(good) is not why_ok:
-                bad.append(f"_looks_like_parse_output({good[:48]!r}) should be {why_ok}")
-
-        # THE SCOPE RULE ITSELF. is_shell() decides WHICH files this gate parses, and it
-        # was never called by any case here -- blanking it to "return None" left this
-        # self-test green (measured 2026-10-24 by scripts/sabotage-selftests.py, which
-        # reported this file SURVIVED on exactly that function). It is not a helper: a
-        # rule that answers False for everything makes the gate parse ZERO files and
-        # report a clean tree, which is the same anti-zero shape as the digest gate.
-        #
-        # The claim is the SHEBANG, not the .sh suffix (the docstring records seven
-        # tracked scripts the suffix rule got wrong), so both directions are pinned.
-        _probe_dir = ROOT / "target" / "_syntax_selftest_scope"
-        _probe_dir.mkdir(parents=True, exist_ok=True)
-        for _name, _text, _want in (
-            ("a.sh",      "#!/usr/bin/env bash\necho ok\n", True),
-            ("b.sh",      "#!/bin/sh\necho ok\n",           True),
-            ("hooks/run", "#!/bin/sh\necho ok\n",           True),
-            ("c.sh",      "echo no shebang\n",              False),
-            ("d.sh",      "#!/usr/bin/env python3\nprint(1)\n", False),
-            ("e.txt",     "",                               False),
-        ):
-            _p = _probe_dir / _name
-            _p.parent.mkdir(parents=True, exist_ok=True)
-            _p.write_text(_text, encoding="utf-8", newline="\n")
-            if is_shell(_p) is not _want:
-                bad.append(f"is_shell({_name!r}) should be {_want}")
-        # A file that cannot be opened is not a shell script, and must not raise.
-        if is_shell(_probe_dir / "does-not-exist.sh") is not False:
-            bad.append("is_shell on a missing file must be False")
+        _self_test_parse_probe(bad, scratch)
+        _self_test_spawn_and_scope(bad, scratch)
     finally:
         if scratch.exists():
             scratch.unlink()
@@ -559,6 +566,25 @@ def self_test() -> int:
         if _leftovers.exists():
             shutil.rmtree(_leftovers, ignore_errors=True)
 
+
+
+def self_test() -> int:
+    """Proves the property on a file this writes under target/, then removes.
+
+    Not a pure-string case because the property is about the PARSER, not a regex:
+    a self-test that only checked argument construction would pass with a
+    check() that could not detect anything. The file is created in a directory
+    this gate already scans, so it also demonstrates that a broken file is
+    FOUND -- and it is deleted in a finally block, because a self-test that
+    leaves a broken shell script in scripts/ would fail this gate for real.
+    """
+    bad: list[str] = []
+
+    _self_test_scope_differential(bad)
+    _self_test_agents_probe(bad)
+    _self_test_parse_cases(bad)
+
+    scratch = ROOT / "target" / "_syntax_selftest_tmp.sh"
     if scratch.exists():
         bad.append("self-test left a scratch file behind")
     if (ROOT / "target" / "_syntax_selftest_scope").exists():
@@ -593,11 +619,12 @@ def shell_ladder() -> int:
 
     rung_n = iter(range(1000))
 
-    def build(tmp, *, broken=False, sample=False, bashy=False):
+    def build(tmp, *, broken=False, sample=False, bashy=False, good=True):
         root = Path(tmp) / ("mini%d" % next(rung_n))
         (root / "scripts").mkdir(parents=True, exist_ok=True)
-        (root / "scripts/good.sh").write_text("#!/bin/sh\necho ok\n",
-                                              encoding="utf-8", newline="\n")
+        if good:
+            (root / "scripts/good.sh").write_text("#!/bin/sh\necho ok\n",
+                                                  encoding="utf-8", newline="\n")
         if broken:
             (root / "scripts/broken.sh").write_text("#!/bin/sh\nif true; then\n",
                                                     encoding="utf-8", newline="\n")
@@ -611,74 +638,43 @@ def shell_ladder() -> int:
                 encoding="utf-8", newline="\n")
         return root
 
+    # Each rung: (build kwargs, expected rc, required substrings, forbidden
+    # substrings, failure label). Rung 1 IS the killing rung: broken.sh
+    # exists only in the fixture, so a root-dropping main grades the real
+    # checkout, parses IT clean, and returns 0 where the fixture returns 1.
+    # Rung 3: a BROKEN .githooks/*.sample is documentation of a hook the
+    # repo does not run -- excluded by name, so the fixture stays green.
+    # Rung 4: the shebang is honoured -- a bash-only array parses under
+    # bash -n and must not be reported against /bin/sh. Rung 5: an EMPTY
+    # corpus refuses rc 2, never a vacuous OK (the anti-zero shape the
+    # sister gate verify-ps-syntax.py already refuses). Rung 6: a fixture
+    # holding ONLY a broken .sample is likewise an empty corpus -- it must
+    # neither pass rc 0 nor report the sample as a parse error.
+    rungs = [
+        ({"broken": True}, 1, ["PARSE ERROR in scripts/broken.sh"], [],
+         "a fixture parse error must fail rc 1, named root-relative"),
+        ({}, 0, ["1 shell entry point(s) parse"], [],
+         "one good script must read OK rc 0"),
+        ({"sample": True}, 0, ["1 shell entry point(s) parse"], [],
+         "a broken .sample must be excluded, fixture green"),
+        ({"bashy": True}, 0, ["2 shell entry point(s) parse"], [],
+         "a bash-shebang file must parse under bash rc 0"),
+        ({"good": False}, 2, ["REFUSED", "no shell entry point"], [],
+         "an empty corpus must refuse rc 2, not pass vacuously"),
+        ({"good": False, "sample": True}, 2, ["REFUSED"], ["PARSE ERROR"],
+         "a sample-only fixture is an empty corpus and must refuse rc 2 "
+         "without a parse error"),
+    ]
     shell = 0
     with tempfile.TemporaryDirectory() as tmp:
-        # rung 1 IS the killing rung: broken.sh exists only in the fixture, so
-        # a root-dropping main grades the real checkout, parses IT clean, and
-        # returns 0 where the fixture returns 1
-        root = build(tmp, broken=True)
-        rc, text = run(root)
-        if rc != 1 or "PARSE ERROR in scripts/broken.sh" not in text:
-            print("  x rung 1: a fixture parse error must fail rc 1, named "
-                  "root-relative (rc=%r tail=%r)" % (rc, text[-170:]),
-                  file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 2: a clean fixture parses, counted through the root
-        root = build(tmp)
-        rc, text = run(root)
-        if rc != 0 or "1 shell entry point(s) parse" not in text:
-            print("  x rung 2: one good script must read OK rc 0 (rc=%r "
-                  "tail=%r)" % (rc, text[-170:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 3: a BROKEN .githooks/*.sample is documentation of a hook the
-        # repo does not run -- excluded by name, so the fixture stays green
-        root = build(tmp, sample=True)
-        rc, text = run(root)
-        if rc != 0 or "1 shell entry point(s) parse" not in text:
-            print("  x rung 3: a broken .sample must be excluded, fixture "
-                  "green (rc=%r tail=%r)" % (rc, text[-170:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4: the shebang is honoured -- a bash-only array parses under
-        # bash -n and must not be reported against /bin/sh
-        root = build(tmp, bashy=True)
-        rc, text = run(root)
-        if rc != 0 or "2 shell entry point(s) parse" not in text:
-            print("  x rung 4: a bash-shebang file must parse under bash rc 0 "
-                  "(rc=%r tail=%r)" % (rc, text[-170:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5: an EMPTY corpus refuses rc 2, never a vacuous OK. If the
-        # scope rule (is_shell/targets) ever breaks so it finds nothing,
-        # "0 shell entry point(s) parse" rc 0 would report a clean tree
-        # while parsing none of it -- the anti-zero shape the sister gate
-        # verify-ps-syntax.py already refuses (its rung 5). Measured before
-        # this rung existed: an empty fixture root returned rc 0.
-        root = Path(tmp) / "empty-fixture"
-        root.mkdir(parents=True, exist_ok=True)
-        rc, text = run(root)
-        if rc != 2 or "REFUSED" not in text or "no shell entry point" not in text:
-            print("  x rung 5: an empty corpus must refuse rc 2, not pass "
-                  "vacuously (rc=%r tail=%r)" % (rc, text[-170:]),
-                  file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 6: a fixture holding ONLY a broken .sample is likewise an
-        # empty corpus (rung 3 excludes samples), so it refuses rc 2 --
-        # it must neither pass rc 0 nor report the sample as a parse error.
-        root = Path(tmp) / "sample-only-fixture"
-        (root / ".githooks").mkdir(parents=True, exist_ok=True)
-        (root / ".githooks/pre-commit.sample").write_text(
-            "#!/bin/sh\nif true; then\n", encoding="utf-8", newline="\n")
-        rc, text = run(root)
-        if rc != 2 or "REFUSED" not in text or "PARSE ERROR" in text:
-            print("  x rung 6: a sample-only fixture is an empty corpus and "
-                  "must refuse rc 2 without a parse error (rc=%r tail=%r)"
-                  % (rc, text[-170:]), file=sys.stderr)
-            return 1
-        shell += 1
+        for number, (kwargs, want_rc, required, forbidden, label) in enumerate(rungs, 1):
+            rc, text = run(build(tmp, **kwargs))
+            if (rc != want_rc or any(s not in text for s in required)
+                    or any(s in text for s in forbidden)):
+                print("  x rung %d: %s (rc=%r tail=%r)"
+                      % (number, label, rc, text[-170:]), file=sys.stderr)
+                return 1
+            shell += 1
 
     print("SHELL-SYNTAX SHELL LADDER OK (%d cases through argv and root, "
           "no repository file touched)" % shell)

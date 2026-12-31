@@ -518,7 +518,7 @@ pub fn enforce_role_assignment_policy(
 /// legacy row without one (see [`effective_role_id`]).
 ///
 /// `Store::count_active_owners` reads `users.role_id` alone, so
-/// phantom Owners — users.role_id still Owner, assignment demoted
+/// phantom Owners — `users.role_id` still Owner, assignment demoted
 /// — inflated the last-owner guard's count past the sole
 /// effective Owner, who could then be demoted leaving zero
 /// Owners. An unreadable assignment proves no Owner and counts

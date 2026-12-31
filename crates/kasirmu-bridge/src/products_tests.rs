@@ -1081,11 +1081,9 @@ async fn slice11_recipe_crud_through_scoped_doors() {
     slice11_seed_store_products(&bridge);
     let ctx = bridge.ctx();
 
-    assert!(
-        get_recipe_scoped(&ctx, &read, "p-burger")
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap(),
+        []
     );
     assert!(
         get_recipe_scoped(&ctx, &read, "p-ghost")
@@ -1130,11 +1128,9 @@ async fn slice11_recipe_crud_through_scoped_doors() {
             .unwrap(),
         1
     );
-    assert!(
-        get_recipe_scoped(&ctx, &read, "p-burger")
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        get_recipe_scoped(&ctx, &read, "p-burger").await.unwrap(),
+        []
     );
     assert_eq!(
         delete_recipe_scoped(&ctx, &update, "p-burger")
@@ -2268,6 +2264,13 @@ async fn s25a_create_refuses_at_the_free_product_quota() {
 /// ahead proves grace lapsed, so the Free cap (200) applies.
 /// `validate_clock_rollback` reads the GLOBAL ledger, which trading
 /// does not advance, so it cannot substitute for this judgement.
+///
+/// The Plus stamp rides the seeded `BOOTSTRAP_FREE` sentinel, which
+/// only a debug build accepts on a paid row
+/// (`seeded_row_reaches_a_paid_tier`); no fixture can mint a
+/// verifying paid signature. Release therefore never reaches the
+/// quota gate: the signature gate ahead of it refuses first, and
+/// that precedence is what the release arm pins.
 #[tokio::test]
 async fn create_judges_product_quota_at_store_ledger_time() {
     let expiry = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
@@ -2297,23 +2300,27 @@ async fn create_judges_product_quota_at_store_ledger_time() {
         )
         .unwrap();
     }
-    let err = create_scoped(
+    let result = create_scoped(
         &ctx,
         "manager-token",
         &create_args("SKU-LEDGER-OVERQUOTA", 0),
     )
-    .await
-    .expect_err("ledger-proven grace lapse must apply the Free product cap");
-    assert!(
-        matches!(
-            err,
-            BridgeError::Core {
-                sub_kind: kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded,
-                ..
-            }
-        ),
-        "quota refusal is SubscriptionLimitExceeded, got {err:?}"
-    );
+    .await;
+    if crate::testing::seeded_row_reaches_a_paid_tier() {
+        let err = result.expect_err("ledger-proven grace lapse must apply the Free product cap");
+        assert!(
+            matches!(
+                err,
+                BridgeError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded,
+                    ..
+                }
+            ),
+            "quota refusal is SubscriptionLimitExceeded, got {err:?}"
+        );
+    } else {
+        crate::testing::assert_refused_by_the_seeded_row(&bridge, result, "plus").await;
+    }
     assert!(
         lookup_product_by_sku(&ctx, "manager-token", "SKU-LEDGER-OVERQUOTA")
             .await

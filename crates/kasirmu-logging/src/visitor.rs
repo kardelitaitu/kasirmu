@@ -90,7 +90,8 @@ fn is_credential_field(name: &str) -> bool {
     let mut segments: Vec<String> = Vec::new();
     for (index, &ch) in chars.iter().enumerate() {
         if ch == '_' || ch == '-' || ch == '.' {
-            segments.push(std::mem::take(&mut segment));
+            let completed = std::mem::take(&mut segment);
+            segments.push(completed);
             continue;
         }
         let previous = index.checked_sub(1).map(|prev| chars[prev]);
@@ -101,7 +102,8 @@ fn is_credential_field(name: &str) -> bool {
             && previous.is_some_and(|prev| prev.is_ascii_uppercase())
             && next.is_some_and(|next| next.is_ascii_lowercase());
         if (hump || acronym_end) && !segment.is_empty() {
-            segments.push(std::mem::take(&mut segment));
+            let completed = std::mem::take(&mut segment);
+            segments.push(completed);
         }
         segment.push(ch.to_ascii_lowercase());
     }

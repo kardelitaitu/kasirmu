@@ -364,6 +364,17 @@ sales-history-nsfp-stamped = e-Faktur NSFP stamped successfully
 sales-history-pengganti-created = Faktur Pengganti created ({ $number })
 sales-history-statutory-issued = Statutory tax invoice issued: { $number }
 sales-history-statutory-issue-failed = Failed to issue the statutory tax invoice
+# Detail-panel e-Faktur / statutory sections. Extraction moved them out of the
+# overlay's aria-label <Localized> wrapper, which had hidden these literals
+# from the hardcoded-copy gate; they were always untranslated at render.
+sales-history-efaktur-meta = NSFP: { $nsfp } | Kode: { $kode }
+sales-history-efaktur-empty = Belum ada e-Faktur (Unstamped)
+sales-history-efaktur-create-pengganti = Create Faktur Pengganti
+sales-history-efaktur-input-nsfp = Input e-Faktur NSFP
+sales-history-statutory-title = Statutory Tax Invoice
+sales-history-statutory-issued-badge = Issued
+sales-history-statutory-empty = No statutory tax invoice issued
+sales-history-statutory-issue = Issue Tax Invoice
 sales-history-lines-title = Line Items
 sales-history-line-sku = SKU
 sales-history-line-name = Name

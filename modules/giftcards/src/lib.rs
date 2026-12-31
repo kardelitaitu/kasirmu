@@ -16,8 +16,11 @@ next: none (promote GiftCard types when built; the MSL-10 pin-redaction note is 
 //!
 //! ## Stub status
 //!
-//! The lifecycle is still a **stub** (hooks log, no handlers), but the
-//! domain surface is no longer empty: [`models`] re-exports the
+//! Promoted 2026-12-31: the gift-card command DTO and pure
+//! `&Connection` bodies moved here from `kasirmu-bridge`
+//! ([`commands`]); the bridge keeps the session/permission doors and
+//! the error-arm rebuild. The lifecycle hooks still only log (no
+//! handlers), and [`models`] re-exports the
 //! `GiftCard*` types and the pure decision rules (issue/redeem/top-up
 //! validation, settlement bounds, list-query shape) as this vertical's
 //! public API. The definitions live in `foundation`, not here, for the
@@ -38,6 +41,7 @@ next: none (promote GiftCard types when built; the MSL-10 pin-redaction note is 
 
 #![deny(unsafe_code)]
 
+pub mod commands;
 pub mod error;
 pub mod models;
 

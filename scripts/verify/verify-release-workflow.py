@@ -1533,6 +1533,59 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_argv_rungs(grade, one, three) -> bool:
+    """Rungs 4-5 of _shell_ladder_body: nested --self-test, strict argv.
+
+    Returns False, after printing the rung's failure, on the first rung
+    that does not hold; the caller counts both rungs on True.
+    """
+    # rung 4 -- --self-test through argv, run INSIDE this ladder. The guard
+    # answers BEFORE self_test() decides ownership, so the nested run holds its
+    # ladder back and prints NO "LADDER OK" -- measured, not assumed. What it
+    # must do is exit 0 with every inline case passing and no traceback.
+    # Requiring the ladder line here would fail a correct run.
+    rc, said = grade(one, ("--self-test",))
+    # The count is DERIVED from MUTATIONS, so a literal here goes stale the
+    # moment one is added -- which is exactly what made this rung fail after
+    # 579adfd98 added the ninth. Grade the property (every mutation caught),
+    # not a number that has to be edited in two places.
+    _caught = "self-test: all %d mutations caught" % len(MUTATIONS)
+    _caught_android = "all %d android mutations caught" % len(ANDROID_MUTATIONS)
+    if (rc != 0
+            or _caught not in said
+            or _caught_android not in said
+            or "FAIL" in said
+            or "Traceback" in said
+            or "LADDER OK" in said):
+        print("  x rung 4: --self-test through argv must exit 0, pass every inline "
+              "case, print no traceback and (guard) no nested ladder line "
+              "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        return False
+
+    # rung 5 -- strict argv: --self-test stands alone and nothing else is
+    # accepted. An unknown flag, a typo (--self-tset, which used to fall
+    # through to a normal validation exiting 0 -- the self-test silently
+    # never ran), a positional and companions must each refuse rc 2
+    # naming the offender without validating or self-testing; rungs 3
+    # and 4 are the positive controls for the accepted shapes.
+    for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                     ("some-positional",),
+                     ("--self-test", "--bogus-flag"),
+                     ("--self-test", "--self-test")):
+        rc, said = grade(three, bad_argv)
+        unknown = [a for a in bad_argv if a != "--self-test"]
+        offender = unknown[0] if unknown else bad_argv[1]
+        if (rc != 2 or "unrecognised argument" not in said
+                or offender not in said
+                or "validates" in said
+                or "self-test: all" in said):
+            print("  x rung 5: argv %r must refuse rc 2 naming %r "
+                  "without validating (rc=%r said=%r)"
+                  % (bad_argv, offender, rc, said[-400:]), file=sys.stderr)
+            return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """Grade main()'s ROOT seam on throwaway trees that live OUTSIDE this repo.
 
@@ -1754,52 +1807,9 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
-        # rung 4 -- --self-test through argv, run INSIDE this ladder. The guard
-        # answers BEFORE self_test() decides ownership, so the nested run holds its
-        # ladder back and prints NO "LADDER OK" -- measured, not assumed. What it
-        # must do is exit 0 with every inline case passing and no traceback.
-        # Requiring the ladder line here would fail a correct run.
-        rc, said = grade(one, ("--self-test",))
-        # The count is DERIVED from MUTATIONS, so a literal here goes stale the
-        # moment one is added -- which is exactly what made this rung fail after
-        # 579adfd98 added the ninth. Grade the property (every mutation caught),
-        # not a number that has to be edited in two places.
-        _caught = "self-test: all %d mutations caught" % len(MUTATIONS)
-        _caught_android = "all %d android mutations caught" % len(ANDROID_MUTATIONS)
-        if (rc != 0
-                or _caught not in said
-                or _caught_android not in said
-                or "FAIL" in said
-                or "Traceback" in said
-                or "LADDER OK" in said):
-            print("  x rung 4: --self-test through argv must exit 0, pass every inline "
-                  "case, print no traceback and (guard) no nested ladder line "
-                  "(rc=%r said=%r)" % (rc, said[-400:]), file=sys.stderr)
+        if not _ladder_argv_rungs(grade, one, three):
             return 1
-        shell += 1
-
-        # rung 5 -- strict argv: --self-test stands alone and nothing else is
-        # accepted. An unknown flag, a typo (--self-tset, which used to fall
-        # through to a normal validation exiting 0 -- the self-test silently
-        # never ran), a positional and companions must each refuse rc 2
-        # naming the offender without validating or self-testing; rungs 3
-        # and 4 are the positive controls for the accepted shapes.
-        for bad_argv in (("--bogus-flag",), ("--self-tset",),
-                         ("some-positional",),
-                         ("--self-test", "--bogus-flag"),
-                         ("--self-test", "--self-test")):
-            rc, said = grade(three, bad_argv)
-            unknown = [a for a in bad_argv if a != "--self-test"]
-            offender = unknown[0] if unknown else bad_argv[1]
-            if (rc != 2 or "unrecognised argument" not in said
-                    or offender not in said
-                    or "validates" in said
-                    or "self-test: all" in said):
-                print("  x rung 5: argv %r must refuse rc 2 naming %r "
-                      "without validating (rc=%r said=%r)"
-                      % (bad_argv, offender, rc, said[-400:]), file=sys.stderr)
-                return 1
-        shell += 1
+        shell += 2
 
     print("LADDER OK (%d shell rungs through main(): fixture-only inventory verdict, "
           "fixture-only stale-word verdict, clean fixture, nested --self-test, "

@@ -244,98 +244,34 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		// the tracker variables are package globals.
 		ipRateLimiter.attachPersistence(app)
 		keyFailTracker.attachPersistence(app)
-		// Mirror production boot: add the email_verified + password_hash
-		// fields to the tenants collection (createTestCollections
-		// deliberately omits them so the migration paths are exercised).
-		if err := ensureEmailVerifiedField(app); err != nil {
-			return err
-		}
-		if err := ensurePasswordHashField(app); err != nil {
-			return err
-		}
-		if err := ensurePasswordResetAtField(app); err != nil {
-			return err
-		}
-		// Mirror production boot: add the tenants.region residency field
-		// (ADR #59 §2.1a step 1). createTestCollections omits it on purpose,
-		// so this exercises the same idempotent migration + backfill the
-		// deployed server runs rather than a hand-built schema.
-		if err := ensureRegionField(app); err != nil {
-			return err
-		}
-		// Mirror production boot: the region-change audit collection
-		// (ADR #59 §2.1a step 3).
-		if err := ensureTenantRegionEvents(app); err != nil {
-			return err
-		}
-		// Mirror production boot: the release-channel pin store (ADR #57 §Q-B).
-		// createTestCollections omits it on purpose, so this exercises the same
-		// idempotent migration the deployed server runs.
-		if err := ensureReleaseChannels(app); err != nil {
-			return err
-		}
-		// Mirror production boot: the build-integrity report store (ADR #57 §2.4).
-		if err := ensureBuildIntegrityReports(app); err != nil {
-			return err
-		}
-		// Mirror production boot: the alert cooldown store (ADR #57 §2.4).
-		if err := ensureBuildIntegrityAlertState(app); err != nil {
-			return err
-		}
-		// Mirror production boot: add the license_keys.is_trial bool
-		// (segmented trials, C2.1) via the same idempotent migration path
-		// the deployed server uses.
-		if err := ensureIsTrialField(app); err != nil {
-			return err
-		}
-		// Mirror production boot: add the midtrans_sub_id / midtrans_order_id
-		// fields and the payment_provider discriminator (C3.1) via the same
-		// idempotent migration paths the deployed server uses.
-		if err := ensureMidtransFields(app); err != nil {
-			return err
-		}
-		if err := ensurePaymentProviderField(app); err != nil {
-			return err
-		}
-		// Mirror production boot: manual grants widen payment_provider
-		// (ADR #42 Phase 4).
-		if err := ensureManualPaymentProvider(app); err != nil {
-			return err
-		}
-		// Mirror production boot: add the bundle_id field (vertical-bundle
-		// checkout, C3.2) via the same idempotent migration path the
-		// deployed server uses.
-		if err := ensureBundleIDField(app); err != nil {
-			return err
-		}
-		// Mirror production boot: ensure the trial_registrations collection
-		// (hardware-fingerprint trial lock, SPEC-2026-TRIAL-LOCK) exists.
-		if err := ensureTrialRegistrations(app); err != nil {
-			return err
-		}
-		// Mirror production boot: ensure the trial_claims collection
-		// (lightweight repeat-email detector) exists.
-		if err := ensureTrialClaims(app); err != nil {
-			return err
-		}
-		if err := ensureTrialFraudHashes(app); err != nil {
-			return err
-		}
-		// C4.2: enterprise self-serve trial approval codes
-		if err := ensureEnterpriseApprovals(app); err != nil {
-			return err
-		}
-		// C4.3: add-on marketplace field on license_keys
-		if err := ensureAddonsField(app); err != nil {
-			return err
-		}
-		// Phase D2: feature_grants json field on subscriptions (prod boot mirror).
-		if err := ensureFeatureGrantsField(app); err != nil {
-			return err
-		}
-		// G4#2: Midtrans checkout-intent collection (prod boot mirror).
-		if err := ensureMidtransCheckoutIntentsCollection(app); err != nil {
-			return err
+		// Mirror production boot migrations: createTestCollections
+		// deliberately omits these fields/collections so the idempotent
+		// migration paths the deployed server runs are exercised.
+		for _, ensure := range []func(core.App) error{
+			ensureEmailVerifiedField,
+			ensurePasswordHashField,
+			ensurePasswordResetAtField,
+			ensureRegionField,
+			ensureTenantRegionEvents,
+			ensureReleaseChannels,
+			ensureBuildIntegrityReports,
+			ensureBuildIntegrityAlertState,
+			ensureIsTrialField,
+			ensureMidtransFields,
+			ensurePaymentProviderField,
+			ensureManualPaymentProvider,
+			ensureBundleIDField,
+			ensureTrialRegistrations,
+			ensureTrialClaims,
+			ensureTrialFraudHashes,
+			ensureEnterpriseApprovals,
+			ensureAddonsField,
+			ensureFeatureGrantsField,
+			ensureMidtransCheckoutIntentsCollection,
+		} {
+			if err := ensure(app); err != nil {
+				return err
+			}
 		}
 
 		se.Router.POST("/api/v1/license/activate", handleActivate(app))
@@ -361,11 +297,13 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		se.Router.POST("/api/v1/web/exchange-consume", handleExchangeConsume(app))
 		// The identity collection is created programmatically in production; the test
 		// app mirrors that boot step so a scenario can exercise the callback.
-		if err := ensureTenantIdentitiesCollection(app); err != nil {
-			return err
-		}
-		if err := ensureIdentityEventsCollection(app); err != nil {
-			return err
+		for _, ensure := range []func(core.App) error{
+			ensureTenantIdentitiesCollection,
+			ensureIdentityEventsCollection,
+		} {
+			if err := ensure(app); err != nil {
+				return err
+			}
 		}
 		// Google sign-in (ADR #54).
 		se.Router.GET("/api/v1/web/oauth/google/start", handleWebOAuthGoogleStart(app))
@@ -425,6 +363,34 @@ func registerTestRoutes(t *testing.T, app *tests.TestApp) {
 		se.Router.GET("/api/v1/admin/license-addons", handleListLicenseAddons(app))
 		return se.Next()
 	})
+}
+
+// assertStatus fails the test unless rec carries want, naming the body.
+func assertStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("expected %d, got %d: %s", want, rec.Code, rec.Body.String())
+	}
+}
+
+// assertHasKeys fails for each response key that is absent.
+func assertHasKeys(t *testing.T, resp map[string]any, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		if _, ok := resp[key]; !ok {
+			t.Errorf("expected %s", key)
+		}
+	}
+}
+
+// decodeJSONBody parses rec's body or fails the test.
+func decodeJSONBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to parse response: %v", err)
+	}
+	return resp
 }
 
 func runScenario(t *testing.T, scenario *tests.ApiScenario) {
@@ -804,9 +770,7 @@ func TestStatusHandler_UnknownAPIKey(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusUnauthorized)
 	if !strings.Contains(rec.Body.String(), "invalid api_key") {
 		t.Errorf("expected 'invalid api_key' in response, got: %s", rec.Body.String())
 	}
@@ -832,9 +796,7 @@ func TestStatusHandler_TenantNoSubscription(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -1117,9 +1079,7 @@ func TestStatusHandler_WithSubscription(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -1365,9 +1325,7 @@ func TestRenewHandler_NoSubscription(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusNotFound)
 	if !strings.Contains(rec.Body.String(), "no active subscription found") {
 		t.Errorf("expected 'no active subscription found', got: %s", rec.Body.String())
 	}
@@ -1396,14 +1354,9 @@ func TestRenewHandler_WithSubscription(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 
 	if _, ok := resp["signed_payload"]; !ok {
 		t.Error("expected signed_payload in response")
@@ -1487,14 +1440,9 @@ func TestRenewHandler_PlusTier(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 	payloadStr, ok := resp["signed_payload"].(string)
 	if !ok {
 		t.Fatal("expected signed_payload in response")
@@ -1562,13 +1510,8 @@ func TestRenewHandler_TierChange_UsesNewKeyLimits(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("failed to parse response: %v", err)
-		}
+		assertStatus(t, rec, http.StatusOK)
+		resp := decodeJSONBody(t, rec)
 		var sp SubscriptionPayload
 		payloadStr, _ := resp["signed_payload"].(string)
 		if err := json.Unmarshal([]byte(payloadStr), &sp); err != nil {
@@ -1609,13 +1552,8 @@ func TestRenewHandler_TierChange_UsesNewKeyLimits(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("failed to parse response: %v", err)
-		}
+		assertStatus(t, rec, http.StatusOK)
+		resp := decodeJSONBody(t, rec)
 		var sp SubscriptionPayload
 		payloadStr, _ := resp["signed_payload"].(string)
 		if err := json.Unmarshal([]byte(payloadStr), &sp); err != nil {
@@ -1766,9 +1704,7 @@ func TestActivateHandler_RateLimited(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusTooManyRequests)
 	if !strings.Contains(rec.Body.String(), "rate limit") {
 		t.Errorf("expected rate-limit error message, got: %s", rec.Body.String())
 	}
@@ -1796,9 +1732,7 @@ func TestActivateHandler_KeyBruteForceBlocked(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusTooManyRequests)
 	if !strings.Contains(rec.Body.String(), "too many attempts") {
 		t.Errorf("expected brute-force error message, got: %s", rec.Body.String())
 	}
@@ -1826,14 +1760,9 @@ func TestActivateHandler_Success(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 
 	if _, ok := resp["signed_payload"]; !ok {
 		t.Error("expected signed_payload in response")
@@ -1969,14 +1898,9 @@ func TestTrialVerticalSegmentation(t *testing.T) {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusOK {
-				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-			}
+			assertStatus(t, rec, http.StatusOK)
 
-			var resp map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-				t.Fatalf("failed to parse response: %v", err)
-			}
+			resp := decodeJSONBody(t, rec)
 			payloadStr, ok := resp["signed_payload"].(string)
 			if !ok {
 				t.Fatal("expected signed_payload in response")
@@ -2070,14 +1994,9 @@ func TestSignedPayload_CarriesTrialState(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 	payloadStr, ok := resp["signed_payload"].(string)
 	if !ok {
 		t.Fatal("expected signed_payload in response")
@@ -2153,14 +2072,9 @@ func TestSignedPayload_PaidKeyOmitsTrialFields(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 	payloadStr, ok := resp["signed_payload"].(string)
 	if !ok {
 		t.Fatal("expected signed_payload in response")
@@ -2216,14 +2130,9 @@ func TestTrialVerticalSegmentation_PaidKeyIgnored(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 	payloadStr, _ := resp["signed_payload"].(string)
 	var sp SubscriptionPayload
 	if err := json.Unmarshal([]byte(payloadStr), &sp); err != nil {
@@ -2366,10 +2275,7 @@ func TestActivateHandler_ExistingTenantAcceptsValidAPIKey(t *testing.T) {
 		t.Fatalf("expected 200 (correct api_key), got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 
 	// Core fields must be present.
 	if _, ok := resp["signed_payload"]; !ok {
@@ -2417,9 +2323,7 @@ func TestActivateHandler_MissingTenantsCollection(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusInternalServerError)
 	if !strings.Contains(rec.Body.String(), "tenants collection not found") {
 		t.Errorf("expected 'tenants collection not found', got: %s", rec.Body.String())
 	}
@@ -2525,9 +2429,7 @@ func TestActivateHandler_MissingSubscriptionsCollection(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusInternalServerError)
 	if !strings.Contains(rec.Body.String(), "subscriptions collection not found") {
 		t.Errorf("expected 'subscriptions collection not found', got: %s", rec.Body.String())
 	}
@@ -2567,9 +2469,7 @@ func TestRenewHandler_MissingSubscriptionsCollection(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 
 	// Missing subscriptions caught by FindRecordsByFilter guard → 404.
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusNotFound)
 	if !strings.Contains(rec.Body.String(), "no active subscription found") {
 		t.Errorf("expected 'no active subscription found', got: %s", rec.Body.String())
 	}
@@ -2651,10 +2551,7 @@ func TestActivateHandler_SameTenantKeyReuse(t *testing.T) {
 		t.Fatalf("expected 200 (same-tenant reuse), got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 	if _, ok := resp["signed_payload"]; !ok {
 		t.Error("expected signed_payload in response")
 	}
@@ -2713,10 +2610,7 @@ func TestActivateHandler_EmailCaseInsensitive(t *testing.T) {
 		t.Fatalf("expected 200 (case-insensitive email match), got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	resp := decodeJSONBody(t, rec)
 
 	// api_key must NOT be returned — if it is, that means a NEW tenant
 	// was created (isNewTenant=true), which would mean our
@@ -3795,9 +3689,7 @@ func TestRenewHandler_RejectsBodyAPIKey(t *testing.T) {
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, req2)
 
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("bearer setup failed: %d, %s", rec2.Code, rec2.Body.String())
-	}
+	assertStatus(t, rec2, http.StatusOK)
 	if strings.Contains(buf.String(), "DEPRECATION: /renew") {
 		t.Errorf("expected NO DEPRECATION log when Bearer header is used, got buffer: %q", buf.String())
 	}
@@ -3906,359 +3798,350 @@ func TestActivateHandler_AuthPaths(t *testing.T) {
 // email; the key-reuse branch in step-2 clobbering the subscription
 // created in step-1; the H1 gate in step-4 leaking whether the api_key
 // parameter was missing vs. mismatched.
+const (
+	lifecycleEmail      = "lifecycletest001@example.com"
+	lifecycleMachineID  = "lifecyclemac001"
+	lifecycleKey1       = "OZ-LIFECYCLE-KEY1" // used for steps 1, 2, 3
+	lifecycleKey2       = "OZ-LIFECYCLE-KEY2" // used for steps 4, 5
+	lifecycleWrongEmail = "lifecycletest002@example.com"
+	lifecycleWrongKey   = "wrong-api-key-xxxxxxxxxx"
+	lifecyclePhoneNum   = "+15551234567"
+)
+
+// lifecycleEnv carries the shared state between activation lifecycle steps.
+type lifecycleEnv struct {
+	app      *tests.TestApp
+	mux      http.Handler
+	apiKey   string // populated from step 1
+	tenantID string
+}
+
 func TestActivateHandler_Lifecycle(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	// ── Shared test constants ─────────────────────────────────
-	const (
-		email      = "lifecycletest001@example.com"
-		machineID  = "lifecyclemac001"
-		key1       = "OZ-LIFECYCLE-KEY1" // used for steps 1, 2, 3
-		key2       = "OZ-LIFECYCLE-KEY2" // used for steps 4, 5
-		wrongEmail = "lifecycletest002@example.com"
-		wrongKey   = "wrong-api-key-xxxxxxxxxx"
-		phoneNum   = "+15551234567"
-	)
-
 	// Seed both license keys as unused.
-	seedLicenseKey(t, app, key1, "pro", "unused", "2099-12-31 23:59:59.000Z")
-	seedLicenseKey(t, app, key2, "pro", "unused", "2099-12-31 23:59:59.000Z")
-
-	var apiKey string // populated from step 1
-	var tenantID string
+	seedLicenseKey(t, app, lifecycleKey1, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, lifecycleKey2, "pro", "unused", "2099-12-31 23:59:59.000Z")
 
 	mux, err := se.Router.BuildMux()
 	if err != nil {
 		t.Fatalf("BuildMux failed: %v", err)
 	}
+	env := &lifecycleEnv{app: app, mux: mux}
 
-	// ── Step 1: first activation (create tenant + subscription) ──
-	t.Run("step1_first_activation", func(t *testing.T) {
-		body := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s",
-			"phone": "%s"
-		}`, key1, email, machineID, phoneNum))
-		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-		}
-
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("failed to parse response: %v", err)
-		}
-
-		// Assert: response contains signed_payload, signature, tenant_id, api_key.
-		if _, ok := resp["signed_payload"]; !ok {
-			t.Error("expected signed_payload")
-		}
-		if _, ok := resp["signature"]; !ok {
-			t.Error("expected signature")
-		}
-		if _, ok := resp["tenant_id"]; !ok {
-			t.Error("expected tenant_id")
-		}
-		if v, ok := resp["api_key"]; ok {
-			apiKey = v.(string)
-			if !strings.HasPrefix(apiKey, "oz_") {
-				t.Errorf("api_key should start with 'oz_', got: %s", apiKey)
-			}
-		} else {
-			t.Fatal("expected api_key for new tenant")
-		}
-		tenantID = resp["tenant_id"].(string)
-
-		// Verify DB state: tenant created.
-		tenant, err := app.FindFirstRecordByData("tenants", "email", email)
-		if err != nil {
-			t.Fatalf("tenant should be created: %v", err)
-		}
-		if tenant.GetString("status") != "active" {
-			t.Errorf("tenant status should be active")
-		}
-		// The stored value is a bcrypt hash, not the plaintext key.
-		if !verifyAPIKey(tenant.GetString("api_key"), apiKey) {
-			t.Errorf("stored api_key hash does not verify against the issued key %q", apiKey)
-		}
-
-		// Verify the persisted phone matches the request (not the old "-" placeholder).
-		if tenant.GetString("phone") != "+15551234567" {
-			t.Errorf("expected phone=+15551234567 in DB, got %q", tenant.GetString("phone"))
-		}
-
-		// Verify DB state: key marked activated.
-		kr, err := app.FindFirstRecordByData("license_keys", "key", key1)
-		if err != nil {
-			t.Fatalf("key should exist: %v", err)
-		}
-		if kr.GetString("status") != "activated" {
-			t.Errorf("key status should be activated, got %s", kr.GetString("status"))
-		}
-
-		// Verify DB state: subscription created.
-		subs, err := app.FindRecordsByFilter("subscriptions",
-			"tenant_id = {:tenant_id}", "", 1, 0,
-			map[string]any{"tenant_id": tenantID})
-		if err != nil || len(subs) == 0 {
-			t.Fatal("subscription should have been created")
-		}
-		if subs[0].GetString("status") != "active" {
-			t.Errorf("subscription status should be active")
-		}
-
-		// Verify DB state: machine registered.
-		mach, err := app.FindRecordsByFilter("tenant_machines",
-			"tenant_id = {:tenant_id}", "", 1, 0,
-			map[string]any{"tenant_id": tenantID})
-		if err != nil || len(mach) == 0 {
-			t.Fatal("machine should have been registered")
-		}
-	})
-
-	// ── Step 2: re-activate same key+email (WITH api_key) ───────
-	// Should hit the key-reuse branch and return cached subscription.
-	t.Run("step2_reactivate_same_key_returns_cached_subscription", func(t *testing.T) {
-		body := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s"
-		}`, key1, email, "lifecyclemac002"))
-		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200 (key reuse by same tenant), got %d: %s", rec.Code, rec.Body.String())
-		}
-
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("failed to parse response: %v", err)
-		}
-
-		// Must return signed_payload and signature.
-		if _, ok := resp["signed_payload"]; !ok {
-			t.Error("expected signed_payload on reuse")
-		}
-		if _, ok := resp["signature"]; !ok {
-			t.Error("expected signature on reuse")
-		}
-		// On key reuse, api_key is NOT re-emitted: the stored value is a
-		// one-way bcrypt hash, and this caller already presented the
-		// correct key. (A caller without a valid key gets a freshly
-		// rotated key instead — verified in the no-api_key sub-request
-		// below.)
-		if _, ok := resp["api_key"]; ok {
-			t.Error("api_key must NOT be re-emitted on key reuse when the caller already holds it")
-		}
-		if v, ok := resp["tenant_id"]; !ok || v.(string) != tenantID {
-			t.Errorf("expected tenant_id=%q on reuse, got %v", tenantID, resp["tenant_id"])
-		}
-
-		// Must NOT have created a second subscription.
-		subs, err := app.FindRecordsByFilter("subscriptions",
-			"tenant_id = {:tenant_id}", "", 5, 0,
-			map[string]any{"tenant_id": tenantID})
-		if err != nil {
-			t.Fatalf("failed to query subscriptions: %v", err)
-		}
-		if len(subs) != 1 {
-			t.Errorf("expected exactly 1 subscription after reuse, got %d", len(subs))
-		}
-
-		// Key status must still be "activated" (not re-activated as a new key).
-		kr, _ := app.FindFirstRecordByData("license_keys", "key", key1)
-		if kr != nil && kr.GetString("status") != "activated" {
-			t.Errorf("key status should remain activated after reuse, got %s", kr.GetString("status"))
-		}
-
-		// Re-activation also works WITHOUT the api_key (documented behavior:
-		// the email + key pair is sufficient proof of ownership). Send a
-		// second request without api_key to verify this path.
-		body2 := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s"
-		}`, key1, email, "lifecycmac002b"))
-		req2 := httptest.NewRequest("POST", "/api/v1/license/activate", body2)
-		req2.Header.Set("Content-Type", "application/json")
-		rec2 := httptest.NewRecorder()
-		mux.ServeHTTP(rec2, req2)
-
-		if rec2.Code != http.StatusOK {
-			t.Fatalf("expected 200 (key reuse WITHOUT api_key), got %d: %s", rec2.Code, rec2.Body.String())
-		}
-		var resp2 map[string]any
-		if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
-			t.Fatalf("failed to parse response (no-api_key reuse): %v", err)
-		}
-		if _, ok := resp2["signed_payload"]; !ok {
-			t.Error("expected signed_payload on reuse without api_key")
-		}
-		// LSE-11 phase A: losing the api_key no longer triggers an instant
-		// rotation. The caller still gets the signed subscription (enough
-		// to run the POS) but the api_key is re-emitted only after inbox
-		// proof (a recovery code).
-		if v, ok := resp2["api_key"]; ok {
-			t.Errorf("api_key must NOT be re-emitted without a recovery code, got %v", v)
-		}
-		rot, ok := resp2["api_key_rotation"].(map[string]any)
-		if !ok {
-			t.Errorf("expected api_key_rotation hint on reuse without api_key, got %v", resp2["api_key_rotation"])
-		} else if rot["status"] != "recovery_required" {
-			t.Errorf("expected api_key_rotation.status=recovery_required, got %v", rot["status"])
-		}
-	})
-
-	// ── Step 2c: LSE-11 phase A — repeat re-activation stays safe ──
-	// A THIRD re-activation without api_key or recovery code must keep
-	// answering 200 + recovery_required: no rotation, no api_key, no
-	// throttling ping-pong — the caller just keeps the signed payload.
-	t.Run("step2c_recovery_required_repeat", func(t *testing.T) {
-		resetRateLimiters() // isolate from the IP bucket
-		body := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s"
-		}`, key1, email, "lifecycmac002c"))
-		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("expected 200 (recovery_required), got %d: %s", rec.Code, rec.Body.String())
-		}
-		var resp map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-			t.Fatalf("failed to parse response: %v", err)
-		}
-		if _, ok := resp["signed_payload"]; !ok {
-			t.Error("expected signed_payload on repeat reuse")
-		}
-		if _, ok := resp["api_key"]; ok {
-			t.Error("api_key must NOT be re-emitted without a recovery code")
-		}
-		rot, ok := resp["api_key_rotation"].(map[string]any)
-		if !ok {
-			t.Errorf("expected api_key_rotation hint, got %v", resp["api_key_rotation"])
-		} else if rot["status"] != "recovery_required" {
-			t.Errorf("expected api_key_rotation.status=recovery_required, got %v", rot["status"])
-		}
-	})
-
-	// ── Step 3: re-activate with wrong email ────────────────────
-	// Should be rejected with 401 "invalid or already used license key".
-	t.Run("step3_wrong_email_rejected", func(t *testing.T) {
-		body := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s"
-		}`, key1, wrongEmail, "lifecyclemac003"))
-		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 (wrong email), got %d: %s", rec.Code, rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), "invalid or already used license key") {
-			t.Errorf("expected 'invalid or already used license key', got: %s", rec.Body.String())
-		}
-
-		// Must NOT have created a spurious tenant for the wrong email.
-		wrongTenant, _ := app.FindFirstRecordByData("tenants", "email", wrongEmail)
-		if wrongTenant != nil {
-			t.Error("a tenant was created for the wrong email — this should not happen")
-		}
-	})
-
-	// ── Step 4: new key on existing tenant WITHOUT api_key ─────
-	// Should be rejected with 401 "api_key required" (H1 gate).
-	t.Run("step4_new_key_no_api_key_rejected", func(t *testing.T) {
-		resetRateLimiters()
-		body := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s"
-		}`, key2, email, "lifecyclemac004"))
-		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 (no api_key for existing tenant), got %d: %s", rec.Code, rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), "api_key required") {
-			t.Errorf("expected 'api_key required', got: %s", rec.Body.String())
-		}
-
-		// Key must still be "unused" (the H1 gate blocked it before
-		// the handler reached the key-save path).
-		kr, _ := app.FindFirstRecordByData("license_keys", "key", key2)
-		if kr != nil && kr.GetString("status") != "unused" {
-			t.Errorf("key2 should still be unused after blocked attempt, got %s", kr.GetString("status"))
-		}
-	})
-
-	// ── Step 5: new key with WRONG api_key ────────────────────
-	// Should be rejected with 401.
-	t.Run("step5_new_key_wrong_api_key_rejected", func(t *testing.T) {
-		resetRateLimiters()
-		body := strings.NewReader(fmt.Sprintf(`{
-			"key": "%s",
-			"email": "%s",
-			"machine_id": "%s"
-		}`, key2, email, "lifecyclemac005"))
-		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+wrongKey)
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("expected 401 (wrong api_key), got %d: %s", rec.Code, rec.Body.String())
-		}
-
-		// Verify the response contains the expected error message.
-		if !strings.Contains(rec.Body.String(), "api_key required") {
-			t.Errorf("expected 'api_key required (or mismatched)' error, got: %s", rec.Body.String())
-		}
-
-		// Response must NOT leak the real api_key.
-		if strings.Contains(rec.Body.String(), apiKey) {
-			t.Error("response leaked the real api_key on wrong-key rejection")
-		}
-
-		// Key must still be "unused" (the H1 gate blocked it before
-		// the handler reached the key-save path).
-		kr, _ := app.FindFirstRecordByData("license_keys", "key", key2)
-		if kr != nil && kr.GetString("status") != "unused" {
-			t.Errorf("key2 should still be unused after blocked attempt, got %s", kr.GetString("status"))
-		}
-	})
+	t.Run("step1_first_activation", func(t *testing.T) { lifecycleStep_step1_first_activation(t, env) })
+	t.Run("step2_reactivate_same_key_returns_cached_subscription", func(t *testing.T) { lifecycleStep_step2_reactivate_same_key_returns_cached_subscription(t, env) })
+	t.Run("step2c_recovery_required_repeat", func(t *testing.T) { lifecycleStep_step2c_recovery_required_repeat(t, env) })
+	t.Run("step3_wrong_email_rejected", func(t *testing.T) { lifecycleStep_step3_wrong_email_rejected(t, env) })
+	t.Run("step4_new_key_no_api_key_rejected", func(t *testing.T) { lifecycleStep_step4_new_key_no_api_key_rejected(t, env) })
+	t.Run("step5_new_key_wrong_api_key_rejected", func(t *testing.T) { lifecycleStep_step5_new_key_wrong_api_key_rejected(t, env) })
 }
 
-// ── Tests: Regression coverage (activation flow audit) ─────────────
+// ── Step 1: first activation (create tenant + subscription) ──
+func lifecycleStep_step1_first_activation(t *testing.T, env *lifecycleEnv) {
+	body := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s",
+		"phone": "%s"
+	}`, lifecycleKey1, lifecycleEmail, lifecycleMachineID, lifecyclePhoneNum))
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
 
-// TestActivateHandler_SuccessClearsKeyFailures verifies that a successful
-// first activation clears any accumulated brute-force failure tracking for
-// the key. Without this, a legitimate user who fat-fingers the key 3+
-// times before getting it right would be permanently blocked from
-// re-activating (e.g., after reinstalling on a new machine) until the
-// cooldown expires.
+	assertStatus(t, rec, http.StatusOK)
+
+	resp := decodeJSONBody(t, rec)
+
+	// Assert: response contains signed_payload, signature, tenant_id, api_key.
+	if _, ok := resp["signed_payload"]; !ok {
+		t.Error("expected signed_payload")
+	}
+	if _, ok := resp["signature"]; !ok {
+		t.Error("expected signature")
+	}
+	if _, ok := resp["tenant_id"]; !ok {
+		t.Error("expected tenant_id")
+	}
+	if v, ok := resp["api_key"]; ok {
+		env.apiKey = v.(string)
+		if !strings.HasPrefix(env.apiKey, "oz_") {
+			t.Errorf("api_key should start with 'oz_', got: %s", env.apiKey)
+		}
+	} else {
+		t.Fatal("expected api_key for new tenant")
+	}
+	env.tenantID = resp["tenant_id"].(string)
+
+	// Verify DB state: tenant created.
+	tenant, err := env.app.FindFirstRecordByData("tenants", "email", lifecycleEmail)
+	if err != nil {
+		t.Fatalf("tenant should be created: %v", err)
+	}
+	if tenant.GetString("status") != "active" {
+		t.Errorf("tenant status should be active")
+	}
+	// The stored value is a bcrypt hash, not the plaintext key.
+	if !verifyAPIKey(tenant.GetString("api_key"), env.apiKey) {
+		t.Errorf("stored api_key hash does not verify against the issued key %q", env.apiKey)
+	}
+
+	// Verify the persisted phone matches the request (not the old "-" placeholder).
+	if tenant.GetString("phone") != "+15551234567" {
+		t.Errorf("expected phone=+15551234567 in DB, got %q", tenant.GetString("phone"))
+	}
+
+	// Verify DB state: key marked activated.
+	kr, err := env.app.FindFirstRecordByData("license_keys", "key", lifecycleKey1)
+	if err != nil {
+		t.Fatalf("key should exist: %v", err)
+	}
+	if kr.GetString("status") != "activated" {
+		t.Errorf("key status should be activated, got %s", kr.GetString("status"))
+	}
+
+	// Verify DB state: subscription created.
+	subs, err := env.app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tenant_id}", "", 1, 0,
+		map[string]any{"tenant_id": env.tenantID})
+	if err != nil || len(subs) == 0 {
+		t.Fatal("subscription should have been created")
+	}
+	if subs[0].GetString("status") != "active" {
+		t.Errorf("subscription status should be active")
+	}
+
+	// Verify DB state: machine registered.
+	mach, err := env.app.FindRecordsByFilter("tenant_machines",
+		"tenant_id = {:tenant_id}", "", 1, 0,
+		map[string]any{"tenant_id": env.tenantID})
+	if err != nil || len(mach) == 0 {
+		t.Fatal("machine should have been registered")
+	}
+}
+
+// ── Step 2: re-activate same key+email (WITH api_key) ───────
+// Should hit the key-reuse branch and return cached subscription.
+func lifecycleStep_step2_reactivate_same_key_returns_cached_subscription(t *testing.T, env *lifecycleEnv) {
+	body := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s"
+	}`, lifecycleKey1, lifecycleEmail, "lifecyclemac002"))
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+env.apiKey)
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (key reuse by same tenant), got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	resp := decodeJSONBody(t, rec)
+
+	// Must return signed_payload and signature.
+	if _, ok := resp["signed_payload"]; !ok {
+		t.Error("expected signed_payload on reuse")
+	}
+	if _, ok := resp["signature"]; !ok {
+		t.Error("expected signature on reuse")
+	}
+	// On key reuse, api_key is NOT re-emitted: the stored value is a
+	// one-way bcrypt hash, and this caller already presented the
+	// correct key. (A caller without a valid key gets a freshly
+	// rotated key instead — verified in the no-api_key sub-request
+	// below.)
+	if _, ok := resp["api_key"]; ok {
+		t.Error("api_key must NOT be re-emitted on key reuse when the caller already holds it")
+	}
+	if v, ok := resp["tenant_id"]; !ok || v.(string) != env.tenantID {
+		t.Errorf("expected tenant_id=%q on reuse, got %v", env.tenantID, resp["tenant_id"])
+	}
+
+	// Must NOT have created a second subscription.
+	subs, err := env.app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tenant_id}", "", 5, 0,
+		map[string]any{"tenant_id": env.tenantID})
+	if err != nil {
+		t.Fatalf("failed to query subscriptions: %v", err)
+	}
+	if len(subs) != 1 {
+		t.Errorf("expected exactly 1 subscription after reuse, got %d", len(subs))
+	}
+
+	// Key status must still be "activated" (not re-activated as a new key).
+	kr, _ := env.app.FindFirstRecordByData("license_keys", "key", lifecycleKey1)
+	if kr != nil && kr.GetString("status") != "activated" {
+		t.Errorf("key status should remain activated after reuse, got %s", kr.GetString("status"))
+	}
+
+	// Re-activation also works WITHOUT the api_key (documented behavior:
+	// the email + key pair is sufficient proof of ownership). Send a
+	// second request without api_key to verify this path.
+	body2 := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s"
+	}`, lifecycleKey1, lifecycleEmail, "lifecycmac002b"))
+	req2 := httptest.NewRequest("POST", "/api/v1/license/activate", body2)
+	req2.Header.Set("Content-Type", "application/json")
+	rec2 := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec2, req2)
+
+	assertStatus(t, rec2, http.StatusOK)
+	var resp2 map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("failed to parse response (no-api_key reuse): %v", err)
+	}
+	if _, ok := resp2["signed_payload"]; !ok {
+		t.Error("expected signed_payload on reuse without api_key")
+	}
+	// LSE-11 phase A: losing the api_key no longer triggers an instant
+	// rotation. The caller still gets the signed subscription (enough
+	// to run the POS) but the api_key is re-emitted only after inbox
+	// proof (a recovery code).
+	if v, ok := resp2["api_key"]; ok {
+		t.Errorf("api_key must NOT be re-emitted without a recovery code, got %v", v)
+	}
+	rot, ok := resp2["api_key_rotation"].(map[string]any)
+	if !ok {
+		t.Errorf("expected api_key_rotation hint on reuse without api_key, got %v", resp2["api_key_rotation"])
+	} else if rot["status"] != "recovery_required" {
+		t.Errorf("expected api_key_rotation.status=recovery_required, got %v", rot["status"])
+	}
+}
+
+// ── Step 2c: LSE-11 phase A — repeat re-activation stays safe ──
+// A THIRD re-activation without api_key or recovery code must keep
+// answering 200 + recovery_required: no rotation, no api_key, no
+// throttling ping-pong — the caller just keeps the signed payload.
+func lifecycleStep_step2c_recovery_required_repeat(t *testing.T, env *lifecycleEnv) {
+	resetRateLimiters() // isolate from the IP bucket
+	body := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s"
+	}`, lifecycleKey1, lifecycleEmail, "lifecycmac002c"))
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (recovery_required), got %d: %s", rec.Code, rec.Body.String())
+	}
+	resp := decodeJSONBody(t, rec)
+	if _, ok := resp["signed_payload"]; !ok {
+		t.Error("expected signed_payload on repeat reuse")
+	}
+	if _, ok := resp["api_key"]; ok {
+		t.Error("api_key must NOT be re-emitted without a recovery code")
+	}
+	rot, ok := resp["api_key_rotation"].(map[string]any)
+	if !ok {
+		t.Errorf("expected api_key_rotation hint, got %v", resp["api_key_rotation"])
+	} else if rot["status"] != "recovery_required" {
+		t.Errorf("expected api_key_rotation.status=recovery_required, got %v", rot["status"])
+	}
+}
+
+// ── Step 3: re-activate with wrong email ────────────────────
+// Should be rejected with 401 "invalid or already used license key".
+func lifecycleStep_step3_wrong_email_rejected(t *testing.T, env *lifecycleEnv) {
+	body := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s"
+	}`, lifecycleKey1, lifecycleWrongEmail, "lifecyclemac003"))
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 (wrong email), got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid or already used license key") {
+		t.Errorf("expected 'invalid or already used license key', got: %s", rec.Body.String())
+	}
+
+	// Must NOT have created a spurious tenant for the wrong email.
+	wrongTenant, _ := env.app.FindFirstRecordByData("tenants", "email", lifecycleWrongEmail)
+	if wrongTenant != nil {
+		t.Error("a tenant was created for the wrong email — this should not happen")
+	}
+}
+
+// ── Step 4: new key on existing tenant WITHOUT api_key ─────
+// Should be rejected with 401 "api_key required" (H1 gate).
+func lifecycleStep_step4_new_key_no_api_key_rejected(t *testing.T, env *lifecycleEnv) {
+	resetRateLimiters()
+	body := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s"
+	}`, lifecycleKey2, lifecycleEmail, "lifecyclemac004"))
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 (no api_key for existing tenant), got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "api_key required") {
+		t.Errorf("expected 'api_key required', got: %s", rec.Body.String())
+	}
+
+	// Key must still be "unused" (the H1 gate blocked it before
+	// the handler reached the key-save path).
+	kr, _ := env.app.FindFirstRecordByData("license_keys", "key", lifecycleKey2)
+	if kr != nil && kr.GetString("status") != "unused" {
+		t.Errorf("lifecycleKey2 should still be unused after blocked attempt, got %s", kr.GetString("status"))
+	}
+}
+
+// ── Step 5: new key with WRONG api_key ────────────────────
+// Should be rejected with 401.
+func lifecycleStep_step5_new_key_wrong_api_key_rejected(t *testing.T, env *lifecycleEnv) {
+	resetRateLimiters()
+	body := strings.NewReader(fmt.Sprintf(`{
+		"key": "%s",
+		"email": "%s",
+		"machine_id": "%s"
+	}`, lifecycleKey2, lifecycleEmail, "lifecyclemac005"))
+	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+lifecycleWrongKey)
+	rec := httptest.NewRecorder()
+	env.mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 (wrong api_key), got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify the response contains the expected error message.
+	if !strings.Contains(rec.Body.String(), "api_key required") {
+		t.Errorf("expected 'api_key required (or mismatched)' error, got: %s", rec.Body.String())
+	}
+
+	// Response must NOT leak the real api_key.
+	if strings.Contains(rec.Body.String(), env.apiKey) {
+		t.Error("response leaked the real api_key on wrong-key rejection")
+	}
+
+	// Key must still be "unused" (the H1 gate blocked it before
+	// the handler reached the key-save path).
+	kr, _ := env.app.FindFirstRecordByData("license_keys", "key", lifecycleKey2)
+	if kr != nil && kr.GetString("status") != "unused" {
+		t.Errorf("lifecycleKey2 should still be unused after blocked attempt, got %s", kr.GetString("status"))
+	}
+}
+
 func TestActivateHandler_DifferentTenantReturnsWrongEmailError(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
@@ -4459,9 +4342,7 @@ func TestStatusHandler_ExcludesInactiveSubscription(t *testing.T) {
 	mux, _ := se.Router.BuildMux()
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
+	assertStatus(t, rec, http.StatusOK)
 
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
@@ -4528,13 +4409,8 @@ func TestStatusHandler_MachineNotFound(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	assertStatus(t, rec, http.StatusOK)
+	resp := decodeJSONBody(t, rec)
 	if resp["device_revoked"] != false {
 		t.Errorf("expected device_revoked=false for unknown machine, got %v", resp["device_revoked"])
 	}
@@ -4559,13 +4435,8 @@ func TestStatusHandler_RevokeMachine(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	assertStatus(t, rec, http.StatusOK)
+	resp := decodeJSONBody(t, rec)
 	if resp["device_revoked"] != true {
 		t.Errorf("expected device_revoked=true after revoke, got %v", resp["device_revoked"])
 	}
@@ -4609,9 +4480,7 @@ func TestStatusHandler_RevokeAlreadyRevoked(t *testing.T) {
 
 	rec1 := httptest.NewRecorder()
 	mux.ServeHTTP(rec1, req)
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("first revoke expected 200, got %d: %s", rec1.Code, rec1.Body.String())
-	}
+	assertStatus(t, rec1, http.StatusOK)
 	var resp1 map[string]any
 	json.Unmarshal(rec1.Body.Bytes(), &resp1)
 	if resp1["revoke_performed"] != true {
@@ -4624,9 +4493,7 @@ func TestStatusHandler_RevokeAlreadyRevoked(t *testing.T) {
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("Authorization", "Bearer revdupstatekey001")
 	mux.ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("second revoke expected 200, got %d: %s", rec2.Code, rec2.Body.String())
-	}
+	assertStatus(t, rec2, http.StatusOK)
 	var resp2 map[string]any
 	json.Unmarshal(rec2.Body.Bytes(), &resp2)
 	if resp2["device_revoked"] != true {
@@ -4655,13 +4522,8 @@ func TestStatusHandler_RevokeWithoutMachineID(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	assertStatus(t, rec, http.StatusOK)
+	resp := decodeJSONBody(t, rec)
 	if resp["device_revoked"] != false {
 		t.Errorf("expected device_revoked=false (no machine_id), got %v", resp["device_revoked"])
 	}
@@ -4690,13 +4552,8 @@ func TestStatusHandler_RevokeDifferentTenantMachine(t *testing.T) {
 	}
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to parse response: %v", err)
-	}
+	assertStatus(t, rec, http.StatusOK)
+	resp := decodeJSONBody(t, rec)
 	if resp["device_revoked"] != false {
 		t.Errorf("expected device_revoked=false (machine belongs to different tenant), got %v", resp["device_revoked"])
 	}

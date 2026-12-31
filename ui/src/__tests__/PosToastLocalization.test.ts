@@ -135,28 +135,37 @@ const ADAPTER = /plainErrorMessage\(\s*[^,]+,\s*(requiredLocalized|.*getString)/
  */
 const VARIABLE_MESSAGE = /message\s*:\s*[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*\s*[,}]/;
 
+/** Index of the line closing the addToast call that opens at `start`, by
+ *  balancing braces; -1 when it does not close within the scan window. */
+function toastCallEnd(lines: string[], start: number): number {
+  let depth = 0;
+  for (let k = start; k < lines.length && k < start + 40; k++) {
+    for (const ch of lines[k] ?? '') {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0 && /\);\s*$/.test((lines[k] ?? '').trim())) return k;
+      }
+    }
+  }
+  return -1;
+}
+
+/** Whether a whole addToast call builds its message from a localized lookup,
+ *  a localized adapter fallback, or a bare variable (see the notes above). */
+function isLocalizedToastCall(call: string): boolean {
+  // The adapter is allowed only with a LOCALIZED fallback — see the note above.
+  return LOCALIZED.test(call) || ADAPTER.test(call) || VARIABLE_MESSAGE.test(call);
+}
+
 function unlocalizedToasts(src: string): string[] {
   const lines = src.split(/\r?\n/);
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (!/addToast\(\{/.test(lines[i] ?? '')) continue;
-    let depth = 0;
-    let end = -1;
-    for (let k = i; k < lines.length && k < i + 40; k++) {
-      for (const ch of lines[k] ?? '') {
-        if (ch === '{') depth++;
-        else if (ch === '}') {
-          depth--;
-          if (depth === 0 && /\);\s*$/.test((lines[k] ?? '').trim())) { end = k; break; }
-        }
-      }
-      if (end !== -1) break;
-    }
+    const end = toastCallEnd(lines, i);
     const call = lines.slice(i, end === -1 ? i + 1 : end + 1).join('\n');
-    if (LOCALIZED.test(call)) continue;
-    // The adapter is allowed only with a LOCALIZED fallback — see the note above.
-    if (ADAPTER.test(call)) continue;
-    if (VARIABLE_MESSAGE.test(call)) continue;
+    if (isLocalizedToastCall(call)) continue;
     out.push((i + 1) + ': ' + call.replace(/\s+/g, ' ').trim().slice(0, 110));
   }
   return out;

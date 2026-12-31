@@ -280,7 +280,7 @@ async function forceLoad(page) {
     const families = {};
     for (const fam of FAMILIES) {
       const spec = '64px "' + fam + '"';
-      let resolved = -1;
+      let resolved;
       try {
         // The digits and the rupiah sign are the glyphs the app actually paints in mono
         // (totals, receipt numbers); a subset that excludes them would load and still be
@@ -478,21 +478,9 @@ function banner(title, o, net, force, bootNet) {
   }
 }
 
-async function run() {
-  const { csp, confPath, shellName } = shellCsp(pageName);
-  const buildCmd = pageName === 'index.mobile.html' ? 'npm run build:mobile' : 'npm run build';
-  const server = await serve(distArg, csp, pageName);
-  console.log(`document      ${pageName} in ${distArg}  (the ${shellName} shell; build with: cd ui && ${buildCmd})`);
-  console.log(`serving ${distArg} at ${server.url}`);
-  console.log(`CSP from ${path.relative(path.join(HERE, '..', '..'), confPath).replace(/\\/g, '/')}: ${csp ? (csp.match(/font-src[^;]*/)?.[0] ?? 'no font-src clause') : 'none'}`);
-
-
-  // Everything printed below is a measurement of an ARTIFACT, not of this checkout:
-  // ui/dist is gitignored and carries no revision stamp, which is the AGENTS.md walker
-  // caveat in its sharpest form. The age of the build is therefore part of the result,
-  // stated once here rather than assumed by whoever reads the table.
-  const repoRoot = path.join(HERE, '..', '..');
-  const assetsDir = path.join(distArg, 'assets');
+/** Print how old the measured artifact is, and whether the font surface has
+ *  moved since it was built. */
+function reportArtifactAge(repoRoot, assetsDir) {
   try {
     const built = buildTimeOf(assetsDir);
     const { rows, headSha } = surfaceCommitsSince(repoRoot, built);
@@ -505,90 +493,97 @@ async function run() {
     const fresh = stylesheetsNewerThan(repoRoot, 'ui/src', built);
     if (fresh.gitAskable && fresh.dirtyCount) {
       console.log(`              ${fresh.dirtyCount} stylesheet(s) differ from HEAD right now and cannot be in this build:`);
-      for (const s of fresh.suspects.filter((x) => x.dirty).slice(0, 4)) console.log(`                ${s.rel}`);
+      for (const suspect of fresh.suspects.filter((x) => x.dirty).slice(0, 4)) console.log(`                ${suspect.rel}`);
     }
   } catch (e) {
     console.log(`artifact      could not be dated (${e.message}) -- treat every number below as unanchored`);
   }
+}
 
-
-  const browser = await chromium.launch();
-  const results = {};
-  const sheetShots = {};
-  for (const mode of ['with-fonts', 'no-fonts']) {
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US', reducedMotion: 'reduce' });
-    const net = { count: 0, bytes: 0, kb: 0 };
-    ctx.on('response', (r) => {
-      const u = r.url();
-      if (/\.woff2?(\?|$)/.test(u)) {
-        net.count += 1;
-        net.bytes += Number(r.headers()['content-length'] ?? 0);
-        net.kb = Math.round((net.bytes / 1024) * 10) / 10;
-      }
-    });
-    if (!argv.includes('--keep-js')) {
-      // The boot splash is removed by the app on mount; this probe is about the
-      // earliest painting the customer sees, so the document is frozen at that point.
-      await ctx.route('**/*.js', (r) => r.abort());
-    }
-    if (mode === 'no-fonts') {
-      await ctx.route('**/*.woff2', (r) => r.abort());
-    }
-    const page = await ctx.newPage();
-    await page.goto(server.url, { waitUntil: 'load' });
-    await page.evaluate(() => document.fonts.ready.catch(() => undefined));
-    const o = await observe(page);
-    // Snapshot BEFORE forcing: these are the bytes the boot paint asked for on its own,
-    // which is the lazy-loading claim. The tally after forcing is a different question and
-    // printing only it would quietly replace the first claim with a worse number.
-    const bootNet = { count: net.count, bytes: net.bytes, kb: net.kb };
-    const force = await forceLoad(page);
-    const rows = await bench(page);
-    // Name the file after the thing in it. With --keep-js the app boots, removes the
-    // splash, and the measured element becomes `body`; writing `splash-*.png` over the
-    // handover pair for that capture was the bug, not the fallback.
-    const stem = /splash/i.test(o.element)
-      ? 'splash'
-      : (o.element.replace(/^[.#]/, '').split(/[^A-Za-z0-9_-]/)[0] || 'page').toLowerCase().slice(0, 24);
-    if (stem !== 'splash') {
-      console.log(`  note: no splash was on screen (measured element ${o.element}); the artifact is named for what WAS, so it cannot overwrite the splash pair`);
-    }
-    const shot = path.join(outDir, `${stem}-${mode}.png`);
-    await page.screenshot({ path: shot });
-    // Self-verification, because the lane running this may not be able to look at a
-    // picture at all (this plan's author cannot: no image input). A full-window
-    // screenshot of a splash is mostly background, so its size proves little; the
-    // clip around the painted text is the part that must differ between the two runs
-    // if the faces changed anything on screen. Bytes are reported, not judged.
-    let clipBytes = 0;
-    let clipSource = '';
-    // An ordered list, because a CSS attribute selector cannot take a suffix: the
-    // first attempt here was `[class*="splash"]__label`, which is not valid CSS and
-    // made the whole selector list throw, so the self-check silently had nothing to
-    // check. An unavailable proof is printed as unavailable, never as a pass.
-    const candidates = ['.app-splash__label', '.app-splash', '[data-testid="boot-splash"]', '#boot-splash'];
-    let clip = null;
-    for (const sel of candidates) {
-      try {
-        clip = await page.locator(sel).first().boundingBox({ timeout: 1500 });
-        if (clip) { clipSource = sel; break; }
-      } catch { /* try the next candidate */ }
-    }
-    if (clip) {
-      const buf = await page.screenshot({ clip: { x: clip.x - 4, y: clip.y - 4, width: clip.width + 8, height: clip.height + 8 } });
-      clipBytes = buf.length;
-      fs.writeFileSync(path.join(outDir, `label-${mode}.png`), buf);
-    } else {
-      clipBytes = -1;
-    }
-    sheetShots[mode] = await monoSheet(page, server.url, csp, mode, net);
-    banner(mode === 'with-fonts' ? 'AFTER -- the bundled faces are allowed' : 'BEFORE -- every woff2 request aborted, so only the fallback tails remain', o, net, force, bootNet);
-    console.log(`  screenshot           ${shot}`);
-    console.log(`  text-clip bytes      ${clipBytes < 0 ? 'unavailable (no label box found)' : `${clipBytes} of ${clipSource}`}`);
-    results[mode] = { ...o, net, clipBytes, bench: rows };
-    await ctx.close();
+/** Screenshot the painted label's clip, when a label box can be found.
+ *  Self-verification, because the lane running this may not be able to look at a
+ *  picture at all (this plan's author cannot: no image input). A full-window
+ *  screenshot of a splash is mostly background, so its size proves little; the
+ *  clip around the painted text is the part that must differ between the two runs
+ *  if the faces changed anything on screen. Bytes are reported, not judged. */
+async function captureLabelClip(page, mode) {
+  // An ordered list, because a CSS attribute selector cannot take a suffix: the
+  // first attempt here was `[class*="splash"]__label`, which is not valid CSS and
+  // made the whole selector list throw, so the self-check silently had nothing to
+  // check. An unavailable proof is printed as unavailable, never as a pass.
+  const candidates = ['.app-splash__label', '.app-splash', '[data-testid="boot-splash"]', '#boot-splash'];
+  let clip = null;
+  let clipSource = '';
+  for (const sel of candidates) {
+    try {
+      clip = await page.locator(sel).first().boundingBox({ timeout: 1500 });
+      if (clip) { clipSource = sel; break; }
+    } catch { /* try the next candidate */ }
   }
+  if (!clip) return { clipBytes: -1, clipSource };
+  const buf = await page.screenshot({ clip: { x: clip.x - 4, y: clip.y - 4, width: clip.width + 8, height: clip.height + 8 } });
+  fs.writeFileSync(path.join(outDir, `label-${mode}.png`), buf);
+  return { clipBytes: buf.length, clipSource };
+}
 
+/** Name the screenshot after the thing in it. With --keep-js the app boots,
+ *  removes the splash, and the measured element becomes `body`; writing
+ *  `splash-*.png` over the handover pair for that capture was the bug, not
+ *  the fallback. */
+function shotStem(element) {
+  const stem = /splash/i.test(element)
+    ? 'splash'
+    : (element.replace(/^[.#]/, '').split(/[^A-Za-z0-9_-]/)[0] || 'page').toLowerCase().slice(0, 24);
+  if (stem !== 'splash') {
+    console.log(`  note: no splash was on screen (measured element ${element}); the artifact is named for what WAS, so it cannot overwrite the splash pair`);
+  }
+  return stem;
+}
+
+/** Render the document once, in one font mode, and record the measurement. */
+async function runFontMode(browser, server, csp, mode, results, sheetShots) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US', reducedMotion: 'reduce' });
+  const net = { count: 0, bytes: 0, kb: 0 };
+  ctx.on('response', (r) => {
+    const u = r.url();
+    if (/\.woff2?(\?|$)/.test(u)) {
+      net.count += 1;
+      net.bytes += Number(r.headers()['content-length'] ?? 0);
+      net.kb = Math.round((net.bytes / 1024) * 10) / 10;
+    }
+  });
+  if (!argv.includes('--keep-js')) {
+    // The boot splash is removed by the app on mount; this probe is about the
+    // earliest painting the customer sees, so the document is frozen at that point.
+    await ctx.route('**/*.js', (r) => r.abort());
+  }
+  if (mode === 'no-fonts') {
+    await ctx.route('**/*.woff2', (r) => r.abort());
+  }
+  const page = await ctx.newPage();
+  await page.goto(server.url, { waitUntil: 'load' });
+  await page.evaluate(() => document.fonts.ready.catch(() => undefined));
+  const o = await observe(page);
+  // Snapshot BEFORE forcing: these are the bytes the boot paint asked for on its own,
+  // which is the lazy-loading claim. The tally after forcing is a different question and
+  // printing only it would quietly replace the first claim with a worse number.
+  const bootNet = { count: net.count, bytes: net.bytes, kb: net.kb };
+  const force = await forceLoad(page);
+  const rows = await bench(page);
+  const stem = shotStem(o.element);
+  const shot = path.join(outDir, `${stem}-${mode}.png`);
+  await page.screenshot({ path: shot });
+  const { clipBytes, clipSource } = await captureLabelClip(page, mode);
+  sheetShots[mode] = await monoSheet(page, server.url, csp, mode, net);
+  banner(mode === 'with-fonts' ? 'AFTER -- the bundled faces are allowed' : 'BEFORE -- every woff2 request aborted, so only the fallback tails remain', o, net, force, bootNet);
+  console.log(`  screenshot           ${shot}`);
+  console.log(`  text-clip bytes      ${clipBytes < 0 ? 'unavailable (no label box found)' : `${clipBytes} of ${clipSource}`}`);
+  results[mode] = { ...o, net, clipBytes, bench: rows };
+  await ctx.close();
+}
+
+/** Print the with/without comparison of the two runs. */
+function printFontComparison(results, sheetShots) {
   const a = results['with-fonts'];
   const b = results['no-fonts'];
   const d = Math.round(((a.probeWidth - b.probeWidth) / b.probeWidth) * 10000) / 100;
@@ -618,6 +613,34 @@ async function run() {
   console.log('are what a customer downloads before the first pixel of type is theirs.');
   console.log('\nWhat this tool cannot do: decide whether either rendering is the one the');
   console.log('design language wants. That is the owner ruling the same plan still holds open.');
+}
+
+async function run() {
+  const { csp, confPath, shellName } = shellCsp(pageName);
+  const buildCmd = pageName === 'index.mobile.html' ? 'npm run build:mobile' : 'npm run build';
+  const server = await serve(distArg, csp, pageName);
+  console.log(`document      ${pageName} in ${distArg}  (the ${shellName} shell; build with: cd ui && ${buildCmd})`);
+  console.log(`serving ${distArg} at ${server.url}`);
+  console.log(`CSP from ${path.relative(path.join(HERE, '..', '..'), confPath).replace(/\\/g, '/')}: ${csp ? (csp.match(/font-src[^;]*/)?.[0] ?? 'no font-src clause') : 'none'}`);
+
+
+  // Everything printed below is a measurement of an ARTIFACT, not of this checkout:
+  // ui/dist is gitignored and carries no revision stamp, which is the AGENTS.md walker
+  // caveat in its sharpest form. The age of the build is therefore part of the result,
+  // stated once here rather than assumed by whoever reads the table.
+  const repoRoot = path.join(HERE, '..', '..');
+  const assetsDir = path.join(distArg, 'assets');
+  reportArtifactAge(repoRoot, assetsDir);
+
+
+  const browser = await chromium.launch();
+  const results = {};
+  const sheetShots = {};
+  for (const mode of ['with-fonts', 'no-fonts']) {
+    await runFontMode(browser, server, csp, mode, results, sheetShots);
+  }
+
+  printFontComparison(results, sheetShots);
 
   await browser.close();
   server.close();

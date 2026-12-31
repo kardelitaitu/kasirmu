@@ -22,10 +22,11 @@ use crate::error::CoreError;
 
 use super::Store;
 
-/// Assignment scope types and pure scope evaluation, moved to `foundation`
-/// (2026-12-30 core-ceiling extraction); re-exported here so
-/// `kasirmu_core::db::assignments` call sites are unchanged. The `Store`
-/// persistence below is the part that needs the database.
+/// Assignment scope types and pure scope evaluation live in
+/// `foundation::assignments` (2026-12-30 core-ceiling / db-bucket
+/// extraction); re-exported here so `kasirmu_core::db::assignments`
+/// call sites are unchanged. The `Store` persistence below is the
+/// part that needs the database.
 pub use foundation::assignments::{Assignment, AssignmentSpec, ScopeMode, ScopeType};
 
 /// Parse a scope column strictly: only `all` and `list` are meaningful, and everything
@@ -372,7 +373,7 @@ impl Store<'_> {
     /// changed because resolving it is a product ruling: the two gates are
     /// STRICTER than the enforcement path, so 'fixing' them would LOOSEN access
     /// for row-less users, and tightening the enforcement path instead is the
-    /// change the `db/staff.rs:543` note deliberately defers.
+    /// change the `crates/kasirmu-core/src/db/staff.rs:648` note deliberately defers.
     ///
     /// Read-only and non-authoritative — it never consults the permission
     /// registry. Enforcement stays in

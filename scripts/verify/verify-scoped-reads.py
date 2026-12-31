@@ -266,7 +266,7 @@ READ_RETRY_SECONDS = 0.001
 
 # Where this gate is run with no flags, which is where a denial used to become a red build.
 # Named once so the sentence below and the case that checks it cannot drift apart.
-READER_RUNS_BARE_AT = ("dev-ci.yml:596", "scripts/check.sh:72")
+READER_RUNS_BARE_AT = (".github/workflows/dev-ci.yml:2537", "scripts/check.sh:318")
 
 
 class AllowlistUnreadable(RuntimeError):
@@ -621,8 +621,8 @@ WRAPPER_RE = re.compile(
 # A null default is the opposite of a test: it guarantees the call happens, with '' or null, on
 # the shell that must not make it. Measured before this comment was written: the classifier
 # returned True for 'sessionToken ?? null' three times in the real tree, at
-# WorkspaceInventorySettings.tsx:97, WorkspaceKdsSettings.tsx:136 and
-# WorkspaceRestaurantPosSettings.tsx:114, and each of those calls is now reported. The same fix
+# WorkspaceInventorySettings.tsx:122, WorkspaceKdsSettings.tsx:184 and
+# WorkspaceRestaurantPosSettings.tsx:345, and each of those calls is now reported. The same fix
 # in the other direction is the bail arm below, which is why both changes are in this one regex
 # group and NOT in one behaviour: a '?', a bail and a Scoped call are three different facts.
 GUARD_RE = re.compile(
@@ -1336,7 +1336,7 @@ def audit(shells, repo=REPO, allowlist=ALLOWLIST):
 # including the one that found F-2. An operator holding a candidate allowlist with a bad
 # member had no way to ask this gate about it, which is why a hazard could be described in
 # three scripts and survive: describing it was never the hard part, demonstrating it was.
-# One flag is the fix, and the default is untouched, so the bare runs at dev-ci.yml:2516 and
+# One flag is the fix, and the default is untouched, so the bare runs at .github/workflows/dev-ci.yml:2537 and
 # scripts/check.sh:318 grade what they graded yesterday.
 def build_argparser():
     """The parser, in a function so --self-test can assert its defaults through it.
@@ -1496,7 +1496,7 @@ def describe_unggraded(shells, allowlist, repo=REPO):
     at the same blind spot from the other side. Those two say how much of the GRADED shell was
     read; this says what an UNGRADED section of the same allowlist is sitting on. It exists
     because --shell defaults to "desktop" (see build_argparser), so the bare runs -- the one
-    .github/workflows/dev-ci.yml makes and the one scripts/check.sh:72 makes -- grade the
+    .github/workflows/dev-ci.yml makes and the one scripts/check.sh:318 makes -- grade the
     shell that contributes zero findings here and never mention that the other section is
     where every finding lives. Measured the moment the line landed, at 8a9954d7c: bare = 0
     findings at exit 0; --shell tablet = 101 findings at exit 1. Nothing in a log of the first
@@ -1722,7 +1722,7 @@ def _schema_self_test():
                        ({"desktop": "abc"}, "a mistyped section")):
         shared = schema.primary(schema.validate(doc, ("desktop",), "probe.json"))
         try:
-            require_allowlist_shape(doc, ("desktop",), "/tmp/probe.json")
+            require_allowlist_shape(doc, ("desktop",), "probe.json")
             print(f"    FAIL case 32 {label} -- the gate accepted what the schema refuses")
             failures += 1
         except AllowlistWrongShape as exc:
@@ -1947,7 +1947,7 @@ def _aim_self_test():
                 print(f"           | {line}")
             failures += 1
 
-    # Case 2. No flag is what dev-ci.yml:2516 and scripts/check.sh:318 pass, so the default has
+    # Case 2. No flag is what .github/workflows/dev-ci.yml:2537 and scripts/check.sh:318 pass, so the default has
     # to be the same file, chosen the same way, and named as the default in the line that
     # reports it. Checked against the real parser and the real helpers rather than a restated
     # pair of literals, and without a second 1.6s walk: case 1 already drove main(), and what

@@ -28,6 +28,27 @@ set -uo pipefail
 MSG_FILE="$1"
 SUBJECT=$(head -n 1 "$MSG_FILE")
 
+# --- A true merge commit is exempt whatever its subject says ---------------
+# CI (scripts/verify/verify-commit-subjects.py) grades merges by parent
+# count, not by the `Merge ` prefix: a real reconcile merge written as
+# "merge: reconcile origin/0.0.44 (PR #183) into local 0.0.44 pin"
+# (b73920fc) was permanently red under the prefix test alone. The commit
+# does not exist yet when this hook runs, so the parent count is read from
+# the state that determines it:
+#   * MERGE_HEAD present -- the commit being concluded gets HEAD and
+#     MERGE_HEAD as its two parents, whatever subject was written for it.
+# Everything else falls through to the format check below, so a
+# single-parent commit whose subject merely starts "merge:" is still
+# rejected. Known limit: commit-msg receives only the message file, so an
+# amend rewording a merge commit is indistinguishable here from a new
+# commit on top of it; exempting "HEAD is a merge" would wave through that
+# new commit's subject too, so it is not done. A reword keeps the `Merge `
+# prefix locally (or --no-verify); CI exempts the result by parent count
+# either way.
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    exit 0
+fi
+
 # --- Git's own generated messages are always accepted ----------------------
 # These are not authored subjects; rejecting them would break ordinary git
 # workflows (merging, reverting, autosquash, and the "no edit" re-commit).
