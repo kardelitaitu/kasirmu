@@ -177,6 +177,25 @@ fn synthesized_claims_are_scoped_and_never_terminal_or_tenant() {
     assert_eq!(claims.exp, 1_700_000_000 + 3600);
 }
 
+/// `exp = now + 3600` must saturate, not overflow: the caller
+/// bounds `now` to a real epoch today, but this is a public
+/// synthesiser and an extreme `now` panicking (debug) or wrapping
+/// to a long-expired `exp` (release) is exactly the timestamp-
+/// overflow class refused elsewhere in this crate.
+#[test]
+fn synthesized_claims_saturate_at_extreme_now() {
+    let verified = VerifiedApiKey {
+        key_id: "key-id-1".into(),
+        name: "accounting".into(),
+        permissions: vec![],
+    };
+    let claims = synthesize_claims(&verified, usize::MAX);
+    assert_eq!(claims.iat, usize::MAX);
+    assert_eq!(claims.exp, usize::MAX);
+    let claims = synthesize_claims(&verified, usize::MAX - 10);
+    assert_eq!(claims.exp, usize::MAX);
+}
+
 #[tokio::test]
 async fn valid_key_reads_sales_list() {
     let fake = fake();

@@ -934,3 +934,38 @@ async fn middleware_non_401_errors_do_not_consume_the_failure_bucket() {
     assert_eq!(inner_runs.load(Ordering::SeqCst), 3);
     assert!(sink.events.lock().unwrap().is_empty());
 }
+
+/// Extreme configured durations must not panic the limiter:
+/// `window.started + aggregation_window` (and the stale-sweep
+/// twin `last_seen + stale_peer_idle`) overflow `Instant` for a
+/// `Duration::MAX` window, and the panic would land in the
+/// middleware on every subsequent LAN request — poll runs before
+/// the gate — turning a degenerate config into a dead mount.
+/// `sanitised()` already clamps degenerate zero values; the
+/// deadline arithmetic itself must treat an unrepresentable
+/// deadline as "never", not crash. A never-expiring aggregation
+/// window keeps folding failures into the pending summary, and a
+/// never-stale peer is simply never swept.
+#[test]
+fn extreme_configured_durations_never_panic_the_limiter() {
+    let limiter = LanRateLimiter::with_config(LanRateLimitConfig {
+        aggregation_window: Duration::MAX,
+        stale_peer_idle: Duration::MAX,
+        pre_auth_refill_period: Duration::MAX,
+        failure_refill_period: Duration::MAX,
+        ..LanRateLimitConfig::default()
+    });
+    let now = Instant::now();
+    let peer = ip(7);
+    assert!(limiter.check(peer, now).is_ok());
+    let first = limiter.record_failure(peer, now, 1_700_000_000);
+    assert_eq!(first.map(|event| event.count), Some(1));
+    // Second failure inside the never-expiring window folds into
+    // the pending summary instead of panicking on the deadline.
+    assert!(limiter.record_failure(peer, now, 1_700_000_001).is_none());
+    // Polling neither expires the window nor sweeps the peer.
+    assert!(limiter.poll_summaries(now).is_empty());
+    assert_eq!(limiter.peer_count(), 1);
+    // The gate still answers after all of that.
+    assert!(limiter.check(peer, now).is_ok());
+}

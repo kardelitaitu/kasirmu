@@ -145,7 +145,9 @@ pub fn synthesize_claims(verified: &VerifiedApiKey, now: usize) -> ApiTokenClaim
     ApiTokenClaims {
         sub: verified.name.clone(),
         jti: verified.key_id.clone(),
-        exp: now + 3600,
+        // Saturating: an extreme `now` must not wrap `exp` into
+        // the distant past (or panic where overflow checks run).
+        exp: now.saturating_add(3600),
         iat: now,
         tenant_id: None,
         terminal_id: None,
