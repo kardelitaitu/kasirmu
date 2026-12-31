@@ -33,7 +33,7 @@ namespace, and the manifest says what it is allowed to do.
 
 - **A plugin cannot reach another plugin's or a core table.** `PluginDb` validates
   SQL through compiled regexes; the regex list is verified at CI time by
-  `sql_validation_regexes_compile`.
+  `sql_validation_regexes_compile`. Transaction control is likewise refused: a statement beginning with `BEGIN`/`COMMIT`/`END`/`ROLLBACK`/`SAVEPOINT`/`RELEASE` is permission-denied naming the verb, since it operates on the host-owned connection; the same words as column names, `CASE … END`, or string literals stay legal.
 - **The Lua sandbox comes from `kasirmu-lua`, not from here.** No second sandbox.
 - **Signing is required for non-bundled plugins** (C2 / D7, G8.1): every
   directory-loaded plugin must verify against `KASIRMU_PLUGIN_PUBLIC_KEY`;
