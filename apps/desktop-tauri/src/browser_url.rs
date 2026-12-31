@@ -66,8 +66,13 @@ pub(crate) fn validated_browser_url(url: &str) -> Result<String, AppError> {
 /// `0x7f000001`, IPv4-mapped IPv6) cannot hide a private target
 /// behind a public-looking text. `localhost` names resolve to
 /// loopback in every browser and are refused by name, trailing dot
-/// included; any other domain is left to DNS, which this gate does
-/// not second-guess.
+/// included. So are the other names that can only mean this
+/// machine or its LAN: a single label resolves through search
+/// domains / the hosts file, `.local` is mDNS, `.internal` is
+/// reserved for private use, `.home.arpa` is the home-network
+/// special-use domain, and an empty label is not a well-formed
+/// public name at all. Any other domain is left to DNS, which
+/// this gate does not second-guess.
 fn host_is_public(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let name = host.strip_suffix('.').unwrap_or(host);
@@ -76,7 +81,13 @@ fn host_is_public(host: &str) -> bool {
     }
     match name.parse::<IpAddr>() {
         Ok(ip) => foundation::webhook_destination::is_public_unicast(ip),
-        Err(_) => true,
+        Err(_) => {
+            !name.split('.').any(str::is_empty)
+                && name.contains('.')
+                && !name.ends_with(".local")
+                && !name.ends_with(".internal")
+                && !name.ends_with(".home.arpa")
+        }
     }
 }
 

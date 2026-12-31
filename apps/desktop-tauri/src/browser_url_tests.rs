@@ -117,3 +117,30 @@ fn browser_url_refuses_non_public_hosts() {
         "https://8.8.4.4/auth"
     );
 }
+
+#[test]
+fn browser_url_refuses_local_and_single_label_hosts() {
+    // The IP/localhost arms above judge literal loopback/LAN
+    // targets, but a server-supplied consent URL can name the same
+    // LAN by name: a single label resolves through the machine's
+    // search domains / hosts file (`router`, `nas`), `.local` is
+    // mDNS (RFC 6762), `.internal` is reserved for private use and
+    // `.home.arpa` is the home-network special-use domain
+    // (RFC 8375). Neither producer -- Google Images search nor the
+    // Google consent endpoint -- ever names such a host, so there
+    // is no legitimate local target to keep working. Empty labels
+    // (`localhost..`, `example..com`) are refused with them: they
+    // are not well-formed public names, and resolver handling of
+    // them varies by OS.
+    for url in [
+        "https://router/admin",
+        "https://nas:8443/admin",
+        "https://printer.local/admin",
+        "https://pos.internal/admin",
+        "https://router.home.arpa/admin",
+        "https://localhost../admin",
+        "https://example..com/auth",
+    ] {
+        assert!(validated_browser_url(url).is_err(), "must refuse {url:?}");
+    }
+}
