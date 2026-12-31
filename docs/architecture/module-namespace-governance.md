@@ -127,7 +127,7 @@ the module owns tables, plus `read:<dep>` per dependency — 36 capabilities acr
 `capability-parity` gate (`scripts/gates.json`; `verify-namespace-governance.py --check-capabilities`)
 fails on any drift, and `--emit-capabilities` rewrites the manifests. The **runtime** half has also
 landed: eight wrapped repositories derive their grants via `Grants::from_manifest_json(OWNER, MANIFEST)`,
-and `Kernel::verify_namespace_grants` (`platform/kernel/src/kernel/lifecycle.rs:191`) checks them at boot
+and `Kernel::verify_namespace_grants` (`platform/kernel/src/kernel/lifecycle.rs:245`) checks them at boot
 (details and live verifier status in [`module-namespace-firewall.md`](module-namespace-firewall.md)).
 
 ---
@@ -213,7 +213,7 @@ The plan's Phase 4 replaces the soft posture. Delivered so far:
 - **P4.3** deleted `NamespacedStore::raw()`, so there is no unchecked-SQL hatch;
 - **P4.1** populated every manifest `capabilities` array, added the `capability-parity` gate, and wired
   the runtime half (`Grants::from_manifest_json` in 8 wrapped repos + `Kernel::verify_namespace_grants`
-  at `platform/kernel/src/kernel/lifecycle.rs:191`);
+  at `platform/kernel/src/kernel/lifecycle.rs:245`);
 - **P4.2** defined `pub trait ReportingFacade` (`crates/kasirmu-core/src/db/facade.rs:36`, impl at `:91`);
 - **P4.4** proved the manifest capability set is the boot-path boundary
   (`platform/startup/tests/boot_capability.rs`);
