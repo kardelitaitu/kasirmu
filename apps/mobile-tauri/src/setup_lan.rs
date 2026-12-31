@@ -272,8 +272,24 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                 let store = kasirmu_core::db::Store::new(&db);
                                 match &kds_ev {
                                     kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
+                                        // Plausibility, not the attempt: a
+                                        // ticket naming no order or sale,
+                                        // carrying no lines, or stamped
+                                        // unparseably is refused or lands
+                                        // nothing announceable, like an
+                                        // implausible table claim. Apply
+                                        // still runs; only the announcement
+                                        // is gated.
+                                        let outcome =
+                                            KdsEventOutcome::from_placed_plausibility(placed);
+                                        if !outcome.should_announce() {
+                                            tracing::warn!(
+                                                order = %placed.kds_order_id,
+                                                "refusing to announce an implausible replicated KDS ticket"
+                                            );
+                                        }
                                         crate::kds_ticket::apply_placed(&db, placed);
-                                        KdsEventOutcome::from_apply_attempt(true)
+                                        outcome
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
                                         // The verdict, not the attempt: a

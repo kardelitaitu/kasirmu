@@ -1,38 +1,14 @@
 //! Tests for KDS event announcement decisions (`lan_kds.rs`).
 //!
 //! The decision these pin: the tablet announces a received KDS event only
-//! when this store attempted to apply it (placed) or the transition
-//! actually applied (bumped/recalled/order-ready). A missing `AppState`
-//! and a refused/absorbed/failed transition must announce nothing,
+//! when the placed event is plausible or the transition actually
+//! applied (bumped/recalled/order-ready). An implausible placed
+//! event and a refused/absorbed/failed transition must announce nothing,
 //! exactly as a refused
 //! table lease, a foreign CRDT batch, and an unapplied discovery snapshot
 //! do.
 
 use super::*;
-
-/// A placed event handed to apply is announced, so the
-/// kitchen board refetches the change that just landed.
-#[test]
-fn attempted_kds_event_is_announced() {
-    let outcome = KdsEventOutcome::from_apply_attempt(true);
-    assert!(matches!(outcome, KdsEventOutcome::Attempted));
-    assert!(
-        outcome.should_announce(),
-        "an attempted KDS apply must be announced to the UI"
-    );
-}
-
-/// With no `AppState` a KDS event cannot be applied at all, so nothing
-/// may be announced: the board did not change.
-#[test]
-fn kds_event_without_app_state_is_not_announced() {
-    let outcome = KdsEventOutcome::from_apply_attempt(false);
-    assert!(matches!(outcome, KdsEventOutcome::NoAppState));
-    assert!(
-        !outcome.should_announce(),
-        "a KDS event that could not be applied must not be announced"
-    );
-}
 
 /// An order-ready transition that applied is announced.
 #[test]
@@ -86,4 +62,80 @@ fn kds_verdict_decides_the_announcement() {
         !absorbed.should_announce(),
         "a bump/recall that changed nothing must not be announced"
     );
+}
+
+fn placed() -> kasirmu_lan::KdsOrderPlaced {
+    kasirmu_lan::KdsOrderPlaced {
+        kds_order_id: "kds-1".into(),
+        sale_id: "sale-1".into(),
+        store_id: None,
+        stations: vec!["kitchen-1".into()],
+        display_number: Some(7),
+        table_number: Some("T5".into()),
+        ticket_prefix: String::new(),
+        items: vec![kasirmu_core::KdsLineItem {
+            id: "l-1".into(),
+            kds_order_id: "kds-1".into(),
+            sku: "SOUP".into(),
+            display_name: "Soup".into(),
+            qty: 1,
+            course: None,
+            modifiers: vec![],
+            line_position: 0,
+            item_status: "pending".into(),
+            started_at: None,
+            ready_at: None,
+            served_at: None,
+            created_at: "2026-12-28T10:00:00Z".into(),
+        }],
+        notes: String::new(),
+        priority: false,
+        occurred_at: "2026-12-28T10:00:00Z".into(),
+    }
+}
+
+/// A producer-shaped placed event is announced, so the kitchen
+/// board refetches the ticket that just landed.
+#[test]
+fn plausible_placed_is_announced() {
+    let outcome = KdsEventOutcome::from_placed_plausibility(&placed());
+    assert!(matches!(outcome, KdsEventOutcome::Attempted));
+    assert!(
+        outcome.should_announce(),
+        "a plausible placed event must be announced to the UI"
+    );
+}
+
+/// The placed arm announced on attempt alone, so a ticket naming
+/// no order or no sale (refused whole by ingest), carrying no
+/// lines (refused whole by `order_from_placed`), or stamped with
+/// an unparseable time still announced a board change that never
+/// landed. Like the table-claim arm, plausibility is judged
+/// before announcing.
+#[test]
+fn implausible_placed_is_not_announced() {
+    let mut blank_order = placed();
+    blank_order.kds_order_id = "  ".into();
+    let mut padded_order = placed();
+    padded_order.kds_order_id = " kds-1 ".into();
+    let mut blank_sale = placed();
+    blank_sale.sale_id = String::new();
+    let mut garbled_time = placed();
+    garbled_time.occurred_at = "not-a-timestamp".into();
+    let mut no_lines = placed();
+    no_lines.items = vec![];
+    for implausible in [
+        blank_order,
+        padded_order,
+        blank_sale,
+        garbled_time,
+        no_lines,
+    ] {
+        let outcome = KdsEventOutcome::from_placed_plausibility(&implausible);
+        assert!(matches!(outcome, KdsEventOutcome::NotApplied));
+        assert!(
+            !outcome.should_announce(),
+            "an implausible placed event must announce nothing: {implausible:?}"
+        );
+    }
 }
