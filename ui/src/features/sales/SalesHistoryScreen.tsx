@@ -50,6 +50,7 @@ const STATUS_OPTIONS = ['All', 'Completed', 'Pending', 'Voided'] as const;
 type SalesSortKey = 'id' | 'createdAt' | 'total' | 'lineCount' | 'status' | 'paymentMethod';
 
 /** Text search over sale ID, displayCode, payment method, faktur pajak and user_id. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function saleMatchesSearch(s: SaleListItem, q: string): boolean {
   return (
     s.id.toLowerCase().includes(q) ||
@@ -60,6 +61,7 @@ function saleMatchesSearch(s: SaleListItem, q: string): boolean {
   );
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function compareSales(a: SaleListItem, b: SaleListItem, sortKey: SalesSortKey, sortAsc: boolean): number {
   const dir = sortAsc ? 1 : -1;
   switch (sortKey) {
@@ -101,6 +103,7 @@ const PAGE_SIZE_OPTIONS = [10, 25, 50, 100] as const;
  *
  *  `active` is listed too: SaleStatus has four members and this mapper had three, so even
  *  after fixing the case an in-progress sale had no label of its own. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function statusBadgeVariant(status: string): 'success' | 'warning' | 'danger' | 'info' {
   switch (status) {
     case 'completed': return 'success';
@@ -110,6 +113,7 @@ function statusBadgeVariant(status: string): 'success' | 'warning' | 'danger' | 
   }
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function statusFluentId(status: string): string {
   switch (status) {
     case 'completed': return 'sales-history-status-completed';
@@ -129,6 +133,7 @@ function statusFluentId(status: string): string {
  *  delta); the badge keys off the `estimated` flag with minimal parsing —
  *  a non-JSON or absent note means NOT estimated, which is the honest
  *  default for legacy rows (NULL) whose tax was computed live. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function isTaxEstimated(note: string | null | undefined): boolean {
   if (!note) return false;
   try {
@@ -151,6 +156,7 @@ interface SwipeableOrderRowProps {
   numLocale: string;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function SwipeableOrderRow({
   sale,
   canVoid,
@@ -270,6 +276,7 @@ function SwipeableOrderRow({
  * C1.2: the Free tier's 3-month history window was applied — a blurred
  * teaser row at the bottom of the list with an upgrade CTA.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function SalesHistoryCapTeaser({ onUpgrade }: { onUpgrade: () => void }) {
   const { l10n } = useLocalization();
   return (
@@ -2101,6 +2108,7 @@ function SalesHistoryDetailModal({
   );
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistoryScreenProps = {}) {
   const { l10n } = useLocalization();
   const { addToast } = useToast();

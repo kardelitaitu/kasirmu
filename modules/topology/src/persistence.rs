@@ -183,7 +183,7 @@ pub use foundation::topology_envelope::sort_template_names;
 ///
 /// STAYS `pub`, and the reason is a LIVE caller, not a shim: the desktop
 /// test build reaches it through a chain — the mounted tests call the
-/// `#[cfg(test)]` harness `apps/desktop-tauri/src/commands/topology/commands.rs:262`
+/// `#[cfg(test)]` harness `apps/desktop-tauri/src/commands/topology/commands.rs:271`
 /// `save_topology`, which calls the `#[cfg(test)]` wrapper
 /// `apps/desktop-tauri/src/commands/topology/persistence.rs:212`
 /// `save_topology_json_at_key`, then the adapter at `:154` in that file,

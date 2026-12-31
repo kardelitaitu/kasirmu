@@ -303,7 +303,7 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
 ///    is the honest variant, and it is the one every sibling already used.
 /// 2. **No caller branches on the variant.** The only match on the pull
 ///    result that names a variant is `matches!(snapshot, Err(AuthExpired))`
-///    (crates/kasirmu-bridge/src/sync.rs:726); the error is otherwise consumed
+///    (crates/kasirmu-bridge/src/sync.rs:698); the error is otherwise consumed
 ///    by a catch-all `Err(e) => Ok(PullResult { error: Some(e.to_string()), .. })`
 ///    (crates/kasirmu-bridge/src/sync.rs:94-99). So the
 ///    variant carries no behaviour for a caller to lose — but the MESSAGE

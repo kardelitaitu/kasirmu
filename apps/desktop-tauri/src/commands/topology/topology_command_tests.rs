@@ -1918,7 +1918,11 @@ async fn crash_recovery_with_snapshots_restores_pre_mutation_rows() {
     // The existing crash tests only exercise creations (DELETE on compensation).
     // This test pins the snapshot-restore path: when Apply modifies existing
     // workspace rows (update + archive), the recovery journal stores pre-mutation
-    // snapshots. Compensation must restore those rows to their exact prior state.
+    // snapshots. Compensation must restore the fields Apply can write (name,
+    // purpose_key, status) to their prior state -- and only those: description
+    // and colour are never written by Apply (its update passes None/None), so
+    // restoring them could only clobber an edit made after the snapshot
+    // (6f74c2af0; modules/topology compensate_snapshot_restore_preserves_*).
     let store_id = "store-snapshot";
     let (_dir, state) = state_with_store();
 
@@ -1943,8 +1947,10 @@ async fn crash_recovery_with_snapshots_restores_pre_mutation_rows() {
     );
 
     // 2. Simulate the Apply mutation: update ws-pre, archive ws-archive.
-    //    The Apply flow would UPDATE ws-pre's fields and SET status='archived'
-    //    on ws-archive — then crash before the global save commits.
+    //    The Apply flow would UPDATE ws-pre's name/purpose_key and SET
+    //    status='archived' on ws-archive — then crash before the global save
+    //    commits. The description change stands in for an edit made after
+    //    the snapshot (outside the Apply footprint): recovery must keep it.
     {
         let store_conn = state.db_manager.open_store(store_id).unwrap();
         let store = store_conn.lock().unwrap();
@@ -2018,8 +2024,8 @@ async fn crash_recovery_with_snapshots_restores_pre_mutation_rows() {
     let (name, desc, purpose, status) = read_instance_fields(&state, store_id, "ws-pre");
     assert_eq!(name, "Pre-Mutation", "ws-pre name must be restored");
     assert_eq!(
-        desc, "Original description",
-        "ws-pre description must be restored"
+        desc, "Changed",
+        "ws-pre description is outside the Apply footprint and must not be clobbered"
     );
     assert_eq!(purpose, "general", "ws-pre purpose_key must be restored");
     assert_eq!(status, "active", "ws-pre status must be restored");

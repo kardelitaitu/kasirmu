@@ -148,7 +148,7 @@ pub async fn get_menu_engineering(
     let db = ctx.db.lock().await;
     let result =
         kasirmu_reporting::menu_engineering::query_menu_engineering(&db, start_date, end_date)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(result)
 }
 

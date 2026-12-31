@@ -667,7 +667,7 @@ fn manifest_declared_surface_is_exactly_the_stub_declaration() {
             "id": "purchasing",
             "name": "Purchasing",
             "version": "0.1.0",
-            "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Stub: lifecycle only, domain logic not yet migrated.",
+            "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Command DTOs and bodies below the bridge doors; supplier/PO tables stay in kasirmu-core.",
             "author": "kasir.mu contributors",
             "dependencies": ["inventory"],
             "permissions": [
@@ -752,5 +752,10 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
 #[test]
 fn purchasing_module_claims_no_namespace_grants() {
     assert!(PurchasingModule::new().namespace_grants().is_empty());
-    assert!(PurchasingModule::default().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<PurchasingModule>();
+    assert!(PurchasingModule.namespace_grants().is_empty());
 }

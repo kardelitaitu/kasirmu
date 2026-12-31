@@ -2961,7 +2961,7 @@ fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
         claim_apk_download().is_none(),
         "a second concurrent download must be refused, not share the .part file"
     );
-    drop(first);
+    drop(first); // skipcq: RS-E1011 -- ApkDownloadClaim is not Copy (it implements Drop); early drop releases the download slot
     assert!(
         claim_apk_download().is_some(),
         "releasing the claim must let the next download start"

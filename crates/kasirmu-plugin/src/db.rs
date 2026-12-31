@@ -510,8 +510,8 @@ fn blank_string_literals(sql: &str) -> String {
             i += 1;
         }
     }
-    // Only ASCII bytes were replaced with ASCII spaces, so the
-    // result is still valid UTF-8 wherever the input was.
+    // INVARIANT: only ASCII bytes were replaced with ASCII spaces, so
+    // the result is still valid UTF-8 wherever the input was.
     String::from_utf8(out).expect("blanking ASCII bytes preserves UTF-8")
 }
 

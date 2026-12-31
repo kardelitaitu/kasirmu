@@ -504,8 +504,8 @@ impl Store<'_> {
         // Resolve primary/default location once for non-resolution lines.
         //
         // PROPAGATES rather than falling back, matching every bridge caller
-        // (`crates/kasirmu-bridge/src/pos/checkout.rs:709`, `:869`, `:1041`, `:1111`, `:1157`;
-        // `crates/kasirmu-bridge/src/pos/cart.rs:165` and `:170`),
+        // (`crates/kasirmu-bridge/src/pos/checkout.rs:182`, `:874`, `:1113`;
+        // `crates/kasirmu-bridge/src/pos/cart.rs:159` and `:164`),
         // `None` means LEGACY SINGLE-LOCATION, and the canonical default LOCATION is
         // the right answer for that — the same correction as the sibling in
         // `sales_checkout.rs`, and for the same reason. This used to substitute the

@@ -59,6 +59,7 @@ import { isFullyRefunded } from '../fullyRefunded';
  * nothing and gets the wall clock, and a test that pins an instant does not become
  * a case that only fails during certain hours.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function paperDateLine(
   now: number | Date | undefined,
   storeTz: string | null | undefined,
@@ -121,6 +122,7 @@ export interface CompletedSaleReceiptInput {
 /**
  * Format custom notes and modifier selections into a clean receipt line note.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function formatReceiptLineNote(
   modifiers?: { modifierName: string }[] | null,
   note?: string | null,
@@ -157,6 +159,7 @@ export function formatReceiptLineNote(
  * difference cannot be a discount (a surcharge above the total, or a difference
  * larger than the subtotal itself). Every caller treats 0 as "print no row".
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function readBackDiscountMinor(
   detail: Pick<SaleDetail, 'subtotal' | 'taxTotal' | 'tipMinor' | 'serviceChargeMinor'> | null | undefined,
   totalMinor: number,
@@ -471,6 +474,7 @@ function completedSaleBalanceDerived({
   return { taxColumnIsComplete, receiptPayments, balanceDueMinor, printedDiscountMinor };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function buildCompletedSaleReceipt({
   saleId,
   saleTotal,
@@ -708,6 +712,7 @@ function preCheckoutTailExtras({
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function buildPreCheckoutBillReceipt({
   billNumber,
   cartLines,
@@ -767,6 +772,7 @@ export interface KitchenChitReceiptInput {
 /**
  * Determine whether a cart item represents a drink/beverage destined for the bar.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function isBeverageItem(line: CartLine): boolean {
   if (line.courseId === 'beverage' || (line.courseId as string) === 'drinks') {
     return true;
@@ -788,6 +794,7 @@ const COURSE_SORT_ORDER: Record<string, number> = {
  * Format a kitchen order ticket (KOT / chit) for food orders sent to the kitchen.
  * Formats line items with their quantity, modifiers, course indicators, and notes.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function buildKitchenChitReceipt({
   chitNumber,
   cartLines,
@@ -937,6 +944,121 @@ function reprintChargeExtras({
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintMethod(detail: SaleDetail): string {
+  return detail.paymentMethod?.trim().toLowerCase() ?? '';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintTendersUnprovable(detail: SaleDetail): boolean {
+  const method = reprintMethod(detail);
+  return method === '' || REPRINT_UNPROVABLE_METHODS.has(method);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintRefundedEntries(detail: SaleDetail): [string, number][] {
+  return Object.entries(detail.refundedQtyByLine ?? {}).filter(([, qty]) => qty > 0);
+}
+
+/** A refund leaves the status 'completed' and the recorded tender intact, so
+ *  the not-completed arm never fires for it. When every unit came back the
+ *  tender row is suppressed for the same reason as a void -- it would assert
+ *  a payment that was fully reversed. A partial refund keeps the tender
+ *  (part of the sale still stands and was paid) and relies on the stamp to
+ *  stop the copy reading as the net paid. `isFullyRefunded` is the same
+ *  definition the refund action gates on, so paper and screen cannot
+ *  disagree about "fully". */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintFullyRefunded(detail: SaleDetail): boolean {
+  const refundedEntries = reprintRefundedEntries(detail);
+  return (
+    refundedEntries.length > 0 &&
+    isFullyRefunded(detail.lines, [
+      { lines: refundedEntries.map(([sale_line_id, qty]) => ({ sale_line_id, qty })) },
+    ])
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintStampText(detail: SaleDetail, labels: ReprintReceiptLabels): string {
+  const statusStamp = labels.statusStamp?.trim();
+  const refundedStamp =
+    reprintRefundedEntries(detail).length > 0 ? labels.refundedStamp?.trim() : undefined;
+  return [labels.reprintStamp, statusStamp, refundedStamp].filter(Boolean).join(' — ');
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintPayments(
+  detail: SaleDetail,
+  suppressPayments: boolean,
+): PrintSalesReceiptArgs['payments'] {
+  return suppressPayments
+    ? []
+    : [
+        {
+          method: detail.paymentMethod!,
+          amount: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
+          change: detail.tenderedMinor !== null
+            ? { minorUnits: Math.max(0, detail.tenderedMinor - detail.total.minor_units), currency: detail.total.currency }
+            : null,
+        },
+      ];
+}
+
+interface ReprintTendersNoteParams {
+  labels: ReprintReceiptLabels;
+  tendersUnprovable: boolean;
+  notCompleted: boolean;
+  fullyRefunded: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintTendersNote({
+  labels,
+  tendersUnprovable,
+  notCompleted,
+  fullyRefunded,
+}: ReprintTendersNoteParams): Partial<PrintSalesReceiptArgs> {
+  // The tenders-unavailable line stays off when a status/refund stamp already
+  // names why no tender row prints: those tenders are not merely unrecorded.
+  return tendersUnprovable && !notCompleted && !fullyRefunded
+    ? { tendersUnavailableNote: labels.tendersUnavailableNote }
+    : {};
+}
+
+/** Tender rows, stamp, and the tenders-unavailable line for a reprint. A
+ *  sale that is not completed (voided, pending, active, or a status this
+ *  build does not recognise) must not print a tender row: the recorded
+ *  method/tendered amount survive a void, so the row would assert a payment
+ *  that was reversed or never settled. The status stamp names why. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintTenderExtras(
+  detail: SaleDetail,
+  labels: ReprintReceiptLabels,
+): Pick<PrintSalesReceiptArgs, 'payments' | 'reprintStamp'> &
+  Partial<Pick<PrintSalesReceiptArgs, 'tendersUnavailableNote'>> {
+  const tendersUnprovable = reprintTendersUnprovable(detail);
+  const notCompleted = detail.status !== 'completed';
+  const fullyRefunded = reprintFullyRefunded(detail);
+  return {
+    payments: reprintPayments(detail, tendersUnprovable || notCompleted || fullyRefunded),
+    reprintStamp: reprintStampText(detail, labels),
+    ...reprintTendersNote({ labels, tendersUnprovable, notCompleted, fullyRefunded }),
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reprintTailExtras(
+  detail: SaleDetail,
+): Pick<PrintSalesReceiptArgs, 'fakturPajak' | 'statutoryNumber' | 'isInvoice'> {
+  return {
+    fakturPajak: detail.fakturPajak?.formatted ?? null,
+    statutoryNumber: detail.statutoryNumber ?? null,
+    isInvoice: Boolean(detail.statutoryNumber),
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function buildReprintReceipt(
   detail: SaleDetail,
   labels: ReprintReceiptLabels,
@@ -946,35 +1068,6 @@ export function buildReprintReceipt(
   // the pre-discount sum, so without this row a reprint of a discounted sale
   // printed SUBTOTAL above a smaller TOTAL with the difference unexplained.
   const reprintDiscountMinor = readBackDiscountMinor(detail, detail.total.minor_units);
-  const method = detail.paymentMethod?.trim().toLowerCase() ?? '';
-  const tendersUnprovable = method === '' || REPRINT_UNPROVABLE_METHODS.has(method);
-  // A sale that is not completed (voided, pending, active, or a status this
-  // build does not recognise) must not print a tender row: the recorded
-  // method/tendered amount survive a void, so the row would assert a payment
-  // that was reversed or never settled. The status stamp names why; the
-  // tenders-unavailable line stays off because the tenders are not merely
-  // unrecorded.
-  const notCompleted = detail.status !== 'completed';
-  const statusStamp = labels.statusStamp?.trim();
-  // A refund leaves the status 'completed' and the recorded tender intact,
-  // so the status arm above never fires for it. The detail carries the
-  // refunded quantity per line: any of it stamps the copy, and when every
-  // unit came back the tender row is suppressed for the same reason as a
-  // void -- it would assert a payment that was fully reversed. A partial
-  // refund keeps the tender (part of the sale still stands and was paid)
-  // and relies on the stamp to stop the copy reading as the net paid.
-  // `isFullyRefunded` is the same definition the refund action gates on, so
-  // paper and screen cannot disagree about "fully".
-  const refundedEntries = Object.entries(detail.refundedQtyByLine ?? {}).filter(
-    ([, qty]) => qty > 0,
-  );
-  const fullyRefunded =
-    refundedEntries.length > 0 &&
-    isFullyRefunded(detail.lines, [
-      { lines: refundedEntries.map(([sale_line_id, qty]) => ({ sale_line_id, qty })) },
-    ]);
-  const refundedStamp =
-    refundedEntries.length > 0 ? labels.refundedStamp?.trim() : undefined;
   return {
     date: detail.createdAt,
     // Phase 4: print the frozen hierarchy code, never the sale UUID.
@@ -984,25 +1077,7 @@ export function buildReprintReceipt(
     subtotal: { minorUnits: detail.subtotal?.minor_units ?? detail.total.minor_units, currency: detail.total.currency },
     ...reprintChargeExtras({ detail, reprintDiscountMinor }),
     total: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
-    payments: tendersUnprovable || notCompleted || fullyRefunded
-      ? []
-      : [
-          {
-            method: detail.paymentMethod!,
-            amount: { minorUnits: detail.total.minor_units, currency: detail.total.currency },
-            change: detail.tenderedMinor !== null
-              ? { minorUnits: Math.max(0, detail.tenderedMinor - detail.total.minor_units), currency: detail.total.currency }
-              : null,
-          },
-        ],
-    reprintStamp: [labels.reprintStamp, statusStamp, refundedStamp]
-      .filter(Boolean)
-      .join(' \u2014 '),
-    ...(tendersUnprovable && !notCompleted && !fullyRefunded
-      ? { tendersUnavailableNote: labels.tendersUnavailableNote }
-      : {}),
-    fakturPajak: detail.fakturPajak?.formatted ?? null,
-    statutoryNumber: detail.statutoryNumber ?? null,
-    isInvoice: Boolean(detail.statutoryNumber),
+    ...reprintTenderExtras(detail, labels),
+    ...reprintTailExtras(detail),
   };
 }

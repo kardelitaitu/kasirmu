@@ -36,7 +36,7 @@ fn staff_state() -> (AppState, tempfile::TempDir) {
         store.seed_default_roles().unwrap();
     }
     // The caller is an OWNER, not a narrow admin: the staff scope policy
-    // (modules/staff/src/policy.rs:532) treats an org-global caller as
+    // (modules/staff/src/policy.rs:700) treats an org-global caller as
     // unrestricted and refuses a restricted caller with no assignment row
     // (deny-by-default, H3). A custom role with the staff keys but no reach is
     // exactly the caller that policy exists to stop.

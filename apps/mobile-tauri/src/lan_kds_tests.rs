@@ -72,7 +72,7 @@ fn placed() -> kasirmu_lan::KdsOrderPlaced {
         stations: vec!["kitchen-1".into()],
         display_number: Some(7),
         table_number: Some("T5".into()),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: vec![kasirmu_core::KdsLineItem {
             id: "l-1".into(),
             kds_order_id: "kds-1".into(),
@@ -88,7 +88,7 @@ fn placed() -> kasirmu_lan::KdsOrderPlaced {
             served_at: None,
             created_at: "2026-12-28T10:00:00Z".into(),
         }],
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: "2026-12-28T10:00:00Z".into(),
     }
@@ -119,7 +119,7 @@ fn implausible_placed_is_not_announced() {
     let mut padded_order = placed();
     padded_order.kds_order_id = " kds-1 ".into();
     let mut blank_sale = placed();
-    blank_sale.sale_id = String::new();
+    blank_sale.sale_id = String::default();
     let mut garbled_time = placed();
     garbled_time.occurred_at = "not-a-timestamp".into();
     let mut no_lines = placed();

@@ -7,7 +7,7 @@
 //! # Why the history has no gaps
 //!
 //! Apply is the only production write path that bumps `revision`. The plain
-//! `save_topology` command is `#[cfg(test)]` (`commands.rs:142`), deliberately,
+//! `save_topology` command is `#[cfg(test)]` (`commands.rs:270`), deliberately,
 //! so that no second production write path is exposed over IPC. Every revision
 //! number the envelope counter produces therefore gets exactly one row here.
 //!

@@ -1089,7 +1089,7 @@ fn mutation_pin_dispatch_runs_in_registration_order() {
     let mut bridge = LuaEventBridge::new();
     for tag in ["a", "b", "c"] {
         let func = lua
-            .load(&format!("return function() order = order .. '{tag}' end"))
+            .load(format!("return function() order = order .. '{tag}' end"))
             .eval::<Function>()
             .unwrap();
         bridge.register(&lua, "evt".into(), func).unwrap();
@@ -1100,7 +1100,7 @@ fn mutation_pin_dispatch_runs_in_registration_order() {
     let mut bridge = LuaEventBridge::new();
     for tag in ["first-err", "second-err"] {
         let func = lua
-            .load(&format!("return function() error('{tag}') end"))
+            .load(format!("return function() error('{tag}') end"))
             .eval::<Function>()
             .unwrap();
         bridge.register(&lua, "evt".into(), func).unwrap();

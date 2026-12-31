@@ -1289,5 +1289,10 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     // grants, so the declared grant set stays empty until a
     // repository migration widens it deliberately.
     assert!(GiftCardsModule::new().namespace_grants().is_empty());
-    assert!(GiftCardsModule::default().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<GiftCardsModule>();
+    assert!(GiftCardsModule.namespace_grants().is_empty());
 }
