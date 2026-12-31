@@ -313,3 +313,30 @@ fn short_transfers_through_the_slot_deliver_everything_and_keep_the_handle() {
     assert_eq!(delivered, b"RECEIPT-AND-CUT");
     assert_eq!(slot, Some(7), "a completed write keeps the handle cached");
 }
+
+#[test]
+fn usb_cut_command_matches_the_configured_cut_exactly() {
+    // Exact bytes, not the escpos constants compared to themselves:
+    // GS V 0 is a full cut, GS V 1 leaves a tab. A swapped arm in
+    // cut_command must fail here, since no fake USB handle exists to
+    // observe what cut() actually sends.
+    assert_eq!(cut_command(false), &[0x1D, 0x56, 0x00]);
+    assert_eq!(cut_command(true), &[0x1D, 0x56, 0x01]);
+}
+
+#[tokio::test]
+async fn a_payload_at_exactly_the_maximum_is_not_size_refused() {
+    // MAX_PRINT_PAYLOAD_BYTES is the maximum *allowable* size, so a
+    // payload of exactly that length passes the size gate and is
+    // refused only by the next check (here: no OUT endpoint). A
+    // `>=` size gate survived every test because the oversized case
+    // only ever probed MAX + 1.
+    let printer = printer_without_out_endpoint();
+    let at_max = vec![0u8; escpos::MAX_PRINT_PAYLOAD_BYTES];
+    let res = printer.print_raw(&at_max).await;
+    assert!(
+        matches!(res, Err(HalError::NotFound(ref m)) if m.contains("no OUT endpoint")),
+        "exactly-max payload must reach the endpoint refusal, not the size refusal, got {res:?}"
+    );
+    assert!(printer.handle.lock().await.is_none());
+}
