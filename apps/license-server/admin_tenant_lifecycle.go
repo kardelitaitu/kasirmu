@@ -16,9 +16,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -567,8 +569,58 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		}
 		var req grantSubscriptionRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			// Oversized/unreadable/empty body must not grant the
+			// 12-month default term.
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// tier_key and reason are required and exactly one of
+		// months/expires_at constrains the term, with months
+		// omitted defaulting to 12. A body carrying an
+		// instruction the struct cannot see must refuse instead
+		// of granting anyway: a misspelled "month":6 used to
+		// grant the 12-month default, an unknown field (e.g.
+		// days) was ignored while the operator believed the
+		// grant constrained, null months/expires_at decoded to
+		// the zero value and granted the default term, and an
+		// explicit months:0 or empty expires_at did the same.
+		// Presence is checked on the raw object because null
+		// and absent decode identically into the struct, and
+		// unmarshalling the whole body also refuses a second
+		// trailing JSON object. Mirrors the admin tier-override
+		// / renew field refusals.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "tier_key", "months", "expires_at", "reason":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in grant-subscription body (use tier_key, months, expires_at or reason)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		if _, present := fields["months"]; present && req.Months == 0 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "months must be positive"})
+		}
+		if _, present := fields["expires_at"]; present && req.ExpiresAt == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be YYYY-MM-DD"})
 		}
 		if strings.TrimSpace(req.Reason) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
