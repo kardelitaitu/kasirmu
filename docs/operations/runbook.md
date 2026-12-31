@@ -1181,7 +1181,7 @@ than it sounds:
 
 > ⚠️ **The portable family keys are obfuscation, not confidentiality — and one rung
 > is out of reach from the row alone.** For these credentials
-> `encrypt_sync_api_key` and its siblings derive through `portable_key`, whose
+> `encrypt_sync_api_key` and its siblings derive through `portable_key_checked`, whose
 > fallback is `derive_key` over SHA-256 of the domain prefix concatenated with the
 > literal `"static"` — not machine-bound. The crate says so about itself, plainly,
 > in the threat-model note on `derive_static_key` in `crates/kasirmu-crypto/src/lib.rs`:
@@ -1198,8 +1198,9 @@ than it sounds:
 > that variable is absent — a shaped row that fails to decrypt is therefore not
 > evidence of tampering and not evidence of cleartext either; it may simply be a
 > different derivation. For the process in front of you, ask the code rather than
-> guessing: `kasirmu_crypto::master_key_derivation_active()` reports which derivation
-> this process selected, and nothing else — a historical install may have had the
+> guessing: `kasirmu_crypto::master_key_derivation_active()` is `true` only for a valid
+> master key — unset, malformed and all-zero all report `false` (use
+> `master_key_posture` to distinguish) — and nothing else — a historical install may have had the
 > variable set and be long gone. Whether these families should move to
 > machine-bound derivation is a rewrap decision, and it is deliberately not taken
 > here: it changes what every existing install can read back.
