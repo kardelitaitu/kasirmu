@@ -326,3 +326,167 @@ fn reporting_handlers_stay_unwired() {
         );
     }
 }
+
+#[test]
+fn reporting_lifecycle_hooks_are_idempotent_and_order_tolerant() {
+    // The shell owns no state, so its hooks must stay harmless however
+    // the kernel sequences them: a stop after a failed start, a double
+    // stop during shutdown, or a reload must never turn a no-op shell
+    // into a boot/shutdown failure.
+    let mut module = ReportingModule::new();
+    assert!(module.on_stop().is_ok());
+    assert!(module.on_start().is_ok());
+    assert!(module.on_start().is_ok());
+    assert!(module.on_load().is_ok());
+    assert!(module.on_load().is_ok());
+    assert!(module.on_stop().is_ok());
+    assert!(module.on_stop().is_ok());
+}
+
+#[test]
+fn reporting_registers_before_its_dependencies() {
+    // Registration order at startup is not the shell's to control:
+    // registering `reporting` first and its dependencies after must
+    // still load, start, and stop cleanly (dependency order is the
+    // kernel's topological sort, not registration order).
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(ReportingModule::new())).unwrap();
+    kernel.register(Box::new(StubModule("sales"))).unwrap();
+    kernel.register(Box::new(StubModule("inventory"))).unwrap();
+    kernel.load_all().unwrap();
+    kernel.start_all().unwrap();
+    kernel.stop_all().unwrap();
+    assert!(kernel.is_registered("reporting"));
+}
+
+#[test]
+fn reporting_manifest_description_states_shell_truth() {
+    // The description is what tooling and operators read. Beyond not
+    // claiming the removed `sale.completed` wiring, it must keep
+    // stating the two facts that define the shell: it has no event
+    // handlers, and aggregates live in the core reports facade.
+    // Dropping either sentence re-opens the door to wiring a handler
+    // here because "the manifest never said not to".
+    let parsed: serde_json::Value = serde_json::from_str(include_str!("../manifest.json"))
+        .expect("manifest.json must be valid JSON");
+    let description = parsed["description"]
+        .as_str()
+        .expect("description must be a string");
+    assert!(
+        description.contains("no event handlers"),
+        "manifest description dropped the no-handlers truth: {description}"
+    );
+    assert!(
+        description.contains("kasirmu_core::db::reports"),
+        "manifest description dropped the facade pointer: {description}"
+    );
+}
+
+#[test]
+fn reporting_handlers_record_stays_comment_only() {
+    // handlers.rs is unwired, so live code appended there compiles
+    // nowhere and no test notices — until someone wires it back in
+    // and the dormant code goes live unreviewed. The record must stay
+    // prose: every non-empty line is a comment.
+    let mut in_block_comment = false;
+    for (index, line) in include_str!("handlers.rs").lines().enumerate() {
+        let line = line.trim();
+        let comment = if in_block_comment {
+            if line.contains("*/") {
+                in_block_comment = false;
+            }
+            true
+        } else if line.starts_with("/*") {
+            in_block_comment = !line.contains("*/");
+            true
+        } else {
+            line.is_empty() || line.starts_with("//")
+        };
+        assert!(
+            comment,
+            "handlers.rs line {} is live code in a comment-only record: {line}",
+            index + 1
+        );
+    }
+    assert!(!in_block_comment, "handlers.rs block comment never closes");
+}
+
+#[test]
+fn reporting_cargo_dependencies_stay_shell_only() {
+    // The shell's dependency list is the facade-bypass guard in
+    // miniature: adding a domain crate here is the first step to
+    // resurrecting a reporting surface that reads sales/inventory
+    // directly instead of through `kasirmu_core::db::reports`.
+    // Production deps are exactly the contract trait and logging;
+    // dev-deps are exactly the kernel harness and JSON parsing.
+    let mut section = "";
+    let mut production: Vec<&str> = Vec::new();
+    let mut dev: Vec<&str> = Vec::new();
+    for line in include_str!("../Cargo.toml").lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+        } else if let Some((name, _)) = line.split_once('=') {
+            match section {
+                "[dependencies]" => production.push(name.trim()),
+                "[dev-dependencies]" => dev.push(name.trim()),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(production, ["foundation", "tracing"]);
+    assert_eq!(dev, ["platform-kernel", "serde_json"]);
+}
+
+#[test]
+fn reporting_readme_manifest_and_log_lines_match_shipped_files() {
+    // The README is the page operators copy from: its manifest block
+    // must be the shipped manifest (not a stale subset missing the
+    // description/capabilities that define the shell), and the
+    // lifecycle log lines it quotes must be the lines lib.rs emits,
+    // so a swapped ready/shutting-down message is caught here rather
+    // than misread during an incident.
+    let readme = include_str!("../README.md");
+    let manifest_block = readme
+        .split("## Manifest")
+        .nth(1)
+        .and_then(|rest| rest.split("```json").nth(1))
+        .and_then(|rest| rest.split("```").next())
+        .expect("README must carry a json manifest block");
+    let readme_manifest: serde_json::Value =
+        serde_json::from_str(manifest_block).expect("README manifest block must be valid JSON");
+    let shipped: serde_json::Value = serde_json::from_str(include_str!("../manifest.json"))
+        .expect("manifest.json must be valid JSON");
+    assert_eq!(
+        readme_manifest, shipped,
+        "README manifest block drifted from manifest.json"
+    );
+    let lib = include_str!("lib.rs");
+    // Scope the README check to the Lifecycle section and pair each
+    // hook with its message: the dated audit stamps above the body
+    // also quote these strings, so a whole-file `contains` would stay
+    // green while the section operators actually read drifted.
+    let lifecycle = readme
+        .split("## Lifecycle")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must carry a Lifecycle section");
+    for (hook, log_line) in [
+        (
+            "on_load",
+            "reporting module: on_load — validating configuration",
+        ),
+        ("on_start", "reporting module: on_start — ready"),
+        ("on_stop", "reporting module: on_stop — shutting down"),
+    ] {
+        assert!(lib.contains(log_line), "lib.rs lost log line: {log_line}");
+        let quoted = lifecycle
+            .lines()
+            .find(|line| line.contains(&format!("**`{hook}`**")))
+            .unwrap_or_else(|| panic!("README Lifecycle section lost the {hook} entry"));
+        assert!(
+            quoted.contains(log_line),
+            "README Lifecycle {hook} entry quotes the wrong log line: {quoted}"
+        );
+    }
+}
