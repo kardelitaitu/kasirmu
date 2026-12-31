@@ -1,0 +1,1 @@
+{"type":"kds.order_placed","kds_order_id":"o1","sale_id":"s1","stations":["grill"],"items":[{"id":"li1","kds_order_id":"o1","sku":"SKU-A","display_name":"Nasi Goreng","qty":2,"line_position":0,"started_at":null,"ready_at":null,"served_at":null,"created_at":"2026-12-30T00:00:00Z"}],"occurred_at":"2026-12-30T00:00:00Z"}

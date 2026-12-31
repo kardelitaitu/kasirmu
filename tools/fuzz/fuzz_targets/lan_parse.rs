@@ -84,6 +84,20 @@
 //!   spelling of a known key must be read as that key and duplicate
 //!   unknown keys stay accepted (the struct deserializers ignore
 //!   unknown fields, duplicates included);
+//! - nested payload verdicts, both ways: a non-empty `items` /
+//!   `batch` array or a `table` object is adjudicated against the
+//!   nested struct schema (Option fields such as an item's
+//!   `course` / a queue item's `last_error` absent-or-null, integer
+//!   vs float
+//!   quantities, the `status` / `priority` enum spellings, the `v`
+//!   u32 bound, and repeated known nested keys however spelled), so
+//!   a valid ticket/batch/table demoting to `RawJson` — or a
+//!   malformed one parsing typed and inventing fields — fails here
+//!   instead of passing as no-panic;
+//! - padding asymmetry between the doors: typed/scope parsing
+//!   trims Unicode whitespace (a CRLF- or NBSP-padded KDS line
+//!   keeps its type and station scope), while discover accepts
+//!   only JSON whitespace padding (CRLF yes, NBSP/BOM no);
 //! - an accepted discover line's `want_queue` / `want_tables` and
 //!   normalised subscription equal an independent `Value`-based
 //!   reading of the wire fields run through the documented
@@ -113,6 +127,11 @@ use libfuzzer_sys::fuzz_target;
 use kasirmu_lan::{
     LanEvent, PeerSubscription, event_station_scope, fuzz_parse_discover_msg, should_deliver,
 };
+
+mod lan_parse_nested;
+
+#[cfg(feature = "kasirmu-lan-fuzz")]
+use lan_parse_nested::{RawTree, check_nested_fidelity, nested_ok};
 
 /// Strict identity spelling, mirroring `foundation::identity::
 /// classify_identity` as applied by `subscription_from_wire`:
@@ -297,7 +316,7 @@ fn top_level_keys(line: &str) -> Option<Vec<String>> {
 /// Whether `keys` repeats any of `known` (decoded spellings, so an
 /// escaped repeat counts exactly like a plain one).
 #[cfg(feature = "kasirmu-lan-fuzz")]
-fn repeats_known(keys: &[String], known: &[&str]) -> bool {
+pub(crate) fn repeats_known(keys: &[String], known: &[&str]) -> bool {
     known
         .iter()
         .any(|name| keys.iter().filter(|key| key.as_str() == *name).count() > 1)
@@ -354,7 +373,7 @@ fn discover_expected_accept(line: &str) -> Option<bool> {
 /// typed-verdict and payload-fidelity oracles.
 #[cfg(feature = "kasirmu-lan-fuzz")]
 #[derive(Clone, Copy)]
-enum FieldKind {
+pub(crate) enum FieldKind {
     /// Required string.
     ReqStr,
     /// `Option<String>`: absent, null, or string.
@@ -369,10 +388,26 @@ enum FieldKind {
     DefU64,
     /// `#[serde(default)] Vec<String>`: absent or string array.
     Stations,
+    /// Required `i64`.
+    ReqI64,
+    /// `#[serde(default)] i64`: absent or integer.
+    DefI64,
+    /// Required `f64`: any JSON number (integer spellings included).
+    ReqF64,
+    /// Required `bool`.
+    ReqBool,
+    /// Defaulted `u32` (sync envelope `v`): absent or bounded.
+    DefU32,
+    /// Required queue-item `status`: the snake_case enum spellings.
+    ReqStatus,
+    /// Defaulted queue-item `priority`: absent, or the PascalCase
+    /// unit-variant spellings the derive emits (`Critical` /
+    /// `Normal` / `Low` — lowercase is a different wire and refuses).
+    DefPriority,
 }
 
 #[cfg(feature = "kasirmu-lan-fuzz")]
-fn kind_ok(kind: FieldKind, value: Option<&serde_json::Value>) -> bool {
+pub(crate) fn kind_ok(kind: FieldKind, value: Option<&serde_json::Value>) -> bool {
     use serde_json::Value;
     match (kind, value) {
         (FieldKind::ReqStr, Some(Value::String(_))) => true,
@@ -387,14 +422,28 @@ fn kind_ok(kind: FieldKind, value: Option<&serde_json::Value>) -> bool {
         (FieldKind::Stations, Some(Value::Array(items))) => {
             items.iter().all(|item| item.is_string())
         }
+        (FieldKind::ReqI64, Some(value)) => value.is_i64(),
+        (FieldKind::DefI64, None) => true,
+        (FieldKind::DefI64, Some(value)) => value.is_i64(),
+        (FieldKind::ReqF64, Some(value)) => value.is_number(),
+        (FieldKind::ReqBool, Some(Value::Bool(_))) => true,
+        (FieldKind::DefU32, None) => true,
+        (FieldKind::DefU32, Some(value)) => {
+            value.as_u64().is_some_and(|v| v <= u64::from(u32::MAX))
+        }
+        (FieldKind::ReqStatus, Some(Value::String(status))) => {
+            matches!(status.as_str(), "pending" | "synced" | "failed")
+        }
+        (FieldKind::DefPriority, None) => true,
+        (FieldKind::DefPriority, Some(Value::String(priority))) => {
+            matches!(priority.as_str(), "Critical" | "Normal" | "Low")
+        }
         _ => false,
     }
 }
 
 /// Scalar schema per known tag. Nested payloads (`table`, `items`,
-/// `batch`) are deliberately absent: their inner schemas belong to
-/// `kasirmu-core`, and the verdict oracle below only adjudicates
-/// lines where the nested field is absent/empty or plainly invalid.
+/// `batch`) have their own schemas in `lan_parse_nested`.
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn field_spec(tag: &str) -> Option<&'static [(&'static str, FieldKind)]> {
     use FieldKind::*;
@@ -462,37 +511,11 @@ fn field_spec(tag: &str) -> Option<&'static [(&'static str, FieldKind)]> {
     })
 }
 
-/// Nested-payload adjudicability for the typed verdict: `Some(ok)`
-/// when the nested field alone decides (absent/empty/plainly
-/// invalid), `None` when a non-empty nested payload's inner schema
-/// would have to be replicated to judge.
-#[cfg(feature = "kasirmu-lan-fuzz")]
-fn nested_ok(tag: &str, object: &serde_json::Map<String, serde_json::Value>) -> Option<bool> {
-    use serde_json::Value;
-    match tag {
-        "kds.order_placed" => match object.get("items") {
-            None => Some(true),
-            Some(Value::Array(items)) if items.is_empty() => Some(true),
-            Some(Value::Array(_)) => None,
-            Some(_) => Some(false),
-        },
-        "crdt.delta_broadcast" => match object.get("batch") {
-            Some(Value::Array(items)) if items.is_empty() => Some(true),
-            Some(Value::Array(_)) => None,
-            _ => Some(false),
-        },
-        "table.status_changed" => match object.get("table") {
-            Some(Value::Object(_)) => None,
-            _ => Some(false),
-        },
-        _ => Some(true),
-    }
-}
-
 /// Whether a line must parse as a typed event (`Some(true)`), must
 /// fall back to `RawJson` (`Some(false)`), or cannot be adjudicated
-/// here (`None`: not an exact-prefix known-tag line or a non-empty
-/// nested payload). Escaped known keys read as that key and a
+/// here (`None`: not an exact-prefix known-tag line, or a nested
+/// payload whose raw shape cannot be aligned). Escaped known keys
+/// read as that key and a
 /// repeated known key must demote to `RawJson`. Only exact
 /// `{"type":"<tag>"` lines are judged — that is the spelling the
 /// producer emits and the fast-path prefix recognises; reordered or
@@ -520,7 +543,8 @@ fn typed_expected(trimmed: &str) -> Option<bool> {
     {
         return Some(false);
     }
-    nested_ok(tag, object)
+    let raw: RawTree = serde_json::from_str(trimmed).ok()?;
+    nested_ok(tag, object, &raw)
 }
 
 /// Scalar payload fidelity: every scalar field present on the input
@@ -557,7 +581,16 @@ fn check_scalar_fidelity(trimmed: &str, tag: &str, wire: &str) {
             // Absent-field defaults are part of the wire contract:
             // pin the materialised value, not just its presence.
             let expected = match kind {
-                FieldKind::ReqStr => unreachable!("typed {tag} without required {name}"),
+                FieldKind::ReqStr
+                | FieldKind::ReqI64
+                | FieldKind::ReqF64
+                | FieldKind::ReqBool
+                | FieldKind::ReqStatus => {
+                    unreachable!("typed {tag} without required {name}")
+                }
+                FieldKind::DefI64 => serde_json::json!(0),
+                FieldKind::DefU32 => serde_json::json!(1),
+                FieldKind::DefPriority => serde_json::json!("Normal"),
                 FieldKind::OptStr | FieldKind::OptI64 => serde_json::Value::Null,
                 FieldKind::DefStr => serde_json::Value::String(String::new()),
                 FieldKind::DefBool => serde_json::Value::Bool(false),
@@ -576,209 +609,6 @@ fn check_scalar_fidelity(trimmed: &str, tag: &str, wire: &str) {
     check_nested_fidelity(tag, input, output);
 }
 
-/// Known scalar fields of a nested payload object survive the first
-/// parse verbatim. Unknown nested fields are dropped by the struct
-/// deserializers (forward compatibility), so only the known list is
-/// judged; `absent_defaults` pins nested `#[serde(default)]` fields
-/// the same way the top-level oracle pins absent scalars.
-#[cfg(feature = "kasirmu-lan-fuzz")]
-fn check_nested_object(
-    what: &str,
-    known: &[&str],
-    absent_defaults: &[(&str, serde_json::Value)],
-    input: &serde_json::Map<String, serde_json::Value>,
-    output: &serde_json::Map<String, serde_json::Value>,
-) {
-    for name in known {
-        if let Some(expected) = input.get(*name) {
-            assert_eq!(
-                output.get(*name),
-                Some(expected),
-                "{what} re-serialisation must preserve {name} verbatim"
-            );
-        }
-    }
-    for (name, expected) in absent_defaults {
-        if !input.contains_key(*name) {
-            assert_eq!(
-                output.get(*name),
-                Some(expected),
-                "{what} absent {name} must materialise its documented default"
-            );
-        }
-    }
-}
-
-/// Nested `table` / `items` / `batch` fidelity from the input line
-/// to the first serialisation. Element counts are exact: a parser
-/// dropping or duplicating a ticket item or a CRDT queue item would
-/// still be byte-idempotent from the second serialisation on.
-#[cfg(feature = "kasirmu-lan-fuzz")]
-fn check_nested_fidelity(
-    tag: &str,
-    input: &serde_json::Map<String, serde_json::Value>,
-    output: &serde_json::Map<String, serde_json::Value>,
-) {
-    use serde_json::Value;
-    match tag {
-        "kds.order_placed" => {
-            let empty = Vec::new();
-            let in_items = match input.get("items") {
-                None => &empty,
-                Some(Value::Array(items)) => items,
-                Some(_) => unreachable!("typed order_placed with non-array items"),
-            };
-            let out_items = output
-                .get("items")
-                .and_then(Value::as_array)
-                .expect("serialised order_placed carries an items array");
-            assert_eq!(
-                out_items.len(),
-                in_items.len(),
-                "order_placed item count must survive the parse"
-            );
-            for (in_item, out_item) in in_items.iter().zip(out_items) {
-                let (Some(in_item), Some(out_item)) = (in_item.as_object(), out_item.as_object())
-                else {
-                    panic!("typed order_placed item must be an object both ways");
-                };
-                check_nested_object(
-                    "kds line item",
-                    &[
-                        "id",
-                        "kds_order_id",
-                        "sku",
-                        "display_name",
-                        "qty",
-                        "course",
-                        "line_position",
-                        "item_status",
-                        "started_at",
-                        "ready_at",
-                        "served_at",
-                        "created_at",
-                    ],
-                    &[
-                        ("modifiers", Value::Array(Vec::new())),
-                        ("item_status", Value::String(String::new())),
-                    ],
-                    in_item,
-                    out_item,
-                );
-                if let Some(Value::Array(in_mods)) = in_item.get("modifiers") {
-                    let out_mods = out_item
-                        .get("modifiers")
-                        .and_then(Value::as_array)
-                        .expect("serialised line item carries a modifiers array");
-                    assert_eq!(
-                        out_mods.len(),
-                        in_mods.len(),
-                        "line item modifier count must survive the parse"
-                    );
-                    for (in_mod, out_mod) in in_mods.iter().zip(out_mods) {
-                        if let (Some(in_mod), Some(out_mod)) =
-                            (in_mod.as_object(), out_mod.as_object())
-                        {
-                            check_nested_object(
-                                "kds modifier",
-                                &["name", "choice", "price_minor"],
-                                &[("price_minor", serde_json::json!(0))],
-                                in_mod,
-                                out_mod,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        "crdt.delta_broadcast" => {
-            let in_batch = input
-                .get("batch")
-                .and_then(Value::as_array)
-                .expect("typed delta_broadcast carries a batch array");
-            let out_batch = output
-                .get("batch")
-                .and_then(Value::as_array)
-                .expect("serialised delta_broadcast carries a batch array");
-            assert_eq!(
-                out_batch.len(),
-                in_batch.len(),
-                "delta_broadcast batch count must survive the parse"
-            );
-            for (in_item, out_item) in in_batch.iter().zip(out_batch) {
-                let (Some(in_item), Some(out_item)) = (in_item.as_object(), out_item.as_object())
-                else {
-                    panic!("typed delta_broadcast item must be an object both ways");
-                };
-                check_nested_object(
-                    "crdt queue item",
-                    &[
-                        "id",
-                        "action",
-                        "payload",
-                        "status",
-                        "retry_count",
-                        "last_error",
-                        "tenant_id",
-                        "created_at",
-                        "synced_at",
-                        "origin_terminal_id",
-                        "sale_id",
-                        "v",
-                    ],
-                    &[
-                        ("tenant_id", Value::String("default".to_owned())),
-                        ("origin_terminal_id", Value::Null),
-                        ("sale_id", Value::Null),
-                        ("v", serde_json::json!(1)),
-                    ],
-                    in_item,
-                    out_item,
-                );
-            }
-        }
-        "table.status_changed" => {
-            let in_table = input
-                .get("table")
-                .and_then(Value::as_object)
-                .expect("typed status_changed carries a table object");
-            let out_table = output
-                .get("table")
-                .and_then(Value::as_object)
-                .expect("serialised status_changed carries a table object");
-            check_nested_object(
-                "table",
-                &[
-                    "id",
-                    "name",
-                    "capacity",
-                    "pos_x",
-                    "pos_y",
-                    "shape",
-                    "width",
-                    "height",
-                    "status",
-                    "active_sale_id",
-                    "section",
-                    "active",
-                    "sort_order",
-                    "created_at",
-                    "updated_at",
-                ],
-                &[
-                    ("id", Value::String(String::new())),
-                    ("active_sale_id", Value::Null),
-                    ("created_at", Value::String(String::new())),
-                    ("updated_at", Value::String(String::new())),
-                ],
-                in_table,
-                out_table,
-            );
-        }
-        _ => {}
-    }
-}
-
 /// Metamorphic demotion of a typed event's own serialisation:
 /// trailing garbage (a second frame glued on, a stray byte),
 /// one-byte truncation, and a BOM prefix (which `str::trim` does
@@ -788,6 +618,22 @@ fn check_nested_fidelity(
 /// delivery by a partial read.
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn check_wire_mutations(wire: &str, is_kds: bool) {
+    // Padding acceptance, the other direction: the plain transport
+    // frames lines with CRLF and `LanEvent::parse` trims, so a
+    // CRLF-padded typed line must stay typed (and keep its station
+    // scope) instead of demoting to a broadcast RawJson.
+    let padded = format!("\r\n {wire} \t\r\n");
+    assert!(
+        !matches!(LanEvent::parse(&padded), LanEvent::RawJson(_)),
+        "CRLF-padded typed line must stay typed: {padded:?}"
+    );
+    if is_kds {
+        assert_eq!(
+            event_station_scope(&padded),
+            event_station_scope(wire),
+            "CRLF-padded kds line must keep its station scope"
+        );
+    }
     for mutated in [
         format!("{wire} {{}}"),
         format!("{wire}x"),
@@ -818,10 +664,20 @@ fn check_wire_mutations(wire: &str, is_kds: bool) {
 /// the first — would pass every whole-line check.
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn check_discover_mutations(trimmed: &str) {
+    // JSON whitespace is the only padding this door accepts: a
+    // CRLF-framed discover negotiates the identical subscription,
+    // while NBSP padding (which the typed door's Unicode trim
+    // strips) refuses here — the asymmetry is pinned, not assumed.
+    assert_eq!(
+        fuzz_parse_discover_msg(&format!("\r\n {trimmed} \t\r\n")),
+        fuzz_parse_discover_msg(trimmed),
+        "CRLF-padded discover must negotiate identically"
+    );
     for mutated in [
         format!("{trimmed} {{}}"),
         format!("{trimmed}x"),
         format!("\u{feff}{trimmed}"),
+        format!("\u{a0}{trimmed}\u{a0}"),
         trimmed[..trimmed.len() - 1].to_owned(),
     ] {
         assert!(
