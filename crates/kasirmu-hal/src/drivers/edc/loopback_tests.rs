@@ -317,7 +317,10 @@ async fn sale_with_reference_attaches_invoice_to_transaction_id() {
         .await
         .expect("sale succeeds");
     assert!(res.success);
-    assert_eq!(res.transaction_id.as_deref(), Some("LOOPBACK-BILL-777"));
+    assert_eq!(
+        res.transaction_id.as_deref(),
+        Some("LOOPBACK-BILL-777-0001")
+    );
 }
 
 /// LoopbackCodec frame encoding and decoding roundtrip.
@@ -617,7 +620,7 @@ async fn sale_blank_or_padded_reference_does_not_corrupt_the_id() {
         .sale(idr(15000), Some("  BILL-9  "))
         .await
         .expect("approves");
-    assert_eq!(r.transaction_id.as_deref(), Some("LOOPBACK-BILL-9"));
+    assert_eq!(r.transaction_id.as_deref(), Some("LOOPBACK-BILL-9-0002"));
 }
 
 /// An unrecognised simulator address must fail closed, not approve:
@@ -735,4 +738,34 @@ async fn capture_and_refund_name_the_addressed_transaction() {
         Some(authorised.as_str()),
         "refund must name the transaction it refunded"
     );
+}
+
+/// Every id a sale mints must be a usable, distinct identity: the
+/// capture/refund/void doors refuse whitespace/control-bearing ids
+/// verbatim, so a reference carrying interior whitespace, a control
+/// character, or the codec's `|` delimiter must not be spliced into
+/// the minted id, and two charges against the same reference (a
+/// retry) must not share one id — a shared or unusable id makes the
+/// second charge indistinguishable from, or unreconcilable against,
+/// the first.
+#[tokio::test]
+async fn sale_minted_id_is_always_capturable_and_distinct_per_charge() {
+    let t = LoopbackEdcTerminal::new();
+    let mut minted = Vec::new();
+    for reference in ["BILL 9", "BILL\t9", "BILL|9", "BILL-9", "BILL-9"] {
+        let r = t.sale(idr(15000), Some(reference)).await.expect("approves");
+        assert!(r.success);
+        let id = r.transaction_id.expect("approved id");
+        assert!(
+            !id.chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == '|'),
+            "minted id {id:?} from reference {reference:?} is not a strict identity"
+        );
+        // The minted id must be accepted verbatim by the doors that
+        // address a transaction by id.
+        let captured = t.capture(&id).await.expect("minted id is capturable");
+        assert_eq!(captured.transaction_id.as_deref(), Some(id.as_str()));
+        assert!(!minted.contains(&id), "two charges share minted id {id:?}");
+        minted.push(id);
+    }
 }
