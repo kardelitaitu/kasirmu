@@ -120,16 +120,27 @@ pub(crate) fn reconcile_discovered_leases(
         if remaining_ttl_ms == 0 {
             continue;
         }
+        // The grant the tracker will actually hold: remaining ttl,
+        // clamped to the same ceiling `try_acquire` applies. The
+        // announcement must carry this grant, not the snapshot's
+        // original full ttl -- the UI counts the announced
+        // `lease_ttl_ms` from receipt, so announcing the original
+        // would keep the conflict warning up long after the tracked
+        // lease lapses, a phantom holder on a free table.
+        let granted_ttl_ms = remaining_ttl_ms.min(kasirmu_lan::table_sync::MAX_REMOTE_LEASE_TTL_MS);
         let lock = TableLockAcquired {
             table_id: lease.table_id.clone(),
             terminal_id: lease.terminal_id.clone(),
             terminal_label: lease.terminal_label.clone(),
             held_cart_id: lease.held_cart_id.clone(),
-            lease_ttl_ms: remaining_ttl_ms,
+            lease_ttl_ms: granted_ttl_ms,
             acquired_at: lease.acquired_at.clone(),
         };
         if tracker.try_acquire(lock, now_ms).is_ok() {
-            announced.push(lease.clone());
+            let mut announced_lease = lease.clone();
+            announced_lease.lease_ttl_ms = granted_ttl_ms;
+            announced_lease.expires_at_epoch_ms = now_ms.saturating_add(granted_ttl_ms);
+            announced.push(announced_lease);
         }
     }
     announced

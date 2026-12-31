@@ -201,3 +201,38 @@ fn non_lease_events_announce_nothing() {
     assert_eq!(apply_table_lease_event(&mut tracker, &claim, NOW_MS), None);
     assert!(tracker.active_leases(NOW_MS).is_empty());
 }
+
+#[test]
+fn discovery_snapshot_announces_remaining_ttl_not_the_original_full_ttl() {
+    // The snapshot lease is re-acquired with its remaining ttl so the
+    // replica cannot extend it; the announcement must carry that same
+    // remaining ttl, because the UI counts the announced `lease_ttl_ms`
+    // from receipt. Announcing the original full ttl would keep the
+    // conflict warning on screen long after the tracked lease lapses
+    // (a phantom holder on a free table). A remaining ttl beyond the
+    // tracker ceiling announces the clamped grant, not the raw span.
+    let mut tracker = TableLeaseTracker::new();
+    let mut far = discovered_lease("terminal-b", NOW_MS + 900_000);
+    far.table_id = "table-lease-2".to_string();
+    let snapshot = vec![discovered_lease("terminal-a", NOW_MS + 60_000), far];
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS + 1_000);
+    assert_eq!(announced.len(), 2);
+    let near = announced
+        .iter()
+        .find(|lease| lease.table_id == "table-lease-1")
+        .expect("near-expiry snapshot lease announced");
+    assert_eq!(
+        near.lease_ttl_ms, 59_000,
+        "announced ttl is the remaining ttl, not the original 300s"
+    );
+    assert_eq!(near.expires_at_epoch_ms, NOW_MS + 60_000);
+    let far = announced
+        .iter()
+        .find(|lease| lease.table_id == "table-lease-2")
+        .expect("far-expiry snapshot lease announced");
+    assert_eq!(
+        far.lease_ttl_ms, 600_000,
+        "announced ttl is clamped to the tracker ceiling"
+    );
+    assert_eq!(far.expires_at_epoch_ms, NOW_MS + 1_000 + 600_000);
+}
