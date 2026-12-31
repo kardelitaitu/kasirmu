@@ -414,8 +414,15 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // comment grammar — keeps one place that knows what a comment is.
     let table_names = extract_table_references(&blanked);
     for tbl in &table_names {
-        // Skip CTE names (they start with the CTE, no prefix enforcement)
-        if !tbl.starts_with(prefix) {
+        // SQLite identifiers are case-insensitive, so the prefix
+        // anchors case-insensitively too: PLUGIN_TEST_ITEMS is the
+        // plugin's own table, while SALES stays core in any case.
+        // `get` fails closed when the prefix length would split a
+        // multi-byte character in a foreign name.
+        let has_prefix = tbl
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix));
+        if !has_prefix {
             return Err(PluginError::PermissionDenied(format!(
                 "table '{tbl}' does not have required prefix '{prefix}'"
             )));

@@ -1534,3 +1534,39 @@ fn validate_sql_treats_string_literal_content_as_data() {
         );
     }
 }
+
+// ── Table-name case is not namespace escape ────────────────────────
+
+/// SQLite identifiers are case-insensitive: `PLUGIN_TEST_ITEMS` is
+/// the plugin's own table written loudly, not a foreign table, and
+/// must validate. The converse must hold too — an uppercase core
+/// table is still core, and a mixed-case name that only resembles
+/// the prefix (`Plugin_TestX_Items`) is still foreign.
+#[test]
+fn validate_sql_prefix_check_is_case_insensitive() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "SELECT * FROM PLUGIN_TEST_ITEMS",
+        "Select * From Plugin_Test_Items",
+        "INSERT INTO PLUGIN_TEST_ITEMS VALUES (1)",
+        "CREATE TABLE PLUGIN_TEST_ITEMS (id INTEGER)",
+        "UPDATE PLUGIN_TEST_ITEMS SET id = 1",
+        "DELETE FROM PLUGIN_TEST_ITEMS",
+        "SELECT * FROM plugin_test_items JOIN PLUGIN_TEST_TAGS ON 1 = 1",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("own table in any case must pass: {sql} -> {e:?}"));
+    }
+    for sql in [
+        "SELECT * FROM SALES",
+        "SELECT * FROM Plugin_TestX_Items",
+        "SELECT * FROM PLUGIN_TEST",
+        "INSERT INTO PLUGIN_TESTX_ITEMS VALUES (1)",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "foreign table in any case must refuse: {sql} -> {err:?}"
+        );
+    }
+}
