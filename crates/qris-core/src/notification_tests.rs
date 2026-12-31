@@ -940,6 +940,55 @@ fn test_debt_repayment_never_parses_as_payment() {
 }
 
 #[test]
+fn test_expense_and_balance_decrease_never_parses_as_payment() {
+    // Twin parity with the Kotlin parser: expense / balance-
+    // decrease phrasing with no destination ("Pengeluaran QRIS
+    // Rp 50.000 berhasil", the owner spending from the same
+    // e-wallet the POS listens to; "Pembayaran QRIS Rp 50.000
+    // berhasil, saldo berkurang") carries the
+    // qris/pembayaran/berhasil payment keywords, names no ke
+    // destination, and matched no reject phrase, so money that
+    // left read as money arriving and could auto-confirm a
+    // pending sale of that amount. Refusing is fail-safe:
+    // manual confirmation.
+    for (pkg, text) in [
+        ("id.dana", "Pengeluaran QRIS Rp 50.000 berhasil"),
+        (
+            "com.bca",
+            "Pengeluaran sebesar Rp 50.000, transaksi berhasil",
+        ),
+        ("id.dana", "Pengeluaranmu Rp 50.000, pembayaran berhasil"),
+        (
+            "id.dana",
+            "Pembayaran QRIS Rp 50.000 berhasil, saldo berkurang",
+        ),
+        ("com.bca", "Dana berkurang Rp 50.000, transaksi berhasil"),
+    ] {
+        assert!(
+            parse_notification(pkg, None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Settled incoming phrasing still parses with the exact
+    // amount.
+    for (pkg, text) in [
+        (
+            "id.dana",
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+        ),
+        ("com.bca", "QRIS masuk Rp 50.000 dari BUDI"),
+        (
+            "com.bca",
+            "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu",
+        ),
+    ] {
+        let settled = parse_notification(pkg, None, text, 1726400000000)
+            .expect("settled incoming text parses");
+        assert_eq!(settled.amount_minor, 50_000, "{text}");
+    }
+}
+
+#[test]
 fn test_passive_outgoing_ke_direction_never_parses_as_payment() {
     // Twin parity with the Kotlin parser (410c534dd): the
     // direction verbs listed dibayarkan/terkirim but not the
