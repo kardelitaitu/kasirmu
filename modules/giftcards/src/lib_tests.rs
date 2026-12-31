@@ -74,11 +74,33 @@ fn missing_dependency_is_rejected() {
 
 #[test]
 fn duplicate_registration_fails() {
-    let mut kernel = Kernel::new();
+    use platform_kernel::{KernelError, ModuleStatus};
+
+    let mut kernel = kernel_with_deps();
     kernel
         .register(Box::new(GiftCardsModule::new()))
         .expect("first registration");
-    assert!(kernel.register(Box::new(GiftCardsModule::new())).is_err());
+    let err = kernel
+        .register(Box::new(GiftCardsModule::new()))
+        .expect_err("duplicate registration must refuse");
+    assert!(
+        matches!(err, KernelError::DuplicateModule(id) if id == "giftcards"),
+        "expected DuplicateModule naming giftcards, got {err:?}"
+    );
+    // The refusal must not replace or wedge the original registration:
+    // the first module still loads, starts, and stops under its id.
+    assert_eq!(kernel.module_count(), 2);
+    assert!(kernel.is_registered("giftcards"));
+    kernel.load_all().expect("load_all after refused duplicate");
+    kernel
+        .start_all()
+        .expect("start_all after refused duplicate");
+    assert_eq!(
+        kernel.module_status("giftcards"),
+        Some(ModuleStatus::Started),
+        "the original registration must survive a refused duplicate"
+    );
+    kernel.stop_all().expect("stop_all after refused duplicate");
 }
 
 #[test]
@@ -1212,4 +1234,60 @@ fn validation_takes_owned_text_and_manifest_contract_is_exact() {
         vec!["read:giftcards", "read:sales", "write:giftcards"]
     );
     assert_eq!(models::LOCAL_TENANT_ID, "default");
+}
+
+/// The manifest pins above parse generic JSON, so they cannot see the
+/// kernel schema, mirroring the reporting and promotions stubs:
+/// `ModuleManifest` denies unknown fields and `validate` refuses an
+/// empty name and a non-semver version, so a manifest drifting past
+/// those rules is one tooling rejects while this crate stays green.
+/// Parse the shipped file through the kernel type itself and pin every
+/// typed field exactly. In particular the stub owns no stores — card
+/// tables and SQL live in kasirmu-core inside the settlement
+/// transaction — so it must claim no `database_namespace` table
+/// prefix: a `sales_` prefix would pass generic-JSON pins and kernel
+/// format validation alike while silently claiming the sales
+/// namespace redemption is evaluated against. Description and author
+/// are pinned exactly, not by substring or omission, so the stub
+/// claim tooling reads can only change deliberately.
+#[test]
+fn manifest_passes_kernel_validation_with_exact_typed_fields() {
+    use platform_kernel::ModuleManifest;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+    manifest
+        .validate()
+        .expect("manifest.json must pass kernel validation");
+
+    assert_eq!(manifest.id, GiftCardsModule::new().id());
+    assert_eq!(manifest.name, "Gift Cards");
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(
+        manifest.description,
+        "Gift card issuance, balance tracking, redemption, and \
+         transaction history. Stub: lifecycle only, domain logic not \
+         yet migrated out of modules/loyalty."
+    );
+    assert_eq!(manifest.author, "kasir.mu contributors");
+    assert_eq!(manifest.dependencies, GiftCardsModule::new().dependencies());
+    assert_eq!(
+        manifest.permissions,
+        [
+            "giftcards:view",
+            "giftcards:issue",
+            "giftcards:redeem",
+            "giftcards:manage"
+        ]
+    );
+    assert_eq!(
+        manifest.capabilities,
+        ["read:giftcards", "read:sales", "write:giftcards"]
+    );
+    assert!(manifest.database_namespace.is_empty());
+    // No repository here reads a foreign namespace through kernel
+    // grants, so the declared grant set stays empty until a
+    // repository migration widens it deliberately.
+    assert!(GiftCardsModule::new().namespace_grants().is_empty());
+    assert!(GiftCardsModule::default().namespace_grants().is_empty());
 }
