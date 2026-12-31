@@ -167,6 +167,34 @@ describe('usePosShifts — opening a shift', () => {
     expect(result.current.openShiftExit.shouldRender).toBe(false);
   });
 
+  it('writes once when confirm-open is dispatched twice in one tick', async () => {
+    // The button disables on the `openingShift` STATE and the Enter handler
+    // checks the same flag, but state commits on the next render: a double
+    // tap (or Enter + click) in one task reaches this handler twice before
+    // either guard can see the first. The backend refuses the replay
+    // (one open shift per user), and that refusal used to banner
+    // 'failed to open shift' over a shift that DID open.
+    let resolveOpen: ((v: never) => void) | null = null;
+    openShiftScoped.mockImplementation(
+      () => new Promise((res) => { resolveOpen = res as (v: never) => void; }),
+    );
+    const { result } = renderHook(() => usePosShifts(params()));
+    await waitFor(() => expect(result.current.shiftLoading).toBe(false));
+    act(() => result.current.handleOpenShiftClick());
+    act(() => result.current.setOpeningBalance('10000'));
+    let first: Promise<void> | undefined;
+    let second: Promise<void> | undefined;
+    act(() => {
+      first = result.current.handleConfirmOpenShift();
+      second = result.current.handleConfirmOpenShift();
+    });
+    expect(openShiftScoped).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveOpen!(SHIFT); await first; await second; });
+    expect(result.current.activeShift).toBe(SHIFT);
+    expect(result.current.closeShiftError).toBeNull();
+    expect(result.current.openingShift).toBe(false);
+  });
+
   it('refuses an unparsable float without writing', async () => {
     const { result } = renderHook(() => usePosShifts(params()));
     await waitFor(() => expect(result.current.shiftLoading).toBe(false));

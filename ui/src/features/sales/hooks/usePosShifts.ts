@@ -124,6 +124,14 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
   const [shiftNotes, setShiftNotes] = useState('');
   const [closingShift, setClosingShift] = useState(false);
   const [openingShift, setOpeningShift] = useState(false);
+  // Synchronous re-entry latch for the open write. `openingShift` is state:
+  // it commits on the next render, so a double tap (or Enter + click) in one
+  // task dispatched handleConfirmOpenShift twice before the button's
+  // `disabled` or the modal's Enter guard could see the first. The backend
+  // refuses the replay (one open shift per user), and that refusal bannered
+  // 'failed to open shift' over a shift that DID open. The retail screen's
+  // twin handler already latches this way (openingShiftRef there).
+  const openingShiftRef = useRef(false);
   const [closeShiftError, setCloseShiftError] = useState<string | null>(null);
   const [closedShiftSummary, setClosedShiftSummary] = useState<ShiftDto | null>(null);
   // Fade the inline shift-error banner out. The error is set when
@@ -308,7 +316,8 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     // MONEY-02 + MONEY-05: exact decimal parse scaled to currency exponent
     const balance = parseBalanceInput(openingBalance, currency);
     if (balance === null || balance < 0) return;
-
+    if (openingShiftRef.current) return;
+    openingShiftRef.current = true;
     setOpeningShift(true);
     try {
       const shift = await openShiftScoped(sessionToken, balance);
@@ -328,6 +337,7 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
       // open so the cashier can correct the balance and retry.
       setCloseShiftError(l10nErrorMessage(err, l10nRef.current, 'retail-toast-failed-open-shift'));
     } finally {
+      openingShiftRef.current = false;
       setOpeningShift(false);
     }
   }, [openingBalance, openShiftExit, sessionToken, userId, writeSuperseded, l10nRef, setCloseShiftError, currency]);
