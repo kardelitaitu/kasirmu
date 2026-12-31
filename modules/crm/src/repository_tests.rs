@@ -957,3 +957,60 @@ fn create_judges_stamp_coherence_in_canonical_millis() {
             .is_none()
     );
 }
+
+/// Recreating an erased id is a permanent identity refusal, not a storage
+/// failure: the core update door refuses to edit a tombstone back into a
+/// person with a Validation error, and this create door must classify the
+/// same retired identity the same way. A generic Db (UNIQUE constraint)
+/// error is indistinguishable from a transient storage failure, so a caller
+/// retrying on Db would burn retries on an id that can never plant, and a
+/// caller reporting it would blame the database for a retired identity.
+/// A live duplicate stays a storage conflict: that row exists and is readable,
+/// so the storage layer is the honest reporter there.
+#[test]
+fn create_reusing_erased_id_refuses_as_validation_not_db() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-retired", "Retired Person"))
+        .unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-still-live", "Live Person"))
+        .unwrap();
+    tx.commit().unwrap();
+
+    conn.execute(
+        "UPDATE customers SET name = 'Erased customer', email = NULL, phone = NULL,
+                notes = '', loyalty_points = 0, erased_at = '2026-01-01T00:00:00.000Z'
+         WHERE id = 'cust-retired'",
+        [],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-retired", "Resurrected"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "expected Validation on id for an erased id, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-retired").unwrap().is_none());
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-still-live", "Impostor"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CrmError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(_))
+        ),
+        "expected storage conflict for a live duplicate, got {err:?}"
+    );
+    drop(tx);
+    assert_eq!(
+        repo.get_customer("cust-still-live").unwrap().unwrap().name,
+        "Live Person"
+    );
+}

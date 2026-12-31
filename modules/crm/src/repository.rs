@@ -239,6 +239,29 @@ impl<'a> CrmRepository<'a> {
             OWNER,
             Grants::from_manifest_json(OWNER, MANIFEST),
         );
+        // An erased id is retired permanently, so recreating it is a
+        // validation refusal naming the id — the same classification the
+        // core update door gives an edit over a tombstone — never the
+        // generic storage conflict a live duplicate produces. A caller
+        // that retries storage failures would otherwise burn retries on
+        // an identity that can never plant again. The check rides the
+        // caller's transaction; a tombstone planted concurrently after
+        // it still refuses at the primary key, so no interleaving
+        // resurrects the erased customer.
+        let erased = ns.own().query(
+            "SELECT erased_at FROM customers WHERE id = ?1",
+            rusqlite::params![customer.id],
+            |row| row.get::<_, Option<String>>(0),
+        )?;
+        if matches!(erased.first(), Some(Some(_))) {
+            return Err(CrmError::validation(
+                "id",
+                format!(
+                    "customer {} has been erased and its id cannot be reused",
+                    customer.id
+                ),
+            ));
+        }
         ns.own().execute(
             "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
