@@ -408,6 +408,7 @@ fn door_error_display_and_api_key_error_mapping() {
     for backend in [
         ApiKeyError::DuplicateHash,
         ApiKeyError::CorruptPermissions,
+        ApiKeyError::CorruptIdentity,
         ApiKeyError::Database(db_err),
     ] {
         let err = KeyDoorError::from(backend);

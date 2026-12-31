@@ -274,3 +274,28 @@ fn compress_img_zero_frame_refusal_is_invalid_image_variant() {
         }
     }
 }
+
+#[test]
+fn jpeg_output_is_three_component_not_four() {
+    // The JPEG arm encodes an RGB frame; feeding the encoder an RGBA
+    // frame instead would risk a four-component (Adobe YCCK-style)
+    // file that some decoders render inverted. Pin the SOF component
+    // count of the emitted file at three.
+    let src = source_image();
+    let out = compress(&src, ImageFormat::Jpeg, Quality::Medium).unwrap();
+    assert_eq!(&out[..2], &[0xFF, 0xD8], "JPEG SOI marker");
+    let mut i = 2usize;
+    let components = loop {
+        assert_eq!(out[i], 0xFF, "marker prefix at {i}");
+        let marker = out[i + 1];
+        let len = u16::from_be_bytes([out[i + 2], out[i + 3]]) as usize;
+        if matches!(marker, 0xC0..=0xC2) {
+            // SOF: length(2) precision(1) height(2) width(2) then the
+            // component count.
+            break out[i + 2 + 2 + 1 + 2 + 2];
+        }
+        assert_ne!(marker, 0xDA, "reached SOS without an SOF");
+        i += 2 + len;
+    };
+    assert_eq!(components, 3);
+}

@@ -685,6 +685,11 @@ fn cap_exactly_at_terminator_returns_code_and_retains_remainder() {
     reader.pending = b"12345\rNEXT\r".iter().copied().collect();
     assert_eq!(reader.scan_pending(5).unwrap().code, "12345");
     assert_eq!(
+        reader.buffered_bytes(),
+        5,
+        "the cap-boundary terminator is consumed: only NEXT plus its terminator remains"
+    );
+    assert_eq!(
         reader.scan_pending(5).unwrap().code,
         "NEXT",
         "bytes after a cap-boundary terminator belong to the next code"
@@ -778,5 +783,100 @@ fn exact_cap_code_with_terminator_in_next_poll_is_served() {
             .unwrap()
             .code,
         "12345"
+    );
+}
+
+// ── Mutation survivors (2026-12-31): assertions that could not see
+// the behaviour they named ────────────────────────────────────────
+
+#[test]
+fn lf_terminator_retains_the_next_code_in_the_same_burst() {
+    // `lf_terminates_a_barcode` alone cannot see a missing LF
+    // terminator: the partial-code flush at the deadline hands back
+    // the same "ABC". Two LF-terminated codes in one burst can: with
+    // LF not a terminator the whole burst is one control-laden frame
+    // and neither code surfaces.
+    let mut port = ScriptedPort::new(vec![bytes("ABC\nDEF\n")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "ABC"
+    );
+    assert_eq!(port.read_count(), 1, "one burst, one read");
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "DEF",
+        "the code behind an LF terminator is retained, not merged"
+    );
+    assert_eq!(port.read_count(), 1, "retained code needs no new read");
+}
+
+#[test]
+fn buffered_bytes_counts_current_and_pending() {
+    // The cap tests only ever assert buffered_bytes() == 0, which a
+    // sum missing either term also satisfies.
+    let mut reader = BarcodeReader::new();
+    reader.current = b"AB".to_vec();
+    reader.pending = b"CDE".iter().copied().collect();
+    assert_eq!(reader.buffered_bytes(), 5);
+}
+
+#[test]
+fn zero_cap_poll_does_not_consume_a_retained_code() {
+    // A zero cap must refuse without touching retained bytes: the
+    // code behind the previous terminator still belongs to the next
+    // real poll.
+    let mut port = ScriptedPort::new(vec![bytes("ABC\rNEXT\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "ABC"
+    );
+    assert!(
+        reader
+            .next_barcode_capped(&mut port, 10, 0)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(port.read_count(), 1, "zero cap reads nothing");
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "NEXT",
+        "retained code survives a zero-cap poll"
+    );
+}
+
+#[test]
+fn single_character_barcode_is_served() {
+    // The empty-frame filter must refuse only empty frames; a
+    // one-character code is a code.
+    let mut port = ScriptedPort::new(vec![bytes("7\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "7"
+    );
+}
+
+#[test]
+fn default_cap_serves_exactly_max_len_and_refuses_one_more() {
+    // `default_cap_matches_the_public_constant` pins the constant,
+    // not the wiring: `next_barcode` could pass MAX - 1 and every
+    // test still passed. Feed exactly MAX_BARCODE_LEN bytes through
+    // the public entry point (64-byte reads, as the port offers),
+    // then the terminator and a retained code behind it.
+    let mut steps: Vec<Step> = (0..MAX_BARCODE_LEN / READ_CHUNK)
+        .map(|_| Step::Bytes(vec![b'A'; READ_CHUNK]))
+        .collect();
+    steps.push(bytes("\rNEXT\r"));
+    let mut port = ScriptedPort::new(steps);
+    let mut reader = BarcodeReader::new();
+    let code = reader.next_barcode(&mut port, 1000).unwrap().unwrap();
+    assert_eq!(code.code.len(), MAX_BARCODE_LEN);
+    assert!(code.code.bytes().all(|b| b == b'A'));
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "NEXT",
+        "bytes behind the cap-boundary terminator are retained"
     );
 }

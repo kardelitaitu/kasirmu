@@ -57,7 +57,7 @@ The background sync daemon stays in each shell because it depends on that shell'
   never parsed as rates), a response body over 1 MiB
   (`MAX_RATE_RESPONSE_BYTES`, read in chunks), and an effective date more
   than one day past the current UTC date (a future row would win latest-rate
-  selection indefinitely). A cycle that stores zero rates — empty map,
+  selection indefinitely). Target codes that collide after trim+uppercase normalization (`EUR`/`eur`, padded spellings included) likewise refuse the whole response — nothing stored, `last_error` names the duplicated code, `rates_updated` 0 — rather than letting map iteration pick a winner nondeterministically. A cycle that stores zero rates — empty map,
   every rate rejected, or every upsert refused — records `last_error`
   rather than reporting success; partial storage is success.
 - **Optional features stay off by default.** The WhatsApp handlers are behind

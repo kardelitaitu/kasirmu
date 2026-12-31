@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc cdf7aabcbc7889393d6b2052f710e2042511a1b9b59a6a50170c23bc7decbf50 # shrinks to instant = 1970-01-01T00:00:00.000000001Z, garbage = ""
+cc 6a7e3ae5dab10329d2a0b3a11ed492b48a55d01f6a30202a6d10f2430db86e8a # shrinks to (raw, _instant, _field_date) = ("0-1-1", 0000-01-01T00:00:00Z, 0000-01-01)
+cc 2f30a8bc37ee44210f0a02401001de74a117b870e30cf3252d34195cad94fa9e # shrinks to a = 1970-01-01T00:00:00Z, b = 1970-01-01T00:00:00.000000001Z

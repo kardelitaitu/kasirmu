@@ -170,6 +170,64 @@ fn seed_lru_ranks_a_file_by_its_real_mtime_and_keeps_it() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A pre-epoch mtime is proven oldest, not unreadable.
+///
+/// `seed_lru` collapsed both failures into one skip:
+/// `modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())`.
+/// An unreadable mtime proves nothing and must skip (see the ranking
+/// pin above), but a readable pre-epoch mtime -- clock skew, a
+/// restored backup -- proves the file is the oldest in the cache.
+/// Skipping it left its bytes outside the LRU for the process's
+/// life: seeded read true, the budget never counted it, and
+/// eviction could never reclaim it.
+#[test]
+fn seed_lru_counts_a_pre_epoch_mtime_as_oldest_not_unreadable() {
+    let tmp =
+        crate::state::test_scratch_root().join(format!("oz-imgseed-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    let ancient = img_dir.join("aaaaaaaaaaaaaaaa.webp");
+    let newer = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&ancient, vec![0u8; 80]).unwrap();
+    std::fs::write(&newer, vec![0u8; 80]).unwrap();
+    set_mtime(
+        &ancient,
+        std::time::SystemTime::UNIX_EPOCH - std::time::Duration::from_secs(31_536_000),
+    );
+    set_mtime(
+        &newer,
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+    );
+    assert!(
+        std::fs::metadata(&ancient).unwrap().modified().unwrap()
+            < std::time::SystemTime::UNIX_EPOCH,
+        "fixture: the ancient file must carry a pre-epoch mtime"
+    );
+
+    // A budget that fits both: the pre-epoch file must be counted.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(1000);
+    assert!(mgr.seed_lru(&tmp, &std::collections::HashSet::new()));
+    assert_eq!(mgr.lru.len(), 2, "both files must enter the LRU");
+    assert_eq!(mgr.lru.total_bytes(), 160);
+
+    // A budget that cannot hold both: the pre-epoch file is the
+    // legitimate LRU victim and the newer file survives.
+    let mut tight = ImageDownloadManager::new();
+    tight.lru = LruTracker::new(100);
+    assert!(tight.seed_lru(&tmp, &std::collections::HashSet::new()));
+    assert_eq!(tight.lru.len(), 1);
+    assert!(
+        !ancient.exists(),
+        "the pre-epoch file must be evicted first, not skipped forever"
+    );
+    assert!(newer.exists(), "the newer file must survive eviction");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A crash between the temp write and the rename (or a failed temp
 /// write) leaves `.{hash}.dl-tmp` behind. Nothing ever retired it: the
 /// seed scan skips non-`.webp` names, the present scan skips it too,
@@ -1501,5 +1559,53 @@ async fn run_cycle_retires_a_directory_squatting_on_a_referenced_hash() {
         "the squatting directory must be retired and the image cached in its place"
     );
     assert_eq!(mgr.lru.len(), 1, "the landed image enters the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn run_cycle_does_not_delete_an_unreadable_cached_image() {
+    // A cached file that cannot be READ (permission error here; a
+    // transient storage error in the field) is not a corrupt file:
+    // `cached_image_verifies` collapsed every metadata/open/read
+    // failure into the same `false` as a hash mismatch, and the
+    // present scan deleted the file as poisoned. With the server
+    // unreachable the tablet then lost an image it already held,
+    // over an error that proved nothing about the bytes. An
+    // unreadable entry is partial proof, like a failed present
+    // scan: abort the cycle, delete and evict nothing, retry next
+    // cycle. Only bytes that were actually read and failed
+    // verification are retired as corrupt.
+    use std::os::unix::fs::PermissionsExt;
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, &body).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Dead server: a deleted image cannot be re-downloaded either.
+    configure_sync_and_image(&db, "http://127.0.0.1:1", &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.seeded = true;
+    mgr.lru.touch(&hash, body.len() as u64);
+    mgr.run_cycle(&db, &tmp).await;
+
+    let survived = path.exists();
+    // Restore permissions before asserting so cleanup and the read
+    // below work either way.
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644));
+    assert!(
+        survived,
+        "an unreadable cached image must not be deleted as corrupt"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        body,
+        "the held image bytes survive an unreadable cycle"
+    );
+    assert_eq!(mgr.lru.len(), 1, "the entry stays tracked for the retry");
     let _ = std::fs::remove_dir_all(&tmp);
 }

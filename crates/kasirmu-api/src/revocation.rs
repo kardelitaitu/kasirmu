@@ -71,7 +71,9 @@
 //! A revocation is durable: the store is written before the endpoint answers
 //! 200, so a restart cannot resurrect a revoked token. A store read failure on
 //! the request path keeps the last known snapshot instead of silently
-//! un-revoking (a loud `tracing::warn!` names the failure).
+//! un-revoking (a loud `tracing::warn!` names the failure); with no snapshot
+//! yet (cold start) it fails closed and retries on the next request, never
+//! caching an empty record over a store it could not read.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, RwLock};
@@ -223,8 +225,17 @@ impl RevocationTable {
     }
 
     /// Deny one `jti` until its own `exp`.
+    ///
+    /// Monotonic, like the cutoff twins: a repeated denial never
+    /// shrinks the horizon. Overwriting with a smaller `exp` let the
+    /// next [`Self::prune`] drop the entry and resurrect a token
+    /// that was still live, breaking the documented idempotence of
+    /// denying an already-denied id.
     pub fn deny_at(&mut self, jti: &str, exp: i64) {
-        self.denied.insert(jti.to_owned(), exp);
+        let horizon = self.denied.entry(jti.to_owned()).or_insert(exp);
+        if exp > *horizon {
+            *horizon = exp;
+        }
     }
 
     /// Drop entries that can no longer revoke anything.
@@ -391,7 +402,11 @@ async fn snapshot(secret: Option<&str>) -> Arc<RevocationTable> {
     let previous = cached(&key);
     let backend = backends().get(&key).cloned();
     let table = match backend {
-        None => Arc::new(RevocationTable::default()),
+        // No backend registered for this secret: an empty record,
+        // but NOT cached — a backend installed a moment later (mount
+        // wiring order) must take effect on the next request, not
+        // after the snapshot TTL.
+        None => return Arc::new(RevocationTable::default()),
         Some(backend) => match backend.load().await {
             Ok(loaded) => Arc::new(loaded),
             Err(e) => {
@@ -403,7 +418,19 @@ async fn snapshot(secret: Option<&str>) -> Arc<RevocationTable> {
                 );
                 match previous {
                     Some(previous) => return previous,
-                    None => Arc::new(RevocationTable::default()),
+                    // Cold start with an unreadable store: there is no
+                    // last-known snapshot, and an empty record would
+                    // silently un-revoke every token — then be cached
+                    // as fresh, hiding revocations for the whole TTL
+                    // after the store recovers. Fail closed instead
+                    // (a cutoff past every iat), uncached, so the
+                    // next request retries the read.
+                    None => {
+                        return Arc::new(RevocationTable {
+                            global_cutoff: i64::MAX,
+                            ..RevocationTable::default()
+                        });
+                    }
                 }
             }
         },
@@ -509,7 +536,13 @@ pub async fn revoke_token(
 ) -> Result<RevocationOutcome, String> {
     let jti = jti.to_owned();
     mutate(backend, secret, move |table, now| {
-        let exp = exp.unwrap_or(now + crate::auth::MAX_TERMINAL_TOKEN_HOURS * 3600);
+        // A supplied horizon already in the past cannot be the live
+        // token's own exp; honouring it would let the next prune
+        // drop the denial and resurrect the token. Treat it as
+        // unknown, like a missing exp.
+        let exp = exp
+            .filter(|exp| *exp > now)
+            .unwrap_or(now + crate::auth::MAX_TERMINAL_TOKEN_HOURS * 3600);
         table.deny_at(&jti, exp);
         RevocationOutcome {
             scope: "token",

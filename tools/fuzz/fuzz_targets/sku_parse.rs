@@ -31,10 +31,25 @@
 //! Unicode whitespace pad set (trimmed), and format/bidi/control
 //! edge characters (NOT trimmed or stripped — stripping them would
 //! merge distinct SKUs into one stock identity).
+//!
+//! Oracle (strengthened 2026-12-31): the remaining doors were the
+//! owned-`String` constructors, the byte/reader serde doors, the
+//! set door, map-KEY serialisation, and duplicate wire keys that
+//! trim to the same SKU (they must collapse to ONE stock identity,
+//! last value wins — two entries would split one product's stock).
+//! Malformed wire shapes (lone surrogates, bad escapes, trailing
+//! garbage, a second value, BOM, invalid UTF-8 in the string
+//! bytes) must refuse, never coerce. Identity distinctness now
+//! also constructs format-char/BOM/combining variants and interior
+//! NBSP/space/tab twins from ANY accepted input and asserts each
+//! variant is stored byte-for-byte, so a normalisation "cleanup"
+//! (NBSP folding, format-char stripping, interior-whitespace
+//! collapsing) that merges distinct products fails on every seed,
+//! not only on seeds already containing those characters.
 
 #![no_main]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Once;
 
@@ -112,6 +127,29 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 
+    // Malformed wire shapes refuse, never coerce into an identity:
+    // lone surrogates, bad escapes, trailing garbage, a second
+    // value, a BOM prefix, single quotes, a bare word.
+    for json in [
+        "\"\\ud800\"",
+        "\"\\udc00\"",
+        "\"\\x\"",
+        "\"ABC\"x",
+        "\"ABC\" \"DEF\"",
+        "\u{feff}\"ABC\"",
+        "'ABC'",
+        "ABC",
+    ] {
+        assert!(
+            serde_json::from_str::<Sku>(json).is_err(),
+            "malformed JSON {json:?} must refuse"
+        );
+    }
+    assert!(
+        serde_json::from_slice::<Sku>(b"\"A\xffB\"").is_err(),
+        "invalid UTF-8 inside JSON string bytes must refuse"
+    );
+
     let Ok(s) = std::str::from_utf8(data) else {
         return;
     };
@@ -136,6 +174,20 @@ fuzz_target!(|data: &[u8]| {
             assert!(via_from.is_err(), "From must panic on blank {s:?}");
         }
     }
+
+    // The owned-String doors agree exactly too (production passes
+    // owned strings from IPC/DB rows, not only &str literals).
+    let via_new_owned = std::panic::catch_unwind(|| Sku::new(s.to_owned()));
+    assert_eq!(
+        via_new_owned.ok().as_ref(),
+        parsed.as_ref(),
+        "Sku::new(String) must agree on {s:?}"
+    );
+    assert_eq!(
+        Sku::try_new(s.to_owned()).as_ref(),
+        parsed.as_ref(),
+        "try_new(String) must agree on {s:?}"
+    );
 
     match &parsed {
         Some(sku) => {
@@ -165,10 +217,32 @@ fuzz_target!(|data: &[u8]| {
             // zero-width space must not merge two products' stock.
             let repadded = Sku::try_new(format!(" {expected} ")).expect("non-empty");
             assert_eq!(hash_of(&repadded), hash_of(sku), "equal SKUs hash equal");
-            let mut variants: Vec<Sku> = vec![
-                Sku::try_new(format!("{expected}\u{200b}"))
-                    .expect("ZWSP-suffixed SKU is non-empty"),
+            // Constructed near-miss variants: format chars, a BOM
+            // prefix and a combining mark are part of the identity,
+            // and interior NBSP is not a space. Stripping or folding
+            // any of these (a normalisation "cleanup") would merge
+            // this product's stock with a distinct product's.
+            let mut variant_strs: Vec<String> = vec![
+                format!("{expected}\u{200b}"),
+                format!("\u{feff}{expected}"),
+                format!("{expected}\u{00ad}"),
+                format!("{expected}\u{2060}"),
+                format!("{expected}\u{180e}"),
+                format!("{expected}\u{0301}"),
+                format!("{expected}\u{a0}X"),
+                format!("{expected} X"),
             ];
+            if let Some(pos) = expected.find(' ') {
+                variant_strs.push(format!(
+                    "{}\u{a0}{}",
+                    &expected[..pos],
+                    &expected[pos + 1..]
+                ));
+                variant_strs.push(format!("{}  {}", &expected[..pos], &expected[pos + 1..]));
+            }
+            if let Some(pos) = expected.find('\t') {
+                variant_strs.push(format!("{} {}", &expected[..pos], &expected[pos + 1..]));
+            }
             if let Some(pos) = expected.find(|c: char| c.is_ascii_alphabetic()) {
                 let mut toggled = expected.to_owned();
                 let ch = toggled[pos..].chars().next().expect("char at pos");
@@ -178,7 +252,21 @@ fuzz_target!(|data: &[u8]| {
                     ch.to_ascii_lowercase()
                 };
                 toggled.replace_range(pos..pos + ch.len_utf8(), &flipped.to_string());
-                variants.push(Sku::try_new(toggled).expect("case variant is non-empty"));
+                variant_strs.push(toggled);
+            }
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut variants: Vec<Sku> = Vec::new();
+            for variant in variant_strs {
+                if seen.insert(variant.clone()) {
+                    let parsed_variant =
+                        Sku::try_new(variant.clone()).expect("variant SKU is non-empty");
+                    assert_eq!(
+                        parsed_variant.as_str(),
+                        variant,
+                        "variant must be stored byte-for-byte, never normalised"
+                    );
+                    variants.push(parsed_variant);
+                }
             }
             let mut stock: HashMap<Sku, i64> = HashMap::new();
             stock.insert(sku.clone(), 1);
@@ -210,6 +298,19 @@ fuzz_target!(|data: &[u8]| {
                 serde_json::to_value(sku).expect("SKU to_value"),
                 serde_json::Value::String(expected.to_owned()),
                 "Value form must be exactly the trimmed string"
+            );
+            // Debug names the exact identity (logs/audit trails),
+            // never a folded or redacted form.
+            assert_eq!(format!("{sku:?}"), format!("Sku({expected:?})"));
+            // Map-KEY serialisation is the bare trimmed string and
+            // round-trips to the same key.
+            let keyed: HashMap<Sku, i64> = HashMap::from([(sku.clone(), 7)]);
+            let keyed_json = serde_json::to_string(&keyed).expect("map key serialises");
+            assert_eq!(keyed_json, format!("{{{json}:7}}"), "map-key wire form");
+            assert_eq!(
+                serde_json::from_str::<HashMap<Sku, i64>>(&keyed_json).ok(),
+                Some(keyed),
+                "map-key form must round-trip"
             );
         }
         None => {
@@ -282,6 +383,40 @@ fuzz_target!(|data: &[u8]| {
         parsed.clone().map(Some),
         "map-value door must agree on {s:?}"
     );
+    // The byte and reader doors agree with the string door.
+    assert_eq!(
+        serde_json::from_slice::<Sku>(json_input.as_bytes()).ok(),
+        parsed,
+        "from_slice and try_new must agree on {s:?}"
+    );
+    assert_eq!(
+        serde_json::from_reader::<_, Sku>(json_input.as_bytes()).ok(),
+        parsed,
+        "from_reader and try_new must agree on {s:?}"
+    );
+    // Set door: duplicates collapse to the one identity, and a
+    // blank element refuses the whole set.
+    assert_eq!(
+        serde_json::from_str::<HashSet<Sku>>(&format!("[{json_input},{json_input}]")).ok(),
+        parsed.clone().map(|sku| HashSet::from([sku])),
+        "set door must agree on {s:?}"
+    );
+    // Duplicate wire keys that trim to the same SKU are ONE stock
+    // identity (last value wins) — two entries would split one
+    // product's stock across a padded and a bare key.
+    if let Some(sku) = &parsed {
+        let padded_key = serde_json::to_string(&format!(" {expected} ")).expect("key serialises");
+        let bare_key = serde_json::to_string(expected).expect("key serialises");
+        let dup = format!("{{{padded_key}:1,{bare_key}:2}}");
+        let map: HashMap<Sku, i64> = serde_json::from_str(&dup).expect("duplicate keys parse");
+        assert_eq!(map.len(), 1, "padded/bare duplicate keys must collapse");
+        assert_eq!(map.get(sku), Some(&2), "last duplicate value wins");
+        let dup_rev = format!("{{{bare_key}:2,{padded_key}:1}}");
+        let map_rev: HashMap<Sku, i64> =
+            serde_json::from_str(&dup_rev).expect("duplicate keys parse");
+        assert_eq!(map_rev.len(), 1, "bare/padded duplicate keys must collapse");
+        assert_eq!(map_rev.get(sku), Some(&1), "last duplicate value wins");
+    }
     // Map-KEY door: the key trims and validates like every other
     // door, so a padded key is the same stock identity as the bare
     // SKU and a blank key refuses.

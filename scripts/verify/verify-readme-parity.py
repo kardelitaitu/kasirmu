@@ -28,6 +28,8 @@ Usage:
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import pathlib
 import re
 import shutil
@@ -236,17 +238,51 @@ def self_test() -> tuple[int, int]:
             en.replace("13,000+ Rust test functions", "many Rust tests"), encoding="utf-8")
         case("missing floor claim fails rather than passing silently",
              any("no rounded-floor claim" in p for p in check(root, (13_498, 909))))
+    # Strict argv: an unrecognised argument must REFUSE rc 2 naming it,
+    # before grading or self-testing. The --self-test-plus-unknown case
+    # pins the direction that used to leak: the valid flag let an unknown
+    # companion ride along and the run exited 0, a silent green for a
+    # check nobody ran. A repeated --self-test names the repeat.
+    def refuses(bad_argv: list[str]) -> bool:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = main(bad_argv)
+        text = out.getvalue() + err.getvalue()
+        unknown = [a for a in bad_argv if a != "--self-test"]
+        offender = unknown[0] if unknown else bad_argv[1]
+        return (rc == 2 and "unrecognised argument" in text
+                and offender in text
+                and "assertions" not in text and "actual:" not in text)
+
+    case("unrecognised argv refuses rc 2 naming it, before grading",
+         all(refuses(argv) for argv in (
+             ["--bogus-flag"], ["--self-tset"], ["some-positional"],
+             ["--self-test", "--bogus-flag"],
+             ["--self-test", "--self-test"])))
     return ok, bad
 
 
-def main() -> int:
-    if "--self-test" in sys.argv:
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args == ["--self-test"]:
         ok, bad = self_test()
         print(f"\nverify-readme-parity self-test: {ok + bad} assertions, {bad} failed")
         return 1 if bad else 0
-    unknown = [a for a in sys.argv[1:] if a.startswith("-")]
-    if unknown or len(sys.argv) > 1:
-        print(f"unknown argument(s): {' '.join(sys.argv[1:])} -- usage: verify-readme-parity.py [--self-test]")
+    if args:
+        # Strict argv, never ignored: this gate implements exactly one flag.
+        # Grading the tree under an unrecognised argument -- worst case a
+        # mistyped --self-tset -- returns the ordinary verdict for a check
+        # nobody ran, and on a clean tree that verdict is rc 0. Name the
+        # first argument that is not the one flag (a repeated --self-test
+        # names the repeat), so a valid flag with an unknown companion
+        # points at the companion, not at itself.
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        print(f"verify-readme-parity: REFUSED -- unrecognised argument "
+              f"{offender!r}. This gate implements no such argument.",
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-readme-parity.py "
+              "[--self-test]", file=sys.stderr)
         return 2
     counts = actual_counts(ROOT)
     if counts is None:

@@ -144,6 +144,7 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
         ("t-empty", ""),
         ("t-spaces", "   "),
         ("t-tabs", "\t\n"),
+        ("t-nbsp", "\u{a0}\u{a0}"),
         ("t-padded", " s3cret "),
         ("t-single", "x"),
     ] {
@@ -155,7 +156,7 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
     }
     let repo = TerminalRepository::new(&conn);
 
-    for id in ["t-empty", "t-spaces", "t-tabs"] {
+    for id in ["t-empty", "t-spaces", "t-tabs", "t-nbsp"] {
         assert_eq!(
             repo.get_terminal(id).unwrap().unwrap().terminal_secret,
             None,
@@ -263,6 +264,20 @@ fn get_terminal_refuses_stored_non_boolean_is_active() {
             "{id}: expected Validation on is_active, got {err:?}"
         );
     }
+    // A non-integer stored form is the same tampered material in a
+    // different spelling: it must refuse outright, never be cast to a
+    // boolean (`CAST('true' AS INTEGER)` reads inactive and would
+    // present the secret for a terminal no writer produced).
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES ('t-text', 'POS', 'dev-t-text', 'shared-secret', 'true')",
+        [],
+    )
+    .unwrap();
+    let err = repo.get_terminal("t-text").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Namespace(_)) && format!("{err}").contains("is_active"),
+        "text is_active must refuse naming the column, got {err:?}"
+    );
     conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
 }
@@ -333,7 +348,10 @@ fn get_terminal_surfaces_database_failure() {
 /// accept) must resolve nothing, while a stored id that itself
 /// carries a `%` still exact-matches only itself. The core twin
 /// (`Store::get_terminal`) matches with `=` under the column's
-/// BINARY collation; this door must not be looser.
+/// BINARY collation; this door must not be looser. The id is a bound
+/// parameter, never interpolated into the statement: a quote-bearing
+/// spelling that would widen an interpolated `WHERE` clause to every
+/// row resolves nothing either.
 #[test]
 fn get_terminal_matches_id_exactly_never_as_pattern() {
     let conn = fresh();
@@ -350,7 +368,16 @@ fn get_terminal_matches_id_exactly_never_as_pattern() {
     }
     let repo = TerminalRepository::new(&conn);
 
-    for pattern in ["%", "_", "t_1", "t%", "T-1", "A"] {
+    for pattern in [
+        "%",
+        "_",
+        "t_1",
+        "t%",
+        "T-1",
+        "A",
+        "' OR '1'='1",
+        "t-1' OR '1'='1' --",
+    ] {
         assert!(
             repo.get_terminal(pattern).unwrap().is_none(),
             "pattern/case-variant id {pattern:?} must resolve no terminal"
@@ -517,10 +544,20 @@ fn embedded_manifest_declares_only_the_terminal_namespace() {
     use kasirmu_core::db::namespaced::Grants;
 
     let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
-    assert_eq!(manifest["id"], "terminal");
+    // The whole declaration is pinned, not just the grant-bearing
+    // fields: permissions and dependencies are governance surface too,
+    // and a silent edit there must be a deliberate, reviewed change.
     assert_eq!(
-        manifest["capabilities"],
-        serde_json::json!(["read:terminal", "write:terminal"])
+        manifest,
+        serde_json::json!({
+            "id": "terminal",
+            "name": "Terminal",
+            "version": "1.0.0",
+            "description": "Terminal management module: POS device registration, heartbeat/ping tracking, device configuration.",
+            "dependencies": [],
+            "permissions": ["terminal:view", "terminal:edit"],
+            "capabilities": ["read:terminal", "write:terminal"],
+        })
     );
     assert!(
         Grants::from_manifest_json(OWNER, MANIFEST)
@@ -533,4 +570,97 @@ fn embedded_manifest_declares_only_the_terminal_namespace() {
     let repo = TerminalRepository::new(&conn);
     assert_eq!(repo.ns.owner(), OWNER);
     assert!(repo.ns.grants().modules().is_empty());
+}
+
+/// The secret projection is exact for every stored row the door
+/// answers, active or not: a deactivated terminal still projects its
+/// stored secret alongside `is_active = false` (the core twin
+/// projects the full row the same way), so a caller checking a
+/// presented credential can tell "deactivated terminal, correct
+/// secret" from "unknown or uncredentialed terminal" instead of
+/// treating a switched-off register as safe to reprovision. And a
+/// symbol-only secret is credential material, not absence: the core
+/// create/update doors land any non-blank secret verbatim, so
+/// reading one back as `None` would present a credentialed terminal
+/// as uncredentialed, where a blank presentation could match.
+#[test]
+fn get_terminal_projects_secret_exactly_inactive_and_symbol_only() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-inactive', 'POS-off', 'dev-off', 'off-secret', 0),
+                ('t-symbols', 'POS-sym', 'dev-sym', '!!-??', 1)",
+        [],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    let inactive = repo.get_terminal("t-inactive").unwrap().unwrap();
+    assert!(!inactive.is_active);
+    assert_eq!(
+        inactive.terminal_secret.as_deref(),
+        Some("off-secret"),
+        "a deactivated terminal still projects its stored secret"
+    );
+    assert_eq!(
+        repo.get_terminal("t-symbols")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("!!-??"),
+        "a symbol-only secret is credential material, kept verbatim"
+    );
+}
+
+/// A stored value of the wrong SQLite type is tampered/restored
+/// material in every projected column, not just `is_active`: a REAL
+/// flag, or a BLOB where the writers land TEXT (name, device
+/// identity, secret, metadata, timestamps), must refuse outright
+/// naming the column, never be cast into a plausible terminal — a
+/// cast secret presents a garbled credential as the stored one, and
+/// a cast name/device identity attributes the secret to a register
+/// no writer produced. Same refusal shape as the text `is_active`
+/// pin above.
+#[test]
+fn get_terminal_refuses_mistyped_stored_columns() {
+    let conn = fresh();
+    // The boolean CHECK refuses planting is_active = 1.5; bypass it
+    // to prove the read door still refuses a tampered/restored row.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute_batch(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-real-flag', 'POS', 'dev-real', 'shared-secret', 1.5);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-blob-name', x'504f53', 'dev-blob-name', 'shared-secret', 1);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-blob-device', 'POS', x'6465762d31', 'shared-secret', 1);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+         VALUES ('t-blob-secret', 'POS', 'dev-blob-secret', x'733363726574', 1);
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, metadata)
+         VALUES ('t-blob-metadata', 'POS', 'dev-blob-meta', 'shared-secret', 1, x'7b7d');
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, created_at)
+         VALUES ('t-blob-created', 'POS', 'dev-blob-created', 'shared-secret', 1, x'32303236');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for (id, column) in [
+        ("t-real-flag", "is_active"),
+        ("t-blob-name", "name"),
+        ("t-blob-device", "device_id"),
+        ("t-blob-secret", "terminal_secret"),
+        ("t-blob-metadata", "metadata"),
+        ("t-blob-created", "created_at"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Namespace(_) | TerminalError::Db(_))
+                && format!("{err}").contains(column),
+            "{id}: mistyped {column} must refuse naming the column, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
 }

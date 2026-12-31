@@ -61,11 +61,22 @@ export function EdcTerminalsCard({
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
 
+  // Sequence guard for the list read, same shape as ShiftBar's loadSeq: the
+  // read is scoped to the session, so an answer for a previous session that
+  // lands after a switch must not replace the current register -- its row
+  // ids feed edit, delete and set-default writes under the new session. A
+  // superseded failure likewise must not toast over, or clear the loading
+  // state of, the read that replaced it.
+  const loadSeq = useRef(0);
+
   const fetchTerminals = useCallback(async () => {
     if (!sessionToken) return;
+    const seq = ++loadSeq.current;
+    const stale = () => loadSeq.current !== seq;
     setLoading(true);
     try {
       const list = await listEdcTerminalsScoped(sessionToken);
+      if (stale()) return;
       // Defend the state at the boundary: the render path reads
       // `terminals.length` and `terminals.map` unguarded in the render below, so a
       // backend that answers with a null/undefined body — or a caller whose
@@ -74,12 +85,13 @@ export function EdcTerminalsCard({
       // shape out of React state instead of scattering `?.` through the JSX.
       setTerminals(Array.isArray(list) ? list : []);
     } catch (err) {
+      if (stale()) return;
       addToast({
         message: plainErrorMessage(err, l10n.getString('settings-edc-load-failed')),
         type: 'error',
       });
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }, [sessionToken, addToast, l10n]);
 

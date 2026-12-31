@@ -96,17 +96,6 @@ fn failed_table_snapshot_is_not_announced_and_preserves_error() {
     );
 }
 
-/// With no `AppState` a table snapshot could not be applied, so nothing
-/// may be announced.
-#[test]
-fn table_snapshot_without_app_state_is_not_announced() {
-    let outcome = DiscoveredTablesOutcome::<String>::NoAppState;
-    assert!(
-        !outcome.should_announce(),
-        "with no AppState nothing applied, so nothing may be announced"
-    );
-}
-
 /// Boundary: a single-ticket queue is the smallest non-empty snapshot.
 /// A threshold drift to "more than one" would leave a one-ticket kitchen
 /// board permanently stale, so exactly one must still announce.

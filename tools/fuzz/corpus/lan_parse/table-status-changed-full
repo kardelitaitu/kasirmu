@@ -1,0 +1,1 @@
+{"type":"table.status_changed","table":{"id":"t1","name":"Table 1","capacity":4,"pos_x":10.5,"pos_y":20.0,"shape":"rectangle","width":8.0,"height":6.0,"status":"occupied","active_sale_id":"s1","section":"Indoor","active":true,"sort_order":1,"created_at":"2026-12-30T00:00:00Z","updated_at":"2026-12-30T00:00:00Z"},"occurred_at":"2026-12-30T00:00:00Z"}

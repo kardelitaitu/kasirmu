@@ -1,0 +1,8 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+description = "café ☕"
+author = "Renée"
+
+[capabilities]
+scripts = ["café.lua"]

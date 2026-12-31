@@ -58,6 +58,32 @@ pub use repository::CurrencyRepository;
 // Re-export key currency/exchange domain type from foundation.
 pub use foundation::money::Currency;
 
+/// Canonical form of a package customer's carried currency code, or
+/// `None` when the package carries none (blank).
+///
+/// The code labels the customer's carried `total_spent_minor`, so the
+/// kasirpkg import doors (CLI and bridge twins) must never store it
+/// verbatim: a carried code is canonicalised through the typed
+/// [`Currency`] door (trimmed, uppercased), and a non-blank code no
+/// reader can parse is refused naming the customer, instead of landing
+/// beside the balance in a currency that does not exist. A blank code
+/// is not refused here: each import door resolves it from its store's
+/// `currency.default`, rather than a hardcoded fallback re-denominating
+/// the imported balance. The error is the door-ready refusal message.
+pub fn customer_currency_code(id: &str, raw: &str) -> Result<Option<String>, String> {
+    let Some(code) = foundation::identity::trimmed_identity_ref(Some(raw)) else {
+        return Ok(None);
+    };
+    code.parse::<Currency>()
+        .map(|parsed| Some(parsed.to_string()))
+        .map_err(|_| {
+            format!(
+                "package customer {id} carries invalid currency ({raw:?}); \
+                 a customer currency must be a three-letter code. Nothing was imported."
+            )
+        })
+}
+
 use std::fmt::Debug;
 
 use foundation::contracts::{Module, ModuleResult};

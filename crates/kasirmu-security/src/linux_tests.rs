@@ -29,9 +29,12 @@ struct FakeBackend {
 }
 
 impl SecretServiceBackend for FakeBackend {
-    fn search_items(&self, attrs: &HashMap<String, String>) -> Result<Vec<String>, SecurityError> {
+    fn search_items(
+        &self,
+        attrs: &HashMap<String, String>,
+    ) -> Result<(Vec<String>, Vec<String>), SecurityError> {
         let name = attrs.get("oz-pos-name").cloned().unwrap_or_default();
-        Ok(self
+        let unlocked = self
             .state
             .lock()
             .unwrap()
@@ -39,7 +42,8 @@ impl SecretServiceBackend for FakeBackend {
             .iter()
             .filter(|(_, item_name, ..)| *item_name == name)
             .map(|(path, ..)| path.clone())
-            .collect())
+            .collect();
+        Ok((unlocked, Vec::new()))
     }
 
     fn open_session(&self) -> Result<String, SecurityError> {
@@ -154,7 +158,7 @@ fn linux_overwrite_leaves_exactly_one_item() {
 
     // SEC-9: a superseded item must be gone, not shadowed by a duplicate.
     assert_eq!(
-        k.backend.search_items(&attributes(&name)).unwrap().len(),
+        k.backend.search_items(&attributes(&name)).unwrap().0.len(),
         1,
         "an overwrite must leave exactly one item for the name"
     );
@@ -345,7 +349,7 @@ fn dbus_adapter_roundtrips_against_a_fake_secret_service() {
     // Overwrite through the wire: delete-then-create leaves one item.
     set_and_verify(&k, &name, "replacement");
     assert_eq!(
-        k.backend.search_items(&attributes(&name)).unwrap().len(),
+        k.backend.search_items(&attributes(&name)).unwrap().0.len(),
         1,
         "SEC-9 over the wire: no shadow duplicate"
     );

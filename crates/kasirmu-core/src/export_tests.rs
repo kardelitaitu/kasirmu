@@ -777,18 +777,34 @@ fn a_custom_report_filters_in_store_local_days() {
 #[test]
 fn custom_report_refuses_an_unknown_column_instead_of_dropping_it() {
     // The column whitelist filtered with `filter_map` and simply DROPPED
-    // anything it did not recognise. A caller asking for `currency` on the
-    // `sales` dataset therefore got a successful response with the column
-    // silently gone — the export reads as complete while missing the very
-    // field a money column needs to be interpretable, which is how
-    // `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` produced a currency-less file. A
-    // request naming a column the dataset does not have is a caller error and
-    // must be refused, not quietly narrowed.
+    // anything it did not recognise, so a caller asking for a column the
+    // dataset lacked got a successful response with the column silently
+    // gone — the export reads as complete while missing a named field,
+    // which is how `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` produced a
+    // currency-less file. A request naming a column the dataset does not
+    // have is a caller error and must be refused, not quietly narrowed.
+    // (`currency` itself is supported now, beside `total_minor`, so the
+    // money column can be denominated; the near-miss spelling is not.)
     let conn = migrations::fresh_db();
     let s = Store::new(&conn);
+    let denominated = s
+        .build_custom_report(CustomReportRequest {
+            dataset: "sales".to_string(),
+            columns: vec![
+                "id".to_string(),
+                "total_minor".to_string(),
+                "currency".to_string(),
+            ],
+            start_date: None,
+            end_date: None,
+            limit: None,
+            offset: None,
+        })
+        .unwrap();
+    assert_eq!(denominated.columns, vec!["id", "total_minor", "currency"]);
     let req = CustomReportRequest {
         dataset: "sales".to_string(),
-        columns: vec!["id".to_string(), "currency".to_string()],
+        columns: vec!["id".to_string(), "currencies".to_string()],
         start_date: None,
         end_date: None,
         limit: None,

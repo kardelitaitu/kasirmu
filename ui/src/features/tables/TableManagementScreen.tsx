@@ -84,6 +84,30 @@ const STATUS_LABEL_IDS: Record<string, string> = {
   cleaning: 'tables-cleaning',
 };
 
+/**
+ * Parse a held cart's stored record, or `null` when it is not one.
+ *
+ * `cart_data` is written as a JSON object by every screen that parks a tab.
+ * Anything else -- unparseable text, a JSON array, a bare scalar -- is a
+ * record this screen cannot read, NOT an empty tab. The move/merge/seat
+ * handlers below replace the stored record and then delete the original, so
+ * treating an unreadable record as `{}` held an empty cart at the stored
+ * total and destroyed the only copy of the lines: money remained, the items
+ * it was for did not. Those handlers refuse on `null` before any write,
+ * the same contract the seat handler already had for a failed read
+ * (RESERVATION-SEAT-READ-FAILS-OPEN-01).
+ */
+function parseHeldCartRecord(cartData: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(cartData);
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface TableManagementScreenProps {
   /** Optional callback when a table is selected for assigning to the active cart / order. */
   onSelectTable?: (tableName: string) => void;
@@ -1619,6 +1643,21 @@ interface FloorTableButtonProps {
   handlePointerUpResize: (e: React.PointerEvent, t: Table) => Promise<void>;
 }
 
+
+/**
+ * Accessible name for a floor table. Capacity is folded in: the visible
+ * badge is abbreviated ("12p") and aria-hidden, so without this
+ * assistive tech never hears the seat count.
+ */
+function floorTableAriaLabel(
+  t: Table,
+  l10n: L10n,
+  statusLabel: (status: string) => string,
+): string {
+  const base = l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) });
+  return t.capacity > 0 ? `${base}, ${t.capacity} seats` : base;
+}
+
 function FloorTableButton(props: FloorTableButtonProps) {
   const { t, bill, reservation, joinedTable, arrangeMode, draggingTableId, arrangeSelectedTableId, pendingId, l10n, statusLabel, setArrangeSelectedTableId, openDetail, handlePointerDownTable, handlePointerMoveTable, handlePointerUpTable, handlePointerDownResize, handlePointerMoveResize, handlePointerUpResize } = props;
   const shape = t.shape || 'circle';
@@ -1669,16 +1708,7 @@ function FloorTableButton(props: FloorTableButtonProps) {
       left: `${t.pos_x}%`, top: `${t.pos_y}%`,
       width: `${w}%`, height: `${h}%`,
     }}
-    aria-label={
-      t.capacity > 0
-        // Capacity is folded into the button's name: the visible badge is
-        // abbreviated ("12p") and the span carrying it is aria-hidden, so
-        // without this assistive tech never hears the seat count at all.
-        // It used to ride a native `title` on that span, which the browser
-        // renders unlocalized and on top of the app's own tooltip.
-        ? l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) }) + ', ' + t.capacity + ' seats'
-        : l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) })
-    }
+    aria-label={floorTableAriaLabel(t, l10n, statusLabel)}
   >
     <FloorTableButtonContent t={t} bill={bill} reservation={reservation} joinedTable={joinedTable} elapsedMinutes={elapsedMinutes} isSlaWarn={isSlaWarn} isSlaCritical={isSlaCritical} isArrangeSelected={isArrangeSelected} l10n={l10n} statusLabel={statusLabel} handlePointerDownResize={handlePointerDownResize} handlePointerMoveResize={handlePointerMoveResize} handlePointerUpResize={handlePointerUpResize} />
   </Button>
@@ -2339,6 +2369,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const mergingTableRef = useRef(false);
   const [reserveModal, setReserveModal] = useState<TableReservationModalState | null>(null);
   const [reservingTable, setReservingTable] = useState(false);
+  const reservingTableRef = useRef(false);
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -2923,6 +2954,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     try {
       const full = await getHeldCartScoped(sessionToken, activeBill.id);
       if (!full) throw new Error('Held cart not found');
+      if (!parseHeldCartRecord(full.cart_data)) {
+        // Refuse before any write: holding a replacement built from an
+        // unreadable record and deleting the original loses the lines.
+        addToast({ message: l10n.getString('tables-toast-tab-unreadable'), type: 'error' });
+        return;
+      }
 
       // CREATE FIRST, DELETE SECOND — the order is the whole fix.
       //
@@ -3018,6 +3055,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         getHeldCartScoped(sessionToken, destBill.id),
       ]);
       if (!srcFull || !destFull) throw new Error('Held carts not found');
+      if (!parseHeldCartRecord(srcFull.cart_data) || !parseHeldCartRecord(destFull.cart_data)) {
+        // Refuse before any write: merging from an unreadable record
+        // drops that tab's lines and deletes both originals.
+        addToast({ message: l10n.getString('tables-toast-tab-unreadable'), type: 'error' });
+        return;
+      }
 
       // PRICE FIRST, BEFORE ANY WRITE. A merge keeps only the DESTINATION tab's
       // percentage configuration (destParsed below), so two tabs that price
@@ -3088,6 +3131,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     }
   }, [mergeTableModal, selectedMergeDestTableId, sessionToken, activeTableList, getTableBill, loadTables, addToast, l10n, closeDetail, storeCurrency]);
 
+
   const handleConfirmReservation = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
@@ -3097,13 +3141,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // submit ran `holdCartScoped` TWICE, leaving two open bills against one table.
       // (All three numbers this note carried had drifted onto unrelated statements:
       // a closing `</div>`, the modal backdrop, and a `parseInt` in another handler.)
-      // Same shape and same reason as `handleSaveTableModal` above.
-      if (reservingTable) return;
+      // Same shape and same reason as `handleSaveTableModal` above. The
+      // guard is the ref, not the `reservingTable` state: state commits on
+      // the next render, so a second submit in the same batch still reads
+      // it false and both runs would write a reservation bill.
+      if (reservingTableRef.current) return;
       if (!sessionToken) {
         addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
         return;
       }
       if (!reserveModal || !reserveModal.guestName.trim()) return;
+      reservingTableRef.current = true;
       setReservingTable(true);
       try {
         const table = reserveModal.table;
@@ -3172,10 +3220,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           type: 'error',
         });
       } finally {
+        reservingTableRef.current = false;
         setReservingTable(false);
       }
     },
-    [reserveModal, reservingTable, sessionToken, l10n, addToast, loadTables, storeCurrency],
+    [reserveModal, sessionToken, l10n, addToast, loadTables, storeCurrency],
   );
 
   const handleSeatReservedGuests = useCallback(
@@ -3224,6 +3273,18 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             // Refresh the plan for the same reason the catch below does: the operator
             // has just been told the screen could not read the reservation, and the
             // plan they are looking at may be stale in the same way.
+            await loadTables();
+            return;
+          }
+          if (!parseHeldCartRecord(resFull.cart_data)) {
+            // The row read fine but its record is not readable -- the same
+            // refusal as a failed read above, for the same reason: seating
+            // blind parks an empty tab at the stored total and deletes the
+            // reservation that carried the pre-order.
+            addToast({
+              message: l10n.getString('tables-toast-reservation-unreadable'),
+              type: 'error',
+            });
             await loadTables();
             return;
           }
@@ -3351,12 +3412,27 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // describe reality again and makes a retry send the ORIGINAL position.
         const origin = dragOriginPos.current;
         if (origin) {
-          const restored: Table = { ...currentTable, pos_x: origin.pos_x, pos_y: origin.pos_y };
-          setTables((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
-          setTablePool((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
-          tablesRef.current = tablesRef.current.map((item) =>
-            item.id === restored.id ? restored : item,
-          );
+          // Restore the position ONLY while the row still carries this
+          // drag's geometry. A newer arrange edit that landed while the
+          // drag write was in flight wrote the WHOLE row (dropped position
+          // included) and the backend accepted it, so rolling back over it
+          // would resurrect the pre-drag row over a landed edit and make
+          // the plan disagree with the server -- the same guard
+          // rollbackArrangeGeometry applies to inspector edits. Spreading
+          // the CURRENT item also keeps any status/name change that
+          // arrived meanwhile.
+          const restore = (item: Table): Table =>
+            item.id === currentTable.id &&
+            item.pos_x === currentTable.pos_x &&
+            item.pos_y === currentTable.pos_y &&
+            item.shape === currentTable.shape &&
+            item.width === currentTable.width &&
+            item.height === currentTable.height
+              ? { ...item, pos_x: origin.pos_x, pos_y: origin.pos_y }
+              : item;
+          setTables((prev) => prev.map(restore));
+          setTablePool((prev) => prev.map(restore));
+          tablesRef.current = tablesRef.current.map(restore);
         }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
@@ -3428,9 +3504,21 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       } catch (err) {
         const origin = resizeOriginDim.current;
         if (origin) {
-          const restored = { ...currentTable, width: origin.width, height: origin.height };
-          setTables((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
-          setTablePool((prev) => prev.map((item) => (item.id === restored.id ? restored : item)));
+          // Same guard as the drag rollback above: restore the size only
+          // while the row still carries this resize's geometry, so a
+          // newer landed edit is never rolled back over.
+          const restore = (item: Table): Table =>
+            item.id === currentTable.id &&
+            item.pos_x === currentTable.pos_x &&
+            item.pos_y === currentTable.pos_y &&
+            item.shape === currentTable.shape &&
+            item.width === currentTable.width &&
+            item.height === currentTable.height
+              ? { ...item, width: origin.width, height: origin.height }
+              : item;
+          setTables((prev) => prev.map(restore));
+          setTablePool((prev) => prev.map(restore));
+          tablesRef.current = tablesRef.current.map(restore);
         }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),

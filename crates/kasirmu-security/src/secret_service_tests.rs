@@ -21,6 +21,8 @@ struct FakeState {
     fail: Option<Stage>,
     /// Every create the logic attempted, in order: (collection, session, name, value).
     creates: Vec<(String, String, String, String)>,
+    /// Paths search reports in the locked partition.
+    locked: std::collections::HashSet<String>,
 }
 
 /// In-memory [`SecretServiceBackend`] reproducing the service behaviours
@@ -48,6 +50,12 @@ impl FakeBackend {
         path
     }
 
+    fn seed_locked(&self, name: &str, bytes: Vec<u8>) -> String {
+        let path = self.seed(name, bytes);
+        self.state.lock().unwrap().locked.insert(path.clone());
+        path
+    }
+
     fn item_count(&self, name: &str) -> usize {
         self.state
             .lock()
@@ -71,17 +79,24 @@ impl FakeBackend {
 }
 
 impl SecretServiceBackend for FakeBackend {
-    fn search_items(&self, attrs: &HashMap<String, String>) -> Result<Vec<String>, SecurityError> {
+    fn search_items(
+        &self,
+        attrs: &HashMap<String, String>,
+    ) -> Result<(Vec<String>, Vec<String>), SecurityError> {
         self.check(Stage::Search)?;
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
-            .items
-            .iter()
-            .filter(|(_, item_attrs, ..)| item_attrs == attrs)
-            .map(|(path, ..)| path.clone())
-            .collect())
+        let state = self.state.lock().unwrap();
+        let mut unlocked = Vec::new();
+        let mut locked = Vec::new();
+        for (path, item_attrs, ..) in &state.items {
+            if item_attrs == attrs {
+                if state.locked.contains(path) {
+                    locked.push(path.clone());
+                } else {
+                    unlocked.push(path.clone());
+                }
+            }
+        }
+        Ok((unlocked, locked))
     }
 
     fn open_session(&self) -> Result<String, SecurityError> {
@@ -344,4 +359,82 @@ fn legacy_blank_item_reads_as_absent() {
     }
     fake.seed("acct", b" pad ".to_vec());
     assert_eq!(get_secret(&fake, "acct").unwrap(), Some(" pad ".into()));
+}
+
+/// A locked matching item is present-but-unreadable, never absent.
+/// Reading it as absence lets `resolve_install_key` mint and store a
+/// fresh install key over rows the locked key decrypts; writing past
+/// it creates a shadow duplicate; deleting past it reports "already
+/// gone" while the secret remains. All three doors refuse, mutate
+/// nothing, and a locked item under another name changes nothing.
+#[test]
+fn locked_item_refuses_get_set_and_delete_without_mutation() {
+    let fake = FakeBackend::default();
+    fake.seed_locked("api-key", b"real-secret".to_vec());
+    fake.seed_locked("other", b"keep".to_vec());
+
+    let message = key_unavailable(get_secret(&fake, "api-key"));
+    assert!(message.contains("locked"), "got: {message}");
+
+    let message = key_unavailable(set_secret(&fake, "api-key", "replacement"));
+    assert!(message.contains("locked"), "got: {message}");
+    assert!(fake.creates().is_empty(), "no create past a locked item");
+    assert_eq!(fake.item_count("api-key"), 1);
+
+    let message = key_unavailable(delete_secret(&fake, "api-key"));
+    assert!(message.contains("locked"), "got: {message}");
+    assert_eq!(fake.item_count("api-key"), 1, "locked item survives");
+
+    // A locked item under a different name is not this name's problem.
+    assert_eq!(get_secret(&fake, "missing").unwrap(), None);
+
+    // Locked + unlocked duplicates are ambiguous: refuse rather than
+    // return whichever unlocked value search happened to list first.
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"stale".to_vec());
+    fake.seed_locked("api-key", b"real-secret".to_vec());
+    let message = key_unavailable(get_secret(&fake, "api-key"));
+    assert!(message.contains("locked"), "got: {message}");
+    assert_eq!(fake.item_count("api-key"), 2);
+}
+
+/// Duplicate UNLOCKED items are the unlocked twin of the locked case
+/// above: search order is the service's, not a version order, so picking
+/// `items.first()` returns whichever value happens to be listed first.
+/// For the install key that is a coin flip between the key that
+/// decrypts existing rows and a stale shadow. Differing duplicates
+/// must refuse (mutating nothing, so set/delete can still heal by
+/// removing every match); identical duplicates carry no ambiguity in
+/// value and read normally.
+#[test]
+fn duplicate_unlocked_items_refuse_get_only_when_values_differ() {
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"stale-shadow".to_vec());
+    fake.seed("api-key", b"real-secret".to_vec());
+
+    let message = key_unavailable(get_secret(&fake, "api-key"));
+    assert!(message.contains("duplicate"), "got: {message}");
+    assert!(
+        !message.contains("stale-shadow") && !message.contains("real-secret"),
+        "refusal must not leak either value: {message}"
+    );
+    assert_eq!(fake.item_count("api-key"), 2, "refusal mutates nothing");
+    assert!(fake.creates().is_empty());
+
+    // A blank duplicate beside a real one is still differing: reading
+    // the blank as absent would mint over the real secret.
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"   ".to_vec());
+    fake.seed("api-key", b"real-secret".to_vec());
+    let message = key_unavailable(get_secret(&fake, "api-key"));
+    assert!(message.contains("duplicate"), "got: {message}");
+
+    // Identical duplicates are unambiguous in value.
+    let fake = FakeBackend::default();
+    fake.seed("api-key", b"same-secret".to_vec());
+    fake.seed("api-key", b"same-secret".to_vec());
+    assert_eq!(
+        get_secret(&fake, "api-key").unwrap().as_deref(),
+        Some("same-secret")
+    );
 }

@@ -2884,6 +2884,71 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     expect(tableButton().style.height).toBe('10%');
   });
 
+  it('does not roll back over a newer inspector edit when the drag write is refused late', async () => {
+    // The drag write stays in flight while the operator steps the width up in
+    // the inspector. That second write carries the WHOLE row -- the dropped
+    // position included -- and the backend accepts it, so the server now
+    // holds the new position AND the new width. When the drag write is then
+    // refused, its rollback must not resurrect the pre-drag row over the
+    // edit that landed (the guard rollbackArrangeGeometry already applies
+    // to inspector edits; the drag/resize rollbacks replaced the whole row).
+    await enterArrange(makeTable({ shape: 'rectangle', width: 8, height: 10, pos_x: 10, pos_y: 20 }));
+    // Armed after entry: selecting the table in arrange mode already
+    // persists once (pointer-up with no move), and that write must not be
+    // the deferred one.
+    mockUpdateTable.mockClear();
+    let rejectDrag: ((err: Error) => void) | undefined;
+    mockUpdateTable.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectDrag = reject; }),
+    );
+
+    fireEvent.pointerDown(tableButton(), { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(tableButton(), { clientX: 400, clientY: 300, pointerId: 1 });
+    fireEvent.pointerUp(tableButton(), { clientX: 400, clientY: 300, pointerId: 1 });
+    await waitFor(() => expect(mockUpdateTable).toHaveBeenCalledTimes(1));
+    expect(tableButton().style.left).toBe('50%');
+
+    await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
+    await waitFor(() => expect(tableButton().style.width).toBe('10%'));
+    expect(mockUpdateTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 't-1', pos_x: 50, width: 10 }),
+    );
+
+    await act(async () => { rejectDrag?.(new Error('locked')); });
+    await waitFor(() => expect(document.querySelectorAll('.toast--error').length).toBeGreaterThan(0));
+    // The landed inspector edit (and the position its whole-row write
+    // carried to the server) survives the late drag refusal.
+    expect(tableButton().style.width).toBe('10%');
+    expect(tableButton().style.left).toBe('50%');
+  });
+
+  it('does not roll back over a newer inspector edit when the resize write is refused late', async () => {
+    await enterArrange(makeTable({ shape: 'rectangle', width: 8, height: 10 }));
+    mockUpdateTable.mockClear();
+    let rejectResize: ((err: Error) => void) | undefined;
+    mockUpdateTable.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => { rejectResize = reject; }),
+    );
+
+    const handle = screen.getByTestId('tables-resize-handle-Table 1');
+    fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    fireEvent.pointerUp(handle, { clientX: 300, clientY: 300, pointerId: 1 });
+    await waitFor(() => expect(mockUpdateTable).toHaveBeenCalledTimes(1));
+    expect(tableButton().style.width).toBe('34%');
+
+    await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
+    await waitFor(() => expect(tableButton().style.width).toBe('36%'));
+    expect(mockUpdateTable).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: 't-1', width: 36, height: 40 }),
+    );
+
+    await act(async () => { rejectResize?.(new Error('locked')); });
+    await waitFor(() => expect(document.querySelectorAll('.toast--error').length).toBeGreaterThan(0));
+    expect(tableButton().style.width).toBe('36%');
+    expect(tableButton().style.height).toBe('40%');
+  });
+
   it('keeps a circle square while growing it from the inspector', async () => {
     await enterArrange(makeTable({ shape: 'circle', width: 10, height: 10 }));
     await userEvent.click(screen.getByTestId('tables-arrange-width-inc'));
@@ -3685,7 +3750,7 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
     expect(screen.queryByTestId('tables-move-confirm-btn')).toBeNull();
   });
 
-  it('merges two tabs whose stored cart payloads are not JSON', async () => {
+  it('refuses to merge two tabs whose stored cart payloads are not JSON', async () => {
     const table1 = occupiedTable('t-1', 'Table 1');
     const table2 = occupiedTable('t-2', 'Table 2');
     mockListTables.mockResolvedValue([table1, table2]);
@@ -3698,7 +3763,7 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
         ? heldCart('bill-1', 'Table 1', 25000, 'not-json')
         : heldCart('bill-2', 'Table 2', 50000, '{oops'),
     ));
-    renderScreen();
+    renderScreenWithToasts();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
     await userEvent.click(screen.getByText('Table 1').closest('button')!);
     await waitFor(() => expect(screen.getByTestId('tables-merge-table-btn')).toBeDefined());
@@ -3707,24 +3772,24 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
 
     await userEvent.click(screen.getByTestId('tables-merge-confirm-btn'));
 
-    // Both parses fall back to an empty object, so the merge still lands with the two
-    // totals and no line data — it must not throw on the corrupt payloads.
+    // Neither payload is a readable record. Falling back to empty objects
+    // held a combined tab at 75000 with NO lines and deleted both originals;
+    // the refusal writes nothing and both tabs stay where they were.
     await waitFor(() =>
-      expect(mockHoldCart).toHaveBeenCalledWith(
-        expect.objectContaining({ label: 'Table 2', total_minor: 75000, item_count: 0 }),
-      ),
+      expect(document.body.textContent).toContain('Could not read this tab'),
     );
-    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
-    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-2');
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockReleaseTable).not.toHaveBeenCalled();
   });
 
-  it('moves a tab whose stored cart payload is not JSON', async () => {
+  it('refuses to move a tab whose stored cart payload is not JSON', async () => {
     const table1 = occupiedTable('t-1', 'Table 1');
     const table2 = makeTable({ id: 't-2', name: 'Table 2', status: 'available' });
     mockListTables.mockResolvedValue([table1, table2]);
     mockListOpenBills.mockResolvedValue([openBill('bill-1', 'Table 1', 25000)]);
     mockGetHeldCart.mockResolvedValue(heldCart('bill-1', 'Table 1', 25000, 'not-json'));
-    renderScreen();
+    renderScreenWithToasts();
     await waitFor(() => expect(screen.getByText('Table 1')).toBeDefined());
     await userEvent.click(screen.getByText('Table 1').closest('button')!);
     await waitFor(() => expect(screen.getByTestId('tables-move-table-btn')).toBeDefined());
@@ -3733,14 +3798,16 @@ it('closes the manage-sections dialog, backs out of a rename, and refuses a sect
 
     await userEvent.click(screen.getByTestId('tables-move-confirm-btn'));
 
-    // The unreadable payload falls back to an empty object; the move still lands and the
-    // bill keeps the totals the read reported.
+    // The unreadable payload is not an empty tab: holding a replacement at
+    // the stored total and deleting the original would keep the money and
+    // lose the lines. Refuse before any write.
     await waitFor(() =>
-      expect(mockHoldCart).toHaveBeenCalledWith(
-        expect.objectContaining({ label: 'Table 2', total_minor: 25000 }),
-      ),
+      expect(document.body.textContent).toContain('Could not read this tab'),
     );
-    expect(mockDeleteHeldCart).toHaveBeenCalledWith('bill-1');
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockReleaseTable).not.toHaveBeenCalled();
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
   });
 
 // ── Round 208: the two ref re-entry guards ────────────────────────────────

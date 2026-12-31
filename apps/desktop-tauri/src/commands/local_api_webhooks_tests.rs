@@ -878,6 +878,54 @@ async fn delivery_log_door_is_bounded_ordered_and_branch_scoped() {
 }
 
 #[tokio::test]
+async fn delivery_log_hides_rows_whose_endpoint_is_bound_elsewhere() {
+    // Twin of the requeue refusal: the log authorizes the store DB
+    // being read, but a row in store-1 naming a store-b endpoint
+    // (migration, restored backup, writer drift) is another
+    // branch's delivery metadata and must not list for a
+    // store-1-only reader, filtered or not. An orphaned row stays:
+    // delete retains dead letters for the log, and no other branch
+    // claims a deleted endpoint. Foreign rows must not crowd own
+    // rows out of a small limit either.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let own = seed(&state, "store-1").await;
+    let foreign = seed(&state, "store-b").await;
+    for (id, endpoint, at) in [
+        (
+            "del-own",
+            own.endpoint.id.as_str(),
+            "2026-12-30T12:00:00.000Z",
+        ),
+        ("del-orphaned", "endpoint-gone", "2026-12-30T12:01:00.000Z"),
+        (
+            "del-mismatched",
+            foreign.endpoint.id.as_str(),
+            "2026-12-30T12:02:00.000Z",
+        ),
+    ] {
+        seed_delivery_row(&state, "store-1", id, endpoint, "dead_letter", at).await;
+    }
+    let log = list_webhook_deliveries_door(&state, "branch-token", "store-1", None, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        log.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-orphaned", "del-own"]
+    );
+    let filtered = list_webhook_deliveries_door(
+        &state,
+        "branch-token",
+        "store-1",
+        Some(foreign.endpoint.id.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(filtered.is_empty(), "{filtered:?}");
+}
+
+#[tokio::test]
 async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
     let app = webhook_app().await;
     let state = app.state::<crate::state::AppState>();
@@ -962,6 +1010,58 @@ async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
     assert_eq!(
         delivery_status(&state, "store-b", "del-foreign").await,
         "dead_letter"
+    );
+}
+
+#[tokio::test]
+async fn requeue_refuses_a_delivery_whose_endpoint_is_bound_elsewhere_or_gone() {
+    // The scan set is authorized by the store DB a delivery row sits
+    // in, but the endpoint it names lives in the global registry and
+    // is bound to ONE store. A dead letter in store-1 naming a
+    // store-b endpoint (store migration, restored backup, writer
+    // drift) must not let a store-1-only caller requeue another
+    // branch's delivery or pull its audit row into store-1; a dead
+    // letter whose endpoint was deleted can never deliver either.
+    // Both answer the not-found shape and stay dead-lettered.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = seed(&state, "store-b").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-mismatched",
+        &foreign.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-orphaned",
+        "endpoint-gone",
+        "dead_letter",
+        "2026-12-20T12:01:00.000Z",
+    )
+    .await;
+    for delivery_id in ["del-mismatched", "del-orphaned"] {
+        assert!(
+            matches!(
+                requeue_webhook_delivery_door(&state, "branch-token", delivery_id).await,
+                Err(AppError::Invalid(ref m)) if m == "webhook delivery not found"
+            ),
+            "{delivery_id} must refuse as not found"
+        );
+        assert_eq!(
+            delivery_status(&state, "store-1", delivery_id).await,
+            "dead_letter",
+            "{delivery_id} must not be requeued"
+        );
+    }
+    let rows = audit_rows(&state, "store-1").await;
+    assert!(
+        rows.iter().all(|r| r.1 != "local_api.webhook.requeue"),
+        "no requeue audit may land in store-1: {rows:?}"
     );
 }
 
@@ -1372,5 +1472,137 @@ async fn requeue_does_not_call_a_delivery_not_found_when_its_store_is_unavailabl
     assert!(
         matches!(&result, Err(AppError::Internal(m)) if m.contains("unavailable")),
         "unavailable store must not read as delivery not-found: {result:?}"
+    );
+}
+
+/// own_ports refuses the desktop's own listeners as webhook destinations.
+/// The configured port is always in the set; a listener whose bound port
+/// diverged (port 0 or a restart race) must be added too, or a webhook could
+/// be pointed at the app's own loopback surface.
+#[tokio::test]
+async fn own_ports_includes_a_running_listener_that_diverged_from_the_configured_port() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.enabled", "1").unwrap();
+    }
+    let dir = std::env::temp_dir().join(format!("kasirmu-ownports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    crate::setup_local_api::autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    let bound = state.local_api.lock().await.as_ref().map(|h| h.port);
+    let ports = own_ports(&state).await;
+    if let Some(port) = bound {
+        assert!(
+            ports.contains(&port),
+            "a running listener's bound port must join the refused set: {ports:?} vs {port}"
+        );
+    }
+    // Always: the configured loopback and LAN ports are present exactly once.
+    let configured = {
+        let db = state.db.lock().await;
+        local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT)
+    };
+    assert_eq!(
+        ports.iter().filter(|p| **p == configured).count(),
+        1,
+        "the configured port appears once, not twice: {ports:?}"
+    );
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop();
+    }
+}
+
+/// With no listener running there is nothing to add: the refused set is just
+/// the configured loopback and LAN ports, each once.
+#[tokio::test]
+async fn own_ports_without_a_listener_is_the_configured_pair() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    state.local_api.lock().await.take();
+    let ports = own_ports(&state).await;
+    assert!(ports.len() >= 2, "{ports:?}");
+    let mut sorted = ports.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ports.len(), "no duplicates: {ports:?}");
+}
+
+#[tokio::test]
+async fn authorize_endpoint_blank_bound_store_is_not_the_primary_store() {
+    // Empty means primary only for a caller-supplied target. An
+    // endpoint whose bound store is blank (corrupt/restored row)
+    // names no branch: authorizing it as the primary store let a
+    // branch editor assigned to the primary rotate its shown-once
+    // secret, delete it, or ping it. It must read as not-found to
+    // that editor, while an unrestricted editor can still clean
+    // the row up.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-b").await;
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE webhook_endpoints_local SET store_id = '  ' WHERE id = ?1",
+            rusqlite::params![seeded.endpoint.id],
+        )
+        .unwrap();
+    }
+    let branch_session = state.resolve_session("branch-token").unwrap();
+    assert!(matches!(
+        authorize_endpoint(&state, &branch_session, &seeded.endpoint.id).await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+    let editor_session = state.resolve_session("editor-token").unwrap();
+    assert!(
+        authorize_endpoint(&state, &editor_session, &seeded.endpoint.id)
+            .await
+            .is_ok(),
+        "unrestricted editor must still reach a blank-bound endpoint to clean it up"
+    );
+}
+
+#[tokio::test]
+async fn authorize_endpoint_padded_bound_store_names_no_branch() {
+    // A bound store is read off a stored row, never caller input:
+    // producers store it trimmed, so a padded value is a corrupt/
+    // restored row. Authorizing the trimmed form let a branch
+    // editor reach doors whose downstream keys are verbatim --
+    // the store-DB open refuses a padded id and the service doors
+    // normalize-then-match, so delete reported false, rotate and
+    // disable answered not-found, and ping failed internal, all
+    // after authorization had said yes. Like a blank bound store,
+    // a padded one names no branch: not-found to the branch
+    // editor assigned to the trimmed store, still reachable by
+    // an unrestricted editor for cleanup.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-b").await;
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE webhook_endpoints_local SET store_id = ' store-1 ' WHERE id = ?1",
+            rusqlite::params![seeded.endpoint.id],
+        )
+        .unwrap();
+    }
+    let branch_session = state.resolve_session("branch-token").unwrap();
+    assert!(matches!(
+        authorize_endpoint(&state, &branch_session, &seeded.endpoint.id).await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+    let editor_session = state.resolve_session("editor-token").unwrap();
+    assert!(
+        authorize_endpoint(&state, &editor_session, &seeded.endpoint.id)
+            .await
+            .is_ok(),
+        "unrestricted editor must still reach a padded-bound endpoint to clean it up"
     );
 }

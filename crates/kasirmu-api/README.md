@@ -43,7 +43,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/categories` | JWT | List categories |
 | POST | `/api/v1/tax-rates` | scoped⁵ | Create tax rate (`reference:write`) |
 | GET | `/api/v1/exchange-rates` | JWT | Full rate history |
-| POST | `/api/v1/exchange-rates` | scoped⁵ | Create rate (6-decimal fixed point, `reference:write`; `effective_date` canonicalized to zero-padded `YYYY-MM-DD`) |
+| POST | `/api/v1/exchange-rates` | scoped⁵ | Create rate (6-decimal fixed point, `reference:write`; `effective_date` canonicalized to zero-padded `YYYY-MM-DD`; a same-currency pair is refused 400 even in mixed case, e.g. `usd`→`USD`, and stores nothing) |
 | GET | `/api/v1/exchange-rates/latest` | JWT | Newest rate per pair |
 | GET | `/api/v1/exchange-rates/latest/{from}/{to}` | JWT | Newest rate for one pair |
 | DELETE | `/api/v1/exchange-rates/{id}` | scoped⁵ | Delete rate (`reference:write`) |
@@ -66,7 +66,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/memos/active` | JWT | Memos a terminal should currently display (`?terminal_id=`); same DTO as the desktop command so the banner consumes one type everywhere |
 | POST | `/api/v1/memos/{memo_id}/ack` | JWT (terminal only) | Acknowledge a memo. An admin-minted token has no terminal identity and cannot ack |
 | POST | `/api/v1/topology/plan` | JWT + Pro⁴ | Validate a desired-state topology graph and return a diff preview; writes nothing |
-| POST | `/api/v1/topology/publish` | JWT + Pro⁴ | Append an HMAC-SHA256-signed revision under optimistic concurrency (409 on a stale `base_revision`) |
+| POST | `/api/v1/topology/publish` | JWT + Pro⁴ | Append an HMAC-SHA256-signed revision under optimistic concurrency (409 on a stale `base_revision`); 400 `invalid_topology` for a `:`-bearing `tenant_id`/`org_id`/`branch_id` (colon-joined canonical payload), minting no revision |
 | GET | `/api/v1/topology/revisions/pull` | JWT | Terminal replication watermark (`?branch_id=&since_revision=&limit=`, limit clamped 1–100) |
 
 ¹ `X-Admin-Key` header required when the server has an admin key configured (`OZ_ADMIN_KEY` on the cloud server; the per-install secret on the desktop local API); open in dev mode.

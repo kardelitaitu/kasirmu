@@ -539,6 +539,44 @@ fn migrate_check_on_an_empty_file_reports_all_pending_without_writing() {
     );
 }
 
+/// Mutation survivor: the migrate --check JSON document reported
+/// `applied` as the pending count and no test read the document (the
+/// empty-file case only asserts the typed Finding). Pin the arithmetic:
+/// applied is total minus pending, and ok tracks an empty pending list.
+#[test]
+fn migrate_check_document_reports_applied_as_total_minus_pending() {
+    let document = migrate_check_document("store.db", 10, &["m-9", "m-10"]);
+    assert_eq!(document["applied"], 8);
+    assert_eq!(document["total"], 10);
+    assert_eq!(document["ok"], false);
+    assert_eq!(document["pending"], serde_json::json!(["m-9", "m-10"]));
+
+    let document = migrate_check_document("store.db", 3, &[]);
+    assert_eq!(document["applied"], 3);
+    assert_eq!(document["ok"], true);
+}
+
+/// Mutation survivor: a missing --limit must mean "every row" (-1), not
+/// LIMIT 0. The list-lane tests never observed the difference (their
+/// populated rows arrive through explicit bounds or empty stores), so
+/// pin the shared bounds contract directly, refusal fields included.
+#[test]
+fn page_bounds_default_limit_means_every_row_and_refusals_name_the_field() {
+    assert_eq!(page_bounds(None, None).unwrap(), (-1, 0));
+    assert_eq!(page_bounds(Some(1), Some(0)).unwrap(), (1, 0));
+    assert_eq!(page_bounds(Some(1000), Some(5)).unwrap(), (1000, 5));
+    for (limit, offset, field) in [
+        (Some(0), None, "limit"),
+        (Some(1001), None, "limit"),
+        (None, Some(-1), "offset"),
+    ] {
+        match page_bounds(limit, offset) {
+            Err(CliError::Validation { field: got, .. }) => assert_eq!(got, field),
+            other => panic!("bounds {limit:?}/{offset:?} must refuse as {field}: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn run_product_get_not_found() {
     let conn = setup_in_memory_db();

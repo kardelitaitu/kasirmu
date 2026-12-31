@@ -515,7 +515,11 @@ pub(crate) fn restore_database(
 /// place at ''" — and its `unwrap_or("kasir.db")` fallback would have swapped
 /// a cwd file the caller never opened. Both cases are refused up front with a
 /// message that names the real problem.
-pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
+/// Returns how many migrations were applied to bring the restored
+/// database forward, so the count the JSON report carries is observable
+/// to tests (a reversed-delta mutation survived when it only reached
+/// stdout/stderr).
+pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<i64> {
     crate::output::status_line(format_args!("restoring from {input}..."));
 
     let db_path = conn
@@ -570,5 +574,5 @@ pub(crate) fn run_restore(conn: Connection, input: &str) -> Result<()> {
             eprintln!("  applied {migrated} migration(s) to bring the restored database forward");
         }
     }
-    Ok(())
+    Ok(migrated)
 }

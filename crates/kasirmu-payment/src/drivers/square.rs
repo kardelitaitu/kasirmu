@@ -533,7 +533,14 @@ impl PaymentProcessor for SquarePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(payment.id),
             auth_code: None,
             amount_charged: amount,
@@ -554,7 +561,14 @@ impl PaymentProcessor for SquarePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(payment.id),
             auth_code: None,
             amount_charged: amount,
@@ -588,6 +602,31 @@ impl PaymentProcessor for SquarePaymentProcessor {
                 "refund lookup returned payment {} for {transaction_id}",
                 payment.id
             )));
+        }
+        // State guard (QRIS twin): only a COMPLETED payment holds
+        // captured money a refund can return. An APPROVED hold (or
+        // a CANCELED / FAILED payment) submitted for refund relies
+        // on the gateway to reject money that was never captured.
+        // Refuse locally, before submitting.
+        match payment.status.as_str() {
+            "COMPLETED" => {}
+            "CANCELED" | "FAILED" => {
+                return Err(PaymentError::Declined(format!(
+                    "Square payment {transaction_id} is {}; refund refused",
+                    payment.status
+                )));
+            }
+            "APPROVED" | "PENDING" => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "Square payment {transaction_id} is not yet captured ({}); refund refused",
+                    payment.status
+                )));
+            }
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "Square payment {transaction_id} is in unexpected state {other:?}; refund refused"
+                )));
+            }
         }
         let original = Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?;
         let charged_amount = match amount {
@@ -649,7 +688,14 @@ impl PaymentProcessor for SquarePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(payment.id),
             auth_code: None,
             amount_charged: amount,

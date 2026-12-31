@@ -750,3 +750,114 @@ fn refuses_a_candidate_carrying_an_unpinned_wal_sidecar() {
         "the refused request stays in place for the operator"
     );
 }
+
+/// A request that exists but cannot be opened is refused with the read error,
+/// not parsed: the file is untrusted input and a permission failure must not be
+/// mistaken for "nothing pending".
+#[test]
+fn refuses_a_request_it_cannot_open() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("request-unopenable");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("candidate.db");
+    migrated_db(&candidate, "Live Store");
+    write_request(&db, &candidate);
+
+    let path = request_path_for(&db);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))
+        .expect("make the request unreadable");
+    let outcome = consume_pending_restore(&db);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+        .expect("restore permissions");
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("reading the restore request"),
+            "the read failure must be named: {reason}"
+        ),
+        other => panic!("an unopenable request must be refused: {other:?}"),
+    }
+    assert!(path.is_file(), "the request is left for the operator");
+}
+
+/// A candidate the validator cannot open read-only is refused with that reason,
+/// so a locked-away file is not silently promoted or silently ignored.
+#[test]
+fn refuses_a_candidate_it_cannot_open_read_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("candidate-unopenable");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("candidate.db");
+    migrated_db(&candidate, "Live Store");
+    write_request(&db, &candidate);
+
+    std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o000))
+        .expect("make the candidate unreadable");
+    let outcome = consume_pending_restore(&db);
+    std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644))
+        .expect("restore permissions");
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("cannot open candidate"),
+            "the open failure must be named: {reason}"
+        ),
+        other => panic!("an unopenable candidate must be refused: {other:?}"),
+    }
+}
+
+/// The wal pin check must follow a symlinked candidate to the real
+/// file: SQLite puts `-wal` beside the real database, so deriving the
+/// sidecar lexically from the link name looks in the wrong directory
+/// and a post-prepare wal beside the target promotes unconfirmed
+/// content while the main-file hash pin still passes.
+#[cfg(unix)]
+#[test]
+fn refuses_a_symlinked_candidate_carrying_an_unpinned_wal_sidecar() {
+    let dir = scratch("wal_symlink");
+    let db = dir.path().join("kasir.db");
+    let real_dir = dir.path().join("real");
+    std::fs::create_dir_all(&real_dir).unwrap();
+    let candidate = real_dir.join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    let link = dir.path().join("candidate-link.db");
+    std::os::unix::fs::symlink(&candidate, &link).unwrap();
+    write_request(&db, &link);
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    let wal_conn = Connection::open(&candidate).expect("open candidate");
+    wal_conn
+        .execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; \
+             INSERT INTO settings (key, value) VALUES ('restore.wal_probe', 'unconfirmed');",
+        )
+        .expect("write uncheckpointed wal frame");
+    assert!(
+        std::fs::metadata(with_suffix(&candidate, "-wal"))
+            .map(|m| m.len())
+            .unwrap_or(0)
+            > 0,
+        "fixture must carry a non-empty wal beside the real candidate"
+    );
+    assert!(
+        !with_suffix(&link, "-wal").exists(),
+        "fixture must have no wal beside the link itself"
+    );
+
+    let outcome = consume_pending_restore(&db);
+    drop(wal_conn);
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("-wal"),
+            "refusal must name the wal sidecar, got: {reason}"
+        ),
+        other => panic!("expected Refused for an unpinned wal, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+}

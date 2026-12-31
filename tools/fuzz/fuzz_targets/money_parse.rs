@@ -36,6 +36,19 @@
 //! the derived positional seq form (`[5,"USD"]`): the wire shape
 //! is the named-field object, and an amount arriving positionally
 //! is shape confusion, not money.
+//!
+//! Fourth strengthening (2026-12-31): raw-byte currencies were
+//! checked for exponent/Display/serialisation only, never for
+//! arithmetic identity or scale. A minted `idr` (exponent 2) and
+//! canonical `IDR` (exponent 0) serialise to the same code, so a
+//! case-insensitive `Eq`/`checked_add` — or `format_minor` /
+//! `from_major` canonicalising before scaling — would silently
+//! combine or render minor units at a 100x wrong scale. Minted
+//! amounts now pin: same raw bytes combine exactly, the canonical
+//! twin refuses add/sub/min/cmp and hashes distinctly, and
+//! formatting/scaling key on the raw exponent. The exact Money
+//! serialisation shape and the `InvalidCurrencyCode` message are
+//! pinned too, not just round-tripped.
 
 #![no_main]
 
@@ -276,8 +289,13 @@ fuzz_target!(|data: &[u8]| {
                 assert_eq!(zero.checked_mul(1), Some(zero));
                 assert_eq!(zero.checked_div(1), Some(zero));
             }
-            Err(_) => {
+            Err(err) => {
                 assert!(!well_formed, "rejected a well-formed currency code: {s:?}");
+                assert_eq!(
+                    err.to_string(),
+                    "expected a 3-letter ISO-4217 currency code",
+                    "refusal must name the expected shape: {s:?}"
+                );
             }
         }
 
@@ -486,6 +504,16 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(Money::default(), Money::zero(usd), "Default is zero USD");
         assert_eq!(MAX_MINOR_UNITS, 1_000_000_000_000, "ceiling value pinned");
 
+        // Exact wire shape, not just round-trip: field names, order,
+        // and no extra fields — a symmetric rename of both serde
+        // directions would round-trip while breaking every stored
+        // and synced payload that names `minor_units`.
+        assert_eq!(
+            serde_json::to_string(&ma).expect("money serialises"),
+            format!("{{\"minor_units\":{a},\"currency\":\"USD\"}}"),
+            "money serialisation shape must stay exact"
+        );
+
         // Ingest ceiling: accepted iff |a| <= MAX_MINOR_UNITS, MIN included.
         let within = a128.abs() <= i128::from(MAX_MINOR_UNITS);
         assert_eq!(minor_within_ceiling(a), within, "minor_within_ceiling");
@@ -620,6 +648,95 @@ fuzz_target!(|data: &[u8]| {
             }
             (Err(_), None) => {}
             (got, _) => panic!("money serialisation disagrees with currency: {got:?}"),
+        }
+
+        // Arithmetic identity keys on the raw bytes, exactly like
+        // the exponent: same minted bytes combine with the exact
+        // i128 contract, while the canonical twin (`idr` vs `IDR`)
+        // is a DIFFERENT currency for add/sub/min/cmp/Eq/Hash even
+        // though both serialise to the same code. Combining them
+        // would mix exponent-2 and exponent-0 minor units — money
+        // moved at a 100x wrong scale. Formatting and major-unit
+        // scaling likewise key on the raw exponent, never a
+        // canonicalised one.
+        let a = i64::from_le_bytes(data[0..8].try_into().expect("8 bytes"));
+        let b = i64::from_le_bytes(data[8..16].try_into().expect("8 bytes"));
+        let (a128, b128) = (i128::from(a), i128::from(b));
+        let minted_a = Money {
+            minor_units: a,
+            currency: minted,
+        };
+        let minted_b = Money {
+            minor_units: b,
+            currency: minted,
+        };
+        assert_exact(
+            minted_a.checked_add(minted_b),
+            a128 + b128,
+            minted,
+            "minted checked_add",
+        );
+        assert_exact(
+            minted_a.checked_sub(minted_b),
+            a128 - b128,
+            minted,
+            "minted checked_sub",
+        );
+        assert_eq!(
+            minted_a.partial_cmp(&minted_b),
+            Some(a.cmp(&b)),
+            "minted partial_cmp must order by minor units"
+        );
+        assert_eq!(
+            minted_a.min(minted_b).map(|m| m.minor_units),
+            Some(a.min(b)),
+            "minted min must pick the smaller amount"
+        );
+        assert_eq!(
+            Money::zero(minted).currency,
+            minted,
+            "zero keeps minted code"
+        );
+        assert_eq!(
+            Money::try_from_minor(a, minted).map(|m| m.currency),
+            minor_within_ceiling(a).then_some(minted),
+            "try_from_minor must preserve the minted code exactly"
+        );
+        assert_exact(
+            Money::from_major(a, minted),
+            a128 * 10i128.pow(expected_exp),
+            minted,
+            "minted from_major must scale by the raw exponent",
+        );
+        assert_eq!(
+            format_minor(a, minted),
+            expected_format(a, expected_exp),
+            "format_minor must render at the raw exponent for {raw:?}"
+        );
+        if let Some(canonical) = canonical {
+            if canonical != minted {
+                let twin = Money {
+                    minor_units: b,
+                    currency: canonical,
+                };
+                assert_ne!(minted, canonical, "minted twin must not equal canonical");
+                assert_eq!(minted_a.checked_add(twin), None, "twin add must refuse");
+                assert_eq!(minted_a.checked_sub(twin), None, "twin sub must refuse");
+                assert_eq!(minted_a.min(twin), None, "twin min must refuse");
+                assert_eq!(
+                    minted_a.partial_cmp(&twin),
+                    None,
+                    "twin cmp must be incomparable"
+                );
+                let mut seen = std::collections::HashSet::new();
+                seen.insert(minted);
+                assert!(
+                    !seen.contains(&canonical),
+                    "minted and canonical twins must hash as distinct currencies"
+                );
+                seen.insert(canonical);
+                assert_eq!(seen.len(), 2, "both twins coexist as distinct keys");
+            }
         }
     }
 

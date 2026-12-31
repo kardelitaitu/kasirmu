@@ -291,10 +291,6 @@ const DELETE_FROM_PATTERN: &str = r"(?i)\bDELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_]
 /// `DROP TABLE <table>`, skipping `IF EXISTS`.
 const DROP_TABLE_PATTERN: &str =
     r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
-/// `WITH [RECURSIVE] <name> AS (`.
-const CTE_PATTERN: &str = r#"(?i)\bWITH\s+(?:RECURSIVE\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\("#;
-/// `, <name> AS (` for comma-separated CTEs.
-const CTE_COMMA_PATTERN: &str = r#"(?i),\s*([A-Za-z_][A-Za-z0-9_]*)\s+AS\s*\("#;
 
 /// Word-boundary template for a blocked keyword: `(?i)\b<escaped keyword>\b`.
 ///
@@ -644,7 +640,7 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     let mut tables: Vec<String> = Vec::new();
 
     // Collect CTE names so we can exclude them
-    let cte_names = extract_cte_names(sql);
+    let cte_scopes = extract_cte_scopes(sql);
 
     // Patterns that capture table names (case-insensitive via regex).
     // Each regex is compiled once into a static OnceLock.
@@ -653,11 +649,14 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     static FROM_RE: OnceLock<Regex> = OnceLock::new();
     let from_re = FROM_RE.get_or_init(|| sql_regex(FROM_PATTERN));
     for cap in from_re.captures_iter(sql) {
-        let table_list = cap[1].to_string();
-        for part in table_list.split(',') {
-            let tbl = part.trim().to_string();
-            if !tbl.is_empty() && !cte_names.contains(&tbl.to_uppercase()) {
-                tables.push(tbl);
+        let list_start = cap.get(1).map_or(0, |m| m.start());
+        let mut offset = 0;
+        for part in cap[1].split(',') {
+            let tbl = part.trim();
+            let pos = list_start + offset + (part.len() - part.trim_start().len());
+            offset += part.len() + 1;
+            if !tbl.is_empty() && !is_cte_reference(&cte_scopes, tbl, pos) {
+                tables.push(tbl.to_string());
             }
         }
     }
@@ -666,9 +665,10 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     static JOIN_RE: OnceLock<Regex> = OnceLock::new();
     let join_re = JOIN_RE.get_or_init(|| sql_regex(JOIN_PATTERN));
     for cap in join_re.captures_iter(sql) {
-        let tbl = cap[1].to_string();
-        if !cte_names.contains(&tbl.to_uppercase()) {
-            tables.push(tbl);
+        let tbl = &cap[1];
+        let pos = cap.get(1).map_or(0, |m| m.start());
+        if !is_cte_reference(&cte_scopes, tbl, pos) {
+            tables.push(tbl.to_string());
         }
     }
 
@@ -747,14 +747,14 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     // parenthesis, so `FROM plugin_test_items i, sales` named only the
     // first table and the foreign read passed. A lexical scan of each
     // FROM/JOIN clause names every depth-0 comma operand instead.
-    extract_comma_joined_tables(sql, &cte_names, &mut tables);
+    extract_comma_joined_tables(sql, &cte_scopes, &mut tables);
 
     // Pattern 10: REFERENCES <table>. A foreign-key clause names its
     // parent outside every keyword position above, so
     // `CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES
     // sales(id))` named only the new table and bound the plugin
     // namespace to a core table unchecked.
-    extract_references_tables(sql, &cte_names, &mut tables);
+    extract_references_tables(sql, &mut tables);
 
     // Remove duplicates while preserving order
     let mut seen = std::collections::HashSet::new();
@@ -768,7 +768,7 @@ fn extract_table_references(sql: &str) -> Vec<String> {
 /// string literals (the word REFERENCES inside a value is data, not a
 /// clause); the operand goes through `push_table_operand`, so a
 /// schema-qualified parent records both names like a FROM operand.
-fn extract_references_tables(sql: &str, cte_names: &[String], tables: &mut Vec<String>) {
+fn extract_references_tables(sql: &str, tables: &mut Vec<String>) {
     let bytes = sql.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -780,7 +780,7 @@ fn extract_references_tables(sql: &str, cte_names: &[String], tables: &mut Vec<S
                     let start = skip_ws(bytes, end);
                     if start < bytes.len() && is_ident_start(bytes[start]) {
                         let table_end = ident_end(bytes, start);
-                        i = push_table_operand(sql, start, table_end, cte_names, tables);
+                        i = push_table_operand(sql, start, table_end, &[], tables);
                         continue;
                     }
                 }
@@ -814,7 +814,7 @@ fn extract_references_tables(sql: &str, cte_names: &[String], tables: &mut Vec<S
 /// operand that is not a subquery is a parenthesised table or join
 /// clause and is scanned recursively, so `(sales, plugin_test_items)`
 /// names both. CTE names are skipped, as in the regex patterns.
-fn extract_comma_joined_tables(sql: &str, cte_names: &[String], tables: &mut Vec<String>) {
+fn extract_comma_joined_tables(sql: &str, cte_scopes: &[CteScope], tables: &mut Vec<String>) {
     let bytes = sql.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
@@ -824,7 +824,7 @@ fn extract_comma_joined_tables(sql: &str, cte_names: &[String], tables: &mut Vec
                 let end = ident_end(bytes, i);
                 let word = &sql[i..end];
                 if word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("JOIN") {
-                    scan_table_clause(sql, end, cte_names, tables);
+                    scan_table_clause(sql, end, cte_scopes, tables);
                 }
                 i = end;
             }
@@ -837,7 +837,7 @@ fn extract_comma_joined_tables(sql: &str, cte_names: &[String], tables: &mut Vec
 /// first operand and every depth-0 comma operand that follows. Also
 /// used recursively for a parenthesised table/join operand, where the
 /// matching `)` ends the scan.
-fn scan_table_clause(sql: &str, start: usize, cte_names: &[String], tables: &mut Vec<String>) {
+fn scan_table_clause(sql: &str, start: usize, cte_scopes: &[CteScope], tables: &mut Vec<String>) {
     let bytes = sql.as_bytes();
     let mut depth: i32 = 0;
     let mut expect_operand = true;
@@ -850,7 +850,7 @@ fn scan_table_clause(sql: &str, start: usize, cte_names: &[String], tables: &mut
                     // Parenthesised table/join: its operands sit one
                     // level in, where this scan's depth rule would
                     // ignore their commas. Scan the group on its own.
-                    scan_table_clause(sql, i + 1, cte_names, tables);
+                    scan_table_clause(sql, i + 1, cte_scopes, tables);
                 }
                 depth += 1;
                 expect_operand = false;
@@ -876,7 +876,7 @@ fn scan_table_clause(sql: &str, start: usize, cte_names: &[String], tables: &mut
                     continue;
                 }
                 if expect_operand {
-                    i = push_table_operand(sql, i, end, cte_names, tables);
+                    i = push_table_operand(sql, i, end, cte_scopes, tables);
                     expect_operand = false;
                     continue;
                 }
@@ -901,7 +901,7 @@ fn push_table_operand(
     sql: &str,
     start: usize,
     end: usize,
-    cte_names: &[String],
+    cte_scopes: &[CteScope],
     tables: &mut Vec<String>,
 ) -> usize {
     let bytes = sql.as_bytes();
@@ -916,7 +916,7 @@ fn push_table_operand(
             return table_end;
         }
     }
-    if !cte_names.contains(&name.to_uppercase()) {
+    if !is_cte_reference(cte_scopes, name, start) {
         tables.push(name.to_string());
     }
     end
@@ -1026,24 +1026,203 @@ fn skip_string_literal(bytes: &[u8], start: usize) -> usize {
     i
 }
 
-/// Extract CTE (Common Table Expression) names from a SQL WITH clause.
+/// One CTE definition and the span of SQL in which its name may be
+/// referenced without the plugin prefix.
 ///
-/// Returns them in UPPERCASE for easy comparison.
-fn extract_cte_names(sql: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    // Match: WITH <name> AS ( ... ) or WITH RECURSIVE <name> AS ( ... )
-    static CTE_RE: OnceLock<Regex> = OnceLock::new();
-    let cte_re = CTE_RE.get_or_init(|| sql_regex(CTE_PATTERN));
-    for cap in cte_re.captures_iter(sql) {
-        names.push(cap[1].to_uppercase());
+/// A CTE name is an exemption from the prefix rule, so registration is
+/// lexical and scope-bound, never a bare name set: the name must come
+/// from a real `WITH` list (a string literal or a generated column
+/// reading `, name AS (` defines nothing), and a reference is exempt
+/// only after the definition and before the scope ends — the closing
+/// paren of the subquery that defined it, or the statement terminator.
+/// A name set alone laundered core tables: `'WITH sales AS ('` in a
+/// value, or a CTE defined inside a subquery, exempted every later
+/// `FROM sales` in the statement and batch.
+struct CteScope {
+    /// Uppercase CTE name (SQLite identifiers are case-insensitive).
+    name: String,
+    /// Byte offset of the name in its `WITH` list.
+    defined_at: usize,
+    /// Byte offset where the defining query's scope ends.
+    scope_end: usize,
+}
+
+/// Whether the table reference `name` at byte offset `pos` is a
+/// reference to an in-scope CTE rather than a real table.
+fn is_cte_reference(scopes: &[CteScope], name: &str, pos: usize) -> bool {
+    scopes.iter().any(|scope| {
+        scope.name.eq_ignore_ascii_case(name) && scope.defined_at < pos && pos < scope.scope_end
+    })
+}
+
+/// The identifier at or after `start` (skipping whitespace), as
+/// `(start, end)`, or `None` when the next token is not an identifier.
+fn word_at(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let start = skip_ws(bytes, start);
+    if start < bytes.len() && is_ident_start(bytes[start]) {
+        Some((start, ident_end(bytes, start)))
+    } else {
+        None
     }
-    // Also match comma-separated CTEs: , <name> AS (
-    static CTE_COMMA_RE: OnceLock<Regex> = OnceLock::new();
-    let cte_comma_re = CTE_COMMA_RE.get_or_init(|| sql_regex(CTE_COMMA_PATTERN));
-    for cap in cte_comma_re.captures_iter(sql) {
-        names.push(cap[1].to_uppercase());
+}
+
+/// Index just past the `)` matching the `(` at `open`, skipping string
+/// literals; the end of the text when the group never closes.
+fn skip_balanced_parens(bytes: &[u8], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => i += 1,
+        }
     }
-    names
+    i
+}
+
+/// Where the scope of a `WITH` at `with_start` ends: the `)` closing
+/// the subquery that contains it, the `;` ending its statement, or the
+/// end of the text. Parens and terminators inside string literals and
+/// nested groups do not count.
+fn cte_scope_end(sql: &str, with_start: usize) -> usize {
+    let bytes = sql.as_bytes();
+    let mut base = 0i32;
+    let mut i = 0;
+    while i < with_start {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b'(' => {
+                base += 1;
+                i += 1;
+            }
+            b')' => {
+                base -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let mut depth = base;
+    let mut i = with_start;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b'(' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                if depth == base {
+                    return i;
+                }
+                depth -= 1;
+                i += 1;
+            }
+            b';' if depth == base => return i,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Extract every CTE definition in `sql` with its scope. Parses each
+/// `WITH [RECURSIVE] name [(columns)] AS [NOT] [MATERIALIZED] (body)`
+/// list lexically, skipping string literals; a `WITH` that does not
+/// parse as a CTE list registers nothing, so references to its would-be
+/// names stay prefix-checked (the fail-closed direction). Scanning
+/// continues inside bodies, so nested `WITH` lists register with their
+/// own narrower scopes.
+fn extract_cte_scopes(sql: &str) -> Vec<CteScope> {
+    let bytes = sql.as_bytes();
+    let mut scopes = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b if is_ident_start(b) => {
+                let end = ident_end(bytes, i);
+                if sql[i..end].eq_ignore_ascii_case("WITH") {
+                    parse_cte_list(sql, i, end, &mut scopes);
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    scopes
+}
+
+/// Parse the CTE list following the `WITH` at `with_start..with_end`,
+/// registering each definition that parses in full.
+fn parse_cte_list(sql: &str, with_start: usize, with_end: usize, scopes: &mut Vec<CteScope>) {
+    let bytes = sql.as_bytes();
+    let scope_end = cte_scope_end(sql, with_start);
+    let mut j = with_end;
+    if let Some((start, end)) = word_at(bytes, j)
+        && sql[start..end].eq_ignore_ascii_case("RECURSIVE")
+    {
+        j = end;
+    }
+    loop {
+        let Some((name_start, name_end)) = word_at(bytes, j) else {
+            return;
+        };
+        let name = &sql[name_start..name_end];
+        j = skip_ws(bytes, name_end);
+        // Optional column-name list: `name(a, b) AS (...)`.
+        if j < bytes.len() && bytes[j] == b'(' {
+            j = skip_balanced_parens(bytes, j);
+        }
+        let Some((as_start, as_end)) = word_at(bytes, j) else {
+            return;
+        };
+        if !sql[as_start..as_end].eq_ignore_ascii_case("AS") {
+            return;
+        }
+        j = as_end;
+        // Optional materialisation hint: `AS [NOT] MATERIALIZED (...)`.
+        if let Some((start, end)) = word_at(bytes, j) {
+            if sql[start..end].eq_ignore_ascii_case("MATERIALIZED") {
+                j = end;
+            } else if sql[start..end].eq_ignore_ascii_case("NOT") {
+                match word_at(bytes, end) {
+                    Some((m_start, m_end))
+                        if sql[m_start..m_end].eq_ignore_ascii_case("MATERIALIZED") =>
+                    {
+                        j = m_end;
+                    }
+                    _ => return,
+                }
+            }
+        }
+        j = skip_ws(bytes, j);
+        if j >= bytes.len() || bytes[j] != b'(' {
+            return;
+        }
+        let body_end = skip_balanced_parens(bytes, j);
+        scopes.push(CteScope {
+            name: name.to_uppercase(),
+            defined_at: name_start,
+            scope_end,
+        });
+        j = skip_ws(bytes, body_end);
+        if j < bytes.len() && bytes[j] == b',' {
+            j += 1;
+            continue;
+        }
+        return;
+    }
 }
 
 /// Convert a `rusqlite::types::Value` into a `serde_json::Value`.

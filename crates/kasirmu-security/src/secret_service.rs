@@ -31,8 +31,13 @@ use crate::error::SecurityError;
 /// result is how the service reports "no such item", and the caller
 /// decides what that means.
 pub(crate) trait SecretServiceBackend: Send + Sync {
-    /// Paths of unlocked items whose attributes match `attrs`.
-    fn search_items(&self, attrs: &HashMap<String, String>) -> Result<Vec<String>, SecurityError>;
+    /// Paths of items whose attributes match `attrs`, partitioned as
+    /// `(unlocked, locked)` exactly as the service reports them. A locked
+    /// match is present-but-unreadable, never absence.
+    fn search_items(
+        &self,
+        attrs: &HashMap<String, String>,
+    ) -> Result<(Vec<String>, Vec<String>), SecurityError>;
 
     /// Open a plain session; returns the session object path.
     fn open_session(&self) -> Result<String, SecurityError>;
@@ -69,23 +74,75 @@ pub(crate) fn attributes(name: &str) -> HashMap<String, String> {
     ])
 }
 
+/// Search for `name`, refusing when any matching item is locked.
+///
+/// The service partitions matches into unlocked and locked; discarding
+/// the locked half (as the D-Bus adapter once did) reads a present
+/// secret as absent — the exact failure `keychain_status` exists to
+/// prevent on macOS. An absent install key mints and stores a fresh
+/// one over rows the locked key decrypts, a write past a locked item
+/// leaves a shadow duplicate a later read may return either of, and a
+/// delete past it reports "already gone" while the secret remains.
+/// Locked-plus-unlocked duplicates are likewise ambiguous, so every
+/// door refuses until the operator unlocks the collection; nothing is
+/// mutated on the way to refusing.
+fn search_unlocked(
+    backend: &dyn SecretServiceBackend,
+    name: &str,
+) -> Result<Vec<String>, SecurityError> {
+    let (unlocked, locked) = backend.search_items(&attributes(name))?;
+    if !locked.is_empty() {
+        return Err(SecurityError::KeyUnavailable(format!(
+            "{} item(s) for '{name}' are in a locked Secret Service collection; \
+             refusing to treat a locked secret as absent — unlock the keyring and retry",
+            locked.len()
+        )));
+    }
+    Ok(unlocked)
+}
+
 /// Read `name`: absent is `Ok(None)`, a present-but-unreadable item is an
 /// error, and non-UTF-8 secret bytes are refused rather than lossily
 /// decoded — a mangled secret read back as a different string would
 /// silently fail every later comparison.
+///
+/// Duplicate unlocked items are read in full and compared: search order
+/// is the service's, not a version order, so returning the first match
+/// is a coin flip between a live secret and a stale shadow (for the
+/// install key, between the key that decrypts existing rows and one
+/// that does not). Differing duplicates therefore refuse, naming
+/// neither value and mutating nothing — `set_secret`/`delete_secret`
+/// still heal by removing every match. Identical duplicates are
+/// unambiguous in value and read normally.
 pub(crate) fn get_secret(
     backend: &dyn SecretServiceBackend,
     name: &str,
 ) -> Result<Option<String>, SecurityError> {
-    let items = backend.search_items(&attributes(name))?;
-    let Some(item) = items.first() else {
+    let items = search_unlocked(backend, name)?;
+    if items.is_empty() {
         return Ok(None);
-    };
+    }
     let session = backend.open_session()?;
-    let bytes = backend.get_secret_item(item, &session)?;
-    let secret = String::from_utf8(bytes)
-        .map_err(|e| SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}")))?;
-    Ok(crate::blank_secret_as_absent(Some(secret)))
+    let mut secret: Option<String> = None;
+    for item in &items {
+        let bytes = backend.get_secret_item(item, &session)?;
+        let value = String::from_utf8(bytes).map_err(|e| {
+            SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}"))
+        })?;
+        match &secret {
+            None => secret = Some(value),
+            Some(first) if *first == value => {}
+            Some(_) => {
+                return Err(SecurityError::KeyUnavailable(format!(
+                    "{} duplicate items for '{name}' hold differing values; \
+                     refusing to return whichever the service listed first — \
+                     rewrite or delete the entry to collapse it to one item",
+                    items.len()
+                )));
+            }
+        }
+    }
+    Ok(crate::blank_secret_as_absent(secret))
 }
 
 /// Write `value` under `name`, replacing any existing item.
@@ -105,7 +162,7 @@ pub(crate) fn set_secret(
     // Before the delete-then-create overwrite: a refused blank write
     // must not delete the existing item on its way to failing.
     crate::refuse_blank_secret_value(name, value)?;
-    for item in backend.search_items(&attributes(name))? {
+    for item in search_unlocked(backend, name)? {
         backend.delete_item(&item)?;
     }
     let session = backend.open_session()?;
@@ -119,7 +176,7 @@ pub(crate) fn delete_secret(
     backend: &dyn SecretServiceBackend,
     name: &str,
 ) -> Result<bool, SecurityError> {
-    let items = backend.search_items(&attributes(name))?;
+    let items = search_unlocked(backend, name)?;
     if items.is_empty() {
         return Ok(false);
     }

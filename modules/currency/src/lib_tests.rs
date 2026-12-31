@@ -99,3 +99,27 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+#[test]
+fn customer_currency_code_blank_carried_and_invalid() {
+    assert_eq!(
+        customer_currency_code("cust-1", "  "),
+        Ok(None),
+        "a blank code is carried-none, resolved by the import door"
+    );
+    assert_eq!(
+        customer_currency_code("cust-1", " eur "),
+        Ok(Some("EUR".to_owned())),
+        "a carried code is canonicalised, never stored verbatim"
+    );
+    let err =
+        customer_currency_code("cust-1", "U1D").expect_err("a code with a digit is not a currency");
+    assert!(
+        err.contains("cust-1"),
+        "the refusal names the customer: {err}"
+    );
+    assert!(
+        customer_currency_code("cust-1", "EURO").is_err(),
+        "a four-letter code is not a currency"
+    );
+}

@@ -234,6 +234,54 @@ fn pruning_drops_a_terminal_cutoff_only_once_its_tokens_have_expired() {
     assert_eq!(table.reason(&claims), None);
 }
 
+/// Denying an already-denied jti is documented idempotent with the
+/// same effect, and the cutoff twins (`revoke_all_at`,
+/// `revoke_terminal_at`) never move backwards. `deny_at` must not
+/// either: a second deny carrying a smaller (or past) `exp` used to
+/// overwrite the horizon, so the next prune dropped the entry and
+/// the revoked token validated again until its real expiry.
+#[test]
+fn a_repeated_denial_never_shrinks_its_horizon() {
+    let mut table = RevocationTable::default();
+    table.deny_at("leaked", 10_000);
+    table.deny_at("leaked", 500);
+    table.prune(1_000);
+    assert_eq!(
+        table.reason(&claim("leaked", 100, None)),
+        Some(RevocationCause::Token),
+        "a repeated denial with a smaller exp must not resurrect the token"
+    );
+}
+
+/// The same resurrection through the operator door: a supplied `exp`
+/// already in the past (a typo, a stale mint response) must not make
+/// the denial evaporate at the next prune while the token itself is
+/// still live. An unusable horizon falls back to the unknown-exp
+/// horizon, exactly as if none had been supplied.
+#[tokio::test]
+async fn a_denial_with_a_past_exp_still_revokes() {
+    let secret = "revoke-past-exp-secret-0007";
+    let state = state_with(secret);
+    let backend = state_backend(&state);
+    install_backend(secret, backend.clone());
+    revoke_token(&backend, secret, "leaked", Some(1))
+        .await
+        .unwrap();
+    let raw = {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::get(&db, SETTINGS_KEY)
+            .unwrap()
+            .expect("the revocation record must persist")
+    };
+    let mut table = RevocationTable::parse(&raw).unwrap();
+    table.prune(chrono::Utc::now().timestamp());
+    assert_eq!(
+        table.reason(&claim("leaked", 100, None)),
+        Some(RevocationCause::Token),
+        "a past supplied exp must not let prune drop a live denial"
+    );
+}
+
 #[test]
 fn a_later_terminal_revoke_sweeps_cutoffs_that_have_run_out() {
     let now = 40 * 24 * 3600;
@@ -603,4 +651,50 @@ fn revocation_cause_labels_are_stable() {
     assert_eq!(RevocationCause::Global.as_str(), "global");
     assert_eq!(RevocationCause::Terminal.as_str(), "terminal");
     assert_eq!(RevocationCause::Token.as_str(), "token");
+}
+
+/// Failure injection at cold start: the store cannot be read (no
+/// settings table yet) and there is no last-known snapshot. The
+/// module promises a read failure never silently un-revokes, so the
+/// cold failure must fail closed — and must not be cached as an
+/// empty record, or revocations stay invisible for the snapshot TTL
+/// after the store recovers.
+#[tokio::test]
+async fn a_cold_store_read_failure_fails_closed_and_retries() {
+    let secret = "revoke-cold-load-secret-0008";
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    let backend = Backend::Sqlite(Arc::new(AsyncMutex::new(conn)));
+    install_backend(secret, backend.clone());
+    let now = chrono::Utc::now().timestamp();
+
+    assert_eq!(
+        revoked_reason(Some(secret), &claim("leaked", now, None)).await,
+        Some(RevocationCause::Global),
+        "an unreadable revocation store at cold start must refuse, not un-revoke"
+    );
+
+    // The store recovers, holding a denial for exactly one token.
+    // The very next read must see it: the failure was not cached as
+    // an empty (or fail-closed) snapshot.
+    if let Backend::Sqlite(db) = &backend {
+        let db = db.lock().await;
+        db.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '');",
+        )
+        .expect("creating the settings table");
+        let mut table = RevocationTable::default();
+        table.deny_at("leaked", now + 3600);
+        kasirmu_core::Settings::set(&db, SETTINGS_KEY, &table.to_json())
+            .expect("writing the revocation record");
+    }
+    assert_eq!(
+        revoked_reason(Some(secret), &claim("leaked", now, None)).await,
+        Some(RevocationCause::Token),
+        "the recovered store must be read on the next request"
+    );
+    assert_eq!(
+        revoked_reason(Some(secret), &claim("sibling", now, None)).await,
+        None,
+        "recovery must restore normal service, not stay fail-closed"
+    );
 }

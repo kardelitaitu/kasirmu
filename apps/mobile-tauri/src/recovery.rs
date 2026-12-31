@@ -239,7 +239,10 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
     // wal added or changed after prepare would promote a database nobody
     // confirmed while the pin still passes. Refuse until the candidate
     // is checkpointed into the pinned file and the restore re-prepared.
-    let wal = with_suffix(candidate, "-wal");
+    // Canonicalize first: SQLite puts the sidecar beside the real file
+    // behind a symlinked candidate, not beside the link name.
+    let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_owned());
+    let wal = with_suffix(&resolved, "-wal");
     if std::fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0) {
         return Err(format!(
             "candidate {} carries an uncheckpointed '-wal' sidecar the hash pin does not cover; \

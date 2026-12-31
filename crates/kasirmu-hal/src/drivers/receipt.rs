@@ -590,8 +590,12 @@ fn truncate(s: &str, max: usize) -> String {
     } else if max > 1 {
         let kept: String = s.chars().take(max - 1).collect();
         format!("{kept}…")
-    } else {
+    } else if max == 1 {
         "…".to_owned()
+    } else {
+        // Zero cells of budget (wide money columns can squeeze the name
+        // column to nothing) means no text, not a one-cell ellipsis.
+        String::default()
     }
 }
 
@@ -1190,7 +1194,9 @@ pub fn format_sales_receipt(r: &SalesReceipt, config: &ReceiptConfig) -> Vec<u8>
 
     // An under-total tender must not read as settled: the marker sits directly
     // under the payment lines, where an operator compares them to TOTAL.
-    if let Some(ref due) = r.balance_due {
+    if let Some(ref due) = r.balance_due
+        && due.minor_units > 0
+    {
         b.blank();
         b.bold(&right_line("BALANCE DUE:", &format_money(due, config), w));
     }

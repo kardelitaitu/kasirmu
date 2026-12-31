@@ -17,6 +17,20 @@ fn validation_names_the_field_and_exits_four() {
     assert_eq!(err.to_string(), "Validation error: price must be >= 0");
     assert_eq!(err.kind(), "validation");
     assert_eq!(err.exit_code(), 4);
+    // Non-finding errors are never silent: text mode carries the Error:
+    // line, JSON mode the single error document with the stable fields.
+    let text = err
+        .report_text(false)
+        .expect("validation reports in text mode");
+    assert!(text.starts_with("Error: "), "{text}");
+    let document: serde_json::Value = serde_json::from_str(
+        &err.report_text(true)
+            .expect("validation reports in JSON mode"),
+    )
+    .unwrap();
+    assert_eq!(document["error"]["kind"], "validation");
+    assert_eq!(document["error"]["code"], 4);
+    assert_eq!(document["error"]["field"], "price");
 }
 
 #[test]
@@ -95,4 +109,8 @@ fn finding_is_exit_one_runtime_kind_and_reports_nothing_extra() {
     assert_eq!(finding.kind(), "runtime", "findings keep the runtime kind");
     assert_eq!(finding.exit_code(), 1);
     assert_eq!(finding.to_string(), "2 problem(s) found");
+    // The command already printed its findings; report must add nothing,
+    // in either output mode.
+    assert_eq!(finding.report_text(false), None);
+    assert_eq!(finding.report_text(true), None);
 }

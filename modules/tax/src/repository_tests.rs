@@ -299,3 +299,56 @@ fn out_of_bound_stored_rate_bps_refuses_on_get_and_list() {
         assert_eq!(repo.list_tax_rates().unwrap()[0].rate_bps, legal);
     }
 }
+
+/// The repository resolves a rate id exactly, like the core store
+/// door it mirrors: a padded spelling of a real id is a different
+/// identity and reads as missing, never trimmed into the row it
+/// almost names (resolving it would hand a caller a tax rate under
+/// an identity nobody authored). Mutation round 2026-12-31
+/// (agent3 slice B): trimming the id before the lookup survived.
+#[test]
+fn get_tax_rate_does_not_trim_a_padded_id_into_the_row() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "VAT", 1100, true, true);
+    let repo = TaxRepository::new(&conn);
+
+    assert!(repo.get_tax_rate("t-1").unwrap().is_some());
+    assert!(repo.get_tax_rate(" t-1").unwrap().is_none());
+    assert!(repo.get_tax_rate("t-1 ").unwrap().is_none());
+}
+
+/// `list_tax_rates` projects `is_default` and `is_inclusive` onto
+/// their own fields, in both polarities: `is_inclusive` decides
+/// whether tax is extracted from or added to the price and
+/// `is_default` decides which rate a sale falls back to, so a
+/// swapped projection reprices sales through the list door.
+/// Mutation round 2026-12-31 (agent3 slice B): swapping the two
+/// flag projections in the list query survived — every earlier
+/// list fixture carried equal flags per row (the get door was
+/// already pinned by the corrupt-flag test's closing read).
+#[test]
+fn list_tax_rates_projects_default_and_inclusive_unswapped() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO tax_rates
+             (id, name, rate_bps, is_default, is_inclusive, is_active)
+         VALUES ('t-def', 'Alpha Default', 1100, 1, 0, 1),
+                ('t-inc', 'Beta Inclusive', 900, 0, 1, 1)",
+        [],
+    )
+    .unwrap();
+    let repo = TaxRepository::new(&conn);
+
+    let rates = repo.list_tax_rates().unwrap();
+    assert_eq!(rates.len(), 2);
+    assert_eq!(rates[0].id, "t-def");
+    assert!(
+        rates[0].is_default && !rates[0].is_inclusive,
+        "default-only row must list as default, not inclusive"
+    );
+    assert_eq!(rates[1].id, "t-inc");
+    assert!(
+        !rates[1].is_default && rates[1].is_inclusive,
+        "inclusive-only row must list as inclusive, not default"
+    );
+}

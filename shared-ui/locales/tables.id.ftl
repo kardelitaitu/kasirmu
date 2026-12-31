@@ -60,6 +60,7 @@ tables-toast-moved = Tagihan dipindahkan dari { $from } ke { $to }
 tables-toast-move-failed = Gagal memindahkan meja
 tables-toast-merged = Menggabungkan Meja { $from } ke { $to }
 tables-toast-merge-failed = Gagal menggabungkan meja
+tables-toast-tab-unreadable = Tab ini tidak dapat dibaca, jadi tidak ada yang diubah. Coba lagi.
 # Penolakan, bukan kegagalan: dua tagihan dengan pengaturan biaya berbeda tidak dapat
 # menjadi satu tanpa mengubah harga salah satunya. Tagihan asal dibiarkan apa adanya.
 tables-toast-merge-refused-currency = { $from } dan { $to } dibuat dengan mata uang berbeda, jadi tidak bisa digabung dalam satu tagihan. Selesaikan salah satu, lalu gabungkan.

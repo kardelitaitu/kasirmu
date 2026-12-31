@@ -37,9 +37,12 @@ fn terminal_error_from_rusqlite() {
     // The Display prefix is what an operator greps logs for: a database
     // failure must not read as a validation or namespace refusal.
     let shown = format!("{err}");
-    assert!(
-        shown.starts_with("database error: "),
-        "Db display must name the database, got {shown:?}"
+    // The inner reason rides along: a constant display would leave an
+    // operator with "database error" and nothing to act on.
+    assert_eq!(
+        shown,
+        format!("database error: {}", rusqlite::Error::QueryReturnedNoRows),
+        "Db display must name the database and keep the reason"
     );
 }
 

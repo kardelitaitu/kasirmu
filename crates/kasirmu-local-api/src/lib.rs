@@ -321,9 +321,10 @@ async fn bearer_claims(
 ///
 /// WHY `"default"` AND NOT JUST "not empty". The routes resolve the claim with
 /// `claims.tenant_id.as_deref().unwrap_or("default")`, which maps `None` to the
-/// accepted value but passes `Some("")` straight through - an empty claim
-/// would stamp `tenant_id = ''`, which the boot check rejects exactly as a
-/// named foreign tenant. So the ONLY two admitted values are an absent claim
+/// accepted value but passes any present claim straight through - a foreign
+/// claim would stamp that tenant, which the boot check rejects. (A BLANK
+/// claim never reaches this guard: token validation refuses it as an
+/// invalid token first.) So the ONLY two admitted values are an absent claim
 /// and the literal `"default"`.
 ///
 /// The guard is deliberately at the boundary rather than at each stamp: one

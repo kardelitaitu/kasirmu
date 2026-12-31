@@ -3,7 +3,9 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -32,20 +34,26 @@ type statusMachineState struct {
 	lastSeenAt       string
 }
 
-func revokeStatusMachineIfRequested(app core.App, machine *core.Record, tenantID string, statusReq statusRequest, deviceRevoked bool) (bool, bool) {
+func revokeStatusMachineIfRequested(app core.App, machine *core.Record, tenantID string, statusReq statusRequest, deviceRevoked bool) (bool, bool, error) {
 	revokePerformed := false
 	// If revoke action requested and not already revoked, perform it.
 	if statusReq.Revoke && !deviceRevoked {
 		machine.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
 		if err := app.Save(machine); err != nil {
+			// A failed revocation write is not a not-revoked
+			// verdict: falling through would answer
+			// device_revoked=false and mint a hardware token
+			// for the very device the caller asked to revoke.
+			// Fail the request; a retry either performs the
+			// revoke or observes it already persisted.
 			log.Printf("/status: revoke failed for machine %q: %v", statusReq.MachineID, err)
-		} else {
-			deviceRevoked = true
-			revokePerformed = true
-			log.Printf("/status: machine %q revoked for tenant %q", statusReq.MachineID, tenantID)
+			return deviceRevoked, revokePerformed, errors.New("machine revoke failed")
 		}
+		deviceRevoked = true
+		revokePerformed = true
+		log.Printf("/status: machine %q revoked for tenant %q", statusReq.MachineID, tenantID)
 	}
-	return deviceRevoked, revokePerformed
+	return deviceRevoked, revokePerformed, nil
 }
 
 func verifyStatusHardwareFingerprint(machine *core.Record, statusReq statusRequest, deviceRevoked bool) (bool, bool) {
@@ -66,7 +74,7 @@ func verifyStatusHardwareFingerprint(machine *core.Record, statusReq statusReque
 	return deviceRevoked, hardwareVerified
 }
 
-func processStatusMachine(app core.App, tenantID string, statusReq statusRequest, statusBodyParsed bool) statusMachineState {
+func processStatusMachine(app core.App, tenantID string, statusReq statusRequest, statusBodyParsed bool) (statusMachineState, error) {
 	deviceRevoked := false
 	revokePerformed := false
 	hardwareVerified := true
@@ -82,12 +90,27 @@ func processStatusMachine(app core.App, tenantID string, statusReq statusRequest
 				"tenant_id":  tenantID,
 			},
 		)
-		if err == nil && len(machines) > 0 {
+		if err != nil {
+			// A query failure is not a revocation verdict:
+			// falling through to "not registered" answered 200
+			// with device_revoked=false and the active
+			// subscription even for a revoked device, which
+			// clients cache. Fail the request, mirroring the
+			// subscription query below; only an empty result
+			// means not registered.
+			log.Printf("/status: machine lookup failed for tenant=%q: %v", tenantID, err)
+			return statusMachineState{hardwareVerified: hardwareVerified}, errors.New("machine lookup failed")
+		}
+		if len(machines) > 0 {
 			machine := machines[0]
 			revokedAt := machine.GetDateTime("revoked_at").Time()
 			deviceRevoked = !revokedAt.IsZero()
 
-			deviceRevoked, revokePerformed = revokeStatusMachineIfRequested(app, machine, tenantID, statusReq, deviceRevoked)
+			var revokeErr error
+			deviceRevoked, revokePerformed, revokeErr = revokeStatusMachineIfRequested(app, machine, tenantID, statusReq, deviceRevoked)
+			if revokeErr != nil {
+				return statusMachineState{deviceRevoked: deviceRevoked, hardwareVerified: hardwareVerified}, revokeErr
+			}
 
 			// ADR #58 §2.4: periodic machine attestation & hardware fingerprint verification
 			nowUTC := time.Now().UTC()
@@ -115,7 +138,7 @@ func processStatusMachine(app core.App, tenantID string, statusReq statusRequest
 		hardwareVerified: hardwareVerified,
 		hardwareToken:    hardwareToken,
 		lastSeenAt:       lastSeenAt,
-	}
+	}, nil
 }
 
 func statusWithoutActiveSubscription(app core.App, e *core.RequestEvent, tenantID string, subsErr error, state statusMachineState) error {
@@ -132,12 +155,25 @@ func statusWithoutActiveSubscription(app core.App, e *core.RequestEvent, tenantI
 	latestTier := "free"
 	var latestExpires, latestGrace string
 	if err == nil {
-		if latest, lerr := app.FindRecordsByFilter(
+		latest, lerr := app.FindRecordsByFilter(
 			"subscriptions",
 			"tenant_id = {:tenant_id}",
 			"-starts_at", 1, 0,
 			map[string]any{"tenant_id": tenantID},
-		); lerr == nil && len(latest) > 0 {
+		)
+		if lerr != nil {
+			// Same fail-closed rule as the active query: a
+			// failed latest-subscription lookup must not fall
+			// through to the no-subscription defaults, which
+			// would report a paused/expired/revoked tenant as
+			// active/free for clients to cache. Only an empty
+			// result means Free tenant.
+			log.Printf("/status: latest subscription query failed for tenant=%q: %v", tenantID, lerr)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "subscription lookup failed",
+			})
+		}
+		if len(latest) > 0 {
 			latestStatus = latest[0].GetString("status")
 			if tier := latest[0].GetString("tier_key"); tier != "" {
 				latestTier = tier
@@ -263,11 +299,41 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 		// available in ALL response paths (including fallback when no
 		// active subscription exists).
 		var statusReq statusRequest
+		// The body is optional — empty/whitespace is a plain status
+		// poll — but a body that IS sent carries side-effecting
+		// intent (revoke, fingerprint binding). A malformed,
+		// wrong-typed, oversized, or trailing-data body must be
+		// refused, not silently dropped while answering 200 with
+		// device_revoked=false / hardware_verified=true: that false
+		// assurance tells the caller a revocation or attestation was
+		// processed when the server never read it. Refusal happens
+		// before any side effect below. Unknown fields stay
+		// tolerated for forward compatibility.
 		var statusBodyParsed bool
-		if err := json.NewDecoder(e.Request.Body).Decode(&statusReq); err == nil {
+		dec := json.NewDecoder(e.Request.Body)
+		if err := dec.Decode(&statusReq); err != nil {
+			if !errors.Is(err, io.EOF) {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "invalid JSON body",
+				})
+			}
+		} else {
+			// Exactly one JSON value: trailing data after the
+			// status object is not a status report.
+			var trailing any
+			if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "invalid JSON body",
+				})
+			}
 			statusBodyParsed = true
 		}
-		state := processStatusMachine(app, tenantID, statusReq, statusBodyParsed)
+		state, machineErr := processStatusMachine(app, tenantID, statusReq, statusBodyParsed)
+		if machineErr != nil {
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": machineErr.Error(),
+			})
+		}
 
 		// ── ADR #57 §2.1/§2.2: classify the reported build fingerprint ──
 		//

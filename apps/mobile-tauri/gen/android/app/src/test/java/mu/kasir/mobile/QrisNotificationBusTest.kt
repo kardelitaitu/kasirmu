@@ -16,6 +16,8 @@ import org.junit.Test
  * of one event are derived from the same base string so the marker
  * (and therefore the identity) is shared exactly where intended.
  */
+private const val SENDER_NAME = "BUDI SANTOSO"
+
 class QrisNotificationBusTest {
 
     private fun event(
@@ -91,7 +93,7 @@ class QrisNotificationBusTest {
         val unsub = QrisNotificationBus.subscribe { deliveries++ }
         try {
             QrisNotificationBus.post(
-                event(raw, timestamp = now, senderName = "BUDI SANTOSO"))
+                event(raw, timestamp = now, senderName = SENDER_NAME))
             QrisNotificationBus.post(
                 event(
                     raw.replace(" ", "\u0085"),
@@ -288,5 +290,82 @@ class QrisNotificationBusTest {
         } finally {
             unsub()
         }
+    }
+
+    // A re-delivery carrying an invisible format character is the
+    // same notification, never a second confirmation: inside a
+    // word it rejoins when stripped, as the only separator it
+    // separates when spaced, and in the sender identity the same
+    // two readings apply. A genuinely different sender of the same
+    // amount in the same millisecond still passes.
+    @Test
+    fun dedupeIgnoresInvisibleFormatCharacters() {
+        val raw = uniqueRaw("FMTCHAR")
+        val now = System.currentTimeMillis()
+        var deliveries = 0
+        val unsub = QrisNotificationBus.subscribe { deliveries++ }
+        try {
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = SENDER_NAME)
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("masuk", "ma\u200Bsuk"),
+                    timestamp = now,
+                    senderName = SENDER_NAME
+                )
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("dari FMTCHAR", "dari\uFEFFFMTCHAR"),
+                    timestamp = now,
+                    senderName = "BUDI\u200BSANTOSO"
+                )
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("Rp", "Rp\uFEFF"),
+                    timestamp = now,
+                    senderName = "BU\u00ADDI SANTOSO"
+                )
+            )
+            assertEquals(1, deliveries)
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "SITI")
+            )
+            assertEquals(2, deliveries)
+        } finally {
+            unsub()
+        }
+    }
+
+    // The WebView auto-confirm fingerprint includes senderName, and
+    // the bus deliberately lets distinct same-amount/same-millisecond
+    // payments from different senders both pass. The forwarding
+    // payload must therefore carry the sender: when the activity
+    // built the JSON by hand without it, both payments collapsed to
+    // one fingerprint in the UI and the second sale could never
+    // auto-confirm. A missing sender stays an explicit null entry,
+    // matching the Rust DTO, never a dropped key.
+    @Test
+    fun forwardingPayloadCarriesSenderIdentity() {
+        val raw = uniqueRaw("FWD")
+        val now = System.currentTimeMillis()
+        val siti = QrisNotificationBus.forwardingPayload(
+            event(raw, timestamp = now, senderName = "SITI")
+        )
+        val budi = QrisNotificationBus.forwardingPayload(
+            event(raw, timestamp = now, senderName = "BUDI")
+        )
+        assertEquals("SITI", siti["senderName"])
+        assertEquals("BUDI", budi["senderName"])
+        assertTrue(siti != budi)
+        assertEquals(50000L, siti["amountMinor"])
+        assertEquals(now, siti["timestamp"])
+        val anonymous = QrisNotificationBus.forwardingPayload(
+            event(raw, timestamp = now)
+        )
+        assertTrue(anonymous.containsKey("senderName"))
+        assertEquals(null, anonymous["senderName"])
     }
 }

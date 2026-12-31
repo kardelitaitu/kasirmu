@@ -67,6 +67,21 @@ fn authed_req(
     }
 }
 
+/// Make one rollout-control setting unreadable while every other
+/// settings row (including the token-revocation record auth consults)
+/// stays readable: rename the table and put a view in its place that
+/// serves the named key as a non-UTF8 blob, so the flag read errors
+/// exactly as a broken table would, without auth failing first.
+fn corrupt_rollout_setting(conn: &rusqlite::Connection, key: &str) {
+    conn.execute_batch(&format!(
+        "ALTER TABLE settings RENAME TO settings_real;
+         CREATE VIEW settings AS
+           SELECT key, value FROM settings_real WHERE key != '{key}'
+           UNION ALL SELECT '{key}', x'ff';"
+    ))
+    .unwrap();
+}
+
 fn seed_tenant_plan(
     db: &rusqlite::Connection,
     tenant_id: &str,
@@ -778,7 +793,7 @@ async fn kill_switch_read_failure_blocks_plan_and_publish_instead_of_failing_ope
     {
         let conn = db.lock().await;
         seed_tenant_plan(&conn, "tenant-kill-read-fail", "pro", 2);
-        conn.execute("DROP TABLE settings", []).unwrap();
+        corrupt_rollout_setting(&conn, "topology:kill_switch");
     }
 
     let plan_req = authed_req(
@@ -866,7 +881,7 @@ async fn shadow_mode_read_failure_refuses_pull_instead_of_returning_revisions() 
 
     {
         let conn = db.lock().await;
-        conn.execute("DROP TABLE settings", []).unwrap();
+        corrupt_rollout_setting(&conn, "topology:shadow_mode");
     }
 
     let pull_req = authed_req(
@@ -2260,4 +2275,70 @@ async fn pull_fails_closed_when_revisions_table_drops_after_first_pull() {
         json.get("message").is_none(),
         "DB error body must not leak internals: {json}"
     );
+}
+
+// ── Canonical-payload delimiter at the publish door ───────────────────
+//
+// The signed canonical payload is colon-joined with no escaping or
+// length prefix (`tenant:org:branch:revision:base:diagram-hash`), and
+// this door takes `org_id`/`branch_id` from the request body while the
+// tenant comes from token claims. Tenant `tenant-a:hq` / org `west`
+// and tenant `tenant-a` / org `hq:west` therefore share byte-identical
+// canonical bytes: a signature minted here for the first scope
+// verifies for the second. The replication verify door refuses
+// delimiter-bearing scope fields; the publish door must refuse to
+// mint such ambiguous signatures in the first place (fail closed, no
+// revision row), until the canonical format is versioned on both
+// signing sides.
+#[tokio::test]
+async fn publish_refuses_delimiter_bearing_scope_fields() {
+    assert_eq!(
+        canonical_topology_revision_payload("tenant-a:hq", "west", "branch-main", 1, None, "{}"),
+        canonical_topology_revision_payload("tenant-a", "hq:west", "branch-main", 1, None, "{}"),
+        "precondition: the two scopes share one canonical payload"
+    );
+
+    for (tenant_id, org_id, branch_id) in [
+        ("tenant-a:hq", "west", "branch-main"),
+        ("tenant-a", "hq:west", "branch-main"),
+        ("tenant-a", "org-hq", "branch:main"),
+    ] {
+        let (app, db) = test_app();
+        {
+            let conn = db.lock().await;
+            seed_tenant_plan(&conn, tenant_id, "pro", 2);
+        }
+        let (nodes, wires) = sample_valid_graph(branch_id);
+        let req_body = serde_json::json!({
+            "branch_id": branch_id,
+            "org_id": org_id,
+            "nodes": nodes,
+            "wires": wires,
+        })
+        .to_string();
+
+        let resp = app
+            .oneshot(authed_req(
+                "POST",
+                "/api/v1/topology/publish",
+                Some(tenant_id),
+                Some(&req_body),
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "delimiter-bearing scope tenant={tenant_id} org={org_id} branch={branch_id} must refuse"
+        );
+        let json = body_json(resp).await;
+        assert_eq!(json["error"], "invalid_topology");
+
+        let conn = db.lock().await;
+        let revs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(revs, 0, "no ambiguous signed revision may be minted");
+    }
 }

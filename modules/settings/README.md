@@ -74,14 +74,18 @@ canonicalised value it returns, so a planted `currency.default`, negative
 `credit.max_limit`, unknown `tax.rounding_mode`, or out-of-bounds
 key/value refuses here exactly as there; the synthetic terminal id names
 this door for the validation question only and stamps no delta. Pinned by
-`set_asks_the_canonical_typed_and_bounds_gate`.
+`set_asks_the_canonical_typed_and_bounds_gate`. The row carries the
+canonical local-write origin stamp (write instant + trimmed
+`sync_terminal_id`, exactly as `Settings::set`), so an older remote write
+cannot overwrite it and an overwrite never keeps the previous writer's
+origin; a pre-origin-stamp table degrades to the unstamped write.
 Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.
 
 Still unguarded: no `settings:edit` permission check (the permission this
-module's own manifest declares), no `IngestPolicy`, and no `terminal_id` —
-so the write never reaches the DB-08 delta ledger. When this mirror is
+module's own manifest declares), no `IngestPolicy`, and no delta-ledger
+entry — so the write never reaches the DB-08 delta ledger. When this mirror is
 wired in, writes go through the funnel,
 `platform_core::settings::Settings::set_tracked`, for those arms. Until
 then the door is latent, not live — re-run

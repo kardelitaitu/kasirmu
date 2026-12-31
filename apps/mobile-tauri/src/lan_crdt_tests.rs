@@ -50,3 +50,43 @@ fn failed_apply_is_not_announced_and_preserves_error() {
         "a batch that failed to apply must not be announced to the UI"
     );
 }
+
+/// The fail-open this gate closes: an unstamped store applies a
+/// single-tenant batch (legacy), so flattening a failed
+/// `license.tenant_id` read to `None` applied another tenant's
+/// batch whenever the settings read errored. The error must
+/// refuse, not default.
+#[test]
+fn an_unreadable_store_tenant_refuses_the_batch() {
+    let read: Result<Option<String>, String> = Err("settings table unreadable".to_string());
+    let verdict = crdt_batch_belongs_or_refuse(read, ["tenant-foreign"]);
+    assert_eq!(verdict, Err("settings table unreadable".to_string()));
+    // Even a batch that would belong to the (unknown) store is
+    // refused: without the stamp there is nothing to match against.
+    let read: Result<Option<String>, String> = Err("settings table unreadable".to_string());
+    assert!(crdt_batch_belongs_or_refuse(read, ["tenant-local"]).is_err());
+}
+
+/// A genuinely unstamped store keeps the legacy apply, and a
+/// stamped store still judges every item: its own (padded) tenant
+/// belongs, a foreign one does not. Only the error arm changed.
+#[test]
+fn a_read_store_tenant_judges_as_before() {
+    let unstamped: Result<Option<String>, String> = Ok(None);
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(unstamped, ["tenant-foreign"]),
+        Ok(true),
+        "never-stamped installs keep replicating"
+    );
+    let stamped: Result<Option<String>, String> = Ok(Some(" tenant-local ".to_string()));
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(stamped, ["tenant-local"]),
+        Ok(true)
+    );
+    let stamped: Result<Option<String>, String> = Ok(Some("tenant-local".to_string()));
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(stamped, ["tenant-local", "tenant-foreign"]),
+        Ok(false),
+        "a foreign item smuggled behind a local one still refuses"
+    );
+}

@@ -6,9 +6,8 @@
 //! cadence; the peer client is what makes multi-terminal sync real on a tablet
 //! and it only runs when a LAN server was configured.
 
-use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
-use crate::lan_crdt::{CrdtDeltaOutcome, run_crdt_delta};
+use crate::lan_crdt::{CrdtDeltaOutcome, crdt_batch_belongs_or_refuse, run_crdt_delta};
 use crate::lan_discovery::{DiscoveredQueueOutcome, DiscoveredTablesOutcome};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::lan_kds::KdsEventOutcome;
@@ -18,18 +17,49 @@ use crate::lan_table_lease::{
 };
 use crate::lan_table_status::TableStatusOutcome;
 use crate::state::AppState;
-use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
+use crate::{clear_lan_client_handle, install_lan_client_handle};
 use tauri::{Emitter, Manager};
 
-pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+/// How often a live LAN session re-reads its stored configuration.
+/// The client task reconnects internally forever and nothing on
+/// mobile ever stops it, so without a recheck the address and key
+/// captured at boot are dialled for the life of the process: moving
+/// the desktop, rotating the PSK, or clearing the pairing would
+/// silently do nothing until the app restarts.
+const LAN_CONFIG_RECHECK: std::time::Duration = std::time::Duration::from_secs(15);
+
+pub(crate) fn configure<R: tauri::Runtime>(
+    app: &mut tauri::App<R>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
+    // Capture what the daemons need at configure time, like the
+    // sweep daemons in `setup_daemons`: state is managed before
+    // this runs (app_setup), so `state()` failing here is a setup
+    // ordering bug and must fail loudly at boot. The old per-pass
+    // `try_state()` reads skipped silently instead -- worst in
+    // `read_lan_config`, where `None` is indistinguishable from an
+    // unconfigured pairing, so LAN sync stayed dead for the
+    // process life with no log line, and every received event was
+    // dropped unapplied. The image cache dir resolves once here
+    // too: no absolute app cache dir, no cycle -- a relative
+    // fallback would download into and LRU-evict from `./images`
+    // under the launch CWD (the desktop image-push gate refuses
+    // the same fallback), and resolving once warns once at boot
+    // instead of once per jittered cycle.
+    let state = app.state::<AppState>();
+    let db = state.db.clone();
+    let terminal_id = state.terminal_id.clone();
+    let image_cache_dir = crate::image_download::resolve_image_download_cache_dir(
+        state.app.as_ref().map(|h| h.path().app_cache_dir()),
+    );
+    // `state` is a borrowed guard with no Drop; it ends here.
     // ── Background image download daemon (spec 0046b §3.7) ──
     // Computes the missing-hash set at each cycle (referenced
     // minus present on disk) and downloads primaries first,
     // up to 40 images per cycle with 2 GETs in flight; LRU
     // eviction keeps the cache within the 256 MB budget.
     // Wakes on jittered cadence (configurable via OZ_IMG_PULL_*).
-    let img_app_handle = app_handle.clone();
+    let img_db = db.clone();
     platform_startup::spawn_daemon("tablet image download", async move {
         let mut manager = crate::image_download::ImageDownloadManager::new();
         // Initial delay so the daemon doesn't hammer on boot.
@@ -38,21 +68,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         ))
         .await;
         loop {
-            match img_app_handle.try_state::<AppState>() {
-                Some(state) => {
-                    // No absolute app cache dir, no cycle: a relative
-                    // fallback would download into and LRU-evict from
-                    // `./images` under the launch CWD (the desktop
-                    // image-push gate refuses the same fallback).
-                    if let Some(cache_dir) = crate::image_download::resolve_image_download_cache_dir(
-                        state.app.as_ref().map(|h| h.path().app_cache_dir()),
-                    ) {
-                        manager.run_cycle(&state.db, &cache_dir).await;
-                    }
-                }
-                None => {
-                    tracing::warn!("tablet image download: AppState not available — skipping");
-                }
+            if let Some(cache_dir) = &image_cache_dir {
+                manager.run_cycle(&img_db, cache_dir).await;
             }
             tokio::time::sleep(crate::image_download::rand_jitter(
                 crate::image_download::jitter_min(),
@@ -67,6 +84,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     // live table occupancy transitions, KDS order bumps, and course firing,
     // and broadcasts them to the WebView via Tauri events.
     let lan_app_handle = app_handle.clone();
+    let lan_db = db;
+    let lan_terminal_id = terminal_id;
     platform_startup::spawn_daemon("tablet lan client", async move {
         // LAN-RECONNECT-BACKOFF-01: the wait is decided by `lan_backoff`, not by
         // a counter that only ever grew. It used to double on every pass --
@@ -78,6 +97,14 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // base cadence while the key stays unreadable, and a 2-second error line
         // for the life of the process is how a real alert gets muted.
         let mut unreadable_psk_logged = false;
+        // Same log-once discipline for a failed server_addr read:
+        // it sits the pass out like an unconfigured pairing, but
+        // must not look like one in the log.
+        let mut unreadable_config_logged = false;
+        // Same log-once discipline for an unavailable Noise identity:
+        // the loader runs on every config recheck, so a corrupt sealed
+        // row must not error-log every 15 s for the life of the process.
+        let mut noise_identity_unavailable_logged = false;
         // Replica of the store's table-lease tracker, carried across
         // reconnects and reconciled from each discovery snapshot. The
         // desktop server re-broadcasts raw uplink frames to peers before
@@ -92,65 +119,46 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 .as_millis() as u64
         };
         loop {
-            let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                let db = state.db.lock().await;
-                // Trim before dialling: a pasted address with surrounding
-                // whitespace passed the blank filter but failed every
-                // TcpStream::connect verbatim, leaving LAN sync dead.
-                let server_addr = trimmed_identity(
-                    kasirmu_core::Settings::get(&db, "lan_client.server_addr")
-                        .ok()
-                        .flatten(),
-                );
-                // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
-                // bind guard, so the two halves of the handshake cannot
-                // disagree about whether a key exists.
-                let psk = platform_core::settings::Settings::lan_psk_state(&db);
-                // Normalize, never verbatim: the cache can hold a
-                // blank/padded legacy provisioning id adopted after
-                // boot, which as device_id would share a blank LAN
-                // identity or never match the trimmed id peers pin.
-                let terminal_id =
-                    crate::state::normalize_terminal_id(state.terminal_id.lock().await.clone());
-                // Stable Noise identity for noise-psk-v2 (the only LAN
-                // transport since v1 removal): generated once, sealed
-                // at rest, presented on every handshake so the desktop
-                // can pin this tablet. The store salt is announced by
-                // the responder, so no pairing step provisions it.
-                let noise_static_secret_hex = load_or_create_noise_static(&db);
-                drop(db);
-                // The dial decision (fail-closed on an unreadable key,
-                // log-once per streak) lives in `lan_dial`, where it is
-                // testable; this loop only reads settings and logs.
-                let decision = crate::lan_dial::decide_lan_dial(
-                    server_addr,
-                    psk,
-                    terminal_id,
-                    noise_static_secret_hex,
-                    unreadable_psk_logged,
-                );
-                unreadable_psk_logged = decision.unreadable_psk_logged;
-                if decision.log_unreadable_psk {
-                    tracing::error!(
-                        "lan_client: the stored LAN pre-shared key exists but cannot be \
-                         decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
-                         so retrying would silently downgrade this keyed store LAN to an \
-                         unauthenticated one. Re-enter or clear lan_server.psk."
-                    );
-                }
-                decision.config
-            } else {
-                None
-            };
+            let config_opt = read_lan_config(
+                &lan_db,
+                &lan_terminal_id,
+                &mut unreadable_psk_logged,
+                &mut unreadable_config_logged,
+                &mut noise_identity_unavailable_logged,
+            )
+            .await;
 
             let had_config = config_opt.is_some();
             let attempt_started = std::time::Instant::now();
+            let mut config_changed = false;
             if let Some(config) = config_opt {
-                let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config);
-                if let Ok(mut guard) = LAN_CLIENT_HANDLE.write() {
-                    *guard = Some(client_handle);
-                }
-                while let Some(event) = next_lan_event(&mut rx).await {
+                let (client_handle, mut rx) = kasirmu_lan::start_lan_client(config.clone());
+                install_lan_client_handle(client_handle.clone());
+                let mut recheck = tokio::time::interval(LAN_CONFIG_RECHECK);
+                recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                recheck.tick().await;
+                'events: loop {
+                    let event = tokio::select! {
+                        event = next_lan_event(&mut rx) => match event {
+                            Some(event) => event,
+                            None => break 'events,
+                        },
+                        _ = recheck.tick() => {
+                            let current = read_lan_config(
+                                &lan_db,
+                                &lan_terminal_id,
+                                &mut unreadable_psk_logged,
+                                &mut unreadable_config_logged,
+                                &mut noise_identity_unavailable_logged,
+                            )
+                            .await;
+                            if lan_config_changed(&config, current.as_ref()) {
+                                config_changed = true;
+                                break 'events;
+                            }
+                            continue 'events;
+                        }
+                    };
                     match event {
                         kasirmu_lan::LanEvent::Table(
                             kasirmu_lan::TableSyncEvent::StatusChanged(sc),
@@ -164,21 +172,18 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // Announce only a transition this store actually
                             // applied, like the CRDT and lease arms below:
                             // the emits used to run unconditionally, so an
-                            // unknown/stale table, a failed apply, and a
-                            // missing AppState all announced a null payload
+                            // unknown/stale table and a failed apply
+                            // both announced a null payload
                             // (ignored by the floor-plan listener) plus a
                             // `tabs:changed` that forced a pointless reload
                             // of the floor plan and the open bills. The
                             // decision lives in `lan_table_status`.
-                            let outcome = match lan_app_handle.try_state::<AppState>() {
-                                Some(state) => {
-                                    let db = state.db.lock().await;
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    TableStatusOutcome::from_apply_result(
-                                        store.apply_remote_table_status(&sc.table, &sc.occurred_at),
-                                    )
-                                }
-                                None => TableStatusOutcome::NoAppState,
+                            let outcome = {
+                                let db = lan_db.lock().await;
+                                let store = kasirmu_core::db::Store::new(&db);
+                                TableStatusOutcome::from_apply_result(
+                                    store.apply_remote_table_status(&sc.table, &sc.occurred_at),
+                                )
                             };
                             if let TableStatusOutcome::ApplyFailed(e) = &outcome {
                                 tracing::warn!(
@@ -237,49 +242,45 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // Announce only an event this store attempted
                             // or applied, like the CRDT, lease, table-status,
                             // and discovery arms: the emit used to run
-                            // unconditionally, so a missing AppState (nothing
-                            // could be applied) and an order-ready the
-                            // forward-only machine refused both announced a
+                            // unconditionally, so an order-ready the
+                            // forward-only machine refused announced a
                             // board change that never landed. The decision
                             // lives in `lan_kds`.
-                            let outcome = match lan_app_handle.try_state::<AppState>() {
-                                Some(state) => {
-                                    let db = state.db.lock().await;
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    match &kds_ev {
-                                        kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
-                                            crate::kds_ticket::apply_placed(&db, placed);
-                                            KdsEventOutcome::from_apply_attempt(true)
-                                        }
-                                        kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
-                                            crate::kds_ticket::apply_line_bumped(&db, bump);
-                                            KdsEventOutcome::from_apply_attempt(true)
-                                        }
-                                        kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
-                                            let result = store.try_apply_remote_kds_status(
-                                                &ready.kds_order_id,
-                                                "ready",
+                            let outcome = {
+                                let db = lan_db.lock().await;
+                                let store = kasirmu_core::db::Store::new(&db);
+                                match &kds_ev {
+                                    kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
+                                        crate::kds_ticket::apply_placed(&db, placed);
+                                        KdsEventOutcome::from_apply_attempt(true)
+                                    }
+                                    kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
+                                        crate::kds_ticket::apply_line_bumped(&db, bump);
+                                        KdsEventOutcome::from_apply_attempt(true)
+                                    }
+                                    kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
+                                        let result = store.try_apply_remote_kds_status(
+                                            &ready.kds_order_id,
+                                            "ready",
+                                        );
+                                        if let Err(e) = &result {
+                                            // A refusal is the forward-only machine
+                                            // doing its job on a late or replayed
+                                            // event; only a real failure is worth
+                                            // a log, and neither changed the board.
+                                            tracing::warn!(
+                                                error = %e,
+                                                order = %ready.kds_order_id,
+                                                "failed to apply a replicated KDS ready"
                                             );
-                                            if let Err(e) = &result {
-                                                // A refusal is the forward-only machine
-                                                // doing its job on a late or replayed
-                                                // event; only a real failure is worth
-                                                // a log, and neither changed the board.
-                                                tracing::warn!(
-                                                    error = %e,
-                                                    order = %ready.kds_order_id,
-                                                    "failed to apply a replicated KDS ready"
-                                                );
-                                            }
-                                            KdsEventOutcome::from_ready_result(&result)
                                         }
-                                        kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
-                                            crate::kds_ticket::apply_recalled(&db, recalled);
-                                            KdsEventOutcome::from_apply_attempt(true)
-                                        }
+                                        KdsEventOutcome::from_ready_result(&result)
+                                    }
+                                    kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
+                                        crate::kds_ticket::apply_recalled(&db, recalled);
+                                        KdsEventOutcome::from_apply_attempt(true)
                                     }
                                 }
-                                None => KdsEventOutcome::from_apply_attempt(false),
                             };
                             if outcome.should_announce() {
                                 crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
@@ -293,11 +294,10 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // unconditionally, so a foreign tenant's skipped
                             // batch and a batch whose apply failed were both
                             // announced as `sync:crdt-delta-received` even
-                            // though nothing landed in this store (and with no
-                            // AppState at all, nothing could have).
+                            // though nothing landed in this store.
                             let mut announce = false;
-                            if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                                let db = state.db.lock().await;
+                            {
+                                let db = lan_db.lock().await;
                                 // LAN-DELTA-APPLIED-TO-EVERY-STORE-01: one batch belongs
                                 // to one tenant. The desktop lane has compared the batch's
                                 // tenant with each open store's `license.tenant_id` since
@@ -319,38 +319,48 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 // both sides keeps a padded stored/wire
                                 // tenant matching the same tenant
                                 // unpadded.
-                                let store_tenant = trimmed_identity(
-                                    kasirmu_core::Settings::get(&db, "license.tenant_id")
-                                        .ok()
-                                        .flatten(),
-                                );
-                                let belongs = crdt_batch_belongs_to_store(
-                                    store_tenant.as_deref(),
+                                // An unreadable stamp refuses the batch:
+                                // flattening the read error to "unstamped"
+                                // applied a foreign tenant's batch under
+                                // the legacy rule (see `lan_crdt`).
+                                match crdt_batch_belongs_or_refuse(
+                                    kasirmu_core::Settings::get(&db, "license.tenant_id"),
                                     delta.batch.iter().map(|item| item.tenant_id.as_str()),
-                                );
-                                // One transaction for the batch, integer priority tier,
-                                // and a failed write is reported rather than dropped.
-                                // `run_crdt_delta` never applies a foreign batch and
-                                // its outcome decides the announcement.
-                                let store = kasirmu_core::db::Store::new(&db);
-                                let outcome = run_crdt_delta(belongs, || {
-                                    store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
-                                });
-                                match &outcome {
-                                    CrdtDeltaOutcome::Applied => {}
-                                    CrdtDeltaOutcome::SkippedForeignTenant => {
-                                        tracing::debug!(
-                                            "skipping a replicated CRDT delta for another tenant"
-                                        );
+                                ) {
+                                    Ok(belongs) => {
+                                        // One transaction for the batch, integer
+                                        // priority tier, and a failed write is
+                                        // reported rather than dropped.
+                                        // `run_crdt_delta` never applies a foreign
+                                        // batch and its outcome decides the
+                                        // announcement.
+                                        let store = kasirmu_core::db::Store::new(&db);
+                                        let outcome = run_crdt_delta(belongs, || {
+                                            store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
+                                        });
+                                        match &outcome {
+                                            CrdtDeltaOutcome::Applied => {}
+                                            CrdtDeltaOutcome::SkippedForeignTenant => {
+                                                tracing::debug!(
+                                                    "skipping a replicated CRDT delta for another tenant"
+                                                );
+                                            }
+                                            CrdtDeltaOutcome::ApplyFailed(e) => {
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    "failed to apply a replicated CRDT delta batch"
+                                                );
+                                            }
+                                        }
+                                        announce = outcome.should_announce();
                                     }
-                                    CrdtDeltaOutcome::ApplyFailed(e) => {
+                                    Err(e) => {
                                         tracing::warn!(
                                             error = %e,
-                                            "failed to apply a replicated CRDT delta batch"
+                                            "refusing a replicated CRDT delta batch: this store's tenant stamp could not be read"
                                         );
                                     }
                                 }
-                                announce = outcome.should_announce();
                             }
                             if announce {
                                 let _ = lan_app_handle.emit(
@@ -374,53 +384,38 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // or attempted to ingest, like the CRDT,
                             // lease, and table-status arms above: the
                             // emits used to run whenever a snapshot field
-                            // was present, so a missing AppState, a
-                            // failed table apply, a zero-row table
+                            // was present, so a failed table apply, a
+                            // zero-row table
                             // snapshot, and an empty queue all announced
                             // a change that never landed. The decisions
                             // live in `lan_discovery`.
                             if let Some(queue) = discovery.active_queue {
-                                let outcome = match lan_app_handle.try_state::<AppState>() {
-                                    Some(state) => {
-                                        let db = state.db.lock().await;
-                                        // Same wire-quantity gate as the placed
-                                        // event above, applied per ticket in
-                                        // `kds_ticket` where it is testable: a
-                                        // snapshot ticket reaches ingest whole,
-                                        // so impossible quantities would land
-                                        // verbatim on the kitchen queue.
-                                        crate::kds_ticket::apply_discovered_queue(
-                                            &db,
-                                            &queue.tickets,
-                                        );
-                                        DiscoveredQueueOutcome::from_snapshot(
-                                            true,
-                                            queue.tickets.len(),
-                                        )
-                                    }
-                                    None => DiscoveredQueueOutcome::from_snapshot(
-                                        false,
-                                        queue.tickets.len(),
-                                    ),
+                                let outcome = {
+                                    let db = lan_db.lock().await;
+                                    // Same wire-quantity gate as the placed
+                                    // event above, applied per ticket in
+                                    // `kds_ticket` where it is testable: a
+                                    // snapshot ticket reaches ingest whole,
+                                    // so impossible quantities would land
+                                    // verbatim on the kitchen queue.
+                                    crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
+                                    DiscoveredQueueOutcome::from_snapshot(true, queue.tickets.len())
                                 };
                                 if outcome.should_announce() {
                                     crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                                 }
                             }
                             if let Some(tables) = discovery.table_states {
-                                let outcome = match lan_app_handle.try_state::<AppState>() {
-                                    Some(state) => {
-                                        let db = state.db.lock().await;
-                                        let store = kasirmu_core::db::Store::new(&db);
-                                        // LAN-01 follow-up (1): apply the snapshot
-                                        // monotonically (unknown rows created, known
-                                        // rows only when newer) instead of
-                                        // overwriting unconditionally.
-                                        DiscoveredTablesOutcome::from_apply_result(
-                                            store.apply_discovered_tables(&tables),
-                                        )
-                                    }
-                                    None => DiscoveredTablesOutcome::NoAppState,
+                                let outcome = {
+                                    let db = lan_db.lock().await;
+                                    let store = kasirmu_core::db::Store::new(&db);
+                                    // LAN-01 follow-up (1): apply the snapshot
+                                    // monotonically (unknown rows created, known
+                                    // rows only when newer) instead of
+                                    // overwriting unconditionally.
+                                    DiscoveredTablesOutcome::from_apply_result(
+                                        store.apply_discovered_tables(&tables),
+                                    )
                                 };
                                 if let DiscoveredTablesOutcome::ApplyFailed(e) = &outcome {
                                     tracing::warn!(
@@ -457,16 +452,153 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         }
                     }
                 }
+                if config_changed {
+                    // Stop the old client before the next pass dials:
+                    // left running it would keep reconnecting with the
+                    // stale configuration beside its replacement, and
+                    // the uplink handle would point at whichever of
+                    // the two was stored last.
+                    client_handle.stop();
+                    clear_lan_client_handle();
+                    tracing::info!(
+                        "lan_client: stored configuration changed; restarting the LAN session"
+                    );
+                }
             }
 
             // A session that lasted decides the next wait: healthy resets the
             // ladder, a flap doubles it, and "nothing configured" holds it at the
             // base so a later configuration is picked up within seconds.
-            backoff = reconnect_delay(backoff, had_config, attempt_started.elapsed());
+            backoff = if config_changed {
+                LAN_BACKOFF_BASE
+            } else {
+                reconnect_delay(backoff, had_config, attempt_started.elapsed())
+            };
             tokio::time::sleep(backoff).await;
         }
     });
     Ok(())
+}
+
+/// Read the stored LAN configuration and run the dial decision.
+/// `None` is "sit this pass out": no server configured, or the
+/// unreadable-key refusal. The db and terminal id are the Arcs
+/// captured at configure time, so a missing AppState can no
+/// longer masquerade as an unconfigured pairing. Pass top and
+/// in-session recheck share this, so a live session is judged
+/// against exactly the bytes a fresh dial would use.
+async fn read_lan_config(
+    db: &std::sync::Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+    terminal_id: &std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
+    unreadable_psk_logged: &mut bool,
+    unreadable_config_logged: &mut bool,
+    noise_identity_unavailable_logged: &mut bool,
+) -> Option<kasirmu_lan::LanClientConfig> {
+    // Snapshot the terminal id BEFORE locking db, and release it
+    // before the db guard exists: the bridge feature toggle holds
+    // the terminal-id guard across its global-db acquisition over
+    // these same Arcs, so holding db while awaiting the terminal
+    // id inverts that order and deadlocks both -- with every POS
+    // command queued behind the db lock. This read runs on the
+    // 15 s recheck and every reconnect pass, so it must never be
+    // the inverter. Normalize, never verbatim: the cache can hold
+    // blank/padded legacy provisioning id adopted after boot, which
+    // as device_id would share a blank LAN identity or never match
+    // the trimmed id peers pin.
+    let terminal_id = crate::state::normalize_terminal_id(terminal_id.lock().await.clone());
+    let db = db.lock().await;
+    // Trim before dialling: a pasted address with surrounding
+    // whitespace passed the blank filter but failed every
+    // TcpStream::connect verbatim, leaving LAN sync dead. A failed
+    // read is classified in `lan_dial`: it sits the pass out (and
+    // ends a live session on recheck) like an unconfigured
+    // pairing, but logs once per streak instead of looking like one.
+    let addr_read = crate::lan_dial::server_addr_from_read(
+        kasirmu_core::Settings::get(&db, "lan_client.server_addr"),
+        *unreadable_config_logged,
+    );
+    *unreadable_config_logged = addr_read.unreadable_logged;
+    if addr_read.log_unreadable {
+        tracing::error!(
+            "lan_client: the stored LAN server address could not be read -- \
+             sitting this pass out. This is a settings/database failure, \
+             not an unconfigured pairing."
+        );
+    }
+    let server_addr = addr_read.server_addr;
+    // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
+    // bind guard, so the two halves of the handshake cannot
+    // disagree about whether a key exists.
+    let psk = platform_core::settings::Settings::lan_psk_state(&db);
+    // The dial decision (fail-closed on an unreadable key,
+    // log-once per streak) lives in `lan_dial`, where it is
+    // testable; this loop only reads settings and logs. The
+    // stable Noise identity for noise-psk-v2 (the only LAN
+    // transport since v1 removal) — generated once, sealed at
+    // rest, presented on every handshake so the desktop can pin
+    // this tablet — is passed as a loader: the decision invokes
+    // it only on a pass that dials, so an unpaired or refused
+    // pass neither mints a sealed identity nor judges a corrupt
+    // one. A dialling pass that finds the identity unavailable
+    // logs once per streak (the loader decides, `lan_identity`),
+    // not once per 15 s recheck. The store salt is announced by
+    // the responder, so no pairing step provisions it.
+    let mut identity_load = None;
+    let decision = crate::lan_dial::decide_lan_dial(
+        server_addr,
+        psk,
+        terminal_id,
+        || {
+            let mut load = load_or_create_noise_static(&db, *noise_identity_unavailable_logged);
+            let secret = load.secret.take();
+            identity_load = Some(load);
+            secret
+        },
+        *unreadable_psk_logged,
+    );
+    drop(db);
+    if let Some(load) = identity_load {
+        *noise_identity_unavailable_logged = load.unavailable_logged;
+        if load.log_unavailable {
+            tracing::error!(
+                reason = load.unavailable_reason.as_deref().unwrap_or("unknown"),
+                "lan_client: LAN noise identity unavailable -- using an \
+                 ephemeral LAN identity, which the desktop cannot pin, \
+                 until the stored identity loads again"
+            );
+        }
+    }
+    *unreadable_psk_logged = decision.unreadable_psk_logged;
+    if decision.log_unreadable_psk {
+        tracing::error!(
+            "lan_client: the stored LAN pre-shared key exists but cannot be \
+             decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
+             so retrying would silently downgrade this keyed store LAN to an \
+             unauthenticated one. Re-enter or clear lan_server.psk."
+        );
+    }
+    decision.config
+}
+
+/// Whether the stored configuration no longer matches the one a
+/// live session dialled. Only stored fields compare:
+/// `station_ids`/`want_queue`/`want_tables` are dial-decision
+/// constants. A missing current configuration (pairing cleared, or
+/// key turned unreadable) ends the session too -- a cleared
+/// pairing must not stay connected applying LAN traffic.
+fn lan_config_changed(
+    session: &kasirmu_lan::LanClientConfig,
+    current: Option<&kasirmu_lan::LanClientConfig>,
+) -> bool {
+    match current {
+        None => true,
+        Some(current) => {
+            session.server_addr != current.server_addr
+                || session.psk != current.psk
+                || session.noise_static_secret_hex != current.noise_static_secret_hex
+                || session.device_id != current.device_id
+        }
+    }
 }
 
 /// The next LAN event, or `None` when the client task has ended.

@@ -6,7 +6,7 @@
 //! starts the forwarders once state exists.
 
 use crate::state::AppState;
-use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
+use foundation::identity::crdt_batch_belongs_to_store;
 use tauri::Manager;
 
 mod uplink;
@@ -108,6 +108,36 @@ pub(crate) fn enrolment_callback_for(
             record_pending_lan_peer(&conn, &key_hex, &peer_addr, unix_now_secs());
         });
     })
+}
+
+/// Terminal identity for the kds-sync discovery payload.
+///
+/// The payload is built once at startup and served for the whole
+/// session, so a single `try_lock()` that loses to a momentary holder
+/// baked an EMPTY `restaurant_pos_id` into every discovery response:
+/// a registered terminal became indistinguishable from an unregistered
+/// one (whose identity genuinely is empty) until restart, with
+/// nothing logged. Retry briefly -- the same bounded pattern the
+/// kernel-lock registration below uses -- and only then fall back,
+/// loudly.
+fn discovery_terminal_id(
+    terminal_id: &tokio::sync::Mutex<Option<String>>,
+    attempts: usize,
+    delay: std::time::Duration,
+) -> String {
+    for attempt in 0..attempts.max(1) {
+        if let Ok(guard) = terminal_id.try_lock() {
+            return guard.clone().unwrap_or_default();
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(delay);
+        }
+    }
+    tracing::warn!(
+        "terminal_id lock contended at LAN setup; discovery payload carries an empty \
+         POS identity for this session"
+    );
+    String::new()
 }
 
 /// LAN boot step: read the persisted config, build the discovery
@@ -229,12 +259,8 @@ struct DiscoveryProviders {
 // lock and never touches the async DB mutex.
 fn build_discovery_providers<R: tauri::Runtime>(app: &tauri::App<R>) -> DiscoveryProviders {
     let state = app.state::<AppState>();
-    let restaurant_pos_id = state
-        .terminal_id
-        .try_lock()
-        .ok()
-        .and_then(|guard| guard.clone())
-        .unwrap_or_default();
+    let restaurant_pos_id =
+        discovery_terminal_id(&state.terminal_id, 10, std::time::Duration::from_millis(10));
     let discover = crate::lan_server::KdsDiscoverResponse {
         restaurant_pos_id,
         devices: Vec::new(),
@@ -443,15 +469,26 @@ pub(crate) fn apply_uplink_message(raw_msg: &str, ctx: &UplinkContext<'_>) {
                         if let Ok(conn) = ctx.db_manager.open_store(&store_id)
                             && let Ok(db) = conn.lock()
                         {
-                            let store_tenant = trimmed_identity(
-                                kasirmu_core::Settings::get(&db, "license.tenant_id")
-                                    .ok()
-                                    .flatten(),
-                            );
-                            if !crdt_batch_belongs_to_store(
-                                store_tenant.as_deref(),
+                            // An unreadable stamp refuses the batch:
+                            // flattening the read error to "unstamped"
+                            // applied a foreign tenant's batch under
+                            // the legacy rule (see the helper below).
+                            let belongs = match crdt_batch_belongs_or_refuse(
+                                kasirmu_core::Settings::get(&db, "license.tenant_id"),
                                 delta.batch.iter().map(|item| item.tenant_id.as_str()),
                             ) {
+                                Ok(belongs) => belongs,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        store = %store_id,
+                                        "refusing a replicated CRDT delta batch: this store's tenant stamp could not be read"
+                                    );
+                                    outcomes.push(CrdtStoreOutcome::ApplyFailed);
+                                    continue;
+                                }
+                            };
+                            if !belongs {
                                 tracing::debug!(
                                     store = %store_id,
                                     "skipping a replicated CRDT delta for another tenant"
@@ -669,6 +706,26 @@ fn retain_unambiguous_tables(all_tables: &mut Vec<kasirmu_core::Table>) {
     }
 }
 
+/// Judge a batch against the store tenant as READ, not as defaulted.
+///
+/// `crdt_batch_belongs_to_store` treats an unstamped store as legacy
+/// and applies any single-tenant batch. Flattening a failed
+/// `license.tenant_id` read to `None` therefore read a database
+/// error as "never stamped" and applied another tenant's batch to
+/// this store (and into its outbox). An unreadable tenant is not an
+/// absent one: the error propagates and the caller refuses the
+/// batch. Mirrors the mobile shell's gate of the same name.
+pub(super) fn crdt_batch_belongs_or_refuse<'a, E>(
+    store_tenant_read: Result<Option<String>, E>,
+    item_tenants: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, E> {
+    let store_tenant = store_tenant_read?;
+    Ok(crdt_batch_belongs_to_store(
+        store_tenant.as_deref(),
+        item_tenants,
+    ))
+}
+
 /// The cached KDS queue snapshot for a reconnecting peer, recovering
 /// a poisoned guard for the same reason `active_table_leases` does:
 /// the provider used to map a poisoned read to an empty snapshot,
@@ -743,206 +800,14 @@ fn resolve_lan_bind_addr(bind: &str, has_operator_psk: bool) -> String {
     std::net::SocketAddr::new(ip, 9180).to_string()
 }
 
-/// Setting that holds the sealed noise-psk-v2 material for this terminal:
-/// the per-store salt plus this device's static secret, as ONE sealed value
-/// so a half-written pair cannot exist.
-const NOISE_V2_SETTING: &str = "lan_server.noise_v2";
-
-/// Load the persisted noise-psk-v2 material, generating it on first start.
-///
-/// The salt is generated exactly once per store and reused forever after
-/// (regenerating it would silently break every paired peer). The static
-/// secret is this device's own key, sealed through the portable-key family —
-/// it is never written in plaintext.
-///
-/// Returns None instead of a half-working identity: if the material cannot be
-/// generated, sealed, persisted or opened, this terminal refuses LAN
-/// peers (fail closed) and the operator sees an error line. A v2
-/// identity that is not persisted is worse than no v2 at all, because it would
-/// look healthy until the next restart.
-fn load_or_create_psk_v2(
-    db: &rusqlite::Connection,
-    passphrase: &str,
-) -> Option<kasirmu_lan::PskV2Config> {
-    let config = load_or_create_psk_v2_material(db, passphrase, NOISE_V2_SETTING)?;
-    apply_pinned_peers(db, config)
-}
-
-/// Sealed random passphrase protecting the loopback listener when no
-/// operator PSK is configured. Separate from `lan_server.psk` so
-/// auto-provisioning can never silently enable an external bind or
-/// masquerade as an operator-set credential.
-const LOOPBACK_PSK_SETTING: &str = "lan_server.loopback_psk";
-/// Sealed v2 material for the loopback passphrase (own slot: setting an
-/// operator PSK later must not reuse a salt paired under a different
-/// passphrase).
-const LOOPBACK_NOISE_V2_SETTING: &str = "lan_server.loopback_noise_v2";
-
-/// Auto-provision loopback v2 material: load the sealed random passphrase,
-/// or mint and persist one, then adopt the peer pin list as the operator
-/// identity does. Any failure returns None and the forwarder fails closed.
-fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config> {
-    let passphrase = match kasirmu_core::Settings::get(db, LOOPBACK_PSK_SETTING) {
-        // Blank sealed row = unset (regenerates below); padded row trims open.
-        Ok(Some(sealed)) if !sealed.trim().is_empty() => {
-            match kasirmu_core::crypto::decrypt_lan_psk(sealed.trim()) {
-                Ok(passphrase) if !passphrase.trim().is_empty() => passphrase,
-                _ => {
-                    tracing::error!(
-                        "sealed loopback LAN passphrase could not be opened; refusing LAN peers"
-                    );
-                    return None;
-                }
-            }
-        }
-        Ok(Some(_)) | Ok(None) => {
-            // 32 random bytes as hex: a passphrase no human types, so
-            // entropy is the whole credential.
-            let passphrase = kasirmu_lan::PskV2Config::fresh_static_secret_hex().ok()?;
-            let sealed = kasirmu_core::crypto::encrypt_lan_psk(&passphrase).ok()?;
-            kasirmu_core::Settings::set(db, LOOPBACK_PSK_SETTING, &sealed).ok()?;
-            tracing::info!(
-                "auto-provisioned loopback LAN passphrase (sealed); plain loopback sessions are refused"
-            );
-            passphrase
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "could not read loopback LAN passphrase; refusing LAN peers");
-            return None;
-        }
-    };
-    let config = load_or_create_psk_v2_material(db, &passphrase, LOOPBACK_NOISE_V2_SETTING)?;
-    apply_pinned_peers(db, config)
-}
-
-/// Adopt the operator's peer pin list
-/// (`kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING`) onto the loaded identity.
-///
-/// A missing or blank value is the documented enrolment mode, logged loudly at
-/// startup so it is never on by accident. A MALFORMED or unreadable value
-/// refuses the identity entirely (`None`): the operator set a pin list
-/// intending closed enrolment, so ignoring it would silently reopen
-/// enrolment to any passphrase holder — fail-open on a security control.
-/// The bridge enrolment doors refuse a malformed list the same way.
-fn apply_pinned_peers(
-    db: &rusqlite::Connection,
-    config: kasirmu_lan::PskV2Config,
-) -> Option<kasirmu_lan::PskV2Config> {
-    let setting = kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING;
-    let raw = match kasirmu_core::Settings::get(db, setting) {
-        Ok(raw) => raw,
-        Err(e) => {
-            tracing::error!(error = %e, setting, "could not read the LAN peer pin list; refusing LAN peers");
-            return None;
-        }
-    };
-    match kasirmu_lan::PskV2Config::parse_pinned_peers(raw.as_deref()) {
-        Ok(keys) if keys.is_empty() => {
-            tracing::warn!(
-                setting,
-                "LAN noise-psk-v2 pin list is EMPTY: enrolment is open, so any holder of the \
-                 passphrase AND the store salt can connect. Each first-seen device key is \
-                 recorded as pending (lan_server.noise_v2.pending_peers); approve the keys \
-                 you trust to close enrolment"
-            );
-            Some(config)
-        }
-        Ok(keys) => {
-            tracing::info!(
-                setting,
-                pinned = keys.len(),
-                salt = %config.salt_hex(),
-                "LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted"
-            );
-            Some(config.with_pinned_peers(keys))
-        }
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                setting,
-                "the LAN peer pin list is malformed; refusing LAN peers until it is fixed \
-                 (JSON array of 32-byte hex keys)"
-            );
-            None
-        }
-    }
-}
-
-/// Material loader behind [`load_or_create_psk_v2`] (no pin list).
-fn load_or_create_psk_v2_material(
-    db: &rusqlite::Connection,
-    passphrase: &str,
-    setting: &str,
-) -> Option<kasirmu_lan::PskV2Config> {
-    match kasirmu_core::Settings::get(db, setting) {
-        // Blank sealed row = unset (generates below); padded row trims open.
-        Ok(Some(sealed)) if !sealed.trim().is_empty() => {
-            match kasirmu_lan::PskV2Config::unseal(passphrase, sealed.trim()) {
-                Ok(config) => {
-                    tracing::info!(
-                        salt = %config.salt_hex(),
-                        "LAN noise-psk-v2 material loaded (per-store salt reused)"
-                    );
-                    Some(config)
-                }
-                Err(e) => {
-                    tracing::error!(
-                        error = %e,
-                        "sealed LAN noise-psk-v2 material could not be opened; this terminal will                      refuse LAN peers (fail closed, no plain/v1 fallback) until it is re-provisioned"
-                    );
-                    None
-                }
-            }
-        }
-        Ok(Some(_)) | Ok(None) => match kasirmu_lan::PskV2Config::generate(passphrase) {
-            Ok((config, public_hex)) => {
-                let sealed = match config.seal() {
-                    Ok(sealed) => sealed,
-                    Err(e) => {
-                        tracing::error!(
-                            error = %e,
-                            "could not seal LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
-                        );
-                        return None;
-                    }
-                };
-                match kasirmu_core::Settings::set(db, setting, &sealed) {
-                    Ok(()) => {
-                        tracing::info!(
-                            salt = %config.salt_hex(),
-                            static_public = %public_hex,
-                            "generated LAN noise-psk-v2 material (new per-store salt, new device key)"
-                        );
-                        Some(config)
-                    }
-                    Err(e) => {
-                        // Unpersisted v2 material is a broken identity: a restart
-                        // would mint a new salt and every paired peer would fail.
-                        tracing::error!(
-                            error = %e,
-                            "could not persist LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
-                        );
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    "could not generate LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
-                );
-                None
-            }
-        },
-        Err(e) => {
-            tracing::error!(
-                error = %e,
-                "could not read LAN noise-psk-v2 material; refusing LAN peers until re-provisioned"
-            );
-            None
-        }
-    }
-}
+#[path = "setup_lan_identity.rs"]
+mod identity;
+#[cfg(test)]
+use identity::{
+    LOOPBACK_NOISE_V2_SETTING, LOOPBACK_PSK_SETTING, NOISE_V2_SETTING, apply_pinned_peers,
+    create_sealed_setting, decode_loopback_passphrase, load_or_create_psk_v2_material,
+};
+use identity::{load_or_create_loopback_psk_v2, load_or_create_psk_v2};
 
 /// Unix seconds now, for pending-entry timestamps.
 fn unix_now_secs() -> i64 {

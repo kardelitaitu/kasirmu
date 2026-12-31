@@ -264,8 +264,8 @@ fn get_product_refuses_an_unparseable_currency() {
         .get_product("p-bad-cur")
         .expect_err("an unparseable currency must refuse");
     assert!(
-        format!("{err:?}").contains("currency"),
-        "the refusal must name the currency field, got: {err:?}"
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "currency"),
+        "the refusal must be a typed Validation naming the currency field, got: {err:?}"
     );
 }
 
@@ -280,8 +280,8 @@ fn get_product_refuses_an_invalid_sku() {
         .get_product("p-bad-sku")
         .expect_err("an invalid SKU must refuse");
     assert!(
-        format!("{err:?}").contains("sku"),
-        "the refusal must name the sku field, got: {err:?}"
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "sku"),
+        "the refusal must be a typed Validation naming the sku field, got: {err:?}"
     );
 }
 
@@ -345,7 +345,21 @@ fn get_product_refuses_unreadable_stored_values_instead_of_defaulting() {
     assert!(repo.get_product("p-corrupt").unwrap().is_some());
 
     // (column, corrupt literal, restore literal)
-    let cases: [(&str, &str, &str); 9] = [
+    // Mutation pins (2026-12-30, Coding Agent #3): the first nine
+    // columns were pinned, but swallowing an unreadable name,
+    // category, barcode, timestamp, price, currency, or SKU into a
+    // default (empty name, no category, price 0) survived. Every
+    // column the mapper reads is now in the matrix.
+    let cases: [(&str, &str, &str); 18] = [
+        ("name", "x'00ff'", "'Widget'"),
+        ("category_id", "x'00ff'", "NULL"),
+        ("barcode", "x'00ff'", "NULL"),
+        ("created_at", "x'00ff'", "'2025-01-01T00:00:00.000Z'"),
+        ("updated_at", "x'00ff'", "'2025-01-01T00:00:00.000Z'"),
+        ("price_updated_at", "x'00ff'", "''"),
+        ("price_minor", "'not-a-price'", "1500"),
+        ("currency", "x'00ff'", "'USD'"),
+        ("sku", "x'00ff'", "'CORRUPT-1'"),
         ("track_serial", "'not-a-flag'", "0"),
         ("version", "'not-a-version'", "1"),
         ("cost_minor", "'not-a-cost'", "0"),
@@ -577,4 +591,64 @@ fn non_boolean_is_active_refuses_on_get_product() {
             active
         );
     }
+}
+
+/// Mutation pin (2026-12-30, Coding Agent #3): dropping a
+/// whitespace-padded stored barcode survived because no fixture
+/// stored one. `Barcode::new` trims, and the core row mapper reads
+/// the same column through the same constructor, so the padded
+/// spelling reads as its trimmed identity here too — one meaning
+/// for the stored shape across both mappers.
+#[test]
+fn get_product_reads_a_padded_barcode_as_its_trimmed_identity() {
+    let conn = fresh();
+    seed_product(&conn, "p-pad-bc", "PAD-BC-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET barcode = ' 1234567890128 ' WHERE id = 'p-pad-bc'",
+        [],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+    let p = repo.get_product("p-pad-bc").unwrap().unwrap();
+    assert_eq!(
+        p.barcode.as_ref().map(ToString::to_string).as_deref(),
+        Some("1234567890128")
+    );
+}
+
+/// Twin of the DTO money-sign refusal: `products.cost_minor` has
+/// no CHECK and every write door refuses a negative cost
+/// (COST-SIGN-01), so a stored negative is corrupt data (pre-fix,
+/// restored, or imported row). This mapper already refuses corrupt
+/// currency/SKU/boolean spellings by field name; forwarding a
+/// negative cost would hand callers a product whose margin reads
+/// as inflated profit. Zero cost (unknown cost) stays legitimate.
+#[test]
+fn get_product_refuses_a_negative_stored_cost() {
+    let conn = fresh();
+    seed_product(&conn, "p-neg-cost", "NEG-COST-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET cost_minor = -500 WHERE id = 'p-neg-cost'",
+        [],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+    let err = repo
+        .get_product("p-neg-cost")
+        .expect_err("a negative stored cost must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET cost_minor = 0 WHERE id = 'p-neg-cost'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-neg-cost")
+        .unwrap()
+        .expect("zero cost must still read back");
+    assert_eq!(p.cost_minor, 0);
 }

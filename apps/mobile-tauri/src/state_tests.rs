@@ -698,11 +698,17 @@ fn read_session_ttl_defaults_and_parses() {
     );
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "garbage").unwrap();
     assert_eq!(super::read_session_ttl_seconds(&conn), 86400, "unparseable");
+    // A padded value is reachable: session.ttl_seconds is not a typed
+    // key, so the generic settings door (and sync replication of it)
+    // stores an operator paste verbatim. Desktop trims and honours
+    // the 60s the operator asked for; the tablet must not silently
+    // extend that to the 24h default -- longer than asked is the
+    // fail-open direction for a session lifetime.
     kasirmu_core::Settings::set(&conn, "session.ttl_seconds", " 60 ").unwrap();
     assert_eq!(
         super::read_session_ttl_seconds(&conn),
-        86400,
-        "padded value does not parse; default, never a guessed TTL"
+        60,
+        "padded value is trimmed like desktop, never extended to 24h"
     );
 }
 
@@ -805,6 +811,49 @@ fn poisoned_store_prune_still_removes_expired() {
     poison_session_store(&state);
     assert_eq!(state.prune_expired_sessions(), 1);
     assert_eq!(state.prune_expired_sessions(), 0);
+}
+
+#[test]
+fn poisoned_store_removal_recovery_does_not_resurrect_resolution() {
+    let state = AppState::for_test();
+    insert_session(&state, "expired", ctx_for("user-1", Some(1)));
+    insert_session(&state, "live", ctx_for("user-1", None));
+    poison_session_store(&state);
+    // Removal recovers the guard and drains expired sessions...
+    assert_eq!(state.prune_expired_sessions(), 1);
+    // ...but that recovery must not clear the poison or resurrect
+    // resolution: a session minted before the panic stays refused
+    // (fail-closed Internal, never Ok) until process restart, while
+    // removal keeps working on the same poisoned store.
+    assert!(matches!(
+        state.resolve_session("live"),
+        Err(AppError::Internal(_))
+    ));
+    assert!(state.invalidate_session("live"));
+    // Even with the token now gone, poison still reports Internal,
+    // never a plain InvalidSession a caller might treat as a
+    // routine re-login.
+    assert!(matches!(
+        state.resolve_session("live"),
+        Err(AppError::Internal(_))
+    ));
+}
+
+#[test]
+fn read_guard_panic_does_not_poison_session_store() {
+    let state = AppState::for_test();
+    insert_session(&state, "live", ctx_for("user-1", None));
+    // A panic holding only a READ guard (the resolve fast path)
+    // must not poison the store: std RwLock poisons on write-guard
+    // panic only, so one panicking lookup cannot brick every
+    // session for the life of the process.
+    let store = state.session_store.clone();
+    let _ = std::panic::catch_unwind(move || {
+        let _guard = store.read().unwrap();
+        panic!("panic under read guard");
+    });
+    assert!(state.resolve_session("live").is_ok());
+    assert!(state.invalidate_session("live"));
 }
 
 #[test]

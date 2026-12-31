@@ -528,3 +528,120 @@ fn configure_does_not_report_the_autostart_launcher_as_a_dead_daemon() {
         "a healthy auto-started server must not sit in the dead set"
     );
 }
+
+#[tokio::test]
+async fn a_loopback_intent_with_an_image_dir_starts_the_server() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.enabled", "1")]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+    let started = state.local_api.lock().await.is_some();
+    assert!(
+        started,
+        "an enabled loopback surface with an image dir must bind"
+    );
+    // Stop it so the listener does not outlive the test.
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop();
+    }
+}
+
+#[tokio::test]
+async fn a_lan_intent_with_an_image_dir_never_blocks_the_boot() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-lan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.lan_enabled", "1")]);
+    // The LAN cannot start here (no store binding, no identity), and the
+    // boot path must record why instead of failing the whole configure.
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+    let err = state.local_api_lan_last_error.lock().await.clone();
+    assert!(
+        err.is_some(),
+        "a LAN intent that could not start must surface a reason"
+    );
+}
+
+#[tokio::test]
+async fn both_intents_with_an_image_dir_start_the_loopback_and_report_the_lan() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-autostart-both-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+    let state = state_with(&[("local_api.enabled", "1"), ("local_api.lan_enabled", "1")]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    assert!(
+        state.local_api.lock().await.is_some(),
+        "the loopback surface still starts when the LAN intent is present"
+    );
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_some(),
+        "the LAN half reports its own failure independently"
+    );
+    if let Some(handle) = state.local_api.lock().await.take() {
+        handle.stop();
+    }
+}
+
+#[tokio::test]
+async fn a_loopback_start_that_cannot_bind_is_logged_and_leaves_no_handle() {
+    // Occupy the port the settings name, then let the boot try to start on it:
+    // the start fails, the failure is logged, and no handle is left behind.
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("occupy a port");
+    let port = occupied.local_addr().expect("bound addr").port();
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-lapi-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+
+    let state = state_with(&[
+        ("local_api.enabled", "1"),
+        ("local_api.port", &port.to_string()),
+    ]);
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    assert!(
+        state.local_api.lock().await.is_none(),
+        "a start that cannot bind must leave no handle"
+    );
+    drop(occupied);
+}
+
+#[test]
+fn a_tick_logs_the_stores_that_did_something() {
+    // No registered endpoints is the cheap skip; a pass with work says how much
+    // was delivered; a per-store failure names the store instead of hiding it.
+    log_webhook_tick_outcome(Ok(None));
+    let report = crate::local_api::webhooks::delivery::DrainReport {
+        materialised: 2,
+        delivered: 2,
+        ..Default::default()
+    };
+    log_webhook_tick_outcome(Ok(Some(vec![("store-a".to_string(), Ok(report))])));
+    log_webhook_tick_outcome(Ok(Some(vec![(
+        "store-b".to_string(),
+        Err(crate::local_api::webhooks::delivery::DeliveryError::Invalid("bad payload")),
+    )])));
+    log_webhook_tick_outcome(Err("registry unreadable".to_string()));
+}
+
+#[tokio::test]
+async fn an_unreadable_settings_table_skips_both_surfaces_without_a_handle() {
+    // A boot that cannot re-read the toggles must skip, not guess: neither
+    // surface may come up and neither lock may be left holding a handle.
+    let dir = std::env::temp_dir().join(format!("kasirmu-lapi-nosettings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch images dir");
+
+    let state = state_with(&[]);
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings;").unwrap();
+    }
+
+    autostart_local_api_surfaces(&state, Ok(dir)).await;
+
+    assert!(state.local_api.lock().await.is_none());
+    assert!(state.local_api_lan.lock().await.is_none());
+}

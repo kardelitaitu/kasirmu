@@ -362,7 +362,12 @@ def named_workflows(gates) -> list[tuple[str, str]]:
 #     the stats-badge branch; it grades nothing and is not a merge gate
 #     (docs/operations/ci-pipeline.md), so rostering it as a gate would claim
 #     enforcement that does not exist.
-TOOLING_SCRIPTS = {"scripts/release/wrangler-deploy.sh", "scripts/dev/stats.py"}
+# 2026-12-31 (doc audit): report-deepsource-coverage.sh joined -- the
+# report-only DeepSource coverage step (56ea947ca) uploads the Rust lcov
+# report and grades nothing (continue-on-error); the coverage-floors row
+# owns the blocking verdict, so no roster row is honest for the upload.
+TOOLING_SCRIPTS = {"scripts/release/wrangler-deploy.sh", "scripts/dev/stats.py",
+                   "scripts/ci/report-deepsource-coverage.sh"}
 
 
 def unclaimed_ci_invocations(runs, declared_steps, roster_text, sh_text):

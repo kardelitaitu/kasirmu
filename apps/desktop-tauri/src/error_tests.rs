@@ -405,3 +405,33 @@ fn invalid_session_wire_shape_carries_no_message() {
     let json = serde_json::to_value(AppError::InvalidSession).unwrap();
     assert_eq!(json, serde_json::json!({ "kind": "invalidSession" }));
 }
+
+/// Door errors keep their class across the IPC boundary: a caller
+/// refusal stays `Invalid`, a backend failure stays `Internal` —
+/// neither door may leak an internal fault as a user-facing
+/// validation error, nor bury a refusal as an internal one.
+#[test]
+fn key_door_errors_keep_their_class() {
+    use kasirmu_local_api::api_key_doors::KeyDoorError;
+    assert!(matches!(
+        AppError::from(KeyDoorError::Invalid("bad preset".into())),
+        AppError::Invalid(ref m) if m == "bad preset"
+    ));
+    assert!(matches!(
+        AppError::from(KeyDoorError::Internal("db gone".into())),
+        AppError::Internal(ref m) if m == "db gone"
+    ));
+}
+
+#[test]
+fn webhook_door_errors_keep_their_class() {
+    use kasirmu_local_api::webhook_doors::WebhookDoorError;
+    assert!(matches!(
+        AppError::from(WebhookDoorError::Invalid("bad url".into())),
+        AppError::Invalid(ref m) if m == "bad url"
+    ));
+    assert!(matches!(
+        AppError::from(WebhookDoorError::Internal("engine unavailable".into())),
+        AppError::Internal(ref m) if m == "engine unavailable"
+    ));
+}

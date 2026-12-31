@@ -658,3 +658,113 @@ async fn sender_surfaces_retry_after_http_date() {
         }
     );
 }
+
+/// Resolver that hangs forever (`delay: None`) or answers after a
+/// scripted delay — the DNS-stall seam for the bound pins below.
+struct ScriptedResolver {
+    delay: Option<Duration>,
+    answers: Vec<IpAddr>,
+}
+
+impl Resolver for ScriptedResolver {
+    fn resolve<'a>(
+        &'a self,
+        _host: &'a str,
+        _port: u16,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<IpAddr>, ()>> + Send + 'a>> {
+        let delay = self.delay;
+        let answers = self.answers.clone();
+        Box::pin(async move {
+            match delay {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending::<()>().await,
+            }
+            Ok(answers)
+        })
+    }
+}
+
+/// A resolver that never answers must not stall delivery: DNS runs
+/// BEFORE the reqwest client exists, so the client's 10 s timeout
+/// does not cover it, and the drain awaits every claimed send — one
+/// hanging lookup would hold the whole drain (and its 60 s leases)
+/// indefinitely. The lookup itself must be bounded and fail with
+/// the same classification as any other resolution failure.
+#[tokio::test(start_paused = true)]
+async fn hanging_dns_resolution_is_bounded_and_unresolvable() {
+    let sender = ReqwestSender::new(ScriptedResolver {
+        delay: None,
+        answers: Vec::new(),
+    });
+    let task = tokio::spawn(async move {
+        sender
+            .send(req(
+                "https://slow.example.com/hook",
+                DestinationClass::PublicHttps,
+            ))
+            .await
+    });
+    // Let the spawned task register its DNS timer before advancing
+    // paused time, or the bound starts after the advance.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    // Just past the 5 s DNS bound (itself inside the 10 s HTTP
+    // client timeout): DNS must have given up by now.
+    tokio::time::advance(Duration::from_secs(6)).await;
+    let out = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("send must give up on hanging DNS within its bound")
+        .expect("send task panicked");
+    assert_eq!(
+        out,
+        SendOutcome::Transport {
+            code: "unresolvable"
+        }
+    );
+}
+
+/// The paired half: a slow resolver that answers inside the bound
+/// still resolves — the fix must bound hanging DNS, not refuse
+/// merely slow DNS. A blocked answer proves resolution completed
+/// (refusal, not the `unresolvable` timeout classification)
+/// without touching the network.
+#[tokio::test(start_paused = true)]
+async fn slow_dns_within_the_bound_still_resolves() {
+    let sender = ReqwestSender::new(ScriptedResolver {
+        delay: Some(Duration::from_secs(2)),
+        answers: vec!["169.254.169.254".parse().unwrap()],
+    });
+    let task = tokio::spawn(async move {
+        sender
+            .send(req(
+                "https://slow.example.com/hook",
+                DestinationClass::PublicHttps,
+            ))
+            .await
+    });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    // At 1.5 s the 2 s lookup is still in flight: an over-tight
+    // bound would already have refused it as `unresolvable`.
+    tokio::time::advance(Duration::from_millis(1500)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !task.is_finished(),
+        "slow DNS must not be refused before it answers"
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let out = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("slow-but-answering DNS must complete")
+        .expect("send task panicked");
+    assert_eq!(
+        out,
+        SendOutcome::Refused {
+            code: "address_not_allowed"
+        }
+    );
+}

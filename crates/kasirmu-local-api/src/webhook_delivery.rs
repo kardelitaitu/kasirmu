@@ -209,6 +209,12 @@ struct Claimed {
     event_type: String,
     body: String,
     attempts: i64,
+    /// The lease stamped at claim time. Together with
+    /// `attempts` this is the claim identity `record_outcome`
+    /// compare-and-sets on: status alone cannot tell a stale
+    /// worker's claim from a reclaimed-and-re-claimed row,
+    /// which is `delivering` again under a new owner.
+    lease_until: Option<String>,
     window_started_at: String,
 }
 
@@ -478,10 +484,11 @@ fn claim(
             continue; // serial per endpoint
         }
         let lease_until = now + chrono::Duration::from_std(cfg.lease).unwrap_or_default();
+        let lease_until = fmt_deadline(lease_until);
         let changed = store.execute(
             "UPDATE webhook_deliveries SET status='delivering', attempts=attempts+1, \
              lease_until=?2, updated_at=?3 WHERE id=?1 AND status='pending'",
-            rusqlite::params![delivery_id, fmt_deadline(lease_until), fmt_ts(now)],
+            rusqlite::params![delivery_id, lease_until, fmt_ts(now)],
         )?;
         if changed == 0 {
             continue;
@@ -494,6 +501,7 @@ fn claim(
             event_type,
             body,
             attempts: attempts + 1,
+            lease_until: Some(lease_until),
             window_started_at: window,
         });
     }
@@ -512,15 +520,23 @@ fn record_outcome(
     let endpoint_id = &claimed.endpoint.id;
     match outcome {
         SendOutcome::Delivered { .. } => {
-            // CAS on the claim: a row another worker already
-            // finished (lease reclaimed and redelivered) or that
-            // was cancelled in flight keeps that verdict; this
-            // stale outcome must not resurrect or overwrite it.
+            // CAS on the claim identity (attempts + lease): a
+            // row another worker already finished (lease
+            // reclaimed and redelivered), cancelled in flight,
+            // or reclaimed and re-claimed under a new owner
+            // keeps that verdict; this stale outcome must not
+            // resurrect or overwrite it.
             let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='delivered', lease_until=NULL, \
                  last_error=NULL, delivered_at=?2, updated_at=?2 \
-                 WHERE id=?1 AND status='delivering'",
-                rusqlite::params![claimed.delivery_id, fmt_ts(now)],
+                 WHERE id=?1 AND status='delivering' \
+                   AND attempts=?3 AND lease_until IS ?4",
+                rusqlite::params![
+                    claimed.delivery_id,
+                    fmt_ts(now),
+                    claimed.attempts,
+                    claimed.lease_until
+                ],
             )?;
             if changed == 0 {
                 return Ok((0, 0, 0));
@@ -539,8 +555,14 @@ fn record_outcome(
             let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='dead_letter', lease_until=NULL, \
                  last_error='http_410', updated_at=?2 \
-                 WHERE id=?1 AND status='delivering'",
-                rusqlite::params![claimed.delivery_id, fmt_ts(now)],
+                 WHERE id=?1 AND status='delivering' \
+                   AND attempts=?3 AND lease_until IS ?4",
+                rusqlite::params![
+                    claimed.delivery_id,
+                    fmt_ts(now),
+                    claimed.attempts,
+                    claimed.lease_until
+                ],
             )?;
             if changed == 0 {
                 return Ok((0, 0, 0));
@@ -566,8 +588,15 @@ fn record_outcome(
                 let changed = store.execute(
                     "UPDATE webhook_deliveries SET status='dead_letter', lease_until=NULL, \
                      last_error=?2, updated_at=?3 \
-                     WHERE id=?1 AND status='delivering'",
-                    rusqlite::params![claimed.delivery_id, code, fmt_ts(now)],
+                     WHERE id=?1 AND status='delivering' \
+                       AND attempts=?4 AND lease_until IS ?5",
+                    rusqlite::params![
+                        claimed.delivery_id,
+                        code,
+                        fmt_ts(now),
+                        claimed.attempts,
+                        claimed.lease_until
+                    ],
                 )?;
                 if changed == 0 {
                     return Ok((0, 0, 0));
@@ -588,8 +617,16 @@ fn record_outcome(
             let changed = store.execute(
                 "UPDATE webhook_deliveries SET status='pending', lease_until=NULL, \
                  last_error=?2, next_attempt_at=?3, updated_at=?4 \
-                 WHERE id=?1 AND status='delivering'",
-                rusqlite::params![claimed.delivery_id, code, fmt_deadline(next), fmt_ts(now)],
+                 WHERE id=?1 AND status='delivering' \
+                   AND attempts=?5 AND lease_until IS ?6",
+                rusqlite::params![
+                    claimed.delivery_id,
+                    code,
+                    fmt_deadline(next),
+                    fmt_ts(now),
+                    claimed.attempts,
+                    claimed.lease_until
+                ],
             )?;
             if changed == 0 {
                 return Ok((0, 0, 0));

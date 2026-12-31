@@ -248,3 +248,44 @@ fn email_rejects_local_part_leading_or_trailing_dot() {
     let ok = Email::new("alice.smith@example.com").unwrap();
     assert_eq!(ok.as_str(), "alice.smith@example.com");
 }
+
+// ── Control/whitespace refusal (2026-12-31, Agent #3 slice B) ──
+
+#[test]
+fn email_rejects_whitespace_and_control_chars() {
+    // Twin validators in this crate already refuse these shapes
+    // (validation::validate_email regex, profile email check), and the
+    // stored value is printed raw to the operator terminal by the CLI,
+    // so CR/LF/ESC/NUL or an interior space inside a "validated" Email
+    // is terminal/log injection plus an undeliverable address, not a
+    // merely unusual one. Ends are still trimmed (email_trims_whitespace).
+    for address in [
+        "alice smith@example.com",
+        "alice\r@example.com",
+        "alice\n@example.com",
+        "alice\t@example.com",
+        "alice\u{0}@example.com",
+        "alice\u{1b}[31m@example.com",
+        "alice\u{a0}@example.com",
+        "alice@example .com",
+    ] {
+        let err = Email::new(address).unwrap_err();
+        assert_eq!(err.field, "email", "{address:?}");
+    }
+    // The Deserialize door shares Email::new and must refuse too.
+    let result: Result<Email, _> = serde_json::from_str("\"alice\\u0000@example.com\"");
+    assert!(
+        result.is_err(),
+        "control char must be refused on deserialize"
+    );
+}
+
+#[test]
+fn phone_rejects_control_chars() {
+    // Spaces/parens stay valid (phone_with_spaces); control chars never
+    // appear in a dialable number and reach the same raw CLI print.
+    for number in ["+62\u{1b}[31m8123", "0812\r\n3456", "0812\u{0}3456"] {
+        let err = Phone::new(number).unwrap_err();
+        assert_eq!(err.field, "phone", "{number:?}");
+    }
+}

@@ -515,3 +515,147 @@ fn set_asks_the_canonical_typed_and_bounds_gate() {
     repo.set(CREDIT_MAX_LIMIT, " +007500 ").unwrap();
     assert_eq!(repo.get(CREDIT_MAX_LIMIT).unwrap().as_deref(), Some("7500"));
 }
+
+/// Mutation (2026-12-30): embedding `"{}"` instead of the manifest, or
+/// building the repository with `Grants::none()`, both survived — the
+/// repository only touches its own table, which needs no grant, so no
+/// runtime assertion can tell them apart today. The wiring is still the
+/// Phase 4 P4.1 contract (the grant set derives from the same manifest
+/// the governance checker reads, on both the read handle and the
+/// transactional write handle), so grade the source, as
+/// `set_writes_inside_a_transaction` does for its contract.
+#[test]
+fn repository_grants_derive_from_the_embedded_manifest() {
+    let text = source("src/repository.rs");
+    assert!(
+        text.contains("const MANIFEST: &str = include_str!(\"../manifest.json\");"),
+        "the embedded manifest must be this module's own manifest.json"
+    );
+    assert_eq!(
+        text.matches("Grants::from_manifest_json(OWNER, MANIFEST)")
+            .count(),
+        2,
+        "both repository handles must derive grants from the manifest"
+    );
+    // And the manifest being embedded still declares the capabilities
+    // the repository exercises, so the derivation is not vacuous.
+    let manifest = source("manifest.json");
+    for capability in ["\"read:settings\"", "\"write:settings\""] {
+        assert!(
+            manifest.contains(capability),
+            "manifest must declare {capability}"
+        );
+    }
+}
+
+/// Twin parity with the canonical local write (`Settings::set` in
+/// platform-core): a local edit stamps itself as the winning origin
+/// `(now, trimmed sync_terminal_id)`, so a remote write older than the
+/// edit cannot overwrite it on arrival (the ingest WHERE admits any
+/// canonical stamp over a NULL origin, and any stamp newer than a stale
+/// one). This mirror's UPSERT named neither origin column: an insert
+/// landed unstamped (NULL) and an overwrite kept the previous writer's
+/// origin, so the new value travelled under the old identity and a
+/// stale remote write could still win over it.
+#[test]
+fn set_stamps_the_canonical_origin_like_the_local_funnel() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let origin = |conn: &Connection, key: &str| -> (Option<String>, Option<String>, String) {
+        conn.query_row(
+            "SELECT origin_created_at, origin_terminal_id, updated_at \
+             FROM settings WHERE key = ?1",
+            rusqlite::params![key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap()
+    };
+
+    // Paired terminal, stored padded: the stamp carries the trimmed
+    // identity the canonical reader recognises, never the padding.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+        rusqlite::params!["sync_terminal_id", " term-a "],
+    )
+    .unwrap();
+
+    // Insert: stamped, not NULL.
+    repo.set("store.name", "Toko").unwrap();
+    let (created, terminal, updated) = origin(&conn, "store.name");
+    assert_eq!(
+        created.as_deref(),
+        Some(updated.as_str()),
+        "insert must stamp origin_created_at with the write instant"
+    );
+    assert_eq!(
+        terminal.as_deref(),
+        Some("term-a"),
+        "insert must stamp the trimmed sync_terminal_id as origin"
+    );
+
+    // Overwrite of a row carrying another writer's old origin: the
+    // stamp moves to this write, it does not keep the old identity.
+    conn.execute(
+        "UPDATE settings SET origin_created_at = '2000-01-01T00:00:00.000Z', \
+         origin_terminal_id = 'term-old' WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let (created, terminal, updated) = origin(&conn, "store.name");
+    assert_eq!(
+        created.as_deref(),
+        Some(updated.as_str()),
+        "overwrite must restamp origin_created_at, not keep the old stamp"
+    );
+    assert_eq!(
+        terminal.as_deref(),
+        Some("term-a"),
+        "overwrite must restamp origin_terminal_id, not keep term-old"
+    );
+
+    // Unpaired (whitespace-only identity reads as unpaired): the stamp
+    // is the empty terminal id at the write instant — still a stamp a
+    // stale remote write must beat, never NULL.
+    conn.execute(
+        "UPDATE settings SET value = '   ' WHERE key = 'sync_terminal_id'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.city", "Kediri").unwrap();
+    let (created, terminal, updated) = origin(&conn, "store.city");
+    assert_eq!(created.as_deref(), Some(updated.as_str()));
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "unpaired terminal stamps the empty id, not NULL"
+    );
+
+    // No identity row at all: same empty-id stamp, never NULL.
+    conn.execute("DELETE FROM settings WHERE key = 'sync_terminal_id'", [])
+        .unwrap();
+    repo.set("store.zip", "64100").unwrap();
+    let (created, terminal, updated) = origin(&conn, "store.zip");
+    assert_eq!(created.as_deref(), Some(updated.as_str()));
+    assert_eq!(terminal.as_deref(), Some(""));
+}
+
+/// The canonical local write degrades to the unstamped UPSERT on a
+/// pre-origin-stamp table shape (unmigrated fixture databases) instead
+/// of failing the write; the mirror must not narrow that door.
+#[test]
+fn set_degrades_on_a_pre_origin_stamp_table_shape() {
+    let conn = fresh();
+    conn.execute_batch(
+        "ALTER TABLE settings DROP COLUMN origin_created_at; \
+         ALTER TABLE settings DROP COLUMN origin_terminal_id;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    repo.set("store.name", "Toko").unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko Baru")
+    );
+}

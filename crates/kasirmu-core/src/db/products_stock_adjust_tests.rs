@@ -1435,3 +1435,82 @@ fn webhook_stock_suppressed_canonical_variant_captures_nothing() {
         "sync-applied stock captures no webhook event"
     );
 }
+
+/// Conservation across a mixed negative-opt-in / strict pair: the ledger
+/// sum must equal the per-location summary total after EVERY adjustment,
+/// and the legacy single-PK aggregate must equal that total floored at
+/// zero (the same floor `rebuild_stock_summary_for` applies, since
+/// `inventory.qty` carries an unconditional CHECK). An oversell at the
+/// opted-in location must not refuse a later adjustment at the strict
+/// location merely because the cross-location aggregate is negative:
+/// the strict location holds real stock and its own qty never goes
+/// below zero.
+#[test]
+fn negative_opt_in_location_does_not_block_strict_location_adjustments() {
+    let conn = fresh();
+    crate::migrations::seed_provisioned_baseline(&conn);
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-MIXNEG");
+    seed_location(&conn, "loc-neg", "Opted In");
+    seed_location(&conn, "loc-strict", "Strict");
+    conn.execute(
+        "INSERT OR IGNORE INTO workspace_types (key, name) VALUES ('retail', 'Retail POS')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_instances (id, type_key, location_id, name)
+         VALUES ('ws-mixneg', 'store-pos', 'default', 'ws-mixneg')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO workspace_inventory_locations
+             (id, instance_id, location_id, is_primary, allow_negative_stock, sort_order)
+         VALUES ('ws-mixneg-loc-neg', 'ws-mixneg', 'loc-neg', 0, 1, 0)",
+        [],
+    )
+    .unwrap();
+
+    // Oracle computed independently of the writer: per-location qty,
+    // ledger total, and the floored legacy aggregate after each step.
+    let steps: [(&str, i64); 5] = [
+        ("loc-strict", 3),
+        ("loc-neg", -8),
+        ("loc-strict", 1),
+        ("loc-strict", -2),
+        ("loc-neg", 10),
+    ];
+    let mut oracle: std::collections::BTreeMap<&str, i64> =
+        [("loc-neg", 0), ("loc-strict", 0)].into_iter().collect();
+    let mut touched: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    for (location, delta) in steps {
+        adjust_at(&s, "SKU-MIXNEG", delta, location);
+        *oracle.get_mut(location).unwrap() += delta;
+        touched.insert(location);
+        let total: i64 = oracle.values().sum();
+        let expected_rows: Vec<(String, i64)> = oracle
+            .iter()
+            .filter(|(loc, _)| touched.contains(*loc))
+            .map(|(loc, qty)| (loc.to_string(), *qty))
+            .collect();
+        assert_eq!(
+            summary_rows(&conn, &pid),
+            expected_rows,
+            "per-location summary after {delta} at {location}"
+        );
+        let ledger: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(delta), 0) FROM stock_movements WHERE item_id = ?1",
+                params![pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ledger, total, "ledger sum after {delta} at {location}");
+        assert_eq!(
+            inventory_qty(&conn, &pid).0,
+            total.max(0),
+            "legacy aggregate floors at zero after {delta} at {location}"
+        );
+    }
+}

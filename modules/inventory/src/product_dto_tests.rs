@@ -234,3 +234,207 @@ fn map_products_to_dtos_preserves_order_currency_activity_supplier_and_untracked
     assert_eq!(single.default_supplier_id.as_deref(), Some("sup-9"));
     assert_eq!(single.stock_qty, None);
 }
+
+/// Mutation pins (2026-12-30, Coding Agent #3): a negative stock
+/// quantity survived clamping to zero (hiding a stock deficit the
+/// operator must see), and `created_at` survived reading
+/// `updated_at` because every fixture set the two equal. Seed a
+/// distinct `updated_at`, force a negative quantity, and assert
+/// both fields verbatim.
+#[test]
+fn map_pwd_to_dto_preserves_negative_stock_and_created_at() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute(
+        "UPDATE products SET updated_at = '2025-06-07T08:09:10.000Z' WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.stock_qty = Some(-3);
+    let dto = map_pwd_to_dto(&store, Some(pwd)).unwrap().unwrap();
+    assert_eq!(
+        dto.stock_qty,
+        Some(-3),
+        "a stock deficit must not clamp to zero"
+    );
+    assert!(!dto.in_stock);
+    assert_eq!(dto.created_at, "2025-01-01T00:00:00.000Z");
+}
+
+/// INVENTORY-DTO-CURRENCY-FALLBACK-01: a non-UTF-8 currency code
+/// must refuse, never silently relabel the price as USD (or any
+/// other currency). The store path parses currency fail-closed, so
+/// this shape arrives only through a caller-constructed
+/// `ProductWithDetails` — the mapper's public input — which is
+/// exactly why the fallback must not invent a currency.
+#[test]
+fn map_dto_refuses_a_non_utf8_currency_instead_of_relabelling_it() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.currency = foundation::Currency([0xff, 0xfe, 0xfd]);
+
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a non-UTF-8 currency must refuse, not read as USD");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "the refusal must be a typed Validation naming currency, got: {err:?}"
+    );
+
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "currency"),
+        "the batch refusal must name currency, got: {err:?}"
+    );
+}
+
+/// Money-sign laundering through the DTO mapper: every product
+/// write door refuses a negative price and a negative cost
+/// (COST-SIGN-01), but `products.cost_minor` carries no CHECK, so a
+/// pre-fix row, a restored backup, or a sync/import write can still
+/// hold one — and the mapper forwarded it to the wire verbatim,
+/// where margin display reads revenue minus a negative cost as
+/// inflated profit. A caller-constructed negative price (the same
+/// public-input shape as the currency refusal above) likewise
+/// reached the wire. Both must refuse by field name, in the batch
+/// and single mappers alike; zero stays legitimate (free item /
+/// unknown cost).
+#[test]
+fn map_dto_refuses_negative_price_and_cost_instead_of_laundering_them() {
+    let conn = fresh();
+    seed(&conn);
+    // Reachable stored shape: the column has no CHECK.
+    conn.execute(
+        "UPDATE products SET cost_minor = -100000 WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        pwd.product.cost_minor, -100000,
+        "fixture must store the negative cost"
+    );
+
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a negative cost must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same stored shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the batch refusal must name cost_minor, got: {err:?}"
+    );
+
+    // Caller-constructed negative price, cost repaired to zero.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = 0;
+    pwd.product.price.minor_units = -1;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a negative price must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the refusal must be a typed Validation naming price, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse a negative price too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the batch refusal must name price, got: {err:?}"
+    );
+
+    // Zero price and zero cost stay legitimate.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = 0;
+    pwd.product.price.minor_units = 0;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("zero money must still map");
+    assert_eq!(dto.price.minor_units, 0);
+    assert_eq!(dto.cost_minor, 0);
+}
+
+/// Popularity-score laundering through the DTO mapper: the score is a
+/// finite, non-negative ranking blend (ADR #37; decayed counts and
+/// catalog means), but `products.popularity_score` is an unconstrained
+/// REAL with no CHECK, so a restored/imported row can hold infinity
+/// or a negative value. The mapper forwarded both verbatim: infinity
+/// serializes to JSON `null` against the DTO number contract (the
+/// catalog grid then sorts on null), and a negative score ranks a
+/// product below every zero-evidence product. Both must refuse by
+/// field name in the batch and single mappers alike; zero (cold
+/// start) stays legitimate. NaN cannot be stored (SQLite reads it
+/// back as NULL) but arrives through the caller-constructed input,
+/// the same public-input shape as the currency refusal above.
+#[test]
+fn map_dto_refuses_non_finite_or_negative_popularity_score() {
+    let conn = fresh();
+    seed(&conn);
+    // Reachable stored shape: the column has no CHECK.
+    conn.execute(
+        "UPDATE products SET popularity_score = 9e999 WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert!(
+        pwd.popularity_score.is_infinite(),
+        "fixture must store an infinite score, got {}",
+        pwd.popularity_score
+    );
+
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an infinite popularity score must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the refusal must be a typed Validation naming popularity_score, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse the same stored shape");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the batch refusal must name popularity_score, got: {err:?}"
+    );
+
+    // Stored negative and caller-constructed NaN refuse the same way.
+    conn.execute(
+        "UPDATE products SET popularity_score = -1.5 WHERE id = 'p1'",
+        [],
+    )
+    .unwrap();
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        pwd.popularity_score, -1.5,
+        "fixture must store the negative"
+    );
+    let err =
+        map_pwd_to_dto(&store, Some(pwd)).expect_err("a negative popularity score must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the negative refusal must name popularity_score, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.popularity_score = f64::NAN;
+    let err = map_pwd_to_dto(&store, Some(pwd)).expect_err("a NaN popularity score must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "popularity_score"),
+        "the NaN refusal must name popularity_score, got: {err:?}"
+    );
+
+    // Zero stays legitimate (cold start).
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.popularity_score = 0.0;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a zero score must still map");
+    assert_eq!(dto.popularity_score, 0.0);
+}

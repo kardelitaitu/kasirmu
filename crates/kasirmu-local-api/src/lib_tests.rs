@@ -1345,7 +1345,10 @@ async fn foreign_tenant_read_is_not_gated() {
 /// the routes resolve the claim with `unwrap_or("default")`, which maps a
 /// MISSING claim to the accepted value but passes `Some("")` straight
 /// through - and `tenant_id = ''` is rejected by the boot check exactly as a
-/// named foreign tenant is. So the empty claim must be refused too.
+/// named foreign tenant is. So the empty claim must be refused too. It now
+/// is, one door earlier: token validation refuses a blank tenant claim as
+/// an invalid token (401), so this write never reaches the C34 guard's 403
+/// -- that status remains for a NAMED foreign tenant, pinned above.
 #[tokio::test]
 async fn empty_tenant_claim_is_also_refused() {
     let (dir, _scratch) = temp_image_dir("c34-empty");
@@ -1378,8 +1381,12 @@ async fn empty_tenant_claim_is_also_refused() {
         .unwrap();
     assert_eq!(
         resp.status(),
-        reqwest::StatusCode::FORBIDDEN,
-        "an empty tenant claim would stamp tenant_id = '' and brick the next boot"
+        reqwest::StatusCode::UNAUTHORIZED,
+        "a blank tenant claim is an invalid token, refused before any write"
+    );
+    assert_eq!(
+        resp.json::<serde_json::Value>().await.unwrap()["error"].as_str(),
+        Some("invalid_token")
     );
 
     handle.stop();

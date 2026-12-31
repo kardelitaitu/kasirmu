@@ -148,7 +148,22 @@ impl<'a> InventoryRepository<'a> {
             },
             product_type,
             version: row.get(12)?,
-            cost_minor: row.get(13)?,
+            // `cost_minor` has no schema CHECK and every write door
+            // refuses a negative cost (COST-SIGN-01), so a stored
+            // negative is corrupt data; forwarding it would read as
+            // inflated margin downstream. Refuse by field name like
+            // the currency/SKU arms above. Zero (unknown cost) is
+            // legitimate. `price_minor` needs no twin guard here:
+            // its column carries CHECK (price_minor >= 0).
+            cost_minor: match row.get::<_, i64>(13)? {
+                cost if cost < 0 => {
+                    return Err(InventoryError::validation(
+                        "cost_minor",
+                        format!("cost must be non-negative, got {cost}"),
+                    ));
+                }
+                cost => cost,
+            },
             brand: row.get(14)?,
             rack_location: row.get(15)?,
             notes: row.get(16)?,

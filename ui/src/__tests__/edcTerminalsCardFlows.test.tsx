@@ -462,4 +462,36 @@ describe('EdcTerminalsCard — form writers and replay latches (round 143)', () 
     await userEvent.click(within(row('Counter One')).getByRole('button', { name: /test connection counter one/i }));
     await waitFor(() => expect(within(row('Counter One')).getByText(/^busy$/i)).toBeInTheDocument());
   });
+  it('ignores a superseded terminal list that answers after a session switch', async () => {
+    // The list read is scoped to the session, so a slow answer for the
+    // previous store must not replace the current store's register: its row
+    // ids feed edit, delete and set-default writes under the NEW session.
+    let resolveOld!: (v: EdcTerminalDto[]) => void;
+    let resolveNew!: (v: EdcTerminalDto[]) => void;
+    apiMocks.list.mockImplementation((token: string) =>
+      token === 'tok-2'
+        ? new Promise<EdcTerminalDto[]>((r) => { resolveNew = r; })
+        : new Promise<EdcTerminalDto[]>((r) => { resolveOld = r; }),
+    );
+    await renderCard();
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledWith('tok-1'));
+
+    ws.token = 'tok-2';
+    // Any interaction re-renders the card under the new token, which re-runs
+    // the load effect for the new session while the old read is in flight.
+    await userEvent.click(screen.getByRole('button', { name: /add edc terminal/i }));
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledWith('tok-2'));
+
+    await act(async () => {
+      resolveNew([{ ...T2, name: 'New Store Terminal' }]);
+    });
+    await waitFor(() => expect(screen.getByText('New Store Terminal')).toBeInTheDocument());
+
+    await act(async () => {
+      resolveOld([T1]);
+    });
+    expect(screen.getByText('New Store Terminal')).toBeInTheDocument();
+    expect(screen.queryByText('Counter One')).toBeNull();
+  });
+
 });

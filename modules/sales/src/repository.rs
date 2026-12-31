@@ -195,10 +195,29 @@ impl<'a> SalesRepository<'a> {
     /// read back as the sale's own count. Each is a caller bug the door
     /// can name precisely, instead of a stored lie or a raw FK failure
     /// after the header INSERT has already landed in the transaction.
+    ///
+    /// Money bounds are the core twin's, delegated rather than copied:
+    /// every kasirmu-core settlement door runs `validate_sale_charges`
+    /// (non-negative header/line money, the aggregate-poisoning ceiling,
+    /// discount 0-100, non-negative tip/service/tender, and a coherent
+    /// all-or-none base-currency conversion), so this door must refuse
+    /// exactly what those doors refuse instead of persisting it verbatim.
+    /// Non-positive line quantities are refused here too — the core
+    /// twin's `validate_sale_money` checks them, and the schema CHECK
+    /// alone fires only after the header INSERT, stranding an orphan
+    /// header if the caller commits after the error. Duplicate line
+    /// ids/positions and non-positive positions are the same class:
+    /// the UNIQUE constraints fire mid-insert, after the header and
+    /// earlier lines have landed, and a position below 1 is not the
+    /// 1-indexed ordinal every reader orders by.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         // The money/qty sign-and-ceiling class, shared with every other
         // sale door rather than restated: coherence alone (parts agreeing
         // with each other) let a negative total land verbatim.
+        // `validate_sale_money` is the non-positive-qty rule plus
+        // `validate_sale_charges` (sign, ceiling, discount range, tender
+        // and base-conversion coherence), so this door refuses exactly
+        // what the kasirmu-core settlement doors refuse.
         foundation::sales::validate_sale_money(sale)
             .map_err(|e| SalesError::validation(e.field, e.message))?;
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
@@ -222,7 +241,38 @@ impl<'a> SalesRepository<'a> {
                 ));
             }
         }
+        let mut seen_line_ids: Vec<&str> = Vec::with_capacity(sale.lines.len());
+        let mut seen_positions: Vec<i64> = Vec::with_capacity(sale.lines.len());
         for line in &sale.lines {
+            if seen_line_ids.contains(&line.id.as_str()) {
+                return Err(SalesError::validation(
+                    "id",
+                    format!("duplicate sale line id {}", line.id),
+                ));
+            }
+            seen_line_ids.push(&line.id);
+            if line.line_position <= 0 {
+                return Err(SalesError::validation(
+                    "line_position",
+                    format!(
+                        "sale line position must be positive, got {}",
+                        line.line_position
+                    ),
+                ));
+            }
+            if seen_positions.contains(&line.line_position) {
+                return Err(SalesError::validation(
+                    "line_position",
+                    format!("duplicate sale line position {}", line.line_position),
+                ));
+            }
+            seen_positions.push(line.line_position);
+            if line.qty <= 0 {
+                return Err(SalesError::validation(
+                    "qty",
+                    format!("sale line quantity must be positive, got {}", line.qty),
+                ));
+            }
             if line.sale_id != sale.id {
                 return Err(SalesError::validation(
                     "sale_id",

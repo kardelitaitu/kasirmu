@@ -193,7 +193,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test) |
 | `ipc-parity` — IPC parity | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (ipc parity) |
 | `shell-registration` — Shell registration divergence | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (shell registration; shell registration self-test) |
-| `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity) |
+| `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity; topology contract parity self-test) |
 | `invoke-payload-parity` — IPC invoke payload parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (invoke payload parity) |
 | `scoped-ambient-reads-self-test` — Scoped ambient reads self-test | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls self-test) |
 | `unguarded-ambient-ipc-calls` — Unguarded ambient IPC call sites | `static-gates` (dev-ci.yml) | Required | `check.sh` (unguarded ambient ipc calls) |
@@ -290,7 +290,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `workflow-syntax` — workflow syntax | `static-gates` (dev-ci.yml) | Required | `check.sh` (workflow syntax; workflow syntax self-test) |
 | `selftests-wired` — self-tests wired | `static-gates` (dev-ci.yml) | Required | `check.sh` (self-tests wired; self-tests wired self-test) |
 | `settled-read-copies` — settled-read copies | `static-gates` (dev-ci.yml) | Required | `check.sh` (settled-read copies; settled-read copies self-test) |
-| `checker-selftest-companions` — checker self-test companions | — | Required | `check.sh` (bundle parity self-test; exhaustive-deps ratchet self-test; plugin-guide parity self-test; topology contract parity self-test; ipc invoke payload parity self-test; dockerfile workspace self-test; no-hardcoded-money-format self-test; test shadow copies self-test; feature registry parity self-test; windows config drift self-test; migration column types self-test; coverage floors self-test; deployment verification self-test; flaky quarantine self-test; chokepoints self-test; release workflow self-test; tz invariance self-test; runner commands self-test; runner claims self-test; testid self-test; updater compat self-test; updater key from seed self-test; quota coverage self-test; rust cov preflight self-test; selftest sweep self-test) |
+| `checker-selftest-companions` — checker self-test companions | — | Required | `check.sh` (bundle parity self-test; exhaustive-deps ratchet self-test; plugin-guide parity self-test; ipc invoke payload parity self-test; dockerfile workspace self-test; no-hardcoded-money-format self-test; test shadow copies self-test; feature registry parity self-test; windows config drift self-test; migration column types self-test; coverage floors self-test; deployment verification self-test; flaky quarantine self-test; chokepoints self-test; release workflow self-test; tz invariance self-test; runner commands self-test; runner claims self-test; testid self-test; updater compat self-test; updater key from seed self-test; quota coverage self-test; rust cov preflight self-test; selftest sweep self-test) |
 | `local-matrix-checkers` — local matrix checkers | `static-gates` (dev-ci.yml) | Required | `check.sh` (ipc invoke payload parity; no-hardcoded-money-format; flaky quarantine; deployment verification; chokepoints; runner commands; runner claims; selftest sweep; fluent dynamic families; fluent dynamic families self-test; dead controls; dead controls self-test; orphan prototype files; orphan prototype files self-test) |
 | `local-matrix-unlisted-gates` — local-matrix unlisted gates | — | Required | `check.sh` (skill-drift-guard) |
 | `debt-markers` — Debt markers resolve to a plan | `static-gates` (dev-ci.yml) | Required | `check.sh` (debt markers; debt markers self-test) |
@@ -343,7 +343,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `rust-compile` — Rust compile (cargo check) | `cargo-check` (dev-ci.yml) | Required | — |
 | `website-astro-check` — Website astro check | `website` (dev-ci.yml) | Required | — |
 | `hook-gates` — hook gate lists parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (hook gates; hook gates self-test) |
-| `qris-parser-parity` — QRIS parser parity (rust/kotlin notification lists) | `static-gates` (dev-ci.yml) | Required | `check.sh` (qris parser parity; qris parser parity self-test) |
+| `qris-parser-parity` — QRIS parser parity (rust/kotlin notification lists and pattern alternatives) | `static-gates` (dev-ci.yml) | Required | `check.sh` (qris parser parity; qris parser parity self-test) |
 | `stats-badge` — Stats badge publish | `regenerate` (stats.yml) | Required | — |
 
 <!-- END GENERATED gate matrix -->

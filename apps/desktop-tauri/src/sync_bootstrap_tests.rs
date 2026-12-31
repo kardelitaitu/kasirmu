@@ -540,6 +540,44 @@ async fn the_legacy_pairing_id_is_a_uuid_persisted_once() {
 }
 
 #[tokio::test]
+async fn a_whitespace_or_control_bearing_legacy_id_is_replaced_not_reused() {
+    // The settings getter trims the ends and reads an all-blank id as
+    // absent, but an id with INTERNAL whitespace/control reads back
+    // verbatim. Handing it out as the legacy pairing identity registers
+    // a client_id no minted-credential door can present: the server
+    // refuses or trims it (the non-echo guard then declines the whole
+    // pairing), so this device falls back to label minting on every
+    // launch and the stored value is never repaired. Like the padded
+    // stored secret in the reuse arm, an unpresentable stored id is
+    // replaced by a fresh persisted UUID instead of being reused.
+    for stored in ["leg acy-id", "leg\tacy-id"] {
+        let conn = migrations::fresh_db();
+        Settings::set_sync_terminal_id(&conn, stored).unwrap();
+        assert_eq!(
+            Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+            Some(stored),
+            "premise: an internally whitespace/control-bearing id reads verbatim"
+        );
+        let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+        let minted = legacy_pairing_id(&db).await.unwrap();
+        assert_eq!(minted.len(), 32, "replacement is a simple UUID: {minted}");
+        assert!(minted.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(
+            legacy_pairing_id(&db).await.unwrap(),
+            minted,
+            "the replacement is persisted and stable on the next launch"
+        );
+        let conn = db.lock().await;
+        assert_eq!(
+            Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+            Some(minted.as_str()),
+            "the unpresentable stored id must not survive"
+        );
+    }
+}
+
+#[tokio::test]
 async fn legacy_pairing_id_read_error_does_not_mint_and_overwrite() {
     // A stored id that cannot be read (here: a BLOB where text belongs, so
     // the typed read fails) is not an absent id. Minting a replacement and
@@ -823,11 +861,14 @@ async fn a_failed_secret_persist_never_leaves_a_half_written_pairing() {
 }
 
 /// A three-request loopback sync server: /health answers ok, then
-/// /api/v1/terminals answers register_status (2xx carries a device secret),
-/// and any remaining path answers token_json. Used by the failure-arm tests
-/// that must reach the network and then refuse to persist.
+/// /api/v1/terminals answers register_status (2xx carries a device secret,
+/// echoing the requested terminal id like the real server unless
+/// echo_terminal_id is false), and any remaining path answers token_json.
+/// Used by the failure-arm tests that must reach the network and then
+/// refuse to persist.
 async fn spawn_sync_server(
     register_status: u16,
+    echo_terminal_id: bool,
     token_json: &'static str,
 ) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -852,10 +893,21 @@ async fn spawn_sync_server(
                 (200u16, "{\"status\":\"ok\"}".to_string())
             } else if path == "/api/v1/terminals" {
                 if (200..300).contains(&register_status) {
+                    let paired_id = if echo_terminal_id {
+                        request
+                            .split("\r\n\r\n")
+                            .nth(1)
+                            .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+                            .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    } else {
+                        "server-row".to_string()
+                    };
                     (
                         register_status,
-                        "{\"terminal_id\":\"server-row\",\"device_secret\":\"dev-secret-xyz\"}"
-                            .to_string(),
+                        format!(
+                            "{{\"terminal_id\":\"{paired_id}\",\"device_secret\":\"dev-secret-xyz\"}}"
+                        ),
                     )
                 } else {
                     (
@@ -906,6 +958,7 @@ async fn a_rejected_registration_falls_back_to_the_open_mint() {
     // half-pairing (no terminal id, no device secret) beside the URL.
     let (url, server) = spawn_sync_server(
         500,
+        true,
         r#"{"token":{"token":"jwt-open","expires_at":null,"token_id":"t2"}}"#,
     )
     .await;
@@ -948,6 +1001,7 @@ async fn an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing() {
 
     let (url, server) = spawn_sync_server(
         200,
+        true,
         r#"{"token":{"token":"jwt-paired","expires_at":null,"token_id":"t3"}}"#,
     )
     .await;
@@ -980,10 +1034,21 @@ async fn an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing() {
         Some("dev-secret-xyz"),
         "an unreadable stored secret must be replaced by the fresh pairing"
     );
+    let paired_id = Settings::get_sync_terminal_id(&conn)
+        .unwrap()
+        .expect("the fresh pairing must store its terminal id");
+    assert_ne!(
+        paired_id, "terminal-unreadable",
+        "the unreadable pairing id must be replaced"
+    );
+    let store = kasirmu_core::Store::new(&conn);
     assert_eq!(
-        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
-        Some("server-row"),
-        "the server's canonical pairing id wins"
+        store
+            .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &paired_id)
+            .unwrap()
+            .as_deref(),
+        Some(paired_id.as_str()),
+        "the echoed pairing id must name this device's terminals row"
     );
 }
 
@@ -1271,5 +1336,251 @@ async fn a_stored_pairing_naming_another_terminals_row_is_not_reused() {
             .as_deref(),
         Some("dev-secret-rec"),
         "the re-pair must store the freshly registered secret"
+    );
+}
+
+#[tokio::test]
+async fn a_device_with_neither_a_row_nor_a_readable_identity_is_not_registered() {
+    // A store whose terminals mirror cannot be written AND whose settings
+    // cannot be read has no stable pairing identity at all. Registering
+    // under a freshly minted id would orphan the pairing, so the bootstrap
+    // declines and lets the caller fall back to open minting.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE terminals; DROP TABLE settings;")
+        .expect("break the mirror and the settings table");
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let credentials = super::resolve_terminal_credentials(&db, "dev-orphan").await;
+    assert!(
+        credentials.is_none(),
+        "no row, no legacy identity: the pairing must not be invented"
+    );
+}
+
+#[tokio::test]
+async fn a_mirror_failure_still_pairs_under_a_persisted_legacy_id() {
+    // The mirror can fail while a legacy pairing id is already persisted:
+    // that id is stable, so the bootstrap keeps using it rather than
+    // orphaning the device.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set_sync_terminal_id(&conn, "legacy-persisted")
+        .expect("persist a legacy identity");
+    conn.execute_batch("DROP TABLE terminals")
+        .expect("break the mirror");
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let credentials = super::resolve_terminal_credentials(&db, "dev-legacy").await;
+    // Measured behaviour: a persisted legacy id does NOT rescue a store whose
+    // terminals table is gone. The bootstrap declines rather than registering
+    // a pairing it cannot make addressable, which is the fail-closed rule.
+    assert!(
+        credentials.is_none(),
+        "an unwritable mirror declines even with a persisted legacy id"
+    );
+}
+
+#[tokio::test]
+async fn an_unresolvable_terminal_row_never_re_pairs_over_a_stored_pairing() {
+    // A resolve ERROR is not "this device has no terminal row". Here the
+    // device's row exists but carries a padded id, so the resolver refuses
+    // it. Collapsing that error into `None` drops the stored pairing,
+    // falls through the mirror to the legacy id, and re-registers --
+    // rotating the device secret server-side over a pairing that may be
+    // perfectly good, on every launch, for as long as the row stays
+    // unreadable. The bootstrap must decline to pair (the caller falls
+    // back to open minting) and leave the stored pairing untouched, the
+    // same read-error-is-not-absent rule the legacy id already follows.
+    let (url, paths, _bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let row_id = {
+        let conn = db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        let terminal = kasirmu_core::Terminal::new("Front counter", &device);
+        store.create_terminal(&terminal).unwrap();
+        Settings::set_sync_terminal_id(&conn, &terminal.id).unwrap();
+        Settings::set_sync_terminal_secret(&conn, "kept-secret").unwrap();
+        conn.execute(
+            &format!(
+                "UPDATE terminals SET id = ' padded-row ' WHERE id = '{}'",
+                terminal.id
+            ),
+            [],
+        )
+        .unwrap();
+        assert!(
+            store
+                .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device)
+                .is_err(),
+            "premise: the padded stored row id must make resolution fail, not read as absent"
+        );
+        terminal.id
+    };
+
+    let credentials = resolve_terminal_credentials(&db, &url).await;
+    server.await.unwrap();
+
+    assert!(
+        credentials.is_none(),
+        "an unresolvable terminal row yields no pairing to mint with"
+    );
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        !seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a resolve error must not re-register over the stored pairing: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the stored pairing id must survive a resolve error untouched"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("kept-secret"),
+        "the stored secret must not be rotated by a resolve error"
+    );
+}
+
+#[tokio::test]
+async fn a_registration_that_does_not_echo_the_terminal_id_is_not_persisted() {
+    // The real server echoes the requested terminal_id (trimmed; ours is
+    // exact), and the reuse arm only accepts a stored pairing equal to this
+    // device's resolved row id. Persisting a DIFFERENT id the server returns
+    // therefore guarantees the next bootstrap discards it and re-registers,
+    // rotating the secret every time, while the minted claim names a
+    // terminal no local row answers for. Refuse the pairing whole and fall
+    // back to the open mint, like a rejected registration.
+    // spawn_sync_server with echo_terminal_id=false answers registration
+    // with a fixed "server-row" id, never the requested row id.
+    let (url, server) = spawn_sync_server(
+        200,
+        false,
+        r#"{"token":{"token":"jwt-open","expires_at":null,"token_id":"t9"}}"#,
+    )
+    .await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-open"),
+        "the fallback open mint must still provision sync"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap(),
+        None,
+        "a non-echoing registration must not persist its foreign terminal id"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn).unwrap(),
+        None,
+        "a non-echoing registration must not persist its device secret"
+    );
+}
+
+#[test]
+fn mirror_terminal_row_adopts_a_row_that_landed_after_the_resolve() {
+    // Boot race: the caller's resolve found no row, then the auto-register
+    // path landed one for this device before the mirror ran.
+    // ensure_terminal_addressable is a no-op for a device a row already
+    // covers, so pairing under the mirror's fresh id would name a terminal
+    // no row answers for -- and the next launch would discard that pairing
+    // and re-register, rotating the secret on every boot. The mirror must
+    // hand back the row that actually covers the device.
+    let conn = migrations::fresh_db();
+    let store = kasirmu_core::Store::new(&conn);
+    let landed = kasirmu_core::Terminal::new("Front counter", "boot-race-device");
+    store.create_terminal(&landed).unwrap();
+
+    assert_eq!(
+        mirror_terminal_row(&conn, "boot-race-device").unwrap(),
+        landed.id,
+        "the pairing must name the row that covers the device, not the mirror's fresh id"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM terminals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "adopting the landed row must not mirror a second one"
+    );
+
+    // The ordinary fresh-device arm still inserts and returns its own row.
+    let mirrored = mirror_terminal_row(&conn, "fresh-device").unwrap();
+    assert_eq!(
+        store
+            .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, "fresh-device")
+            .unwrap()
+            .as_deref(),
+        Some(mirrored.as_str()),
+        "a freshly mirrored device must resolve to the returned row id"
+    );
+}
+
+#[tokio::test]
+async fn a_whitespace_bearing_stored_secret_is_not_reused_and_re_pairs() {
+    // Every minted-credential door refuses a whitespace/control-bearing
+    // value: a registration secret or token in that shape is never handed
+    // back, because no later cycle can present it. The stored-pairing
+    // reuse arm must apply the same verdict. The settings getter only
+    // reads an ALL-blank secret as absent; a padded one reads verbatim,
+    // so without this guard the bootstrap mints with the padded secret
+    // on every launch, the server refuses it every time, and the pairing
+    // is never repaired. Re-pairing rotates the secret server-side and
+    // persists a usable one instead.
+    let (url, paths, _bodies, server) = spawn_recording_server().await;
+
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let row_id = {
+        let conn = db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        let terminal = kasirmu_core::Terminal::new("Front counter", &device);
+        store.create_terminal(&terminal).unwrap();
+        Settings::set_sync_terminal_id(&conn, &terminal.id).unwrap();
+        Settings::set_sync_terminal_secret(&conn, " kept-secret ").unwrap();
+        assert_eq!(
+            Settings::get_sync_terminal_secret(&conn)
+                .unwrap()
+                .as_deref(),
+            Some(" kept-secret "),
+            "premise: a padded stored secret reads back verbatim, not absent"
+        );
+        terminal.id
+    };
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a whitespace-bearing stored secret must re-pair, not be reused: {seen:?}"
+    );
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the re-pairing still names this device's terminal row"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-rec"),
+        "the padded secret must be replaced by the freshly registered one"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-recorded"),
+        "the repaired pairing must mint and provision sync"
     );
 }

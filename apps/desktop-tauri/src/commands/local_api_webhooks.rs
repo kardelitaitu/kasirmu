@@ -43,73 +43,21 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::Mutex;
 
-use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
+use crate::commands::authz::require_permission_for_session;
+use crate::commands::local_api::{authorize_store_target, resolve_registered_store};
 use crate::error::AppError;
 use crate::local_api;
 use crate::local_api::webhook_doors;
 use crate::local_api::webhook_doors::{
-    CreatedWebhookDto, WebhookDeliveryDto, WebhookDoorError, WebhookEndpointDto, WebhookPingDto,
+    CreatedWebhookDto, WebhookDeliveryDto, WebhookEndpointDto, WebhookPingDto,
 };
 use crate::local_api::webhooks::delivery::DrainConfig;
 use crate::local_api::webhooks::sender::{ReqwestSender, SystemResolver};
 use crate::state::AppState;
 use kasirmu_core::permissions;
 
-fn door_err(e: WebhookDoorError) -> AppError {
-    match e {
-        WebhookDoorError::Invalid(m) => AppError::Invalid(m),
-        WebhookDoorError::Internal(m) => AppError::Internal(m),
-    }
-}
-
 fn not_found() -> AppError {
     AppError::Invalid(webhook_doors::NOT_FOUND.to_string())
-}
-
-/// Branch-scope gate for a caller-supplied store target under
-/// `permission`; returns the resolved target (empty = primary).
-/// Duplicated from `commands::local_api` (private there) so this
-/// sibling does not edit that file — same predicate, same shape.
-async fn authorize_store_target(
-    state: &AppState,
-    session: &kasirmu_core::session::SessionContext,
-    store_id: &str,
-    permission: &str,
-) -> Result<String, AppError> {
-    let db = state.db.lock().await;
-    let trimmed = store_id.trim();
-    let target = if trimmed.is_empty() {
-        local_api::primary_store_id(&db)
-    } else {
-        trimmed.to_string()
-    };
-    let store = kasirmu_core::db::Store::new(&db);
-    require_permission_for_user_scoped(
-        &store,
-        &session.user_id,
-        permission,
-        Some(&target),
-        Some(&session.type_key),
-    )?;
-    Ok(target)
-}
-
-/// Authorize `permission` against the resolved target store and
-/// require it to be a registered store. Permission refusal
-/// precedes the existence answer.
-async fn resolve_webhook_store(
-    state: &AppState,
-    session: &kasirmu_core::session::SessionContext,
-    store_id: &str,
-    permission: &str,
-) -> Result<String, AppError> {
-    let target = authorize_store_target(state, session, store_id, permission).await?;
-    let db = state.db.lock().await;
-    if local_api::store_exists(&db, &target) {
-        Ok(target)
-    } else {
-        Err(AppError::Invalid(format!("unknown store: {target}")))
-    }
 }
 
 /// Fetch an endpoint by id and authorize its bound store under
@@ -120,10 +68,7 @@ async fn authorize_endpoint(
     session: &kasirmu_core::session::SessionContext,
     id: &str,
 ) -> Result<WebhookEndpointDto, AppError> {
-    let endpoint = {
-        let db = state.db.lock().await;
-        webhook_doors::get_webhook(&db, id).map_err(door_err)?
-    };
+    let endpoint = webhook_doors::get_webhook(&*state.db.lock().await, id)?;
     let Some(endpoint) = endpoint else {
         return Err(not_found());
     };
@@ -132,6 +77,7 @@ async fn authorize_endpoint(
         session,
         &endpoint.store_id,
         permissions::SETTINGS_EDIT,
+        false,
     )
     .await
     .map_err(|e| match e {
@@ -170,33 +116,28 @@ async fn own_ports(state: &AppState) -> Vec<u16> {
     ports
 }
 
-/// Drain knobs for ping/daemon: own ports plus the licence pause
-/// verdict (D9), read on the global DB with the desktop caps policy.
-async fn drain_config(state: &AppState) -> DrainConfig {
-    let ent_state = {
-        let db = state.db.lock().await;
-        let store = kasirmu_core::db::Store::new(&db);
-        kasirmu_core::entitlements::build_entitlements(
-            &store,
-            kasirmu_core::availability::UsageCounts::default(),
-            true,
-        )
-        .state
-    };
-    webhook_doors::drain_config(own_ports(state).await, &ent_state)
-}
-
-/// The fail-closed active-endpoint cap from the global DB's
-/// entitlements, desktop caps policy (`debug_upgrade = true`).
-async fn webhook_cap(state: &AppState) -> Option<i64> {
+/// Entitlements on the global DB with the desktop caps policy
+/// (`debug_upgrade = true`), shared by the drain and the cap.
+async fn caps_entitlements(state: &AppState) -> kasirmu_core::entitlements::Entitlements {
     let db = state.db.lock().await;
-    let store = kasirmu_core::db::Store::new(&db);
     kasirmu_core::entitlements::build_entitlements(
-        &store,
+        &kasirmu_core::db::Store::new(&db),
         kasirmu_core::availability::UsageCounts::default(),
         true,
     )
-    .max_webhook_endpoints()
+}
+
+/// Drain knobs for ping/daemon: own ports plus the licence pause verdict (D9).
+async fn drain_config(state: &AppState) -> DrainConfig {
+    webhook_doors::drain_config(
+        own_ports(state).await,
+        &caps_entitlements(state).await.state,
+    )
+}
+
+/// The fail-closed active-endpoint cap (desktop caps policy).
+async fn webhook_cap(state: &AppState) -> Option<i64> {
+    caps_entitlements(state).await.max_webhook_endpoints()
 }
 
 /// Open the bound store's DB for audit (preflight / best-effort).
@@ -224,11 +165,10 @@ async fn audit_best_effort(
     action: &str,
     endpoint: &WebhookEndpointDto,
 ) {
-    let result = async {
-        let conn = open_audit_store(state, &endpoint.store_id).map_err(|e| e.to_string())?;
-        audit_on(&conn, actor, action, endpoint).await
-    }
-    .await;
+    let result = match open_audit_store(state, &endpoint.store_id) {
+        Ok(conn) => audit_on(&conn, actor, action, endpoint).await,
+        Err(e) => Err(e.to_string()),
+    };
     if let Err(e) = result {
         tracing::error!(error = %e, action, "webhook audit row failed; act stands");
     }
@@ -248,7 +188,7 @@ async fn create_webhook_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     let target =
-        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     // Preflight the audit home before registering (fail-closed).
     let store_conn = open_audit_store(state, &target)?;
     let cap = webhook_cap(state).await;
@@ -266,8 +206,7 @@ async fn create_webhook_door(
             &ports,
             cap,
             chrono::Utc::now(),
-        )
-        .map_err(door_err)?
+        )?
     };
     if let Err(e) = audit_on(
         &store_conn,
@@ -297,9 +236,9 @@ async fn list_webhooks_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
     let target =
-        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let db = state.db.lock().await;
-    webhook_doors::list_webhooks(&db, &target).map_err(door_err)
+    webhook_doors::list_webhooks(&db, &target).map_err(AppError::from)
 }
 
 /// Door body of `local_api_update_webhook_scoped`. Audit
@@ -332,8 +271,7 @@ async fn update_webhook_door(
             event_types,
             &ports,
             chrono::Utc::now(),
-        )
-        .map_err(door_err)?
+        )?
     };
     if let Err(e) = audit_on(
         &store_conn,
@@ -388,8 +326,7 @@ async fn set_webhook_active_door(
                 pause_reason.as_deref(),
                 None,
                 chrono::Utc::now(),
-            )
-            .map_err(door_err)?
+            )?
         };
         audit_best_effort(
             state,
@@ -412,8 +349,7 @@ async fn set_webhook_active_door(
             None,
             cap,
             chrono::Utc::now(),
-        )
-        .map_err(door_err)?
+        )?
     };
     if let Err(e) = audit_on(
         &store_conn,
@@ -457,8 +393,7 @@ async fn rotate_webhook_secret_door(
     let prior = authorize_endpoint(state, &session, id).await?;
     let rotated = {
         let db = state.db.lock().await;
-        webhook_doors::rotate_webhook_secret(&db, &prior.store_id, id, chrono::Utc::now())
-            .map_err(door_err)?
+        webhook_doors::rotate_webhook_secret(&db, &prior.store_id, id, chrono::Utc::now())?
     };
     audit_best_effort(
         state,
@@ -482,7 +417,7 @@ async fn delete_webhook_door(state: &AppState, token: &str, id: &str) -> Result<
     let prior = authorize_endpoint(state, &session, id).await?;
     let deleted = {
         let db = state.db.lock().await;
-        webhook_doors::delete_webhook(&db, &prior.store_id, id).map_err(door_err)?
+        webhook_doors::delete_webhook(&db, &prior.store_id, id)?
     };
     if deleted {
         webhook_doors::cancel_deliveries_best_effort(
@@ -529,8 +464,7 @@ async fn ping_webhook_door(
         cfg,
         chrono::Utc::now(),
     )
-    .await
-    .map_err(door_err)?;
+    .await?;
     audit_best_effort(
         state,
         &session.user_id,
@@ -552,14 +486,28 @@ async fn list_webhook_deliveries_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
     let target =
-        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let (store_conn, _path) =
         local_api::open_store_connection(&state.db_manager, &target).map_err(AppError::Internal)?;
     let endpoint_id = endpoint_id
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    webhook_doors::list_webhook_deliveries(&store_conn, endpoint_id, limit).map_err(door_err)
+    // Authorize by the endpoint's BOUND store, not just the DB
+    // holding the row: a row naming another store's endpoint hides
+    // (an orphaned row stays -- delete retains dead letters for
+    // the log). Fetch the max first so foreign rows cannot crowd
+    // own rows out of the caller's limit, then truncate to it.
+    let rows = webhook_doors::list_webhook_deliveries(&store_conn, endpoint_id, Some(200))?;
+    let (db, mut log) = (state.db.lock().await, Vec::new());
+    for row in rows {
+        let bound = webhook_doors::get_webhook(&db, &row.endpoint_id)?;
+        if bound.is_none_or(|e| e.store_id == target) {
+            log.push(row);
+        }
+    }
+    log.truncate(limit.unwrap_or(50).clamp(1, 200) as usize);
+    Ok(log)
 }
 
 /// Door body of `local_api_requeue_webhook_delivery_scoped`.
@@ -576,12 +524,13 @@ async fn requeue_webhook_delivery_door(
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     let store_ids = {
         let db = state.db.lock().await;
-        webhook_doors::registered_store_ids(&db).map_err(door_err)?
+        webhook_doors::registered_store_ids(&db)?
     };
-    let mut stores = Vec::new();
-    let mut unavailable = 0usize;
+    let (mut stores, mut unavailable) = (Vec::new(), 0usize);
     for store_id in &store_ids {
-        match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await {
+        match authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, false)
+            .await
+        {
             Ok(_) => {}
             // Another branch's store is outside the scan set; an
             // internal authorization failure is not a branch refusal.
@@ -596,12 +545,29 @@ async fn requeue_webhook_delivery_door(
             }
         }
     }
+    // Authorize by the endpoint's BOUND store, not just the store DB
+    // holding the row: a row naming another store's (or a deleted)
+    // endpoint refuses pre-mutation in the not-found shape.
+    let (mut endpoint, mut found) = (None, None);
+    for (store_id, conn) in &stores {
+        if let Some(d) = webhook_doors::get_webhook_delivery(conn, delivery_id)? {
+            found = Some((store_id.clone(), d.endpoint_id));
+            break;
+        }
+    }
+    if let Some((store_id, endpoint_id)) = found {
+        let db = state.db.lock().await;
+        endpoint = webhook_doors::get_webhook(&db, &endpoint_id)?;
+        if endpoint.as_ref().is_none_or(|e| e.store_id != store_id) {
+            return Err(AppError::Invalid(webhook_doors::DELIVERY_NOT_FOUND.into()));
+        }
+    }
     let (_store_id, requeued, store_conn) = match webhook_doors::requeue_delivery_across_stores(
         stores,
         delivery_id,
         chrono::Utc::now(),
     )
-    .map_err(door_err)
+    .map_err(AppError::from)
     {
         // An empty scan cannot claim not-found while a store it was
         // entitled to search could not be opened: the delivery may
@@ -612,10 +578,6 @@ async fn requeue_webhook_delivery_door(
             )));
         }
         other => other?,
-    };
-    let endpoint = {
-        let db = state.db.lock().await;
-        webhook_doors::get_webhook(&db, &requeued.endpoint_id).map_err(door_err)?
     };
     if let Some(endpoint) = endpoint
         && let Err(e) = webhook_doors::write_webhook_requeue_audit(

@@ -131,3 +131,23 @@ fn configure_wires_the_cloud_phases_over_a_mock_runtime() {
         "the state must still be managed after the cloud phases are wired"
     );
 }
+
+#[test]
+fn configure_survives_an_unreadable_settings_table() {
+    // The derive step warns and moves on when the settings table cannot be
+    // read: a broken profile must not stop the boot, and the failure must be
+    // visible in the log rather than swallowed.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    let state = AppState::for_test_with_conn(conn);
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    // A broken settings table must not fail the boot: configure is
+    // infallible and degrades instead of refusing to start.
+    configure(&mut app);
+    assert!(app.try_state::<AppState>().is_some());
+}

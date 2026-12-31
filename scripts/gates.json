@@ -854,14 +854,15 @@
       "id": "topology-parity",
       "label": "Topology contract parity",
       "status": "required",
-      "_note": "Added 0.0.37. scripts/verify/verify-topology-parity.py keeps the vendored foundation copy (`foundation/src/topologySemantics.json`) and the UI copy of topologySemantics.json byte-identical, since both sides of the IPC boundary read it. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.)",
+      "_note": "Added 0.0.37. scripts/verify/verify-topology-parity.py keeps the vendored foundation copy (`foundation/src/topologySemantics.json`) and the UI copy of topologySemantics.json byte-identical, since both sides of the IPC boundary read it. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.) Strict argv since dd44a178d: exactly no argument or --self-test alone; anything else refuses rc 2 before grading (self-test rung 8).",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates"
       },
       "runners": {
         "check.sh": [
-          "topology contract parity"
+          "topology contract parity",
+          "topology contract parity self-test"
         ]
       },
       "hooks": [
@@ -2491,7 +2492,7 @@
           "README parity self-test"
         ]
       },
-      "_note": "Added 2026-12-25. Exact test counts in both READMEs were stale the day they landed (12,762 claimed vs 13,498 actual), so the claims are rounded floors (13,000+ / 900+) and scripts/verify/verify-readme-parity.py recomputes actuals via git grep/git ls-files, failing when a floor exceeds reality, when the current-release version differs between the READMEs or Cargo.toml, or when pricing-table amounts differ between the READMEs. A missing floor claim fails rather than passing silently."
+      "_note": "Added 2026-12-25. Exact test counts in both READMEs were stale the day they landed (12,762 claimed vs 13,498 actual), so the claims are rounded floors (13,000+ / 900+) and scripts/verify/verify-readme-parity.py recomputes actuals via git grep/git ls-files, failing when a floor exceeds reality, when the current-release version differs between the READMEs or Cargo.toml, or when pricing-table amounts differ between the READMEs. A missing floor claim fails rather than passing silently. The gate accepts exactly no argument (grade) or `--self-test` alone; any other argument — including `--self-test` with extras or repeated — refuses with exit 2 naming it, before grading."
     },
     {
       "id": "shell-syntax",
@@ -2599,13 +2600,12 @@
       "id": "checker-selftest-companions",
       "label": "checker self-test companions",
       "status": "required",
-      "_note": "Added 2026-09-29. Each step here is the LIVENESS PROOF for a gate named in the same row: the cases that prove the gate can still FAIL, which no bare run of the gate can see. The convention, stated at 'IPC command parity self-test' in dev-ci.yml, is that a checker's self-test lives beside the checker it proves. This row exists because gates.json had no reverse-direction check -- test-runner-labels.py grades gates.json -> check.sh and never asks whether a step that EXISTS has a row -- so wiring them was silent, and an inventory that understates the matrix is the same quiet-drift problem as a gate that cannot see half its input. These were each mutation-proven: a regex or pattern pointed at something that cannot match, which must turn the case red rather than reporting zero. Two of the seventeen (doc uniqueness self-test, release workflow self-test) pre-date this row and were ALREADY unlisted when it was written -- the drift was not introduced by the 2026-09 work, only measured by it. Premise-audit 2026-11-09 (register r159): \"release version self-test\" and \"updater signature self-test\" were first claimed here; release-version and updater-signature re-claimed them on 2026-10-24 (07c5724b4b, the scoped-reads label repoint), so both were pruned as redundant. Re-audit 2026-12-30: \"doc uniqueness self-test\" was first claimed here; doc-uniqueness re-claimed it on 2026-12-30 (94b185a05, the strict-argv self-test runner), so it was pruned as redundant -- check-gate-runners.py requires a single owner per check.sh label.",
+      "_note": "Added 2026-09-29. Each step here is the LIVENESS PROOF for a gate named in the same row: the cases that prove the gate can still FAIL, which no bare run of the gate can see. The convention, stated at 'IPC command parity self-test' in dev-ci.yml, is that a checker's self-test lives beside the checker it proves. This row exists because gates.json had no reverse-direction check -- test-runner-labels.py grades gates.json -> check.sh and never asks whether a step that EXISTS has a row -- so wiring them was silent, and an inventory that understates the matrix is the same quiet-drift problem as a gate that cannot see half its input. These were each mutation-proven: a regex or pattern pointed at something that cannot match, which must turn the case red rather than reporting zero. Two of the seventeen (doc uniqueness self-test, release workflow self-test) pre-date this row and were ALREADY unlisted when it was written -- the drift was not introduced by the 2026-09 work, only measured by it. Premise-audit 2026-11-09 (register r159): \"release version self-test\" and \"updater signature self-test\" were first claimed here; release-version and updater-signature re-claimed them on 2026-10-24 (07c5724b4b, the scoped-reads label repoint), so both were pruned as redundant. Pruned 2026-12-31 (doc audit): \"doc uniqueness self-test\" and \"topology contract parity self-test\" are claimed by their own gates (doc-uniqueness, topology-parity), so the duplicate claims here were removed; check-gate-runners is fail-closed on duplicate check.sh labels.",
       "runners": {
         "check.sh": [
           "bundle parity self-test",
           "exhaustive-deps ratchet self-test",
           "plugin-guide parity self-test",
-          "topology contract parity self-test",
           "ipc invoke payload parity self-test",
           "dockerfile workspace self-test",
           "no-hardcoded-money-format self-test",
@@ -2880,7 +2880,7 @@
           "Shell size ratchet self-test"
         ]
       },
-      "_note": "Wired 2026-12-25 (coordinated gate-add, owner approved). Verifier landed unwired in 102fa8d76; this row replaces that ad-hoc/unwired status -- gate-budget: no gate retired, because both new rows grade ratchets that previously ran nowhere and retiring an unrelated required gate to pay for them would trade real coverage for arithmetic. Ceilings bridge 26714 / desktop commands 8456 / mobile commands 12281 (scripts/shell-size-baseline.json, policy E): shell raises only paired with bridge extraction, bridge raise names why not core/module. Required: runtime ~0.4s, advisory in static-gates would itself drift (job-level continue-on-error check). Ceilings raised at wiring bridge +1 / mobile +3 with attribution in shell-size-baseline.json for Phase 0 mandated fixes; extraction-pairing debt recorded there. Note the working tree can read +1 over on mobile commands from another lane in-flight edit -- CI grades the committed tree, and the owning lane offsets or raises with attribution in its own commit. Update 2026-12-28: ceilings bridge 25041 / desktop 6810 / mobile 7573, banked measured-plus-buffer (~0.37%); beyond-buffer raises are extraction-first. Baseline ceilings refuse rather than coerce (2026-12-28): each scope ceiling must be a genuine integer in [0, 100000000] under the same predicate as core-size -- bool/string/float/null/list/negative/absurd values, non-object baseline/entry shapes, and invalid-UTF-8 or unreadable baselines refuse by name; a missing ceiling keeps its distinct message; 0 is a legitimate ceiling."
+      "_note": "Wired 2026-12-25 (coordinated gate-add, owner approved). Verifier landed unwired in 102fa8d76; this row replaces that ad-hoc/unwired status -- gate-budget: no gate retired, because both new rows grade ratchets that previously ran nowhere and retiring an unrelated required gate to pay for them would trade real coverage for arithmetic. Ceilings bridge 26714 / desktop commands 8456 / mobile commands 12281 (scripts/shell-size-baseline.json, policy E): shell raises only paired with bridge extraction, bridge raise names why not core/module. Required: runtime ~0.4s, advisory in static-gates would itself drift (job-level continue-on-error check). Ceilings raised at wiring bridge +1 / mobile +3 with attribution in shell-size-baseline.json for Phase 0 mandated fixes; extraction-pairing debt recorded there. Note the working tree can read +1 over on mobile commands from another lane in-flight edit -- CI grades the committed tree, and the owning lane offsets or raises with attribution in its own commit. Update 2026-12-28: ceilings bridge 25041 / desktop 6810 / mobile 7573, banked measured-plus-buffer (~0.37%); beyond-buffer raises are extraction-first. Baseline ceilings refuse rather than coerce (2026-12-28): each scope ceiling must be a genuine integer in [0, 100000000] under the same predicate as core-size -- bool/string/float/null/list/negative/absurd values, non-object baseline/entry shapes, and invalid-UTF-8 or unreadable baselines refuse by name; a missing ceiling keeps its distinct message; 0 is a legitimate ceiling. Generated shims without their manifest refuse by name (2026-12-31): shim lines are excluded and the manifest's non-blank lines charged to each shell, so a missing scripts/shell-shims/manifest.json beside generated shims, or an unreadable/invalid-UTF-8 manifest, fails instead of silently excluding generated lines while charging nothing -- the growth-hiding undercount the branch exists to prevent. Self-test 64/64."
     },
     {
       "id": "sync-serde-default-budget",
@@ -3665,10 +3665,10 @@
     },
     {
       "id": "qris-parser-parity",
-      "label": "QRIS parser parity (rust/kotlin notification lists)",
+      "label": "QRIS parser parity (rust/kotlin notification lists and pattern alternatives)",
       "status": "required",
       "budget_note": "net-new: no existing gate grades the Rust and Kotlin QRIS notification parsers against each other; measured 2026-12-28 the Rust reject list held 16 phrases against the Kotlin 81, so outgoing/non-settled/promo texts parsed as incoming payments on the Rust side only and could auto-confirm a pending sale.",
-      "_note": "Added 2026-12-28. verify-qris-parser-parity.py reads crates/qris-core/src/notification.rs and apps/mobile-tauri/gen/android/app/src/main/java/mu/kasir/mobile/QrisNotificationParser.kt and grades the literal lists both carry (REJECT_KEYWORDS 81, PAYMENT_KEYWORDS 11, NON_PAYMENT_LABELS 8, 22 packages across 10 allowlists at landing) phrase for phrase, refusing duplicates, empty/padded/uppercase dead entries, near-empty lists and non-literal list bodies. The parsers are not behaviourally identical by design (the Kotlin listener is stricter on package case and abbreviated amounts); this gate grades only the shared literal lists, which both files document as keep-in-step.",
+      "_note": "Added 2026-12-28. verify-qris-parser-parity.py reads crates/qris-core/src/notification.rs and apps/mobile-tauri/gen/android/app/src/main/java/mu/kasir/mobile/QrisNotificationParser.kt and grades the literal lists both carry (REJECT_KEYWORDS 81, PAYMENT_KEYWORDS 11, NON_PAYMENT_LABELS 8, 22 packages across 10 allowlists at landing) phrase for phrase, refusing duplicates, empty/padded/uppercase dead entries, near-empty lists and non-literal list bodies. The parsers are not behaviourally identical by design (the Kotlin listener is stricter on package case and abbreviated amounts); this gate grades the shared literal lists, which both files document as keep-in-step, and since 788f1db7e also the pattern refusals' literal word alternatives group by group (TOP_UP/DIRECTION/SPEND/SUBJECT, with floors), pinning exactly one known divergence — Rust-only owner-destination wallet brands ovo/gopay/shopeepay, which the Kotlin lookahead does not exempt (fail-safe refusal, manual-confirmation fallback); fixing either side fails the gate until the pin is removed. Quantifiers and pattern structure are not graded.",
       "runners": {
         "check.sh": [
           "qris parser parity",

@@ -869,3 +869,71 @@ fn builder_refuses_display_control_characters_in_free_text_fields() {
     let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
     assert_eq!(reparsed.merchant_name, built.merchant_name);
 }
+
+#[test]
+fn from_payload_preserves_every_merchant_slot_tag() {
+    // Invariant: a builder round-trip must not re-home a merchant
+    // slot. Slot 51 is the QRIS aggregator template and 26-45 are
+    // dedicated acquirers, so rewriting the primary slot to tag 26
+    // changes which template a payer app routes the payment through
+    // -- and it masked a duplicated primary tag (51 + 51 built as
+    // 26 + 51). Every primary tag in 26..=51 must survive verbatim,
+    // in order, through build, serialisation and strict re-parse.
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .amount("50000")
+            .build()
+            .unwrap()
+    };
+    let slot = |tag: u8, nmid: &str| MerchantAccountInfo {
+        tag,
+        guid: "ID.CO.QRIS.WWW".to_string(),
+        merchant_pan: None,
+        nmid: nmid.to_string(),
+        criteria: None,
+        extra_sub_tags: Vec::new(),
+    };
+    for primary in 26..=51u8 {
+        let mut p = base();
+        p.merchant_accounts[0].tag = primary;
+        let built = QrisBuilder::from_payload(p).build().unwrap();
+        assert_eq!(built.merchant_accounts[0].tag, primary, "primary {primary}");
+        let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+        assert_eq!(reparsed.merchant_accounts[0].tag, primary);
+        assert_eq!(reparsed.amount.as_deref(), Some("50000"));
+    }
+    // Order is identity too: aggregator first, dedicated slot second
+    // is a payload strict parse accepts, so the builder must rebuild
+    // it instead of refusing the tag-26 extra slot.
+    let mut p = base();
+    p.merchant_accounts[0].tag = 51;
+    p.merchant_accounts.push(slot(26, "ID1023269910700"));
+    let built = QrisBuilder::from_payload(p).build().unwrap();
+    let tags: Vec<u8> = built.merchant_accounts.iter().map(|a| a.tag).collect();
+    assert_eq!(tags, vec![51, 26]);
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    let tags: Vec<u8> = reparsed.merchant_accounts.iter().map(|a| a.tag).collect();
+    assert_eq!(tags, vec![51, 26]);
+    // A duplicated primary tag must refuse, not be masked by
+    // renumbering the first copy; an out-of-range primary tag must
+    // refuse rather than silently becoming slot 26.
+    let mut p = base();
+    p.merchant_accounts[0].tag = 51;
+    p.merchant_accounts.push(slot(51, "ID1023269910700"));
+    assert!(
+        QrisBuilder::from_payload(p).build().is_err(),
+        "duplicate primary slot tag 51"
+    );
+    for primary in [25u8, 52] {
+        let mut p = base();
+        p.merchant_accounts[0].tag = primary;
+        assert!(
+            QrisBuilder::from_payload(p).build().is_err(),
+            "primary slot tag {primary} outside 26-51"
+        );
+    }
+}

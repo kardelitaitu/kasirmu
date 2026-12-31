@@ -581,3 +581,201 @@ fn publish_calls_handlers_in_registration_order() {
     bus.publish(&TestEvent { value: 1 }).unwrap();
     assert_eq!(*log.lock().unwrap(), vec!["first", "second", "third"]);
 }
+
+/// A handler that returns `Err` must not skip the handlers registered
+/// after it: errors are logged, dispatch continues in order, and
+/// `publish` still returns `Ok`. (Mutation survivor: `break` after the
+/// error log — the earlier failing-handler test registered the failing
+/// handler last, so nothing after it could be observed missing.)
+#[test]
+fn erroring_handler_first_does_not_skip_later_handlers() {
+    let bus = EventBus::new();
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct LogHandler {
+        label: &'static str,
+        log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl EventHandler<TestEvent> for LogHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            self.log.lock().unwrap().push(self.label);
+            Ok(())
+        }
+    }
+
+    bus.subscribe("test.event", Box::new(FailingHandler));
+    for label in ["second", "third"] {
+        bus.subscribe(
+            "test.event",
+            Box::new(LogHandler {
+                label,
+                log: Arc::clone(&log),
+            }),
+        );
+    }
+
+    let result = bus.publish(&TestEvent { value: 1 });
+    assert!(result.is_ok(), "handler errors do not propagate");
+    assert_eq!(*log.lock().unwrap(), vec!["second", "third"]);
+}
+
+/// A handler registered under a topic but for a different event type
+/// receives nothing (the downcast refuses), and that refusal must not
+/// skip correctly-typed handlers registered after it.
+#[test]
+fn type_mismatched_handler_does_not_skip_later_handlers() {
+    let bus = EventBus::new();
+    let mismatched = OtherHandler::new();
+    let good = TestHandler::new();
+
+    bus.subscribe("test.event", Box::new(mismatched.clone()));
+    bus.subscribe("test.event", Box::new(good.clone()));
+
+    let result = bus.publish(&TestEvent { value: 55 });
+    assert!(result.is_ok());
+    assert!(
+        mismatched.last_message().is_none(),
+        "the mismatched handler must not be invoked with the wrong type"
+    );
+    assert_eq!(
+        good.last_value(),
+        55,
+        "the correctly-typed handler after it still runs"
+    );
+}
+
+/// Dispatch works from a snapshot taken when `publish` starts: a handler
+/// subscribed to the SAME topic from inside a handler misses the
+/// in-flight event and receives the next publish exactly once. (A live
+/// list would deliver the in-flight event to a handler that registered
+/// after it was published.)
+#[test]
+fn handler_subscribed_during_publish_misses_the_in_flight_event() {
+    let bus = Arc::new(EventBus::new());
+    let late_calls = Arc::new(AtomicI32::new(0));
+
+    struct LateHandler(Arc<AtomicI32>);
+    impl EventHandler<TestEvent> for LateHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    struct SubscribingHandler {
+        bus: Arc<EventBus>,
+        late_calls: Arc<AtomicI32>,
+        subscribed: AtomicBool,
+    }
+    impl EventHandler<TestEvent> for SubscribingHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            if !self.subscribed.swap(true, Ordering::SeqCst) {
+                self.bus.subscribe(
+                    "test.event",
+                    Box::new(LateHandler(Arc::clone(&self.late_calls))),
+                );
+            }
+            Ok(())
+        }
+    }
+
+    bus.subscribe(
+        "test.event",
+        Box::new(SubscribingHandler {
+            bus: Arc::clone(&bus),
+            late_calls: Arc::clone(&late_calls),
+            subscribed: AtomicBool::new(false),
+        }),
+    );
+
+    bus.publish(&TestEvent { value: 1 }).unwrap();
+    assert_eq!(
+        late_calls.load(Ordering::SeqCst),
+        0,
+        "subscribed mid-dispatch: not part of the in-flight snapshot"
+    );
+
+    bus.publish(&TestEvent { value: 2 }).unwrap();
+    assert_eq!(
+        late_calls.load(Ordering::SeqCst),
+        1,
+        "the next publish delivers to it exactly once"
+    );
+}
+
+/// Two distinct handlers owned by the same module on the same topic are
+/// both live subscriptions: both receive every event, and unsubscribing
+/// the module removes both. (Mutation survivor: deduping by module id
+/// at subscribe time, silently dropping the second handler.)
+#[test]
+fn two_handlers_from_the_same_module_both_receive_the_event() {
+    let bus = EventBus::new();
+    let first = TestHandler::new();
+    let second = TestHandler::new();
+
+    bus.subscribe_for_module("inventory", "test.event", Box::new(first.clone()));
+    bus.subscribe_for_module("inventory", "test.event", Box::new(second.clone()));
+    assert_eq!(bus.handler_count_for_module("inventory"), 2);
+
+    bus.publish(&TestEvent { value: 9 }).unwrap();
+    assert_eq!(first.last_value(), 9);
+    assert_eq!(second.last_value(), 9);
+
+    assert_eq!(bus.unsubscribe_module("inventory"), 2);
+    bus.publish(&TestEvent { value: 10 }).unwrap();
+    assert_eq!(first.last_value(), 9, "removed handlers stay removed");
+    assert_eq!(second.last_value(), 9);
+}
+
+/// A handler may publish a follow-up event re-entrantly: the nested
+/// dispatch completes before the outer dispatch moves to its next
+/// handler, so ordering is outer-first, nested, outer-second.
+#[test]
+fn nested_publish_completes_before_outer_dispatch_continues() {
+    let bus = Arc::new(EventBus::new());
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    struct LogHandler {
+        label: &'static str,
+        log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl EventHandler<TestEvent> for LogHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            self.log.lock().unwrap().push(self.label);
+            Ok(())
+        }
+    }
+    struct RepublishingHandler {
+        bus: Arc<EventBus>,
+        log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+    impl EventHandler<TestEvent> for RepublishingHandler {
+        fn handle(&self, event: &TestEvent) -> ModuleResult {
+            self.log.lock().unwrap().push("outer-first");
+            if event.value == 1 {
+                self.bus.publish(&TestEvent { value: 2 })?;
+            }
+            Ok(())
+        }
+    }
+
+    bus.subscribe(
+        "test.event",
+        Box::new(RepublishingHandler {
+            bus: Arc::clone(&bus),
+            log: Arc::clone(&log),
+        }),
+    );
+    bus.subscribe(
+        "test.event",
+        Box::new(LogHandler {
+            label: "second",
+            log: Arc::clone(&log),
+        }),
+    );
+
+    bus.publish(&TestEvent { value: 1 }).unwrap();
+    assert_eq!(
+        *log.lock().unwrap(),
+        vec!["outer-first", "outer-first", "second", "second"],
+        "nested dispatch (both handlers) finishes inside the first outer handler"
+    );
+}

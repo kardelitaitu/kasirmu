@@ -36,7 +36,7 @@ use tokio::sync::Mutex;
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
 use crate::local_api::api_key_doors as key_doors;
-use crate::local_api::api_key_doors::{ApiKeyDto, CreatedApiKeyDto, KeyDoorError};
+use crate::local_api::api_key_doors::{ApiKeyDto, CreatedApiKeyDto};
 use crate::local_api::{self, ApiKeyMount, LocalApiRotateResult, LocalApiStatus, StoreAuditSink};
 use crate::state::AppState;
 use kasirmu_core::permissions;
@@ -559,10 +559,16 @@ async fn set_port_door(
     run_set_port(state, image_dir()?, port).await
 }
 
-/// Branch-scope gate for a caller-supplied store target under
-/// `permission`; returns the resolved target (empty = primary).
-/// Shared by the served-store switch and the API-key doors, and
-/// (via the served-store helper below) the lifecycle and mint doors.
+/// Branch-scope gate for a store target under `permission`; returns
+/// the resolved target. `empty_is_primary` is true only for a caller-
+/// supplied target (empty = primary, padding trimmed). A bound store
+/// off a stored row passes false, authorized verbatim: blank/padded
+/// names no branch, since downstream keys it verbatim or normalize-
+/// then-matches (trimmed authorization promised unreachable doors and
+/// lost a key-revoke audit row). Unrestricted editors still clean up.
+/// Shared by the served-store switch, the API-key doors, the
+/// webhook doors, and (via the served-store helper below) the
+/// lifecycle and mint doors.
 ///
 /// The command wrapper's session gate evaluates the SESSION store; a
 /// target store named by (or served for) the call must ALSO sit
@@ -573,16 +579,18 @@ async fn set_port_door(
 /// resolves to, not skipped. Global assignments and legacy users
 /// stay unrestricted (the scoped checker's documented carve-outs),
 /// mirroring the terminals binding fix.
-async fn authorize_store_target(
+pub(crate) async fn authorize_store_target(
     state: &AppState,
     session: &kasirmu_core::session::SessionContext,
     store_id: &str,
     permission: &str,
+    empty_is_primary: bool,
 ) -> Result<String, AppError> {
     let db = state.db.lock().await;
-    let target = match store_id.trim() {
-        "" => local_api::primary_store_id(&db),
-        trimmed => trimmed.to_string(),
+    let target = match (empty_is_primary, store_id.trim()) {
+        (true, "") => local_api::primary_store_id(&db),
+        (true, trimmed) => trimmed.to_string(),
+        (false, _) => store_id.to_string(),
     };
     let store = kasirmu_core::db::Store::new(&db);
     require_permission_for_user_scoped(
@@ -598,7 +606,10 @@ async fn authorize_store_target(
 /// `permission` on the session store AND the served store (running
 /// handle's, else persisted selection): lifecycle/mint doors drive or
 /// credential that store and status names it with port/base URL, so
-/// branch-scoped holders need the grant inside its branches too.
+/// branch-scoped holders need the grant inside its branches too. The
+/// served id is stored/resolved, never caller-supplied, so it is
+/// authorized verbatim like a bound store (LAN twin): a padded
+/// primary names no branch while downstream keys it verbatim.
 async fn require_permission_on_served_store(
     state: &AppState,
     token: &str,
@@ -607,7 +618,7 @@ async fn require_permission_on_served_store(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permission).await?;
     let served = state.local_api_served_store_id().await;
-    authorize_store_target(state, &session, &served, permission).await
+    authorize_store_target(state, &session, &served, permission, false).await
 }
 
 /// Choose which store the local API serves. Empty string resets to the
@@ -652,7 +663,7 @@ async fn set_store_door(
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, true).await?;
     run_set_store(state, image_dir()?, store_id).await
 }
 
@@ -754,24 +765,17 @@ pub async fn local_api_mint_token_scoped(
 // never blocked by an audit failure (a compromised key must die
 // even if its store DB is broken); the failure is logged.
 
-fn key_err(e: KeyDoorError) -> AppError {
-    match e {
-        KeyDoorError::Invalid(m) => AppError::Invalid(m),
-        KeyDoorError::Internal(m) => AppError::Internal(m),
-    }
-}
-
 /// Authorize `permission` against the resolved target store
 /// (empty = primary) and require it to be a registered store.
 /// Permission refusal precedes the existence answer, so a
 /// branch-scoped caller cannot probe other branches.
-async fn resolve_key_store(
+pub(crate) async fn resolve_registered_store(
     state: &AppState,
     session: &kasirmu_core::session::SessionContext,
     store_id: &str,
     permission: &str,
 ) -> Result<String, AppError> {
-    let target = authorize_store_target(state, session, store_id, permission).await?;
+    let target = authorize_store_target(state, session, store_id, permission, true).await?;
     let db = state.db.lock().await;
     if local_api::store_exists(&db, &target) {
         Ok(target)
@@ -820,7 +824,8 @@ async fn create_key_door(
 ) -> Result<CreatedApiKeyDto, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    let target =
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     // Preflight the audit home before minting (see section doc).
     let (store_conn, _path) = local_api::open_api_store_connection(&state.db_manager, &target)
         .map_err(AppError::Internal)?;
@@ -836,8 +841,7 @@ async fn create_key_door(
             expires_in_days,
             &session.user_id,
             chrono::Utc::now(),
-        )
-        .map_err(key_err)?
+        )?
     };
     let audit = {
         let conn = store_conn.lock().await;
@@ -851,10 +855,15 @@ async fn create_key_door(
     };
     if let Err(e) = audit {
         let db = state.db.lock().await;
-        let _ = key_doors::revoke_key(&db, &created.key.id, chrono::Utc::now());
-        return Err(AppError::Internal(format!(
-            "API key creation audit failed; key revoked: {e}"
-        )));
+        let msg = match key_doors::revoke_key(&db, &created.key.id, chrono::Utc::now()) {
+            Ok(true) => format!("API key creation audit failed; key revoked: {e}"),
+            Ok(false) => format!("API key creation audit failed ({e}); key already gone"),
+            Err(r) => format!(
+                "API key creation audit failed ({e}) and revoke failed: {r}; key {} may still be live -- revoke it manually",
+                created.key.id
+            ),
+        };
+        return Err(AppError::Internal(msg));
     }
     Ok(created)
 }
@@ -867,9 +876,10 @@ async fn list_keys_door(
 ) -> Result<Vec<ApiKeyDto>, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
-    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+    let target =
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
     let db = state.db.lock().await;
-    key_doors::list_keys(&db, &target).map_err(key_err)
+    key_doors::list_keys(&db, &target).map_err(AppError::from)
 }
 
 /// Door body of `local_api_revoke_key_scoped`.
@@ -878,16 +888,23 @@ async fn revoke_key_door(state: &AppState, token: &str, key_id: &str) -> Result<
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     let key = {
         let db = state.db.lock().await;
-        key_doors::get_key(&db, key_id).map_err(key_err)?
+        key_doors::get_key(&db, key_id)?
     };
     let Some(key) = key else { return Ok(false) };
     // Authorize against the bound store before mutating; no
     // existence requirement — revoking a key whose store profile
     // was deleted must stay possible.
-    authorize_store_target(state, &session, &key.store_id, permissions::SETTINGS_EDIT).await?;
+    authorize_store_target(
+        state,
+        &session,
+        &key.store_id,
+        permissions::SETTINGS_EDIT,
+        false,
+    )
+    .await?;
     let transitioned = {
         let db = state.db.lock().await;
-        key_doors::revoke_key(&db, key_id, chrono::Utc::now()).map_err(key_err)?
+        key_doors::revoke_key(&db, key_id, chrono::Utc::now())?
     };
     if transitioned {
         audit_key_best_effort(
@@ -911,10 +928,11 @@ async fn revoke_all_keys_door(
 ) -> Result<u32, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    let target = resolve_key_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
+    let target =
+        resolve_registered_store(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     let count = {
         let db = state.db.lock().await;
-        key_doors::revoke_all_keys(&db, &target, chrono::Utc::now()).map_err(key_err)?
+        key_doors::revoke_all_keys(&db, &target, chrono::Utc::now())?
     };
     audit_key_best_effort(
         state,

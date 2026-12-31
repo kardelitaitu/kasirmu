@@ -865,6 +865,11 @@ fn preflight_import_package(
                 ("loyalty points", l),
                 ("total spent", t),
             )?;
+            // CLI-KASIRPKG-CUSTOMER-CURRENCY-01 bridge twin: refuse an
+            // unparseable carried code in the shared preflight, so the
+            // preview cannot report clean a package the import refuses.
+            modules_currency::customer_currency_code(&cust.id, &cust.currency)
+                .map_err(BridgeError::Invalid)?;
         }
     }
     for (row, val) in payload.products.iter().enumerate() {
@@ -1166,6 +1171,13 @@ fn import_customers(
     if let Some(customers) = customers {
         let mut existing_customers =
             load_existing_import_keys(tx, "SELECT id FROM customers", "customers", "customer id")?;
+        // CLI-KASIRPKG-CUSTOMER-CURRENCY-01 bridge twin: a blank package
+        // currency resolves from THIS store's `currency.default`, not the
+        // schema's hardcoded USD. Unset/unparseable default falls back to
+        // USD, exactly like the CLI door and core `create_customer`.
+        let blank_currency = Settings::get_default_currency(tx)?
+            .and_then(|code| code.trim().parse::<foundation::Currency>().ok())
+            .map_or_else(|| "USD".to_owned(), |parsed| parsed.to_string());
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
             let exists = existing_customers.contains(&cust.id);
@@ -1186,11 +1198,14 @@ fn import_customers(
                 // balance USD. Mirror the CLI: INSERT carries the package
                 // values; the UPDATE arm above still leaves a live customer's
                 // balance alone.
-                let currency = if cust.currency.trim().is_empty() {
-                    "USD".to_owned()
-                } else {
-                    cust.currency
-                };
+                // A carried code lands canonical (trimmed, uppercased)
+                // through the typed door; a blank one resolves from the
+                // store default above. Invalid codes already refused in
+                // the shared preflight; this call keeps the arm honest
+                // on its own.
+                let currency = modules_currency::customer_currency_code(&cust.id, &cust.currency)
+                    .map_err(BridgeError::Invalid)?
+                    .unwrap_or_else(|| blank_currency.clone());
                 tx.execute(
                 "INSERT INTO customers (id, name, email, phone, notes, loyalty_points, total_spent_minor, currency, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
@@ -1365,6 +1380,44 @@ fn import_settings(
     Ok((settings_imported, settings_refused))
 }
 
+/// Post-import residue warnings: counts and role names only, never a
+/// settings key or value.
+fn warn_import_residue(
+    settings_refused: usize,
+    sales_without_customer: usize,
+    lines_without_tax_rate: usize,
+    roles_substituted: &[(String, String)],
+) {
+    if settings_refused > 0 {
+        // Summary only: counts, never a key and never a value.
+        tracing::warn!(
+            refused = settings_refused,
+            policy = IngestPolicy::PortablePackage.label(),
+            "import_data skipped settings rows refused by the portable-package policy"
+        );
+    }
+
+    if sales_without_customer > 0 {
+        tracing::warn!(
+            count = sales_without_customer,
+            "sale(s) imported WITHOUT their customer: the package referenced a customer row this store does not carry; the sale's money is intact, relink the customer in the history view if it matters"
+        );
+    }
+    if lines_without_tax_rate > 0 {
+        tracing::warn!(
+            count = lines_without_tax_rate,
+            "sale line(s) imported WITHOUT their tax_rate_id: the package referenced a tax rate this store does not carry; the line's tax amount is still recorded"
+        );
+    }
+    for (original, fallback) in roles_substituted {
+        tracing::warn!(
+            package_role = %original,
+            fallback_role = %fallback,
+            "importing a user whose role this install does not have; assigned to the zero-grant fallback role"
+        );
+    }
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -1442,37 +1495,14 @@ pub async fn import_data(
     let (users_imported, roles_substituted) =
         import_users(&tx, payload.users, &session.user_id, &now)?;
     let (settings_imported, settings_refused) = import_settings(&tx, payload.settings.as_ref())?;
-    if settings_refused > 0 {
-        // Summary only: counts, never a key and never a value.
-        tracing::warn!(
-            refused = settings_refused,
-            policy = IngestPolicy::PortablePackage.label(),
-            "import_data skipped settings rows refused by the portable-package policy"
-        );
-    }
-
     tx.commit()
         .map_err(|e| BridgeError::Internal(format!("committing import: {e}")))?;
-
-    if sales_without_customer > 0 {
-        tracing::warn!(
-            count = sales_without_customer,
-            "sale(s) imported WITHOUT their customer: the package referenced a customer row this store does not carry; the sale's money is intact, relink the customer in the history view if it matters"
-        );
-    }
-    if lines_without_tax_rate > 0 {
-        tracing::warn!(
-            count = lines_without_tax_rate,
-            "sale line(s) imported WITHOUT their tax_rate_id: the package referenced a tax rate this store does not carry; the line's tax amount is still recorded"
-        );
-    }
-    for (original, fallback) in &roles_substituted {
-        tracing::warn!(
-            package_role = %original,
-            fallback_role = %fallback,
-            "importing a user whose role this install does not have; assigned to the zero-grant fallback role"
-        );
-    }
+    warn_import_residue(
+        settings_refused,
+        sales_without_customer,
+        lines_without_tax_rate,
+        &roles_substituted,
+    );
 
     Ok(ImportDataResult {
         products_imported,

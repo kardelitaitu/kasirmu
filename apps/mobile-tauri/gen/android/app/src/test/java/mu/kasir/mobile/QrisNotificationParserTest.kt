@@ -5,6 +5,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+private const val SENDER_NAME = "BUDI SANTOSO"
+
 class QrisNotificationParserTest {
 
     @Test
@@ -12,10 +14,10 @@ class QrisNotificationParserTest {
         val result = QrisNotificationParser.parse(
             packageName = "com.bca",
             title = "BCA mobile",
-            content = "Transfer Masuk Rp 50.000 dari BUDI SANTOSO"
+            content = "Transfer Masuk Rp 50.000 dari $SENDER_NAME"
         )
         assertNotNull(result)
-        assertEquals("BCA", result!!.provider)
+        assertEquals("BCA", requireNotNull(result).provider)
         assertEquals(50000L, result.amountMinor)
     }
 
@@ -27,7 +29,7 @@ class QrisNotificationParserTest {
             content = "Transaksi QRIS sebesar Rp 75.000 berhasil"
         )
         assertNotNull(result)
-        assertEquals("BCA", result!!.provider)
+        assertEquals("BCA", requireNotNull(result).provider)
         assertEquals(75000L, result.amountMinor)
     }
 
@@ -39,7 +41,7 @@ class QrisNotificationParserTest {
             content = "Dana masuk Rp. 150.000,00 dari AHMAD"
         )
         assertNotNull(result)
-        assertEquals("BCA", result!!.provider)
+        assertEquals("BCA", requireNotNull(result).provider)
         assertEquals(150000L, result.amountMinor)
     }
 
@@ -51,7 +53,7 @@ class QrisNotificationParserTest {
             content = "Dana masuk Rp 85.000 via QRIS"
         )
         assertNotNull(result)
-        assertEquals("Mandiri", result!!.provider)
+        assertEquals("Mandiri", requireNotNull(result).provider)
         assertEquals(85000L, result.amountMinor)
     }
 
@@ -63,7 +65,7 @@ class QrisNotificationParserTest {
             content = "Notifikasi Transaksi: Dana masuk Rp 120.000 berhasil"
         )
         assertNotNull(result)
-        assertEquals("BRI", result!!.provider)
+        assertEquals("BRI", requireNotNull(result).provider)
         assertEquals(120000L, result.amountMinor)
     }
 
@@ -75,7 +77,7 @@ class QrisNotificationParserTest {
             content = "QRIS Merchant: Transaksi Rp 45.000 berhasil"
         )
         assertNotNull(result)
-        assertEquals("Bank Jatim", result!!.provider)
+        assertEquals("Bank Jatim", requireNotNull(result).provider)
         assertEquals(45000L, result.amountMinor)
     }
 
@@ -87,7 +89,7 @@ class QrisNotificationParserTest {
             content = "Pembayaran QRIS Rp 35.000 berhasil diterima"
         )
         assertNotNull(result)
-        assertEquals("GoPay", result!!.provider)
+        assertEquals("GoPay", requireNotNull(result).provider)
         assertEquals(35000L, result.amountMinor)
     }
 
@@ -99,7 +101,7 @@ class QrisNotificationParserTest {
             content = "Pembayaran QRIS sebesar Rp 25.000 berhasil diterima"
         )
         assertNotNull(result)
-        assertEquals("ShopeePay", result!!.provider)
+        assertEquals("ShopeePay", requireNotNull(result).provider)
         assertEquals(25000L, result.amountMinor)
     }
 
@@ -111,7 +113,7 @@ class QrisNotificationParserTest {
             content = "Pembayaran QRIS sebesar Rp 60.000 berhasil diterima"
         )
         assertNotNull(result)
-        assertEquals("DANA", result!!.provider)
+        assertEquals("DANA", requireNotNull(result).provider)
         assertEquals(60000L, result.amountMinor)
     }
 
@@ -170,7 +172,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
     }
 
     @Test
@@ -195,7 +197,7 @@ class QrisNotificationParserTest {
             content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima dari BRIAN pribadi"
         )
         assertNotNull(result)
-        assertEquals("DANA", result!!.provider)
+        assertEquals("DANA", requireNotNull(result).provider)
     }
 
     @Test
@@ -216,7 +218,7 @@ class QrisNotificationParserTest {
             content = "Saldo Rp 2.500.000. QRIS Masuk: Rp 50.000 dari BUDI"
         )
         assertNotNull(result)
-        assertEquals(50000L, result!!.amountMinor)
+        assertEquals(50000L, requireNotNull(result).amountMinor)
     }
 
     @Test
@@ -300,7 +302,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(result)
-        assertEquals("SITI NURHALIZA", result!!.senderName)
+        assertEquals("SITI NURHALIZA", requireNotNull(result).senderName)
     }
 
     @Test
@@ -312,8 +314,8 @@ class QrisNotificationParserTest {
         // different sender identity and could confirm twice.
         assertEquals("BUDI", QrisNotificationParser.extractSenderName(
             "QRIS masuk Rp 50.000 dari\u00A0BUDI"))
-        assertEquals("BUDI SANTOSO", QrisNotificationParser.extractSenderName(
-            "QRIS masuk Rp 50.000 dari\u0085BUDI SANTOSO"))
+        assertEquals(SENDER_NAME, QrisNotificationParser.extractSenderName(
+            "QRIS masuk Rp 50.000 dari\u0085$SENDER_NAME"))
         assertEquals("BUDI\u00A0SANTOSO",
             QrisNotificationParser.extractSenderName(
                 "Transfer masuk Rp 50.000 dari BUDI\u00A0SANTOSO " +
@@ -395,7 +397,7 @@ class QrisNotificationParserTest {
         // transfer auto-confirming a pending sale of the same amount is
         // goods released against money that left, not arrived.
         for (text in listOf(
-            "Anda berhasil mengirim Rp 50.000 ke BUDI SANTOSO",
+            "Anda berhasil mengirim Rp 50.000 ke $SENDER_NAME",
             "Kamu berhasil kirim Rp 50.000 ke BUDI",
             "Kamu berhasil membayar Rp 50.000 ke TOKO MAJU",
             "QRIS: kamu telah mengirim Rp 50.000 ke BUDI",
@@ -418,7 +420,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(incoming)
-        assertEquals(50000L, incoming!!.amountMinor)
+        assertEquals(50000L, requireNotNull(incoming).amountMinor)
     }
 
     @Test
@@ -532,7 +534,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
     }
 
     @Test
@@ -571,7 +573,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
     }
 
     @Test
@@ -606,7 +608,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(incoming)
-        assertEquals(50000L, incoming!!.amountMinor)
+        assertEquals(50000L, requireNotNull(incoming).amountMinor)
     }
 
     @Test
@@ -652,7 +654,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(incoming)
-            assertEquals(50000L, incoming!!.amountMinor)
+            assertEquals(50000L, requireNotNull(incoming).amountMinor)
         }
     }
 
@@ -703,7 +705,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(incoming)
-            assertEquals(50000L, incoming!!.amountMinor)
+            assertEquals(50000L, requireNotNull(incoming).amountMinor)
         }
     }
 
@@ -737,7 +739,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
     }
 
     @Test
@@ -967,7 +969,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
     }
 
     // Outgoing direction without an anda/kamu subject: the reject
@@ -983,7 +985,7 @@ class QrisNotificationParserTest {
     @Test
     fun outgoingKeDirectionNeverParsesAsPayment() {
         for ((pkg, text) in listOf(
-            "com.bca" to "Transfer Rp 50.000 ke BUDI SANTOSO berhasil",
+            "com.bca" to "Transfer Rp 50.000 ke $SENDER_NAME berhasil",
             "id.dana" to "Pembayaran QRIS Rp 50.000 ke TOKO MAJU berhasil",
             "com.bca" to "Transfer ke BUDI sebesar Rp 50.000 berhasil",
             "id.dana" to "Kirim uang Rp 50.000 ke BUDI berhasil",
@@ -1041,7 +1043,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(settled)
-            assertEquals(50000L, settled!!.amountMinor)
+            assertEquals(50000L, requireNotNull(settled).amountMinor)
         }
     }
 
@@ -1093,7 +1095,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(settled)
-            assertEquals(50000L, settled!!.amountMinor)
+            assertEquals(50000L, requireNotNull(settled).amountMinor)
         }
     }
 
@@ -1170,11 +1172,11 @@ class QrisNotificationParserTest {
         val settled = QrisNotificationParser.parse(
             packageName = "com.bca",
             title = null,
-            content = "Transfer\u00A0masuk Rp 50.000 dari BUDI SANTOSO",
+            content = "Transfer\u00A0masuk Rp 50.000 dari $SENDER_NAME",
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
         assertNotNull(QrisNotificationParser.parse(
             packageName = "com.bca",
             title = null,
@@ -1237,7 +1239,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
         val splitKeyword = QrisNotificationParser.parse(
             packageName = "id.dana",
             title = null,
@@ -1245,7 +1247,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(splitKeyword)
-        assertEquals(50000L, splitKeyword!!.amountMinor)
+        assertEquals(50000L, requireNotNull(splitKeyword).amountMinor)
     }
 
     @Test
@@ -1294,7 +1296,7 @@ class QrisNotificationParserTest {
             postTime = 1726400000000L
         )
         assertNotNull(settled)
-        assertEquals(50000L, settled!!.amountMinor)
+        assertEquals(50000L, requireNotNull(settled).amountMinor)
         assertNotNull(QrisNotificationParser.parse(
             packageName = "com.bca",
             title = null,
@@ -1332,7 +1334,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(text, parsed)
-            assertEquals(text, amount, parsed!!.amountMinor)
+            assertEquals(text, amount, requireNotNull(parsed).amountMinor)
         }
         // Widening the gap does not widen acceptance past the
         // guards: a Unicode-separated signed figure still poisons,
@@ -1362,6 +1364,101 @@ class QrisNotificationParserTest {
         // payment stays set aside.
         assertEquals(50000L, QrisNotificationParser.extractAmount(
             "Saldo Rp\u00A01.000.000. QRIS masuk Rp 50.000"))
+    }
+
+    // Passive outgoing forms with a ke destination: the direction
+    // verbs listed dibayarkan/terkirim but not dibayar/dikirim, so
+    // "Dana Rp 50.000 berhasil dikirim ke BUDI" and "Rp 50.000
+    // berhasil dibayar ke TOKO MAJU" matched only the payment
+    // keywords and read as money arriving -- the owner paying out
+    // could auto-confirm a pending sale of the same amount. The
+    // destination still decides: dibayar oleh <payer> (paid BY the
+    // customer) and dikirim ke rekening kamu (sent to the owner's
+    // own account) are settled-incoming phrasing and still parse.
+    @Test
+    fun passiveOutgoingKeDirectionNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "com.bca" to
+                "Dana Rp 50.000 berhasil dikirim ke $SENDER_NAME, " +
+                "transaksi berhasil",
+            "id.dana" to
+                "Rp 50.000 berhasil dibayar ke TOKO MAJU, " +
+                "pembayaran berhasil",
+            "com.bca" to
+                "Uang Rp 50.000 dikirimkan ke BUDI, transaksi berhasil",
+            "com.bca" to
+                "Rp 50.000 telah dikirim ke rekening BUDI, " +
+                "pembayaran berhasil",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 dibayarkan ke TOKO MAJU " +
+                "berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 dibayar oleh BUDI, " +
+                "berhasil diterima",
+            "com.bca" to
+                "Dana Rp 50.000 dikirim ke rekening kamu, " +
+                "transaksi berhasil",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(50000L, requireNotNull(settled).amountMinor)
+        }
+    }
+
+    // A signed figure with an invisible format character between
+    // sign and figure ("-\u200BRp 50.000", "-\u200D50.000 Rp"):
+    // the sign check looked only at the immediately preceding
+    // character, so the format character hid the minus and a
+    // debit figure read as money arriving, auto-confirming a
+    // pending sale against money that left. The plain signed
+    // form already refused; a spaced dash stays punctuation and
+    // a format character elsewhere in settled text still parses.
+    @Test
+    fun signedFigureBehindFormatCharNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "id.dana" to "Pembayaran QRIS -\u200BRp 50.000 berhasil",
+            "id.dana" to "Pembayaran QRIS -\uFEFFRp 50.000 berhasil",
+            "com.bca" to "Pembayaran QRIS \u2212\u200BRp 50.000 berhasil",
+            "com.bca" to "Pembayaran -\u200D50.000 Rp berhasil",
+            "id.dana" to "Pembayaran QRIS -\u00AD\u2060Rp 50.000 berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for ((pkg, text, amount) in listOf(
+            Triple("com.bca", "QRIS masuk Rp 50.000 dari BUDI", 50000L),
+            Triple("com.bca", "- Rp 50.000 QRIS masuk dari BUDI", 50000L),
+            Triple("com.bca", "QRIS\u200B masuk Rp 50.000 dari BUDI", 50000L)
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, amount, requireNotNull(settled).amountMinor)
+        }
     }
 
     @Test

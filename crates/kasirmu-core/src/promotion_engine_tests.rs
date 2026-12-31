@@ -584,3 +584,187 @@ fn buy_x_get_y_quantity_aggregation_saturates_instead_of_overflowing() {
     // the assertion is that it answers instead of overflowing.
     assert_eq!(compute_discount_unscoped(&p, &s, now()).unwrap(), 0);
 }
+
+// ── Property invariants ─────────────────────────────────────────────
+//
+// The examples above sample individual promotions; these pin the
+// identities every generated sale/promotion pair must satisfy:
+// a discount never leaves `[0, payable]`, never exceeds its scoped
+// base or the reward merchandise, is monotone in the configured
+// value, and stacked (unscoped) discounts conserve the original
+// payable — parts plus remainder rebuild it exactly, so stacking
+// can neither create nor lose a minor unit.
+
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Lines over two SKUs (only `A` is in the promoted category),
+    /// returning the sale, the scoped base, and the payable total.
+    /// The payable is a generated fraction of the line subtotal, so
+    /// it can sit below the scoped base — the shape a cart-level
+    /// discount leaves behind, where the final clamp to the payable
+    /// (not the scoped base) is the binding bound.
+    fn scoped_sale(lines: &[(bool, i64, i64)], keep_percent: i64) -> (Sale, i64, i64) {
+        let mut sale_lines = Vec::new();
+        let mut subtotal: i128 = 0;
+        let mut scoped_base: i128 = 0;
+        for &(in_scope, qty, unit) in lines {
+            let sku = if in_scope { "A" } else { "B" };
+            sale_lines.push(line(sku, qty, unit));
+            let line_total = i128::from(qty) * i128::from(unit);
+            subtotal += line_total;
+            if in_scope {
+                scoped_base += line_total;
+            }
+        }
+        let payable = subtotal * i128::from(keep_percent) / 100;
+        (
+            sale(i64::try_from(payable).unwrap(), sale_lines),
+            i64::try_from(scoped_base).unwrap(),
+            i64::try_from(payable).unwrap(),
+        )
+    }
+
+    fn category_of_a(sku: &str) -> Option<String> {
+        (sku == "A").then(|| "cat-a".to_owned())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// Percentage and fixed promotions, scoped or not: the
+        /// discount equals the independent `i128` oracle — raw
+        /// amount truncated down, bounded by the base it was
+        /// computed against and by the payable — stays inside
+        /// `[0, payable]`, and never shrinks when the configured
+        /// value grows.
+        #[test]
+        fn percentage_and_fixed_discounts_are_bounded_exact_and_monotone(
+            lines in prop::collection::vec((any::<bool>(), 1_i64..=10, 0_i64..=50_000), 0..=6),
+            keep_percent in 0_i64..=100,
+            scoped in any::<bool>(),
+            value in 0_i64..=300,
+            value_growth in 0_i64..=300,
+            fixed in 0_i64..=200_000,
+            fixed_growth in 0_i64..=200_000,
+        ) {
+            let (s, scoped_base, payable) = scoped_sale(&lines, keep_percent);
+            let base = if scoped { scoped_base } else { payable };
+
+            let mut pct = promo("percentage", value);
+            let mut pct_grown = promo("percentage", value + value_growth);
+            let mut fix = promo("fixed_amount", fixed);
+            let mut fix_grown = promo("fixed_amount", fixed + fixed_growth);
+            if scoped {
+                for p in [&mut pct, &mut pct_grown, &mut fix, &mut fix_grown] {
+                    p.category_id = Some("cat-a".into());
+                }
+            }
+
+            let pct_discount = compute_discount(&pct, &s, now(), category_of_a).unwrap();
+            let expected_pct = (i128::from(base) * i128::from(value) / 100)
+                .min(i128::from(base))
+                .min(i128::from(payable));
+            prop_assert_eq!(i128::from(pct_discount), expected_pct, "percentage oracle");
+            prop_assert!((0..=payable).contains(&pct_discount));
+
+            let fix_discount = compute_discount(&fix, &s, now(), category_of_a).unwrap();
+            let expected_fix = i128::from(fixed)
+                .min(i128::from(base))
+                .min(i128::from(payable));
+            prop_assert_eq!(i128::from(fix_discount), expected_fix, "fixed oracle");
+            prop_assert!((0..=payable).contains(&fix_discount));
+
+            let pct_grown_discount =
+                compute_discount(&pct_grown, &s, now(), category_of_a).unwrap();
+            prop_assert!(pct_grown_discount >= pct_discount, "percentage monotone in value");
+            let fix_grown_discount =
+                compute_discount(&fix_grown, &s, now(), category_of_a).unwrap();
+            prop_assert!(fix_grown_discount >= fix_discount, "fixed monotone in value");
+        }
+
+        /// Stacked unscoped promotions conserve the payable: each
+        /// discount is taken from the progressively reduced total
+        /// (the caller composition both doors use), every part
+        /// stays within what remains, the remainder never rises,
+        /// and parts plus remainder rebuild the original exactly.
+        #[test]
+        fn stacked_unscoped_discounts_conserve_the_payable(
+            total in 0_i64..=200_000,
+            promos in prop::collection::vec((any::<bool>(), 0_i64..=300), 0..=6),
+        ) {
+            let mut remaining = total;
+            let mut parts: i128 = 0;
+            for &(is_percentage, value) in &promos {
+                // A fixed amount is the same generated value scaled
+                // into minor units so both kinds bite at this total.
+                let p = if is_percentage {
+                    promo("percentage", value)
+                } else {
+                    promo("fixed_amount", value * 1_000)
+                };
+                let s = sale(remaining, vec![line("A", 1, remaining)]);
+                let discount = compute_discount_unscoped(&p, &s, now()).unwrap();
+                prop_assert!(
+                    (0..=remaining).contains(&discount),
+                    "part within remainder: {discount} of {remaining}"
+                );
+                remaining -= discount;
+                prop_assert!(remaining >= 0, "remainder never negative");
+                parts += i128::from(discount);
+            }
+            prop_assert_eq!(
+                parts + i128::from(remaining),
+                i128::from(total),
+                "parts plus remainder rebuild the payable"
+            );
+        }
+
+        /// Buy-X-get-Y: an unsatisfied trigger or an absent reward
+        /// discounts exactly nothing; a satisfied one discounts the
+        /// truncated percentage of the cheapest reward units the
+        /// cart actually holds, never more than the reward
+        /// merchandise or the payable.
+        #[test]
+        fn bxgy_discount_is_bounded_by_reward_merchandise_and_payable(
+            trigger_qty in 0_i64..=10,
+            trigger_unit in 0_i64..=50_000,
+            reward_qty_in_cart in 0_i64..=10,
+            reward_unit in 0_i64..=50_000,
+            min_qty in 1_i64..=10,
+            reward_qty in 1_i64..=10,
+            value in 0_i64..=300,
+        ) {
+            let mut lines = Vec::new();
+            if trigger_qty > 0 {
+                lines.push(line("COFFEE", trigger_qty, trigger_unit));
+            }
+            if reward_qty_in_cart > 0 {
+                lines.push(line("COOKIE", reward_qty_in_cart, reward_unit));
+            }
+            let payable = trigger_qty * trigger_unit + reward_qty_in_cart * reward_unit;
+            let s = sale(payable, lines);
+            let p = bxgy(value, min_qty, "COFFEE", Some("COOKIE"), reward_qty);
+
+            let discount = compute_discount_unscoped(&p, &s, now()).unwrap();
+            let reward_merchandise = i128::from(reward_qty_in_cart) * i128::from(reward_unit);
+            prop_assert!((0..=payable).contains(&discount), "within payable");
+            prop_assert!(
+                i128::from(discount) <= reward_merchandise,
+                "never more than the reward merchandise"
+            );
+
+            let expected = if trigger_qty >= min_qty && reward_qty_in_cart > 0 {
+                let per_item = i128::from(reward_unit)
+                    * i128::from(reward_qty.min(reward_qty_in_cart));
+                (per_item * i128::from(value) / 100)
+                    .min(per_item)
+                    .min(i128::from(payable))
+            } else {
+                0
+            };
+            prop_assert_eq!(i128::from(discount), expected, "bxgy oracle");
+        }
+    }
+}

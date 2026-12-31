@@ -1307,6 +1307,10 @@ async fn lifecycle_free_tenant_upgraded_via_webhook_can_sync() {
     let webhook_payload = serde_json::json!({
         "id": "evt_lifecycle_test",
         "type": "customer.subscription.created",
+        // Subscription events must carry a plausible creation stamp:
+        // it is the lifecycle ordering key, and an unstamped event is
+        // refused rather than applied out of order.
+        "created": chrono::Utc::now().timestamp(),
         "data": { "object": {
             "id": "sub_lifecycle",
             "customer": "cus_lifecycle",

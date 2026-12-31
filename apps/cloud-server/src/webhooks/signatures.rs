@@ -53,7 +53,11 @@ pub(super) fn verify_stripe_signature(
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    if (now_unix - ts_unix).abs() > 300 {
+    // `abs_diff`, not `(now - ts).abs()`: `ts` is attacker-controlled
+    // and parsed before the HMAC check, and the release profile sets
+    // overflow-checks = true, so an extreme `t=` panicked the handler
+    // instead of refusing as stale.
+    if now_unix.abs_diff(ts_unix) > 300 {
         return false;
     }
 
@@ -107,7 +111,7 @@ pub(super) fn verify_square_signature(
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    if (now_unix - signed_at).abs() > 300 {
+    if now_unix.abs_diff(signed_at) > 300 {
         return false;
     }
 

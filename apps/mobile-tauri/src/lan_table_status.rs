@@ -8,8 +8,8 @@
 //! The rule mirrors the CRDT and table-lease arms: only a transition this
 //! store actually APPLIED is announced as `tables:status-changed` (with the
 //! applied row as payload) plus `tabs:changed`. An unknown or stale table
-//! (`Ok(None)` from `apply_remote_table_status`), a failed apply, and a
-//! missing `AppState` all applied nothing; announcing them told the UI a
+//! (`Ok(None)` from `apply_remote_table_status`) and a failed apply both
+//! applied nothing; announcing them told the UI a
 //! transition landed that never did — a null payload the floor-plan listener
 //! ignores, paired with a `tabs:changed` that forced a pointless reload of
 //! the floor plan and the open bills.
@@ -24,8 +24,6 @@ pub(crate) enum TableStatusOutcome<T, E> {
     NotApplied,
     /// The apply was attempted and failed.
     ApplyFailed(E),
-    /// No `AppState` was available, so nothing could be applied.
-    NoAppState,
 }
 
 impl<T, E> TableStatusOutcome<T, E> {

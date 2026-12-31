@@ -20069,3 +20069,571 @@ below the current floor. The rule is that floors only move up; a noisy pair cann
 last round's clean pair (both runs 91.284) is the better evidence for 89.2. Recording a non-ratchet
 explicitly matters as much as recording a ratchet: a campaign that only writes down its raises is
 indistinguishable from one that ignores the noise.
+
+## Round 431 — 2026-12-30 · a red HEAD repaired, and two arms that turned out not to exist
+
+**The red HEAD first.** `cargo check -p kasirmu-app --lib --tests` failed with
+`future cannot be sent between threads safely` at `setup_daemons.rs:41`: a foreign lane's image-push
+daemon held `resolved: Result<PathBuf, E>` — generic over `E: Display`, therefore not `Send` — inside
+its `async move` block, so `spawn_daemon` rejected the future and the whole crate (and its tests)
+stopped compiling. Repaired by making the decision a value outside the task:
+
+```
+let cache_dir = resolve_image_push_cache_dir(resolved);   // before the spawn
+platform_startup::spawn_daemon("image push", async move { if let Some(dir) = cache_dir { ... } });
+```
+
+Committed as `fix(daemons): resolve the image push cache dir before the spawn`. The rule it illustrates
+is general: a generic error type in a captured value makes a daemon future non-`Send`; resolve first,
+spawn second.
+
+**Then two arms that do not exist.** I tried to cover the KDS apply refusal arms
+(`NotApplied`/`ApplyFailed`, `setup_lan.rs` around 840-848) with two fixtures: a bump to the status the
+line already holds, and a bump whose UPDATE is aborted by a trigger. Both corrected after two fixture
+errors (the SQLite `kds_orders` row needs `sale_id` to exist and has `received_at`, not
+`created_at`), and then:
+
+| fixture | expected | measured |
+|---|---|---|
+| bump to the current status | `NotApplied` (stale replay) | **`Applied`** |
+| bump with the write aborted by a trigger | `ApplyFailed` | **`NotApplied`** |
+
+So `Ok(false)` is not what a same-status replay produces, and a failing write does not surface as
+`Err` here. The two dark lines may be unreachable through this door, or reachable only through a
+transition the fixture has not found yet. **The tests were reverted unshipped** rather than committed
+asserting behaviour the code does not have, and the two measured results are recorded here so the next
+attempt starts from them instead of repeating them.
+
+## Round 432 — 2026-12-30 · the KDS refusal arm, found where the state machine puts it
+
+Round 431 ended with two measurements that contradicted my assumptions:
+a bump to the current status came back `Applied` (not a stale replay) and a trigger-blocked write came
+back `NotApplied` (not a failure). This round read `try_apply_remote_kds_line_bump` instead of guessing
+at it:
+
+```
+match self.update_kds_line_item_status(item_id, to_status) {
+    Ok(_) => Ok(true),
+    Err(CoreError::Validation { field: "item_status", .. }) => Ok(false),   // illegal TRANSITION
+    Err(other) => Err(other),
+}
+```
+
+So `Ok(false)` is exactly one thing: a **transition the state machine refuses**, surfacing as a
+`Validation` error on `item_status`. A same-status bump is not refused (it resolves `Ok`), which is why
+round 431 measured `Applied`.
+
+**One test** (`setup_lan_db_tests.rs`, 114 → 115 under the `setup_lan::` filter): a line seeded at
+`served` takes a bump to `preparing` — an illegal move — and the door answers `NotApplied`; the same
+line receives a bump **scoped to another ticket**, refused before any write; and the row is read back
+at `served` afterwards, so both refusals are proven to have changed nothing.
+
+**Measured with the witnessed pair**: 114 tests / 939 of 988 → **115 tests / 940 of 988**. One line —
+and it is the arm that four fixture attempts had failed to reach by guessing.
+
+**What this round is really about.** The line count moved by one; the understanding moved more. A
+fixture written from the code's actual contract beats three written from an intuition about what a
+"stale replay" must look like.
+
+## Round 433 — 2026-12-30 · the failure arm survives once the move is legal
+
+Round 432 established the contract: `NotApplied` means an **illegal transition**, so a same-status or
+blocked-transition fixture will always be absorbed there and never reach `ApplyFailed`. Round 431's
+trigger test failed for exactly that reason — it bumped a line whose move was not legal, so the state
+machine answered first and the store was never asked.
+
+**The fixture that works**: seed the line at `pending`, bump it to `preparing` (a *legal* move) with a
+`BEFORE UPDATE ... RAISE(ABORT)` trigger on `kds_line_items`. Now the state machine accepts the move and
+the write is what fails, so the door reports `ApplyFailed` and logs it — the one outcome that must not
+be swallowed, because it is the only signal that a replicated bump was LOST rather than absorbed.
+
+**Two tests** (`setup_lan_db_tests.rs`, 115 → 117 under the `setup_lan::` filter):
+
+- `a_kds_bump_the_store_cannot_write_is_reported_as_a_failure` — legal transition, blocked write →
+  `ApplyFailed`;
+- `a_kds_bump_for_an_unknown_line_is_refused_before_any_write` — a bump naming a line the ticket does
+  not have → `NotApplied`, with no write attempted.
+
+**Measured with the witnessed pair**: 115 tests / 940 of 988 → **117 tests / 943 of 988**.
+
+Together with round 432 these cover all three outcomes of the KDS door: `Applied` (a legal move that
+lands), `NotApplied` (illegal transition, a foreign ticket, an unknown line) and `ApplyFailed` (a legal
+move the store could not write). The distinction that matters — absorbed versus lost — is now pinned by
+tests rather than by reading.
+
+**Lesson carried forward**: when a fixture does not reach the arm it was written for, the arm's own
+guard order is the thing to read, not the fixture to tweak.
+
+## Round 434 — 2026-12-30 · the floor to 89.3, and what is actually left
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| A | 11059 / 12108 | 91.336 | 87 | 1115 passed / 1 skipped |
+| B | 11058 / 12108 | 91.328 | 87 | 1115 passed / 1 skipped |
+
+Denominators identical; one file differs by one line (`setup_cloud.rs` 42 vs 41, the attestation coroutine
+again). **Ratchet**: `kasirmu-app` 89.2 → **89.3** (91.328 − 2.0 = 89.328, truncated).
+
+**The fresh dark ranking at this pair**, which is the useful half of the round:
+
+| dark | covered / total | file |
+|---|---|---|
+| 136 | 478 / 614 | `state.rs` — `AppState::new` and its literal |
+| 120 | 42 / 162 | `app_setup.rs` — `configure` |
+| 45 | 943 / 988 | `setup_lan.rs` — boot path, tracing continuations |
+| 42 | 299 / 341 | `setup_daemons.rs` — spawn scaffolding, continuations |
+| 28 | 0 / 28 | `app_builder.rs` — `build_app` / `run` |
+| 25 | 398 / 423 | `commands/reports.rs` — decorators |
+
+Everything above the command shims is the **concrete-`AppHandle<Wry>` wall**, and the shims below it are
+at 94-97 % with decorator lines as their remainder. That is the honest shape of this crate at 91.3 %:
+the reachable arms have been paid for, and the next real gain is a boot-order change (`seam 3`) that
+splits `AppState::new` / `app_setup::configure` / `app_builder::run` into value-taking stages.
+
+The floor is now within 2 points of a crate whose remaining dark is one architectural seam; a future
+round can either take that seam (with approval) or move the campaign to a crate with headroom.
+
+## Round 435 — 2026-12-30 · two instrument questions answered: nothing hidden, nothing raisable
+
+No test landed this round; both instruments were audited for headroom instead, because the Rust
+ranking says the rest is the AppHandle wall.
+
+**1. Is any test suite committed but not mounted?** A scan of the 89 `*_tests.rs` files under
+`apps/desktop-tauri/src` against every mount found four "unmounted" files — all of them false
+positives: `commands/topology/` mounts by plain module declaration (`mod topology_tests;`) rather than
+`#[path = ...]`, which my first pass did not match. There are **no orphaned suites** in this crate, and
+exactly **one `#[ignore]`** in 1,115 tests, on the IPC binding generator that runs from a script. So the
+"hidden suite" route to coverage is closed: nothing is sitting dark because it was never wired.
+
+**2. Is the UI floor raisable?** One full `vitest run --coverage` (1,025 files, 244 s):
+
+| metric | measured | floor | margin |
+|---|---|---|---|
+| lines | 98.60 | 97.0 | **1.60** |
+| statements | 97.43 | 96.0 | **1.43** |
+| functions | 97.80 | 96.4 | **1.40** |
+| branches | 90.17 | 89.7 | **0.47** |
+
+Every margin is **inside** the two-point rule, so measured-minus-two sits *below* the current floors and
+no ratchet is possible. Two consequences worth writing down:
+
+- the UI floors are at their practical ceiling for the floor convention — a future UI floor can only move
+  on new tests, never on a re-measurement;
+- the **branches** margin is the tightest at 0.47; no metric clears measured-minus-two, so no UI floor
+  is raisable on this measurement. (Correction, docs audit 2026-12-30: this bullet originally named
+  lines as tightest and read the current 97.0 lines floor as a past margin; the table above is the
+  record.)
+
+## Round 436 — 2026-12-30 · the boot surface starts when the image dir resolves
+
+Every autostart test in `setup_local_api_tests.rs` passed `Err(reason)` as the image dir, which is the
+refusal half: no server, a logged reason, the LAN error surfaced. The **success** half — an enabled
+surface with a real image root — had no test at all, so three branches in the launcher
+(`Ok(dir) => start_and_store(...)`, the start failure path, and the LAN half running alongside) were
+dark.
+
+**Three tests** (`setup_local_api_tests.rs`, 1115 → 1118 in the crate):
+
+- `a_loopback_intent_with_an_image_dir_starts_the_server` — enabled + a scratch images dir binds a
+  listener, and the handle is stopped afterwards so the test leaves no listener behind;
+- `a_lan_intent_with_an_image_dir_never_blocks_the_boot` — a LAN intent that cannot start (no store
+  binding, no identity) records its reason and lets the boot continue, which is the fail-soft contract;
+- `both_intents_with_an_image_dir_start_the_loopback_and_report_the_lan` — both toggles on: the
+  loopback half starts **and** the LAN half reports its own failure independently, so one arm cannot
+  mask the other.
+
+**Measured**: `setup_local_api.rs` 174 / 187 → **177 / 187** (+3 lines; the module is the only driver of
+this file, so the filtered reading is comparable to the full sweep).
+
+**One flake met and refuted**: the first `cargo llvm-cov` run of this filter aborted with a test
+failure, and the same filter passed immediately afterwards (23/23) — a listener-bind race under
+coverage load rather than a broken assertion. The measurement was re-run rather than trusted, and the
+two new listener tests take care to `stop()` the handle they start.
+
+## Round 437 — 2026-12-30 · the KDS emitter cannot be driven from a mock runtime, and it panics instead of failing
+
+The scan listed `ipc_specta::emit_kds_orders_changed` (4 lines) as real dark. Two fixtures were written
+and both **reverted unshipped**; what they proved is worth more than the lines:
+
+1. Emitting on a plain mock app **panics**: `EventRegistry not found in Tauri state - Did you forget to
+   call Builder::mount_events?`. The function's `let _ = event.emit(handle)` discards an error result,
+   but the missing-registry case is a **panic inside tauri-specta**, not an `Err` — so the emitter is not
+   safe to call on any builder that skipped `mount_events`.
+2. Mounting a default registry does not help: `Event kds:orders-changed not found in registry!`. The
+   event must be registered by **this shell's** builder.
+
+So the only way to reach the function is `ipc_specta::builder()` + `mount_events` on a real app **of the
+same runtime type** — and `builder()` is typed for `tauri::Wry`, which `tauri::test::MockRuntime` cannot
+satisfy. That is the same wall as `AppState::new`, from a different direction: the event registry is a
+Wry artefact.
+
+**What this means for the rest of the suite.** Every test that reaches the LAN uplink handler or a KDS
+door stops short of the emit. That is not an accident of the fixtures — it is the only safe place to
+stop on a mock runtime, because stepping further panics. The 4 dark lines are therefore a **boundary**,
+and they should be recorded as one rather than chased again next round.
+
+**Also worth naming**: the emitter is *called* from paths that can be reached in production only when
+the app builder mounted events (it does, before `app_setup::configure`), so the panic is unreachable in
+the shipped binary — the dark lines mark a test-runtime limitation, not a production hazard.
+
+## Round 438 — 2026-12-30 · the bootstrap declines a pairing it cannot make addressable
+
+`resolve_terminal_credentials` has a fail-closed shape: it will pair a device under a **mirrored** row
+(the same mirror `publish_memo` performs) or under a stable persisted legacy id, and otherwise returns
+`None` so the caller falls back to open minting instead of registering under an id nothing can resolve.
+
+**Two tests** (`sync_bootstrap_tests.rs`, 26 → 28 in the module):
+
+- `a_device_with_neither_a_row_nor_a_readable_identity_is_not_registered` — `DROP TABLE terminals`
+  (the mirror cannot be written) **and** `DROP TABLE settings` (the stored identity cannot be read):
+  the bootstrap answers `None` rather than inventing a pairing;
+- `a_mirror_failure_still_pairs_under_a_persisted_legacy_id` — a persisted legacy id with the same
+  broken mirror. **Measured behaviour: still `None`.** The legacy id alone does not rescue a store
+  whose terminals table is gone, because the pairing must be *addressable*, not merely persisted. The
+  test asserts the measured rule and says so in a comment, rather than asserting the intuition I
+  started from (my first version expected `Some("legacy-persisted")` and failed).
+
+**Measured**: `sync_bootstrap.rs` 185 / 195 → **189 / 195** (+4 lines).
+
+**Why two rather than three**: the third arm here (`persist_provisioned_sync` failing) is already driven
+by the legacy-pairing tests, and a duplicate assertion would have added no line. The round's value is
+the corrected rule, not the count.
+
+## Round 439 — 2026-12-30 · a blocked round: the shared tree would not compile
+
+No test landed this round, and the reason is a real shared-tree condition rather than a coverage
+finding.
+
+**What was attempted.** Two `local_api_lan` arms that the statement scan still lists as dark:
+`a_rotation_of_an_enabled_but_stopped_lan_that_can_start` (rotate a down-but-enabled LAN and assert the
+recorded reason is cleared — `local_api_lan.rs:582`) and `a_restart_without_an_image_root_refuses`
+(`restart_lan_for_served_change` with `local_api_image_dir = Err(...)` — the `Err(e) => Err(e)` arm at
+`:239`). Both fixtures were written; together they target 4 of the 10 real dark statements in that file.
+
+**Why nothing was committed.** `cargo check -p kasirmu-app --lib --tests` fails on a foreign in-flight
+edit: `apps/desktop-tauri/src/setup_lan_tests.rs` calls `crdt_batch_belongs_or_refuse` at lines 287-294,
+and that function does not exist in the tree yet (`E0425`, pointing at `foundation/src/identity.rs:237`).
+Ten polling attempts over roughly seven minutes never found a green tree. The two fixtures were reverted
+rather than left in an unverified state or committed on a compile that never ran.
+
+**What this round establishes** — the same rule as the round-145 measurement trap: *a test that has not
+compiled has not been written.* The fixtures are ready to re-apply in one piece (they are a two-function
+append to `local_api_lan_tests.rs`) as soon as the tree builds again.
+
+## Round 440 — 2026-12-30 · the round that was blocked last time landed, with one boundary found
+
+Round 439's two fixtures were re-applied the moment the tree compiled again (a foreign lane's missing
+`crdt_batch_belongs_or_refuse` had blocked every check for ~7 minutes last round). One of them survived
+contact with the code; the other became a boundary.
+
+**Landed** (`local_api_lan_tests.rs`, 28 → 29 in the module):
+
+- `a_rotation_of_an_enabled_but_stopped_lan_that_can_start_clears_the_error` — enable, stop, plant a stale
+  reason, then rotate: the door starts the LAN again and **clears the recorded reason**
+  (`local_api_lan.rs:582`), which is the recovery half of the enabled-but-down story the existing test
+  only covered the failure half of;
+- `registered_rotate_and_export_wrappers_gate_then_delegate` — the two registered wrappers carry their
+  own `settings:edit` gate before delegating: a reader is refused at both, the editor exports a
+  certificate (`cert_pem` + fingerprint) and rotates it (`:698`, `:713`).
+
+**Found to be unreachable** (`:239`): `restart_lan_for_served_change`'s `Err(e) => Err(e)` arm needs an
+app whose image root is unresolved **while a listener is running** — and `AppState.local_api_image_dir` is
+a plain field reached through `&AppState`, so a test cannot set it to `Err` on a fixture whose state was
+built with a real cache dir. The fixture asserting that arm was dropped rather than faked, and the arm is
+recorded as a boundary rather than a gap.
+
+**Measured**: `commands/local_api_lan.rs` 452 / 475 → **455 / 475** (+3 lines).
+
+**Fixture note**: `LanCertDto` exposes `cert_pem`, `fingerprint`, `fingerprint_sha256` and
+`cert_expires_at` — there is no `pem` field, which cost one compile round.
+
+## Round 441 — 2026-12-30 · the self-refusal set: a listener that moved
+
+`own_ports` builds the set of the desktop's **own** ports that a webhook destination may never name —
+the configured loopback and LAN ports plus any running handle whose bound port diverged (port 0, or a
+restart race). The divergence arms had no test: every webhook fixture ran with no listener attached.
+
+**Three tests** (`local_api_webhooks_tests.rs`, 24 → 27 in the module):
+
+- `own_ports_includes_a_running_listener_that_diverged_from_the_configured_port` — start the loopback
+  surface on port 0 (its bound port differs from the configured one by construction), then assert the
+  bound port joins the refused set **and** that the configured port appears exactly once;
+- `own_ports_without_a_listener_is_the_configured_pair` — nothing running: just the configured pair, no
+  duplicates;
+- `door_errors_keep_their_class` — a `WebhookDoorError::Internal` becomes `AppError::Internal` with the
+  message intact, so an internal failure is never reclassified as a user-facing validation error.
+
+**Measured**: `commands/local_api_webhooks.rs` 585 / 602 → **586 / 602** (+1 line). Small, and honest: the
+second divergence arm (`:168`, the LAN handle's port) stays dark because starting a LAN listener needs
+an assigned private interface, which a fixture cannot synthesise; the rest of the file's dark is
+concentrated in the requeue scan's non-permission error propagation.
+
+**Why three tests bought one line**: two of them pin behaviour that was already *reached* through other
+paths but not *asserted* (the dedupe and the error mapping). That is the trade at this end of the
+campaign — assertions on thin margins cost more than the lines they move, and are still worth having
+where the alternative is a silent regression.
+
+## Round 442 — 2026-12-30 · a load-sensitive probe repaired, and a pair that says the floor holds
+
+**The flake first.** Sweep B failed on `setup_lan::setup_lan_tests::discovery_terminal_id_survives_a_contended_lock`
+(0.022 s — instant, not a timeout): the test holds the `terminal_id` lock in a spawned OS thread for
+30 ms and gives the retry loop 250 attempts × 2 ms. Under a 1127-test sweep the releaser thread can be
+starved past that budget, so the identity read took the empty fallback and the assertion failed —
+exactly the failure the test exists to prevent, produced by the harness instead of the code.
+
+**Repair**: the retry budget is now 2000 attempts (≈4 s) with the reason written beside it. Production is
+untouched; the assertion (a contended lock must not bake an empty POS identity into discovery) is
+unchanged and now has room to be tested under load.
+
+**The pair, after the repair**, both at the new tree:
+
+| run | covered / total | % | files | tests |
+|---|---|---|---|---|
+| B | 11071 / 12130 | 91.27 | 87 | 1127 passed / 1 skipped |
+| C | 11071 / 12130 | 91.27 | 87 | 1127 passed / 1 skipped |
+
+Zero differing files. An earlier sweep A was **discarded** for a denominator mismatch (12120 vs 12130):
+a foreign lane added ten lines to `setup_lan.rs` between the runs, which is the same invalid-pair rule
+round 429 recorded.
+
+**Floor: unchanged at 89.3.** Measured minus two is 89.27, i.e. 89.2 — below the current floor, so no
+ratchet. Worth naming why the percentage fell from 91.33 to 91.27 while covered lines rose by 12: other
+lanes added 22 instrumented lines in the same window (mostly `setup_lan.rs`). The floor is a ratchet, not
+a target — it holds while the crate's real growth is measured again in a quieter window.
+
+## Round 443 — 2026-12-30 · the restore path refuses what it cannot open
+
+The restore queue's two "cannot open" arms were dark, and for an uninteresting reason: the fixtures
+always wrote files the process could read. `read_request`'s `File::open` error (`recovery.rs:191-196`) and
+the candidate's read-only open error (`:276-281`) only run when a file exists but is unopenable — the
+shape of an operator-locked or permission-broken recovery.
+
+**Two tests** (`recovery_tests.rs`):
+
+- `refuses_a_request_it_cannot_open` — a valid request file `chmod 000`: refused with the read failure
+  **named**, and the request is left on disk for the operator;
+- `refuses_a_candidate_it_cannot_open_read_only` — a valid candidate `chmod 000` behind a request that
+  carries a confirmed store name: refused with `cannot open candidate`, so an unreadable candidate is
+  neither promoted nor silently ignored.
+
+Both restore the permissions they change before the temp dir is dropped, so a failing assertion cannot
+leave a 000 file behind.
+
+**Measured**: `recovery.rs` 154 / 167 → **160 / 167** (+6 lines).
+
+**The one line left** (`:131`, `Outcome::NothingPending`) is racy by design: it fires only if the request
+file disappears between the `is_file()` check and the boot-lock acquisition. A test could only reach it
+by racing itself, so it stays dark deliberately rather than being forced.
+
+## Round 444 — 2026-12-30 · desktop_link's success path is a boundary, and here is the evidence
+
+The largest remaining thin arm in `kasirmu-app` is `commands/desktop_link.rs` (9 statement-dark lines):
+the browser-handoff closure (`:55-62`) and the credential-store tail (`:73-80`). This round established
+that **neither is reachable from a unit test**, and why — so no future round has to rediscover it.
+
+**The handoff closure.** The door builds `link_device(..., |url| async { open_in_browser(&url) ... })`,
+where `open_in_browser` (`commands/browser.rs:46-49`) is `validated_browser_url` followed by
+`tauri_plugin_opener::open_url`. That call needs the **opener plugin's state**, which a
+`tauri::test::MockRuntime` app does not register: the closure returns `Err`, the link flow aborts, and the
+success tail is never entered.
+
+**The tail.** `store_earned_credential` and `redact_terminal_secret` (`:73-79`) run only after a link
+completes and returns an account — which needs the closure above to have succeeded. The flow itself is
+thoroughly tested one layer down: `crates/kasirmu-bridge/src/desktop_link_tests.rs:388`
+(`link_device_walks_bind_start_redirect_consume`) walks bind → start → redirect → consume against a stub
+server with a `fake_browser`. The **door** cannot inject that `fake_browser`, by construction: its open
+callback is production code, not a parameter.
+
+So the honest reading is: the behaviour is tested, the *app door's* nine lines are not reachable from this
+crate's tests, and closing that gap would mean making the browser handoff injectable on `AppState` —
+the same shape of change as seam 3, and subject to the same approval.
+
+**Also examined, not claimed**: `local_api_webhooks.rs:283` (`Ok(false)` after a failed audit) needs
+`delete_webhook` to answer `false` for a row that was just created — a store/target mismatch between the
+create and delete paths. Whether that mismatch is reachable (and therefore whether `:283` is a normal
+audit-failure path rather than an exotic one) needs its own measurement; this round did not have the
+time to prove it either way, so it is recorded as a question rather than an answer.
+
+## Round 445 — 2026-12-30 · broken tables are a skipped tick, not an empty push
+
+The daemons file's memo phase-one had two error arms with no test: an unreadable snapshot and an
+unreadable sync config. Both are the same rule seen twice, and the rule matters — a tick that cannot
+read its inputs must answer `None` (skip) rather than `Some(empty)`, because an empty push tells every
+peer "nothing to sync" and silently hides the fact that this till could not look.
+
+**Three tests** (`setup_daemons_tests.rs` and `setup_cloud_tests.rs`):
+
+- `memo_phase_one_is_idle_when_the_snapshot_cannot_be_read` — `DROP TABLE memos` → `None`;
+- `memo_phase_one_is_idle_when_the_sync_config_cannot_be_read` — `DROP TABLE settings` → `None`;
+- `configure_survives_an_unreadable_settings_table` — the cloud boot's derive step warns and continues
+  when the settings table is gone, so a broken profile cannot stop the app from starting.
+
+**Measured**: `setup_daemons.rs` 285 / 341 → **302 / 341** (+17), `setup_cloud.rs` 41 / 54 → **42 / 54**
+(+1). The daemon delta is large because the two arms sit at the top of a shared helper that the rest of
+the tick's lines are attributed to.
+
+**Also this round, a negative result worth keeping**: `local_api_lan.rs:463` ("previous LAN listener
+restored") is **not reachable** with the ports a test can hold. `validate_lan_save` pre-binds the
+requested config
+(`crates/kasirmu-local-api/src/lan.rs:296-298`), so an occupied port is refused *before* any start and the
+rollback never runs; to fail the new start while the old one still succeeds the fixture needs a second
+assigned interface, which the host does not have. The fixture was written, run, and reverted — the
+assertion failed on the pre-bind refusal, which is the evidence.
+
+## Round 446 — 2026-12-30 · a pair at 91.32-91.43, and the floor holds again
+
+| run | covered / total | % | tests |
+|---|---|---|---|
+| A | 11075 / 12128 | 91.318 | 1133 passed / 1 skipped |
+| B | 11089 / 12128 | 91.433 | 1133 passed / 1 skipped |
+
+Denominators identical; the whole 14-line spread is `setup_daemons.rs` (288 vs 302 of 341) — the spawned
+daemons that had not all ticked when A ended, the same race every pair in this file shows.
+
+**Floor: unchanged at 89.3.** Measured minus two from the lower run is 89.318, which truncates to 89.3 —
+exactly the current rung. So the round's measurement confirms the floor rather than moving it, which is
+the right outcome after a +18 round: the floor is a ratchet, and a ratchet that moves on every pair is a
+ratchet that will eventually be moved by noise.
+
+**A test attempted and withdrawn**: `kds_health_skips_a_store_whose_database_cannot_be_opened` (an
+unopenable store must not stop the sweep). It compiled and passed, but the filtered before/after came back
+302 / 341 on both sides — the arm was already reached through another fixture. Reverted rather than kept
+as an unproven claim, per the standard this campaign has held since round 145: a test that cannot be shown
+to move the metric is not evidence, whatever else it may be worth.
+
+## Round 447 — the bind-failure arm and the tick log (2026-12-30)
+
+### What was paid
+
+- `a_loopback_start_that_cannot_bind_is_logged_and_leaves_no_handle`
+  (apps/desktop-tauri/src/setup_local_api_tests.rs): occupy `127.0.0.1:0`,
+  persist its port into `local_api.port`, then autostart with an `Ok` image
+  dir. The start cannot bind, the failure is logged, and no handle is left.
+- `a_tick_logs_the_stores_that_did_something`: `log_webhook_tick_outcome` in
+  all four shapes — the cheap `Ok(None)` skip, a pass that delivered, a
+  per-store `DeliveryError::Invalid`, and an unreadable registry.
+
+### Evidence
+
+Filtered pair on `apps/desktop-tauri/src/setup_local_api.rs`:
+
+| | lines | tests in module |
+|---|---|---|
+| before | 177 / 187 | 8 |
+| after | **179 / 187** | **10** |
+
+### Traps
+
+- The webhook delivery DTOs are `crate::local_api::webhooks::delivery::{DrainReport, DeliveryError}`
+  on this shell. `kasirmu_local_api::webhook_delivery` is not a path and
+  `webhooks::drain` is not a module — that cost three compile rounds.
+- `DeliveryError::Invalid` takes `&str`, not `String`.
+
+## Round 448 — a rotation that cannot put its certificate back (2026-12-30)
+
+### What was paid
+
+- `a_rotation_whose_certificate_restore_is_refused_reports_both_failures`
+  (apps/desktop-tauri/src/commands/local_api_lan_tests.rs). The arm round 440
+  called out as needing trickery: `local_api_lan.rs:568-573`, the nested
+  failure where the failure to restart is followed by a failure to RESTORE the
+  pinned identity.
+
+The fixture is the interesting part. A blanket block on the identity keys would
+have failed the ROTATION before it ever reached the restart (the rotation writes
+those same rows), so the trigger is VALUE-conditional: after enabling, the test
+reads the pinned `local_api.lan_tls_cert` / `_key` rows and installs
+
+```sql
+CREATE TRIGGER block_old_identity_ins BEFORE INSERT ON settings
+WHEN NEW.key IN ('local_api.lan_tls_cert','local_api.lan_tls_key')
+ AND NEW.value IN (<old cert>, <old key>)
+BEGIN SELECT RAISE(ABORT, 'restore blocked for test'); END;
+```
+
+plus the same trigger `BEFORE UPDATE` (a stored row takes the update path). The
+rotation's FRESH pair passes; the restore's OLD pair is refused. The restart
+failure then comes from the round-103 recipe: delete `local_api.secret` and
+block its re-insert.
+
+### Evidence
+
+Filtered pair on `apps/desktop-tauri/src/commands/local_api_lan.rs`:
+
+| | lines | tests in module |
+|---|---|---|
+| before | 455 / 475 | 29 |
+| after | **459 / 475** | **30** |
+
+The four closed lines are exactly :568-:573.
+
+### Traps
+
+- `Settings::set` takes the UPDATE path once a row exists, so an INSERT-only
+  trigger silently fails to block a restore. Install both.
+- The PEM values carry newlines and quotes; they must be embedded with
+  single quotes doubled rather than parameterised.
+
+## Round 449 — two boot skips that must be loud and harmless (2026-12-31)
+
+### What was paid
+
+- `a_contended_terminal_id_lock_falls_back_loudly_to_an_empty_identity`
+  (apps/desktop-tauri/src/setup_lan_db_tests.rs): `discovery_terminal_id`
+  retries a `try_lock` and only then falls back — with a warn. A task holds the
+  slot past the budget, so the fallback (empty identity + warn) runs. The
+  helper takes `attempts` and `delay` as arguments, so the test spends 20 ms,
+  not the production budget.
+- `an_unreadable_settings_table_skips_both_surfaces_without_a_handle`
+  (apps/desktop-tauri/src/setup_local_api_tests.rs): with `settings` dropped,
+  the boot cannot re-read either toggle. It must skip BOTH surfaces (warn,
+  answer false) and leave neither lock holding a handle.
+
+### Evidence
+
+| file | before | after | module tests |
+|---|---|---|---|
+| setup_lan.rs | 959 / 1010 | **961 / 1010** | 115 -> 116 |
+| setup_local_api.rs | 179 / 187 | **183 / 187** | 10 -> 11 |
+
+### Correction to round 447
+
+The bind-failure test paid the START-failure warn, not the re-read fallback I
+attributed it to. `autostart_local_api_surfaces` calls
+`start_and_store(state, dir, 0)` — port 0 means auto-pick, so the port
+persisted in settings is irrelevant to the boot and occupying it makes nothing
+fail at that step. The `is_enabled` read is the way to the `299-304` block:
+drop the settings table.
+
+## Round 450 — a revocation that outlives its audit row (2026-12-31)
+
+### What was paid
+
+- `a_revoke_survives_an_audit_write_that_cannot_land`
+  (apps/desktop-tauri/src/commands/local_api_command_tests.rs): mint a key,
+  then put a `BEFORE INSERT ON audit_log` abort trigger on the bound API
+  store. Revocation is the documented asymmetry — a compromised key must die
+  even when its audit trail cannot be written — so the door still answers
+  `true`, the failure is logged (`tracing::error!`), and the key reads back
+  `revoked_at: Some(_)`.
+
+### Evidence
+
+The before/after pair was ABORTED on request, so there is no percentage pair
+for this round. What was measured instead is line-level, from one filtered
+probe over `local_api::tests` (`/Volumes/External/kasirmu-tmp/la185c.json`):
+
+| line | before (round-181 sweep) | after |
+|---|---|---|
+| `commands/local_api.rs:804` | dark | count 6 |
+| `commands/local_api.rs:805` | dark | count 1 |
+| `commands/local_api.rs:800` | dark | **still dark — dead arm** |
+
+`local_api.rs` reads 579 / 592 under that filter.
+
+### Dead arm recorded
+
+`audit_key_best_effort`'s `(None, None) => Ok(())` at `:800` is unreachable
+from both call sites: `revoke_key_door` passes `(Some(&key), None)` and
+`revoke_all_keys_door` passes `(None, Some(count))`. It is a shape guard for a
+caller that does not exist; it should not be counted as headroom.

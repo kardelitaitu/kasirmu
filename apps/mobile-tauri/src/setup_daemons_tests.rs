@@ -97,6 +97,47 @@ fn prune_expired_sessions_with_nothing_expired_removes_nothing() {
     assert_eq!(store.len(), 1);
 }
 
+#[test]
+fn sweep_expired_sessions_recovers_a_poisoned_store_to_prune() {
+    // Pruning is a removal path: it must recover from lock poison
+    // like the state removal paths, not skip every cycle forever
+    // (std RwLock poison never clears on its own, so skipping
+    // leaves expired sessions in the store for the process life).
+    // Recovery cannot grant access -- it only drops expired
+    // entries -- and the poison must NOT be cleared, so session
+    // resolution keeps failing closed on the same store.
+    let store = std::sync::Arc::new(std::sync::RwLock::new(HashMap::from([
+        ("expired".to_string(), session(Some(1))),
+        ("live".to_string(), session(Some(i64::MAX))),
+        ("never".to_string(), session(None)),
+    ])));
+    let writer = std::sync::Arc::clone(&store);
+    let poisoner = std::thread::spawn(move || {
+        let _guard = writer.write().expect("a fresh lock is unpoisoned");
+        panic!("poison the session store");
+    });
+    assert!(poisoner.join().is_err(), "the writer panicked on purpose");
+    assert!(store.write().is_err(), "precondition: store is poisoned");
+
+    assert_eq!(
+        sweep_expired_sessions(&store),
+        1,
+        "a poisoned store must still prune its expired sessions"
+    );
+    {
+        let guard = store
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!guard.contains_key("expired"));
+        assert!(guard.contains_key("live"));
+        assert!(guard.contains_key("never"));
+    }
+    assert!(
+        store.write().is_err(),
+        "recovery must not clear the poison: resolution stays closed"
+    );
+}
+
 /// The tablet must run the ledger prune loop like the desktop
 /// shell: `start_prune_task` archives stock movements past the
 /// 90-day retention window (ADR #6 Q4 / P-1), and nothing else on
@@ -172,4 +213,20 @@ async fn second_sync_wakeup_install_replaces_the_first() {
 #[test]
 fn nudge_sync_daemon_without_an_installed_hook_is_a_no_op() {
     crate::nudge_sync_daemon();
+}
+
+/// Every daemon captures the handle it needs (session store, db)
+/// at configure time via `state()`, per the module invariant.
+/// If setup ordering ever regresses so state is not yet managed,
+/// configure must fail loudly at boot — the old per-tick
+/// `try_state()` sweeps instead skipped silently every cycle,
+/// leaving memo/audit/trash/chain daemons dead for the process
+/// life with no log line.
+#[test]
+#[should_panic]
+fn configure_without_managed_state_fails_loudly_at_boot() {
+    let mut app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    let _ = configure(&mut app);
 }

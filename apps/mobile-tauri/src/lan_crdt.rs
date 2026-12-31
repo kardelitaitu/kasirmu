@@ -43,6 +43,26 @@ pub(crate) fn run_crdt_delta<E>(
     }
 }
 
+/// Judge a batch against the store tenant as READ, not as defaulted.
+///
+/// `crdt_batch_belongs_to_store` treats an unstamped store as legacy
+/// and applies any single-tenant batch. Flattening a failed
+/// `license.tenant_id` read to `None` therefore read a database
+/// error as "never stamped" and applied another tenant's batch to
+/// this store (and into its outbox). An unreadable tenant is not an
+/// absent one: the error propagates and the caller refuses the
+/// batch, exactly as an unreadable LAN key refuses the dial.
+pub(crate) fn crdt_batch_belongs_or_refuse<'a, E>(
+    store_tenant_read: Result<Option<String>, E>,
+    item_tenants: impl IntoIterator<Item = &'a str>,
+) -> Result<bool, E> {
+    let store_tenant = store_tenant_read?;
+    Ok(foundation::identity::crdt_batch_belongs_to_store(
+        store_tenant.as_deref(),
+        item_tenants,
+    ))
+}
+
 #[cfg(test)]
 #[path = "lan_crdt_tests.rs"]
 mod tests;

@@ -555,6 +555,22 @@ fn uplink_rate_limiter_allows_burst_then_refills() {
         assert!(limiter.allow_at(t1), "refilled line {i} must pass");
     }
     assert!(!limiter.allow_at(t1), "refill must not exceed the rate");
+    // The refill rate is exact, not approximate: two seconds after a
+    // full drain exactly 40 lines pass. A 20.5/s rate would pass the
+    // one-second checks above (the half token never spends alone)
+    // and only show here, where the fractions sum to a whole line.
+    let mut limiter = UplinkRateLimiter::new(t0);
+    for _ in 0..120 {
+        assert!(limiter.allow_at(t0));
+    }
+    let t_2s = t0 + std::time::Duration::from_secs(2);
+    for i in 0..40 {
+        assert!(
+            limiter.allow_at(t_2s),
+            "two-second refill line {i} must pass"
+        );
+    }
+    assert!(!limiter.allow_at(t_2s), "refill must be exactly 20/s");
     // Idle time cannot bank more than one burst.
     let t2 = t1 + std::time::Duration::from_secs(3600);
     let mut allowed = 0;
@@ -667,6 +683,19 @@ fn discover_station_cap_keeps_the_first_entries_in_order() {
         sub.station_ids, stations,
         "the entry past the cap is the one dropped"
     );
+
+    // Dropped entries do not consume cap slots: empty and oversized
+    // spellings ahead of a full valid list leave every valid station
+    // bound (filter first, then take — the client twin in
+    // build_discover_str is pinned the same way). Taking the cap
+    // first would silently unbind the last valid stations.
+    let mut junk_first = vec![String::new(), "s".repeat(MAX_STATION_ID_LEN + 1)];
+    junk_first.extend(stations.iter().cloned());
+    let sub = subscription_from_discover(junk_first, None).expect("subscription");
+    assert_eq!(
+        sub.station_ids, stations,
+        "junk entries ahead of the cap must not displace valid stations"
+    );
 }
 
 #[test]
@@ -683,6 +712,19 @@ fn fuzz_discover_seam_matches_phase_one_refusals() {
     let subscription = subscription.expect("station + device bind a subscription");
     assert_eq!(subscription.device_id.as_deref(), Some("tablet-1"));
     assert_eq!(subscription.station_ids, vec!["grill".to_string()]);
+
+    // The two opt-ins are distinct fields, not a pair that can be
+    // transposed: asymmetric spellings must come back as sent.
+    let (want_queue, want_tables, _) =
+        fuzz_parse_discover_msg(r#"{"op":"discover","want_queue":true,"want_tables":false}"#)
+            .expect("queue-only discover parses");
+    assert!(want_queue, "want_queue must read the want_queue field");
+    assert!(!want_tables, "want_tables must read the want_tables field");
+    let (want_queue, want_tables, _) =
+        fuzz_parse_discover_msg(r#"{"op":"discover","want_queue":false,"want_tables":true}"#)
+            .expect("tables-only discover parses");
+    assert!(!want_queue, "want_queue must read the want_queue field");
+    assert!(want_tables, "want_tables must read the want_tables field");
 
     let (want_queue, want_tables, subscription) =
         fuzz_parse_discover_msg(r#"{"op":"discover"}"#).expect("legacy discover parses");

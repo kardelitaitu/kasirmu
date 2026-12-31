@@ -15,8 +15,10 @@
 /// fired for a genuine event -- and fired spuriously for any payload
 /// merely mentioning the string (a product name, a note). Classify by
 /// an explicit tag when a producer sends one, otherwise by the
-/// payload shape each producer actually emits; anything else,
-/// including malformed JSON, is Other and emits nothing.
+/// payload shape each producer actually emits -- and a tagged
+/// payload must still pass that shape, since a tag on a cleartext
+/// line authenticates nothing. Anything else, including malformed
+/// JSON, is Other and emits nothing.
 pub(crate) enum RawLanEvent {
     CourseFired(serde_json::Value),
     SaleCompleted,
@@ -35,13 +37,23 @@ pub(crate) fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
     // recognised `event` tag, just as an unrecognised tag already
     // falls through to shape classification below. A recognised
     // `type` still wins over a conflicting `event`.
-    for key in ["type", "event"] {
-        match obj.get(key).and_then(|v| v.as_str()) {
-            Some("order.course_fired") => return RawLanEvent::CourseFired(value),
-            Some("sale.completed") => return RawLanEvent::SaleCompleted,
-            _ => {}
-        }
-    }
+    //
+    // A tag names the event, it does not authenticate the payload:
+    // raw LAN lines are cleartext, so any device on the store
+    // network can add a tag to a malformed payload. A recognised
+    // tag therefore selects which producer shape the payload must
+    // pass, never bypasses it -- otherwise every shape refusal
+    // below is defeated by adding `type`, and a control-char id or
+    // impossible qty rides verbatim into the tablet UI. A tagged
+    // payload matching only the other kind is Other, not
+    // reclassified by shape.
+    let tagged =
+        ["type", "event"]
+            .iter()
+            .find_map(|key| match obj.get(*key).and_then(|v| v.as_str()) {
+                Some(tag @ ("order.course_fired" | "sale.completed")) => Some(tag),
+                _ => None,
+            });
     // Shape fields must look like what the producers emit (UUID/cart
     // id, canonical course name, ISO currency code): unpadded,
     // non-blank and control-free, so a malformed id never rides the
@@ -50,25 +62,26 @@ pub(crate) fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
     if !clean_field("sale_id") {
         return RawLanEvent::Other;
     }
-    if clean_field("course_id")
+    let course_shape = clean_field("course_id")
         && valid_items(obj.get("items"), false)
-        && valid_course_optionals(obj)
-    {
-        return RawLanEvent::CourseFired(value);
-    }
+        && valid_course_optionals(obj);
     // `total_minor` is an `i64` of minor units on the producer: a
     // negative, fractional, float-spelled or out-of-range total is a
     // shape no sale emits and must not fire the refresh.
-    if valid_items(obj.get("line_items"), true)
+    let sale_shape = valid_items(obj.get("line_items"), true)
         && obj
             .get("total_minor")
             .and_then(|v| v.as_i64())
             .is_some_and(|total| total >= 0)
-        && clean_field("currency")
-    {
-        return RawLanEvent::SaleCompleted;
+        && clean_field("currency");
+    match tagged {
+        Some("order.course_fired") if course_shape => RawLanEvent::CourseFired(value),
+        Some("sale.completed") if sale_shape => RawLanEvent::SaleCompleted,
+        Some(_) => RawLanEvent::Other,
+        None if course_shape => RawLanEvent::CourseFired(value),
+        None if sale_shape => RawLanEvent::SaleCompleted,
+        None => RawLanEvent::Other,
     }
-    RawLanEvent::Other
 }
 
 /// An identity field as producers emit it: a non-blank, unpadded,

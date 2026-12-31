@@ -288,7 +288,8 @@ object QrisNotificationParser {
     // keywords and read as money arriving, auto-confirming a
     // pending sale against money that left. The destination
     // decides: an outgoing verb/noun (transfer/pembayaran/bayar/
-    // kirim/terkirim/dibayarkan, payment/paid/sent/send/pay)
+    // kirim and their passive dibayar/dikirim/terkirim forms,
+    // payment/paid/sent/send/pay)
     // followed within the clause by ke/kepada/to a named other
     // party refuses (the clause window may cross figure-internal
     // dots, "50.000", but not a sentence stop), as do
@@ -309,8 +310,9 @@ object QrisNotificationParser {
         """\b(?:dana|uang|saldo)\s+keluar\b""" +
             """|\bpayment\s+sent\b""" +
             """|\b(?:transfer|ditransfer|mentransfer|pembayaran|""" +
-            """bayar(?:kan)?|membayar(?:kan)?|dibayarkan|""" +
-            """kirim(?:kan)?|mengirim(?:kan)?|terkirim|""" +
+            """bayar(?:kan)?|membayar(?:kan)?|dibayar|dibayarkan|""" +
+            """kirim(?:kan)?|mengirim(?:kan)?|dikirim(?:kan)?|""" +
+            """terkirim|""" +
             """payment|paid|sent|send|pay)\b""" +
             """(?:[^.;\n]|\.(?=\d|\s\d)){0,80}?""" +
             """\b(?:kepada|ke|to)\s+""" +
@@ -372,8 +374,10 @@ object QrisNotificationParser {
     // refused below too; you/your receiving and destinations
     // naming the owner's own account (ke rekening anda, credited
     // to your account) do not match and still parse. The Rust
-    // twin does not carry these alternatives yet -- port owed
-    // there; never relax this side to match it. A pattern,
+    // twin carries the same alternatives in code
+    // (is_outgoing_payment), graded word for word by the parity
+    // gate; never relax this side to match a weaker twin. A
+    // pattern,
     // not REJECT_KEYWORDS entries, for the same parity reason as
     // TOP_UP_REGEX: that list is graded phrase for phrase against
     // the Rust twin, which carries these same patterns in code
@@ -562,6 +566,22 @@ object QrisNotificationParser {
      * `Rp 50,50` -> 5050) inflates the amount a hundredfold.
      */
     fun extractAmount(text: String): Long? {
+        val candidates = collectAmountCandidates(text)
+        if (candidates.isEmpty()) return null
+        var amount: Long? = null
+        for ((index, candidate) in candidates.withIndex()) {
+            if (isNonPaymentFigure(text, candidates, index)) continue
+            val value = paymentCandidateValue(text, candidate) ?: return null
+            when {
+                amount == null -> amount = value
+                amount != value -> return null
+            }
+        }
+        return amount
+    }
+
+    /** Every Rp/IDR figure in [text], deduplicated by digit span, in order. */
+    private fun collectAmountCandidates(text: String): List<AmountCandidate> {
         val found = mutableListOf<AmountCandidate>()
         for ((regex, forceSigned) in listOf(
             IDR_PREFIX_REGEX to false,
@@ -570,46 +590,52 @@ object QrisNotificationParser {
         )) {
             for (match in regex.findAll(text)) {
                 val group = match.groups[1] ?: continue
-                val attachedSign = text.getOrNull(match.range.first - 1)
-                    ?.let { it == '-' || it == '\u2212' } ?: false
+                val attachedSign = hasAttachedSign(text, match.range.first)
                 if (found.none { it.span == group.range }) {
                     found.add(AmountCandidate(group.range, forceSigned || attachedSign))
                 }
             }
         }
-        if (found.isEmpty()) return null
-        val candidates = found.sortedWith(
-            compareBy({ it.span.first }, { it.span.last }))
+        return found.sortedWith(compareBy({ it.span.first }, { it.span.last }))
+    }
 
-        var amount: Long? = null
-        for ((index, candidate) in candidates.withIndex()) {
-            if (isNonPaymentFigure(text, candidates, index)) continue
-            if (candidate.signed) {
-                // Money leaving must never read as a payment received.
-                return null
-            }
-            val rest = text.substring(candidate.span.last + 1)
-            if (MULTIPLIER_SUFFIX_REGEX.find(rest)?.range?.first == 0) {
-                // Abbreviated figure: digits alone are not the amount.
-                return null
-            }
-            if (SPACE_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
-                SEPARATOR_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
-                hasSpaceGroupedPrefix(text, candidate.span)
-            ) {
-                // Space- or separator-grouped figure: the captured
-                // group alone is not the amount.
-                return null
-            }
-            // A malformed/fractional payment figure poisons the extraction:
-            // falling back to another figure would be guessing.
-            val value = parseIdrAmountString(text.substring(candidate.span)) ?: return null
-            when {
-                amount == null -> amount = value
-                amount != value -> return null
-            }
+    /**
+     * The whole-rupiah value of one payment candidate, or null when the
+     * figure poisons the extraction: signed (money leaving), abbreviated,
+     * space/separator-grouped, malformed or fractional -- the captured
+     * digits alone are not the amount, and guessing another figure
+     * would risk confirming the wrong sale.
+     */
+    private fun paymentCandidateValue(text: String, candidate: AmountCandidate): Long? {
+        if (candidate.signed) return null
+        val rest = text.substring(candidate.span.last + 1)
+        if (MULTIPLIER_SUFFIX_REGEX.find(rest)?.range?.first == 0) return null
+        if (SPACE_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            SEPARATOR_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            hasSpaceGroupedPrefix(text, candidate.span)
+        ) {
+            return null
         }
-        return amount
+        return parseIdrAmountString(text.substring(candidate.span))
+    }
+
+    /**
+     * Whether a sign is attached to the figure whose match starts at
+     * [matchStart], possibly with invisible format characters
+     * between sign and figure (`-\u200BRp 50.000`,
+     * `-\u200D50.000 Rp`, unicode minus included). The format
+     * characters are invisible, so the figure still reads as
+     * negative -- money leaving -- and checking only the
+     * immediately preceding character let such a debit figure
+     * parse as money arriving and auto-confirm a pending sale.
+     * Whitespace between sign and figure stays a spaced dash
+     * (punctuation, not a sign), so the lookback skips format
+     * characters only, never whitespace.
+     */
+    private fun hasAttachedSign(text: String, matchStart: Int): Boolean {
+        var index = matchStart - 1
+        while (index >= 0 && text[index] in FORMAT_CHARS) index--
+        return index >= 0 && (text[index] == '-' || text[index] == '\u2212')
     }
 
     /**

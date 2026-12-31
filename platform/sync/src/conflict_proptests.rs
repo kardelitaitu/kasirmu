@@ -734,3 +734,131 @@ proptest! {
         prop_assert_eq!(&grouped.payload, &want_payload);
     }
 }
+
+// ── 8. A respelled replay is the same fact, not a second delta ──────
+//
+// A relay that re-serialises through a float-typed layer (or PG
+// `jsonb`, which reorders keys) respells a leaf: `10` comes back as
+// `10.0`, keys in another order. The pull applier and the ADR-78
+// effect key already treat that as the same fact — both dedupe on a
+// canonical form (sorted keys, integral floats folded to the integer
+// they equal). The merge walk must agree: if `resolve_stock_crdt`
+// dedupes on the verbatim serialisation, merging a delta with its
+// own respelled replay carries the fact TWICE in the winner, so the
+// merge is not idempotent under respelling and two replicas that
+// merged the same pair through different relays hold different
+// winner payloads for one union. Downstream canonical dedupe saves
+// the applied total today; the winner itself must not carry a
+// duplicate fact for any present or future consumer to apply.
+
+/// The leaf slots a merged winner carries, in slot order.
+fn winner_leaf_slots(payload: &str) -> Vec<Value> {
+    let value: Value = serde_json::from_str(payload).expect("winner payload is JSON");
+    let mut slots = Vec::new();
+    for key in ["local", "remote"] {
+        if let Some(side) = value.get(key) {
+            slots.push(side.clone());
+        }
+    }
+    if let Some(extra) = value.get("extra").and_then(|e| e.as_array()) {
+        slots.extend(extra.iter().cloned());
+    }
+    slots
+}
+
+#[test]
+fn crdt_merge_collapses_a_respelled_replay_of_the_same_delta() {
+    let plain = stock_item(r#"{"sku":"A","delta":10,"location_id":"L1"}"#.into(), 1, 0);
+    // Same fact after a float-typed relay: integral float spelling,
+    // keys reordered.
+    let respelled = stock_item(
+        r#"{"location_id":"L1","delta":10.0,"sku":"A"}"#.into(),
+        1,
+        0,
+    );
+    for merged in [
+        resolve_stock_crdt(&plain, &respelled).winner,
+        resolve_stock_crdt(&respelled, &plain).winner,
+    ] {
+        assert_eq!(
+            winner_leaf_slots(&merged.payload).len(),
+            1,
+            "a respelled replay must collapse to the one fact it is: {}",
+            merged.payload
+        );
+        // Re-merging the winner with the replay again is absorbed too.
+        let again = resolve_stock_crdt(&merged, &respelled).winner;
+        assert_eq!(winner_leaf_slots(&again.payload).len(), 1);
+    }
+
+    // `-0.0` is the same zero the producer wrote as `0`.
+    let zero = stock_item(r#"{"sku":"A","delta":0,"location_id":"L1"}"#.into(), 1, 0);
+    let neg_zero = stock_item(
+        r#"{"sku":"A","delta":-0.0,"location_id":"L1"}"#.into(),
+        1,
+        0,
+    );
+    assert_eq!(
+        winner_leaf_slots(&resolve_stock_crdt(&zero, &neg_zero).winner.payload).len(),
+        1,
+        "-0.0 and 0 are one fact"
+    );
+
+    // Distinct quantities never collapse, however they are spelled:
+    // a different integral float, and a large integer against the
+    // nearest float (folding must not merge two different deltas).
+    let eleven = stock_item(
+        r#"{"sku":"A","delta":11.0,"location_id":"L1"}"#.into(),
+        1,
+        0,
+    );
+    assert_eq!(
+        winner_leaf_slots(&resolve_stock_crdt(&plain, &eleven).winner.payload).len(),
+        2,
+        "10 and 11.0 are two movements"
+    );
+    let big = stock_item(
+        r#"{"sku":"A","delta":9007199254740993,"location_id":"L1"}"#.into(),
+        1,
+        0,
+    );
+    let big_float = stock_item(
+        r#"{"sku":"A","delta":9007199254740992.0,"location_id":"L1"}"#.into(),
+        1,
+        0,
+    );
+    assert_eq!(
+        winner_leaf_slots(&resolve_stock_crdt(&big, &big_float).winner.payload).len(),
+        2,
+        "9007199254740993 and its float neighbour are different deltas"
+    );
+}
+
+proptest! {
+    /// For any generated leaf, merging it with its float-respelled
+    /// replay — in either argument order — carries the fact once.
+    #[test]
+    fn crdt_merge_absorbs_a_respelled_replay_of_any_leaf(
+        leaf in stock_leaf(),
+    ) {
+        let value: Value = serde_json::from_str(&leaf).expect("generated leaf is JSON");
+        let delta = value["delta"].as_i64().expect("leaf carries a delta");
+        let respelled = format!(
+            r#"{{"location_id":"L1","delta":{delta}.0,"sku":{}}}"#,
+            value["sku"]
+        );
+        let plain = stock_item(leaf, 1, 0);
+        let replay = stock_item(respelled, 1, 0);
+        for merged in [
+            resolve_stock_crdt(&plain, &replay).winner,
+            resolve_stock_crdt(&replay, &plain).winner,
+        ] {
+            prop_assert_eq!(
+                winner_leaf_slots(&merged.payload).len(),
+                1,
+                "respelled replay doubled the fact: {}",
+                merged.payload
+            );
+        }
+    }
+}

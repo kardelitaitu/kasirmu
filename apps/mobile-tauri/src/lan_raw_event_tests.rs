@@ -31,27 +31,37 @@ fn assert_other(raw: &str) {
     }
 }
 
-/// An explicit `type` tag classifies on its own, and the CourseFired
-/// payload is carried through verbatim for the KDS emit.
+/// An explicit `type` tag on a genuine producer-shaped payload
+/// classifies as CourseFired, and the payload is carried through
+/// verbatim for the KDS emit. (A tag alone no longer classifies:
+/// see `tagged_payload_with_malformed_shape_is_other`.)
 #[test]
 fn explicit_type_tag_course_fired_carries_payload() {
-    let value = assert_course_fired(r#"{"type":"order.course_fired","sale_id":"s-1"}"#);
+    let value = assert_course_fired(
+        r#"{"type":"order.course_fired","sale_id":"s-1","course_id":"main","items":[]}"#,
+    );
     assert_eq!(value["sale_id"], "s-1");
     assert_eq!(value["type"], "order.course_fired");
 }
 
-/// An explicit `type` tag classifies a sale completion even without the
-/// shape fields the untagged path requires.
+/// An explicit `type` tag on a genuine producer-shaped payload
+/// classifies as a sale completion.
 #[test]
 fn explicit_type_tag_sale_completed() {
-    assert_sale_completed(r#"{"type":"sale.completed"}"#);
+    assert_sale_completed(
+        r#"{"type":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
+    );
 }
 
 /// The `event` key is the fallback tag when `type` is absent.
 #[test]
 fn explicit_event_tag_classifies_both_kinds() {
-    assert_course_fired(r#"{"event":"order.course_fired"}"#);
-    assert_sale_completed(r#"{"event":"sale.completed"}"#);
+    assert_course_fired(
+        r#"{"event":"order.course_fired","sale_id":"s-1","course_id":"main","items":[]}"#,
+    );
+    assert_sale_completed(
+        r#"{"event":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
+    );
 }
 
 /// The genuine untagged CourseFired shape: non-blank sale and course ids
@@ -163,10 +173,20 @@ fn unrelated_object_is_other() {
 /// still wins over a conflicting `event`.
 #[test]
 fn unrecognised_type_does_not_mask_event_tag() {
-    assert_sale_completed(r#"{"type":7,"event":"sale.completed"}"#);
-    assert_course_fired(r#"{"type":null,"event":"order.course_fired","sale_id":"s-1"}"#);
-    assert_sale_completed(r#"{"type":"pos.event","event":"sale.completed"}"#);
-    assert_course_fired(r#"{"type":"order.course_fired","event":"sale.completed"}"#);
+    assert_sale_completed(
+        r#"{"type":7,"event":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
+    );
+    assert_course_fired(
+        r#"{"type":null,"event":"order.course_fired","sale_id":"s-1","course_id":"main","items":[]}"#,
+    );
+    assert_sale_completed(
+        r#"{"type":"pos.event","event":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
+    );
+    // A recognised `type` wins over a conflicting `event`: the
+    // course tag selects the course shape, which this payload has.
+    assert_course_fired(
+        r#"{"type":"order.course_fired","event":"sale.completed","sale_id":"s-1","course_id":"main","items":[]}"#,
+    );
 }
 
 /// The untagged sale shape is a heuristic match against the producer's
@@ -306,5 +326,42 @@ fn course_shape_with_malformed_optional_fields_is_other() {
     );
     assert_course_fired(
         r#"{"sale_id":"s-1","store_id":"store-1","course_id":"main","display_number":42,"items":[]}"#,
+    );
+}
+
+/// An explicit tag names the event, it does not authenticate the
+/// payload: raw LAN lines are cleartext, so any device on the store
+/// network can add `type`/`event` to a malformed payload. A tagged
+/// payload must therefore pass the same producer-shape gate as an
+/// untagged one -- otherwise every shape refusal above is bypassed
+/// by adding the tag, and a control-char id or impossible qty rides
+/// verbatim into the tablet UI. A tag whose payload matches only the
+/// other kind is likewise Other: the tag selects the shape, it does
+/// not fall through to the opposite classification.
+#[test]
+fn tagged_payload_with_malformed_shape_is_other() {
+    assert_other(
+        r#"{"type":"order.course_fired","sale_id":"s\u0001-1","course_id":"main","items":[]}"#,
+    );
+    assert_other(
+        r#"{"type":"order.course_fired","sale_id":"s-1","course_id":"main","items":[{"sku":"SKU-1","qty":-1,"name":"Soup"}]}"#,
+    );
+    assert_other(r#"{"event":"order.course_fired"}"#);
+    assert_other(
+        r#"{"type":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":-1,"currency":"IDR"}"#,
+    );
+    assert_other(r#"{"type":"sale.completed"}"#);
+    // Tag selects its own shape: a sale-shaped payload tagged as a
+    // course (and vice versa) is not reclassified by shape.
+    assert_other(
+        r#"{"type":"order.course_fired","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
+    );
+    assert_other(r#"{"type":"sale.completed","sale_id":"s-1","course_id":"main","items":[]}"#);
+    // A tagged payload in genuine producer shape still classifies.
+    assert_course_fired(
+        r#"{"type":"order.course_fired","sale_id":"s-1","course_id":"main","items":[]}"#,
+    );
+    assert_sale_completed(
+        r#"{"event":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
     );
 }

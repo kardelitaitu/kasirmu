@@ -656,6 +656,43 @@ fn configure_does_not_report_the_prune_launcher_as_a_dead_daemon() {
     );
 }
 
+/// A deliberate image-push disable (no/relative cache dir) is not a
+/// daemon death: registering a future that returns immediately makes
+/// the watchdog log `image push exited unexpectedly` on every boot
+/// and puts a healthy disable in the dead set, masking a real death.
+/// The disable decision must happen before registration, while an
+/// absolute dir still registers the long-running scheduler.
+#[test]
+fn image_push_disable_is_not_registered_as_a_dead_daemon() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let registry = platform_startup::daemon_registry();
+    let db = || std::sync::Arc::new(tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db()));
+    let before = registry.state("image push");
+    start_image_push(db(), Err::<PathBuf, _>("no app cache dir"));
+    start_image_push(db(), Ok::<_, &str>(PathBuf::from("relative/cache")));
+    // Give a wrongly-registered watchdog time to flip the entry; a
+    // correct disable never touches the registry at all.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while registry.state("image push") != platform_startup::DaemonState::ExitedUnexpectedly
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        registry.state("image push"),
+        before,
+        "a deliberate image-push disable must not register as an exited daemon"
+    );
+    start_image_push(db(), Ok::<_, &str>(std::env::temp_dir()));
+    assert_eq!(
+        registry.state("image push"),
+        platform_startup::DaemonState::Running,
+        "an absolute cache dir must still register the scheduler daemon"
+    );
+}
+
 // ── memo daemon phase 1 (round 397) ────────────────────────────────────
 //
 // The three local sweeps and the outbound snapshot used to live inside a
@@ -1155,5 +1192,37 @@ async fn trash_purge_tick_is_quiet_on_an_empty_trash_and_reports_a_missing_table
     assert!(
         trash_purge_tick(&db).await.is_err(),
         "a missing table is reported so the loop can log and retry"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_one_is_idle_when_the_snapshot_cannot_be_read() {
+    // A store whose memos table is gone cannot produce a push snapshot: the
+    // tick logs and answers None rather than pushing an empty list over the
+    // wire, which a peer would read as "nothing to sync".
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE memos").expect("drop memos");
+    }
+    assert!(
+        memo_sweep_phase_one(&db, NOW).await.is_none(),
+        "an unreadable snapshot is a skipped tick, not an empty push"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_one_is_idle_when_the_sync_config_cannot_be_read() {
+    // Same rule for the other input: with the settings table gone the tick
+    // cannot know where to push, so it stays idle instead of guessing.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE settings")
+            .expect("drop settings");
+    }
+    assert!(
+        memo_sweep_phase_one(&db, NOW).await.is_none(),
+        "an unreadable sync config is a skipped tick"
     );
 }

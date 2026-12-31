@@ -331,7 +331,10 @@ fn failure_next_attempt_never_before_backoff_at_sub_ms_now() {
     // A fresh claim first: record_outcome only transitions a
     // row still in `delivering`.
     f.store
-        .execute("UPDATE webhook_deliveries SET status='delivering'", [])
+        .execute(
+            "UPDATE webhook_deliveries SET status='delivering', attempts=1",
+            [],
+        )
         .unwrap();
     let t = now() + chrono::Duration::milliseconds(123);
     record_outcome(&f.global, &f.store, "store-1", &claimed, &outcome, t).unwrap();
@@ -1281,6 +1284,7 @@ fn fabricated_claim(f: &Fixture, window_started_at: DateTime<Utc>) -> Claimed {
         event_type: "sale.completed".to_string(),
         body: "{}".to_string(),
         attempts: 1,
+        lease_until: None,
         window_started_at: ts(window_started_at),
     }
 }
@@ -1305,7 +1309,10 @@ async fn record_outcome_aged_failure_dead_letters_with_code() {
     let mut claimed = fabricated_claim(&f, now() - chrono::Duration::days(8));
     claimed.delivery_id = delivery_id;
     f.store
-        .execute("UPDATE webhook_deliveries SET status='delivering'", [])
+        .execute(
+            "UPDATE webhook_deliveries SET status='delivering', attempts=1",
+            [],
+        )
         .unwrap();
     let outcome = SendOutcome::Transport { code: "timeout" };
     let (d, failed, dead) =
@@ -1411,7 +1418,10 @@ async fn gone_410_for_deleted_endpoint_still_dead_letters() {
     let mut claimed = fabricated_claim(&f, now());
     claimed.delivery_id = delivery_id;
     f.store
-        .execute("UPDATE webhook_deliveries SET status='delivering'", [])
+        .execute(
+            "UPDATE webhook_deliveries SET status='delivering', attempts=1",
+            [],
+        )
         .unwrap();
     crate::webhooks::delete_on(&f.global, "store-1", &f.endpoint_id).unwrap();
     let outcome = SendOutcome::HttpFailure {
@@ -1897,4 +1907,96 @@ fn stale_outcome_never_resurrects_a_row_another_worker_finished() {
     .unwrap();
     assert_eq!((delivered, failed, dead), (0, 0, 0));
     assert_eq!(delivery_status(&f.store).0, "cancelled");
+}
+
+#[test]
+fn stale_outcome_never_overwrites_a_reclaimed_delivery() {
+    // Twin of the finished-row case above: worker A's lease
+    // expires mid-send, worker B reclaims AND re-claims the row
+    // (status back to `delivering`, attempts bumped, fresh
+    // lease) and is still in flight when A's late outcome
+    // lands. Status alone cannot tell the claims apart: A's
+    // failure must not flip B's live claim to `pending` (which
+    // would discard B's success and send a third time), and
+    // A's late 410 must not dead-letter B's claim or disable
+    // the endpoint under it.
+    let f = fixture();
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+    fan_out(&f.global, &f.store, "store-1", now()).unwrap();
+    let claimed_a = claim(&f.global, &f.store, "store-1", &cfg(), now(), None).unwrap();
+    assert_eq!(claimed_a.len(), 1);
+    // B reclaims the expired lease and re-claims for attempt 2.
+    f.store
+        .execute(
+            "UPDATE webhook_deliveries SET status='delivering', attempts=2, \
+             lease_until=?1 WHERE id=?2",
+            rusqlite::params![
+                ts(now() + chrono::Duration::seconds(120)),
+                claimed_a[0].delivery_id
+            ],
+        )
+        .unwrap();
+    let (delivered, failed, dead) = record_outcome(
+        &f.global,
+        &f.store,
+        "store-1",
+        &claimed_a[0],
+        &SendOutcome::HttpFailure {
+            status: 500,
+            retry_after: None,
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!((delivered, failed, dead), (0, 0, 0));
+    let (status, attempts, _) = delivery_status(&f.store);
+    assert_eq!(status, "delivering");
+    assert_eq!(attempts, 2);
+
+    // Twin: A's late 410 against B's live claim.
+    let (delivered, failed, dead) = record_outcome(
+        &f.global,
+        &f.store,
+        "store-1",
+        &claimed_a[0],
+        &SendOutcome::HttpFailure {
+            status: 410,
+            retry_after: None,
+        },
+        now(),
+    )
+    .unwrap();
+    assert_eq!((delivered, failed, dead), (0, 0, 0));
+    assert_eq!(delivery_status(&f.store).0, "delivering");
+    let endpoint = crate::webhooks::get_on(&f.global, "store-1", &f.endpoint_id)
+        .unwrap()
+        .unwrap();
+    assert!(endpoint.active);
+
+    // Each identity half alone must refuse: same attempts as A
+    // (a requeue reset the counter) under a different lease,
+    // then A's exact lease under a bumped attempt count.
+    for (attempts, lease) in [
+        (1, ts(now() + chrono::Duration::seconds(120))),
+        (2, ts(now() + chrono::Duration::seconds(60))),
+    ] {
+        f.store
+            .execute(
+                "UPDATE webhook_deliveries SET status='delivering', attempts=?1, \
+                 lease_until=?2 WHERE id=?3",
+                rusqlite::params![attempts, lease, claimed_a[0].delivery_id],
+            )
+            .unwrap();
+        let (delivered, failed, dead) = record_outcome(
+            &f.global,
+            &f.store,
+            "store-1",
+            &claimed_a[0],
+            &SendOutcome::Delivered { status: 200 },
+            now(),
+        )
+        .unwrap();
+        assert_eq!((delivered, failed, dead), (0, 0, 0));
+        assert_eq!(delivery_status(&f.store).0, "delivering");
+    }
 }

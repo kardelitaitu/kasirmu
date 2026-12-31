@@ -80,15 +80,21 @@ impl RoundingMode {
     /// the remainder reaches half the divisor; the plainer
     /// `(numerator + divisor/2) / divisor` truncates toward zero, which
     /// understates a negative quotient by one whenever its fraction
-    /// exceeds one half (`-7 / 10` gave `0`, not `-1`). `divisor` must be
-    /// strictly positive.
+    /// exceeds one half (`-7 / 10` gave `0`, not `-1`).
     ///
-    /// Returns `None` if the intermediate `numerator + divisor/2` would
-    /// overflow `i64` (the historical fail-closed boundary, kept so a
-    /// near-`i64::MAX` tax base still refuses rather than succeeding).
+    /// Returns `None` for a non-positive `divisor` — a tax denominator
+    /// (`10_000`, or `10_000 + bps` inclusive) can only be zero or
+    /// negative through a corrupt rate, and that must refuse like the
+    /// overflow below rather than panic on division by zero or return
+    /// a quotient that is not the rounded value — and if the
+    /// intermediate `numerator + divisor/2` would overflow `i64` (the
+    /// historical fail-closed boundary, kept so a near-`i64::MAX` tax
+    /// base still refuses rather than succeeding).
     #[must_use]
     pub fn divide(self, numerator: i64, divisor: i64) -> Option<i64> {
-        debug_assert!(divisor > 0, "divisor must be positive");
+        if divisor <= 0 {
+            return None;
+        }
         match self {
             Self::Truncate => Some(numerator / divisor),
             Self::HalfUp => {

@@ -290,9 +290,9 @@ fn absent_contact_stays_absent_after_create() {
     );
 }
 
-/// Each timestamp is stamped independently: a supplied created_at survives
-/// an empty updated_at (and vice versa) instead of being overwritten by the
-/// insert-time stamp.
+/// A supplied timestamp survives an empty twin (and vice versa) instead of
+/// being overwritten by the insert-time stamp; the empty side mirrors the
+/// supplied instant so the stored pair is never inverted.
 #[test]
 fn create_stamps_only_the_empty_timestamp() {
     let conn = fresh();
@@ -305,10 +305,7 @@ fn create_stamps_only_the_empty_timestamp() {
     tx.commit().unwrap();
     let loaded = repo.get_customer("cust-created-only").unwrap().unwrap();
     assert_eq!(loaded.created_at, "2024-03-04T05:06:07.000Z");
-    assert!(
-        !loaded.updated_at.is_empty(),
-        "empty updated_at must be stamped"
-    );
+    assert_eq!(loaded.updated_at, loaded.created_at);
 
     let mut updated_only = make_customer("cust-updated-only", "UpdatedOnly");
     updated_only.updated_at = "2024-09-10T11:12:13.000Z".into();
@@ -317,10 +314,7 @@ fn create_stamps_only_the_empty_timestamp() {
     tx.commit().unwrap();
     let loaded = repo.get_customer("cust-updated-only").unwrap().unwrap();
     assert_eq!(loaded.updated_at, "2024-09-10T11:12:13.000Z");
-    assert!(
-        !loaded.created_at.is_empty(),
-        "empty created_at must be stamped"
-    );
+    assert_eq!(loaded.created_at, loaded.updated_at);
 }
 
 /// A database failure on lookup surfaces as an error, never as "no such
@@ -502,10 +496,12 @@ fn create_stamps_whitespace_only_timestamps() {
 fn stamped_timestamps_are_canonical_utc_millis() {
     let conn = fresh();
     let repo = CrmRepository::new(&conn);
+    let before = chrono::Utc::now() - chrono::Duration::seconds(2);
     let tx = conn.unchecked_transaction().unwrap();
     repo.create_customer_tx(&tx, &make_customer("cust-stamp-form", "StampForm"))
         .unwrap();
     tx.commit().unwrap();
+    let after = chrono::Utc::now() + chrono::Duration::seconds(2);
 
     let loaded = repo.get_customer("cust-stamp-form").unwrap().unwrap();
     assert_eq!(loaded.created_at, loaded.updated_at);
@@ -524,7 +520,13 @@ fn stamped_timestamps_are_canonical_utc_millis() {
             3,
             "stamp must carry millisecond precision, got {stamp}"
         );
-        assert!(chrono::DateTime::parse_from_rfc3339(stamp).is_ok());
+        let parsed = chrono::DateTime::parse_from_rfc3339(stamp)
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert!(
+            (before..=after).contains(&parsed),
+            "stamp must be the insert instant, not a fixed epoch, got {stamp}"
+        );
     }
 }
 
@@ -595,6 +597,7 @@ fn create_refuses_garbage_supplied_timestamps() {
             "created_at",
         ),
         ("cust-ts-updated", "", "yesterday", "updated_at"),
+        ("cust-ts-both", "junk", "also-junk", "created_at"),
         (
             "cust-ts-impossible",
             "",
@@ -698,4 +701,99 @@ fn get_customer_lookup_is_exact_id() {
     assert!(repo.get_customer("cust-exact").unwrap().is_some());
     assert!(repo.get_customer(" cust-exact ").unwrap().is_none());
     assert!(repo.get_customer("CUST-EXACT").unwrap().is_none());
+}
+
+/// Contact values store verbatim: `Email` trims but preserves case (the
+/// core door stores the same spelling), so a mixed-case address must
+/// round-trip exactly, never lowercased at insert.
+#[test]
+fn email_case_round_trips_verbatim() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut c = make_customer("cust-email-case", "Casey");
+    c.email = Some(Email::new("Casey.Sari@Example.COM").unwrap());
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &c).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-email-case").unwrap().unwrap();
+    assert_eq!(
+        loaded.email.as_ref().unwrap().as_str(),
+        "Casey.Sari@Example.COM"
+    );
+}
+
+/// A supplied stamp is preserved as an instant, not as a spelling: an
+/// offset or non-millisecond form stored verbatim breaks the lexicographic
+/// ordering every canonical UTC-millis stamp relies on (the sync settings
+/// twin normalises for exactly this reason), so the create door stores the
+/// canonical UTC-millisecond form of the same instant. A pair whose
+/// updated instant precedes its created instant is incoherent and refuses
+/// by field name; equal instants are legitimate.
+#[test]
+fn create_canonicalises_supplied_stamps_and_refuses_inverted_pair() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut offset = make_customer("cust-stamp-offset", "Offset");
+    offset.created_at = "2025-01-02T10:04:05+07:00".into();
+    offset.updated_at = "2025-01-02T03:04:06.5Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &offset).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-stamp-offset").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(loaded.updated_at, "2025-01-02T03:04:06.500Z");
+
+    let mut equal = make_customer("cust-stamp-equal", "Equal");
+    equal.created_at = "2025-03-04T05:06:07.000Z".into();
+    equal.updated_at = "2025-03-04T12:06:07+07:00".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &equal).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-stamp-equal").unwrap().unwrap();
+    assert_eq!(loaded.created_at, loaded.updated_at);
+
+    let mut inverted = make_customer("cust-stamp-inverted", "Inverted");
+    inverted.created_at = "2025-06-07T08:09:10.000Z".into();
+    inverted.updated_at = "2025-06-07T15:09:09+07:00".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo.create_customer_tx(&tx, &inverted).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "updated_at"),
+        "expected Validation on updated_at, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-stamp-inverted").unwrap().is_none());
+}
+
+/// One-sided stamps must not plant an inverted pair: stamping the absent
+/// side at insert time puts `created_at` (now) after a supplied past
+/// `updated_at`, and `updated_at` (now) before a supplied future
+/// `created_at` — exactly the incoherence the supplied-pair check refuses.
+/// The absent side inherits the supplied instant instead, so a restore
+/// carrying one stamp stays coherent and does not fabricate a fresh
+/// modification time that could win last-writer-wins over real edits.
+#[test]
+fn create_one_sided_stamp_mirrors_supplied_instant() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut updated_only = make_customer("cust-one-updated", "UpdatedOnly");
+    updated_only.updated_at = "2024-09-10T11:12:13.000Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &updated_only).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-one-updated").unwrap().unwrap();
+    assert_eq!(loaded.updated_at, "2024-09-10T11:12:13.000Z");
+    assert_eq!(loaded.created_at, loaded.updated_at);
+
+    let mut created_only = make_customer("cust-one-created", "CreatedOnly");
+    created_only.created_at = "2999-01-02T03:04:05+07:00".into();
+    created_only.updated_at = "   ".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &created_only).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-one-created").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2999-01-01T20:04:05.000Z");
+    assert_eq!(loaded.updated_at, loaded.created_at);
 }

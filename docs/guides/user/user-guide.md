@@ -66,12 +66,14 @@ For kitchen staff:
 ## Tables and reservations
 
 - **Quick Seat** opens one tab for the selected party size. Repeated taps while the action is processing do not create another tab.
-- **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read, seating is refused before any tab, reservation, or table-status change is written.
+- **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read — or its stored record is unreadable — seating is refused before any tab, reservation, or table-status change is written.
+- Moving or merging a tab whose stored record cannot be read is refused before anything is written: both tabs stay exactly as they were and "Could not read this tab, so nothing was changed" is shown. The tab is never replaced by an empty one at the same total.
+- **Reserve** creates one reservation bill even if the form is submitted twice in quick succession (double tap or Enter); repeated submits while the first is processing do not create a second open bill.
 - **Mark Cleaned** returns a cleaning table to available once; repeated taps while processing do not write the status again.
 - If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.
 - Renaming a section to a name another section already has is refused before anything is written: Save stays disabled for an existing name (compared exactly, after trimming surrounding spaces) and the edit stays open so a different name can be chosen. Sections are never merged by renaming one onto another.
 - If deleting a section cannot be saved, the section reappears in its old position so the operator can retry; once the deletion is saved, a later refresh failure does not bring it back.
-- In arrange mode, if a table shape or size change cannot be saved, the floor plan returns to the previous shape/size instead of keeping the refused edit.
+- In arrange mode, if a table move (drag), resize, shape or size change cannot be saved, the floor plan returns to the previous position/shape/size instead of keeping the refused edit — unless a newer arrange edit to the same table was saved while the refused write was still in flight, in which case the newer saved edit stays and is not rolled back.
 - If a table is deleted on another terminal while its edit form is open here, pressing Save Table reports "Could not update this table." inside the form and writes nothing; the typed values stay in the form so they can be copied elsewhere, but the table itself is gone and cannot be saved back.
 - When merging tabs, discount, service-charge and tip compatibility is based on the rate each tab actually charges when resumed: stored rates are clamped to 0-100 and rounded to a whole percent, so a legacy negative, fractional or above-100 stored rate does not by itself block the merge. A stored service percentage on a tab with service disabled likewise does not block it.
 - A table claims an open bill only when the bill's label starts with that table (for example `Table 2 (Budi)` or a reservation label beginning `Table 1 · Res: …`). A number appearing later in the label — a reservation time, a party size, a bill number, or part of a customer name — never attaches the bill to that table, so seating one table cannot open another party's tab.

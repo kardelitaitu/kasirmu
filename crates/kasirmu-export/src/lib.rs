@@ -850,13 +850,18 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("daily_revenue.csv")?;
         write_csv_section(
             &mut w,
-            b"date,total_minor,currency,sale_count\n",
+            b"date,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,gross_margin_percent,refund_minor,net_revenue_minor\n",
             bundle.daily_revenue.iter().map(|r| {
                 vec![
                     r.date.clone(),
                     r.total_minor.to_string(),
                     r.currency.clone(),
                     r.sale_count.to_string(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
+                    r.refund_minor.to_string(),
+                    r.net_revenue_minor.to_string(),
                 ]
             }),
         )?;
@@ -867,13 +872,18 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("weekly_revenue.csv")?;
         write_csv_section(
             &mut w,
-            b"week_start,total_minor,currency,sale_count\n",
+            b"week_start,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,gross_margin_percent,refund_minor,net_revenue_minor\n",
             bundle.weekly_revenue.iter().map(|r| {
                 vec![
                     r.week_start.clone(),
                     r.total_minor.to_string(),
                     r.currency.clone(),
                     r.sale_count.to_string(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
+                    r.refund_minor.to_string(),
+                    r.net_revenue_minor.to_string(),
                 ]
             }),
         )?;
@@ -884,13 +894,18 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("monthly_revenue.csv")?;
         write_csv_section(
             &mut w,
-            b"month,total_minor,currency,sale_count\n",
+            b"month,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,gross_margin_percent,refund_minor,net_revenue_minor\n",
             bundle.monthly_revenue.iter().map(|r| {
                 vec![
                     r.month.clone(),
                     r.total_minor.to_string(),
                     r.currency.clone(),
                     r.sale_count.to_string(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
+                    r.refund_minor.to_string(),
+                    r.net_revenue_minor.to_string(),
                 ]
             }),
         )?;
@@ -901,7 +916,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("top_products.csv")?;
         write_csv_section(
             &mut w,
-            b"currency,sku,name,total_qty,total_minor\n",
+            b"currency,sku,name,total_qty,total_minor,product_id,cogs_minor,gross_profit_minor,gross_margin_percent\n",
             bundle.top_products.iter().map(|r| {
                 vec![
                     r.currency.clone(),
@@ -909,6 +924,10 @@ fn write_bundle_into(
                     r.name.clone(),
                     r.total_qty.to_string(),
                     r.total_minor.to_string(),
+                    r.product_id.clone(),
+                    r.cogs_minor.to_string(),
+                    r.gross_profit_minor.to_string(),
+                    format!("{:.2}", r.gross_margin_percent),
                 ]
             }),
         )?;
@@ -937,7 +956,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("category_breakdown.csv")?;
         write_csv_section(
             &mut w,
-            b"currency,category_name,total_minor,sale_count,percentage\n",
+            b"currency,category_name,total_minor,sale_count,percentage,category_id\n",
             bundle.category_breakdown.iter().map(|r| {
                 vec![
                     r.currency.clone(),
@@ -945,6 +964,7 @@ fn write_bundle_into(
                     r.total_minor.to_string(),
                     r.sale_count.to_string(),
                     format!("{:.1}", r.percentage),
+                    r.category_id.clone().unwrap_or_default(),
                 ]
             }),
         )?;
@@ -955,7 +975,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("low_stock_alerts.csv")?;
         write_csv_section(
             &mut w,
-            b"product_id,sku,name,current_qty,threshold\n",
+            b"product_id,sku,name,current_qty,threshold,currency,price_minor,cost_minor\n",
             bundle.low_stock_alerts.iter().map(|r| {
                 vec![
                     r.product_id.clone(),
@@ -963,6 +983,9 @@ fn write_bundle_into(
                     r.name.clone(),
                     r.current_qty.to_string(),
                     r.threshold.to_string(),
+                    r.currency.clone(),
+                    r.price_minor.to_string(),
+                    r.cost_minor.to_string(),
                 ]
             }),
         )?;
@@ -1023,7 +1046,7 @@ fn write_bundle_into(
         let (mut w, file_name) = create_writer("active_stock_alerts.csv")?;
         write_csv_section(
             &mut w,
-            b"id,threshold_id,product_id,location_id,current_qty,threshold,status,triggered_at,product_sku,product_name\n",
+            b"id,threshold_id,product_id,location_id,current_qty,threshold,status,triggered_at,product_sku,product_name,acknowledged_at,resolved_at,acknowledged_by\n",
             bundle.active_stock_alerts.iter().map(|r| {
                 vec![
                     r.id.clone(),
@@ -1036,6 +1059,9 @@ fn write_bundle_into(
                     r.triggered_at.clone(),
                     r.product_sku.clone(),
                     r.product_name.clone(),
+                    r.acknowledged_at.clone().unwrap_or_default(),
+                    r.resolved_at.clone().unwrap_or_default(),
+                    r.acknowledged_by.clone().unwrap_or_default(),
                 ]
             }),
         )?;
@@ -1146,7 +1172,7 @@ pub fn build_custom_report<S: CustomReportStore>(
     //
     // COLUMN-WHITELIST-SILENT-DROP-01: this used `filter_map`, so an
     // unknown column simply vanished from the response. A caller asking for
-    // `currency` on the `sales` dataset got `Ok` with `columns: ["id"]` —
+    // a column the dataset lacks got `Ok` with `columns: ["id"]` —
     // a report that reads as complete while missing a field it names. That
     // is the same shape `CSV-EXPORT-SUMS-MIXED-CURRENCIES-01` shipped: a
     // money column that is present in the data and absent from the file.
@@ -1292,6 +1318,10 @@ fn get_dataset_def(key: &str) -> Result<DatasetDef, ExportError> {
             columns: &[
                 ("id", "Sale ID"),
                 ("total_minor", "Total (minor)"),
+                // Adjacent to the total it denominates: sales are
+                // per-currency (REP-06), so total_minor without its
+                // currency mixes denominations in one report.
+                ("currency", "Currency"),
                 ("created_at", "Created"),
                 ("status", "Status"),
                 ("customer_id", "Customer ID"),
@@ -1306,6 +1336,10 @@ fn get_dataset_def(key: &str) -> Result<DatasetDef, ExportError> {
                 ("sku", "SKU"),
                 ("name", "Name"),
                 ("price_minor", "Price (minor)"),
+                // Adjacent to the price it denominates: products carry
+                // their own currency, so price_minor alone mixes
+                // denominations in one report (twin of the sales fix).
+                ("currency", "Currency"),
                 ("category_id", "Category ID"),
                 ("barcode", "Barcode"),
                 ("product_type", "Type"),
@@ -1323,6 +1357,10 @@ fn get_dataset_def(key: &str) -> Result<DatasetDef, ExportError> {
                 ("phone", "Phone"),
                 ("loyalty_points", "Loyalty Points"),
                 ("total_spent_minor", "Total Spent (minor)"),
+                // Adjacent to the total it denominates: customers carry
+                // their own currency, so total_spent_minor alone mixes
+                // denominations in one report (twin of the sales fix).
+                ("currency", "Currency"),
                 ("created_at", "Created"),
             ],
             has_date_filter: true,

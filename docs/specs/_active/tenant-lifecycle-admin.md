@@ -84,6 +84,7 @@ Body: `{"tier_key": "pro", "months": 12 | "expires_at": "YYYY-MM-DD", "reason": 
 
 ### 5. `DELETE /api/v1/admin/tenants/{id}` — guarded cascade
 Body: `{"confirm_email": "..."}` — must equal the tenant email (case-insensitive), else `400`.
+- The delete serializes on the per-tenant lock (`tenantLocks`) every other admin/tenant/webhook tenant writer holds, re-fetches the tenant row under it (vanished under lock → `404`), and holds the lock through the cascade: `confirm_email`, the admin-tenant guard, and the cascade all read the fresh row, so a contact edit or grant/activate/webhook landing mid-delete can neither slip a stale confirm past the guard nor leave live rows attached to the erased tenant.
 - Refuse deleting the admin tenant (`OZ_ADMIN_EMAIL` match) → `403`.
 - Cascade order: `tenant_machines` (delete rows) → `subscriptions` (delete rows) → `license_keys.activated_by == tenant` (clear the relation, **keep the key records** — financial audit trail) → drop all web sessions for the tenant (new `deleteSessionsForTenant` helper on `otpStore`) → delete the tenant record.
 - Response: `{"deleted": true, "machines": N, "subscriptions": N, "keys_unlinked": N}` + server log with reason context.

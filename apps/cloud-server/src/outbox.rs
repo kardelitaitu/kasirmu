@@ -172,9 +172,18 @@ pub async fn drain_sqlite(
 ) -> Result<usize, String> {
     let entries = claim_due_entries_sqlite(conn).await?;
     let mut processed = 0;
-    for entry in &entries {
+    for (index, entry) in entries.iter().enumerate() {
         let result = deliver_fn(conn.clone(), &entry.topic, &entry.payload).await;
-        record_delivery_outcome_sqlite(conn, entry, result).await?;
+        if let Err(e) = record_delivery_outcome_sqlite(conn, entry, result).await {
+            // The attempted row's outcome is unknown, so its lease
+            // governs it. The rows after it were claimed but never
+            // attempted: hand them back to `pending` now instead of
+            // stranding them in `delivering` until lease expiry --
+            // a persistently failing head row would otherwise starve
+            // the whole batch cycle after cycle.
+            release_unattempted_claims_sqlite(conn, &entries[index + 1..]).await;
+            return Err(e);
+        }
         processed += 1;
     }
     refresh_dead_letter_gauge(conn).await;
@@ -363,6 +372,74 @@ async fn record_delivery_outcome_sqlite(
     Ok(())
 }
 
+/// Hand claimed-but-unattempted rows back to `pending`, due
+/// immediately, without consuming an attempt. Guarded on the claim
+/// (`delivering` at the attempts count the claim read) so a row a
+/// newer claim already owns is never touched. Best effort: if the
+/// release write itself fails, the lease remains the fallback and
+/// the original outcome error is what the caller returns.
+async fn release_unattempted_claims_sqlite(conn: &SharedSqliteConn, entries: &[OutboxEntry]) {
+    if entries.is_empty() {
+        return;
+    }
+    let db = conn.lock().await;
+    let now = now_rfc3339();
+    for entry in entries {
+        match db.execute(
+            "UPDATE outbox SET status = 'pending', next_attempt_at = ?1 \
+             WHERE id = ?2 AND status = 'delivering' AND attempts = ?3",
+            params![now, entry.id, entry.attempts],
+        ) {
+            Ok(0) => tracing::warn!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                "unattempted outbox claim not released; a newer claim owns the row"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                error = %e,
+                "failed to release unattempted outbox claim; its lease is the fallback"
+            ),
+        }
+    }
+}
+
+/// [`release_unattempted_claims_sqlite`] for the Postgres arm.
+async fn release_unattempted_claims_pg(
+    client: &deadpool_postgres::Client,
+    entries: &[OutboxEntry],
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let now = now_rfc3339();
+    for entry in entries {
+        match client
+            .execute(
+                "UPDATE outbox SET status = 'pending', next_attempt_at = $1 \
+                 WHERE id = $2 AND status = 'delivering' AND attempts = $3",
+                &[&now, &entry.id, &entry.attempts],
+            )
+            .await
+        {
+            Ok(0) => tracing::warn!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                "unattempted outbox claim not released; a newer claim owns the row"
+            ),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                error = %e,
+                "failed to release unattempted outbox claim; its lease is the fallback"
+            ),
+        }
+    }
+}
+
 /// Record the standing dead-letter backlog as a gauge (all topics).
 ///
 /// Best effort: a metrics read must never fail a drain cycle.
@@ -488,7 +565,7 @@ pub async fn drain_pg(
         .await
         .map_err(|e| format!("outbox drain commit: {e}"))?;
 
-    for entry in &entries {
+    for (index, entry) in entries.iter().enumerate() {
         let result = deliver_fn(pool.clone(), &entry.topic, &entry.payload).await;
         let client = pool
             .get()
@@ -520,7 +597,14 @@ pub async fn drain_pg(
                     ],
                 )
                 .await
-                .map_err(|e| format!("outbox update failed: {e}"))?;
+                .map_err(|e| format!("outbox update failed: {e}"));
+            let recorded = match recorded {
+                Ok(recorded) => recorded,
+                Err(e) => {
+                    release_unattempted_claims_pg(&client, &entries[index + 1..]).await;
+                    return Err(e);
+                }
+            };
             if recorded == 0 {
                 tracing::warn!(
                     entry_id = %entry.id,
@@ -549,7 +633,14 @@ pub async fn drain_pg(
                     &[&(entry.attempts + 1), &entry.id, &entry.attempts],
                 )
                 .await
-                .map_err(|e| format!("outbox deliver update failed: {e}"))?;
+                .map_err(|e| format!("outbox deliver update failed: {e}"));
+            let recorded = match recorded {
+                Ok(recorded) => recorded,
+                Err(e) => {
+                    release_unattempted_claims_pg(&client, &entries[index + 1..]).await;
+                    return Err(e);
+                }
+            };
             if recorded == 0 {
                 tracing::warn!(
                     entry_id = %entry.id,

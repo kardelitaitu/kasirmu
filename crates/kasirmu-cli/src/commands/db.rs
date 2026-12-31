@@ -97,13 +97,7 @@ pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
         .collect();
     let total = kasirmu_core::migrations::ALL.len();
 
-    let document = serde_json::json!({
-        "ok": pending.is_empty(),
-        "database": db_path,
-        "applied": total - pending.len(),
-        "total": total,
-        "pending": pending,
-    });
+    let document = migrate_check_document(db_path, total, &pending);
     if crate::output::is_json() {
         crate::output::json(&document)?;
     } else if pending.is_empty() {
@@ -124,6 +118,26 @@ pub(crate) fn run_migrate_check(db_path: &str) -> Result<()> {
                 .into(),
         )
     }
+}
+
+/// The JSON document `migrate --check` reports.
+///
+/// Split out of [`run_migrate_check`] so the counts are pinnable: a
+/// mutation reporting the pending count as `applied` survived every
+/// test, because they asserted the typed Finding and the untouched
+/// file, never the document a machine consumer reads.
+pub(crate) fn migrate_check_document(
+    db_path: &str,
+    total: usize,
+    pending: &[&str],
+) -> serde_json::Value {
+    serde_json::json!({
+        "ok": pending.is_empty(),
+        "database": db_path,
+        "applied": total - pending.len(),
+        "total": total,
+        "pending": pending,
+    })
 }
 
 /// The line `migrate` prints after the run.
@@ -528,11 +542,19 @@ mod admin_pin_tests {
     #[test]
     fn generated_admin_pin_is_six_digits_and_not_a_known_default() {
         let pins: std::collections::HashSet<String> =
-            (0..50).map(|_| super::generate_admin_pin()).collect();
+            (0..500).map(|_| super::generate_admin_pin()).collect();
         assert!(
             pins.iter()
                 .all(|p| p.len() == 6 && p.chars().all(|c| c.is_ascii_digit()))
         );
         assert!(pins.len() > 40, "PINs must be random, got {pins:?}");
+        // The full six-digit space must be reachable: a modulus of 100_000
+        // still formats as six digits but pins every PIN to 0xxxxx, a
+        // tenfold smaller space for the one-time admin credential
+        // (mutation survivor). 500 samples make a false failure ~10^-500.
+        assert!(
+            pins.iter().any(|p| !p.starts_with('0')),
+            "PINs must span the full 000000-999999 space, got {pins:?}"
+        );
     }
 }

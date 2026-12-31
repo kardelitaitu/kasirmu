@@ -84,3 +84,36 @@ fn choose_ledger_max_keeps_the_string_outcome_for_garbage() {
         Some("zzzz")
     );
 }
+
+#[test]
+fn parse_ledger_stamp_refuses_single_digit_field_dates() {
+    // A single-digit month sorts after later canonical stamps
+    // ("2026-9-..." above "2026-12-...") yet yields no window
+    // threshold, so as a string maximum it understated the
+    // anti-rollback floor by months. It is garbage now: refused
+    // here, surfaced raw by the caller, fail closed.
+    assert_eq!(parse_ledger_stamp("2026-9-05 03:04:05"), None);
+    assert_eq!(parse_ledger_stamp("2026-09-5 03:04:05"), None);
+    assert_eq!(parse_ledger_stamp("2026-9-5"), None);
+    assert_eq!(parse_ledger_stamp("0-1-1"), None);
+    // Canonical width in every spelling still parses.
+    assert!(parse_ledger_stamp("2026-09-05 03:04:05").is_some());
+    assert!(parse_ledger_stamp("2026-09-05").is_some());
+}
+
+#[test]
+fn choose_ledger_max_never_truncates_the_winning_instant() {
+    // Millisecond rendering truncated sub-millisecond instants,
+    // understating the floor it exists to raise.
+    let micro = instant("2026-12-28T05:00:00.123456Z");
+    assert_eq!(
+        choose_ledger_max(Some((Some(micro), "x".to_string())), None).as_deref(),
+        Some("2026-12-28T05:00:00.123456Z")
+    );
+    // Millisecond-aligned instants keep the canonical shape.
+    let milli = instant("2026-12-28T05:00:00.123Z");
+    assert_eq!(
+        choose_ledger_max(Some((Some(milli), "x".to_string())), None).as_deref(),
+        Some("2026-12-28T05:00:00.123Z")
+    );
+}

@@ -451,11 +451,14 @@ certificate or the http private class, never a bypass toggle.
 
 Enforcement is per send, every attempt: resolve fresh, classify every answer against
 the endpoint's class, pin the vetted addresses into a per-request client, follow no
-redirects (a 3xx is a delivery failure), use no proxy, 10 s total timeout, response body
+redirects (a 3xx is a delivery failure), use no proxy, 10 s send timeout, response body
 capped at 64 KiB and discarded. Registration performs the shape and class checks that
 are decidable without DNS (scheme, literal classification, http-host shape) so typos
 fail at creation, but registration success is not a promise — DNS can change, and the
-per-send check is the authority, with refusals stored as stable codes that carry no
+per-send check is the authority (amended 2026-12-31: DNS resolution is separately
+bounded at 5 s before the 10 s send timeout — it previously ran unbounded, outside
+the client timeout; expiry classifies as `unresolvable` and retries like any
+resolution failure), with refusals stored as stable codes that carry no
 resolved address. Loopback destinations on the desktop's own listener ports (the local
 API port at minimum; the slice-3 census enumerates the shell's listeners) are refused in
 both classes. The classifier itself is extracted to a shared home with a parity corpus
@@ -498,14 +501,13 @@ endpoint's fan-out watermark starts at its creation, so materialisation never ba
 error; the claim discipline is the cloud outbox's — `delivering` with a lease deadline,
 stale claims reclaimed as a counted attempt — because a desktop that is closed, asleep,
 or killed mid-send is the normal case, not an edge case. Outcome recording is
-compare-and-set on `delivering`: a late outcome from a worker whose lease was
-reclaimed — or whose endpoint was deleted in flight — cannot resurrect or
-overwrite a row that already reached `delivered`/`dead_letter`/`cancelled`, and
-fires no endpoint side effects (no success/failure stamp, dead-letter bump, or
-410 disable); the sweep's cancel/age-cap/reclaim writes are status-guarded the
-same way and count only rows actually transitioned. This fences terminal
-verdicts, not claim generations: a row re-claimed and `delivering` again can
-still take the earlier worker's outcome.
+compare-and-set on the claim identity — `delivering` plus the attempt count
+and lease stamped at claim time: a late outcome from a worker whose lease was
+reclaimed (whether the row finished, was cancelled in flight, or was re-claimed
+and is `delivering` again under a new owner) cannot resurrect or overwrite it,
+and fires no endpoint side effects (no success/failure stamp, dead-letter bump,
+or 410 disable); the sweep's cancel/age-cap/reclaim writes are status-guarded
+the same way and count only rows actually transitioned.
 
 - **Serial per endpoint, not strictly ordered.** At most one in-flight send per
   endpoint; different endpoints send concurrently. Due deliveries are picked

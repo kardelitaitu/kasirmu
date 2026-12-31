@@ -19,7 +19,7 @@ fn seed_completed_sale(conn: &Connection) -> String {
 }
 
 /// Seed a user with refund permission so the permission check in
-/// `run_process_refund` passes.
+/// the unchecked adapter tests below once gated on.
 fn seed_user_with_refund_permission(conn: &Connection, user_id: &str) {
     conn.execute_batch(&format!(
         "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
@@ -132,7 +132,8 @@ fn refund_with_invalid_currency_returns_error_not_silent_fallback() {
         line_total_minor: 700,
     }];
 
-    let result = run_process_refund(&conn, "user-refund-tester", &sale_id, "test", None, &lines);
+    let result =
+        run_process_refund_unchecked(&conn, &sale_id, "test", None, "user-refund-tester", &lines);
     // The bug: `unwrap_or(sale.currency)` silently falls back to USD
     // when the currency parse fails. After the fix, this must return
     // a proper error mentioning the invalid currency.
@@ -149,7 +150,7 @@ fn refund_with_invalid_currency_returns_error_not_silent_fallback() {
 }
 
 #[test]
-fn refund_with_valid_currency_succeeds_through_run_process_refund() {
+fn refund_with_valid_currency_succeeds_through_the_unchecked_adapter() {
     // Regression: the collect::<Result> refactor must not regress valid flows.
     let conn = fresh_conn();
     let sale_id = seed_completed_sale(&conn);
@@ -164,7 +165,7 @@ fn refund_with_valid_currency_succeeds_through_run_process_refund() {
         line_total_minor: 700,
     }];
 
-    let result = run_process_refund(&conn, "user-valid", &sale_id, "test", None, &lines);
+    let result = run_process_refund_unchecked(&conn, &sale_id, "test", None, "user-valid", &lines);
     assert!(
         result.is_ok(),
         "valid currency must succeed, got: {:?}",
@@ -199,7 +200,8 @@ fn refund_total_overflow_returns_error() {
         },
     ];
 
-    let result = run_process_refund(&conn, "user-overflow", &sale_id, "test", None, &lines);
+    let result =
+        run_process_refund_unchecked(&conn, &sale_id, "test", None, "user-overflow", &lines);
     // The bug: the refund total was computed with a raw `sum()` over
     // i64 minor units — panics in debug, silently wraps in release.
     // The total must be folded with Money::checked_add so overflow
@@ -231,7 +233,8 @@ fn refund_line_currency_mismatch_returns_error() {
         line_total_minor: 700,
     }];
 
-    let result = run_process_refund(&conn, "user-mismatch", &sale_id, "test", None, &lines);
+    let result =
+        run_process_refund_unchecked(&conn, &sale_id, "test", None, "user-mismatch", &lines);
     // The bug: each line keeps its own parsed currency, but the total
     // was relabeled with the sale's currency AFTER a raw minor-unit
     // sum — cross-currency lines were silently added together.
@@ -351,7 +354,7 @@ fn refund_wire_types_are_bridge_reexports_graded_on_values() {
     let out = serde_json::to_value(&result).unwrap();
     // The key the UI indexes, with the VALUE behind it. The older
     // process_refund_result_serialize only asserts json.contains("refundId"), which
-    // passes on an object whose refundId holds nothing - the exact shape that read
+    //the old tablet-native gate passed on an object whose refundId holds nothing - the exact shape that read
     // as a blank field on the page and got written back on the next save.
     assert_eq!(
         out["refundId"], "ref-1",
@@ -438,4 +441,138 @@ fn process_refund_args_deserialize_exact_ui_payload() {
         err.to_string().contains("saleId"),
         "expected a missing-field error naming saleId, got: {err}"
     );
+}
+
+// ── Scoped doors resolve the session store (Red-first) ─────────────
+//
+// POS checkout and shifts write the session's store database
+// (`store-<id>.sqlite` via `resolve_scope`); the global database is
+// the identity roster. The tablet refund doors used to run against
+// the global database with a plain role check, so a sale made on
+// this tablet was "not found" at refund time, and a trashed-but-
+// active holder (session revalidation is windowed) could still
+// refund. These tests seed the sale ONLY in the store database and
+// the roster ONLY in the global one, which is the production split.
+
+fn refund_door_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_test_support::tempdir;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+
+    let dir = tempdir();
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at) VALUES
+                ('user-refund', 'refunder', 'hash', 'Refunder', 'role-owner', 1, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1, '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+    {
+        let store_conn = state.db_manager.open_store("store-a").unwrap();
+        let guard = store_conn.lock().unwrap();
+        seed_completed_sale(&guard);
+        guard
+            .execute_batch(
+                "INSERT INTO receipt_barcodes (id, sale_id, barcode) VALUES ('rb-1', 'sale-1', 'BC-1');",
+            )
+            .unwrap();
+    }
+    {
+        let mut sessions = state.session_store.write().unwrap();
+        for (token, user) in [
+            ("tok-refund-owner", "user-refund"),
+            ("tok-refund-trashed", "user-trashed"),
+        ] {
+            sessions.insert(
+                token.to_string(),
+                SessionContext::new(
+                    user.to_string(),
+                    "role-owner".to_string(),
+                    "term-refund".to_string(),
+                    "store-a".to_string(),
+                    "inst-refund".to_string(),
+                    "store-pos".to_string(),
+                    None,
+                    0,
+                ),
+            );
+        }
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let _ = app.state::<AppState>();
+    (app, dir)
+}
+
+fn refund_args() -> ProcessRefundScopedArgs {
+    ProcessRefundScopedArgs {
+        sale_id: "sale-1".into(),
+        reason: "damaged".into(),
+        note: None,
+        lines: vec![RefundLineArg {
+            sale_line_id: "sl-1".into(),
+            sku: "COFFEE".into(),
+            qty: 2,
+            unit_price_minor: 350,
+            currency: "USD".into(),
+            line_total_minor: 700,
+        }],
+    }
+}
+
+#[tokio::test]
+async fn scoped_refund_doors_answer_from_the_session_store_db() {
+    use tauri::Manager as _;
+    let (app, _dir) = refund_door_state();
+    let state = app.state::<AppState>();
+
+    let found = lookup_sale_by_receipt_barcode_scoped(
+        "tok-refund-owner".into(),
+        "BC-1".into(),
+        state.clone(),
+    )
+    .await
+    .expect("barcode lookup must not error")
+    .expect("the sale lives in the session store db, so the lookup must find it");
+    assert_eq!(found.id, "sale-1");
+
+    let done = process_refund_scoped("tok-refund-owner".into(), refund_args(), state.clone())
+        .await
+        .expect("refunding a sale from the session store db must succeed");
+    assert_eq!(done.total_minor, 700);
+
+    let listed = list_refunds_scoped("tok-refund-owner".into(), "sale-1".into(), state.clone())
+        .await
+        .expect("listing refunds must not error");
+    assert_eq!(listed.len(), 1, "the refund just written must list back");
+    assert_eq!(listed[0].total.minor_units, 700);
+}
+
+#[tokio::test]
+async fn scoped_refund_refuses_a_trashed_holder() {
+    use tauri::Manager as _;
+    let (app, _dir) = refund_door_state();
+    let state = app.state::<AppState>();
+
+    let refused =
+        process_refund_scoped("tok-refund-trashed".into(), refund_args(), state.clone()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "a trashed-but-active holder must be refused at the money door: {refused:?}"
+    );
+
+    let listed = list_refunds_scoped("tok-refund-owner".into(), "sale-1".into(), state.clone())
+        .await
+        .expect("listing refunds must not error");
+    assert!(listed.is_empty(), "the refused refund must not persist");
 }

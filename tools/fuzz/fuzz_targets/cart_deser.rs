@@ -134,6 +134,38 @@
 //! `beverage`, status trim/lowercase, blank clears);
 //! deserialization itself remains verbatim, as noted below.
 //!
+//! Metamorphic refusal oracle (added 2026-12-31): the corpus seeds
+//! for refused spellings are toothless on their own — a refused
+//! input passes the target vacuously, so a parser that started
+//! coercing a string/bool/integral-float/null money field
+//! (`"qty":"10"`, `"minor_units":10.0`), reading a case-variant
+//! key (`Qty`, `Discount_percent`) as the declared field, wrapping
+//! a non-array `lines`, or accepting a prefix of the serialised
+//! cart (trailing data, BOM, one-byte truncation — the last had no
+//! seed at all) would pass every seed whose stored cart stayed
+//! self-consistent. Every accepted cart's own serialisation is
+//! therefore mutated deterministically and each mutation must
+//! refuse at BOTH serde doors (text and `Value`, which need not
+//! coerce alike): money numerics replaced by string/float/bool/
+//! null, required keys renamed to a case variant, currency
+//! replaced by a number/bool/null, and `lines` replaced by an
+//! object/string/null or a bare line object. A case-variant of a
+//! defaulted money key added beside the real key must refuse or
+//! leave the cart identical (never override the declared value;
+//! plain unknown-field refusal is not asserted, see below). The
+//! converse respelling must stay accepted and identical: keys in
+//! reverse order with the first letter `\uXXXX`-escaped and
+//! whitespace between tokens, at every level. The mutation-door
+//! oracle also covers the doors it previously skipped:
+//! `lines_mut` corruption (qty zeroed or unit currency made
+//! foreign through the mutable slice must fail closed, reversing
+//! the lines must preserve the exact totals), `remove_sku` with a
+//! case-flipped SKU (must refuse, never remove the stored line),
+//! `add_line` carrying a foreign-currency override on an
+//! in-currency unit price (appends, but totals fail closed — the
+//! override is not laundered), and `set_fixed_discount(0, label)`
+//! clearing the label.
+//!
 //! Deliberately NOT asserted, because production does not claim
 //! them (flagged for the coordinator, not invented here): unknown
 //! fields are accepted and dropped at every level — there is no
@@ -157,6 +189,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+
+#[path = "cart_deser/metamorphic.rs"]
+mod metamorphic;
+#[cfg(feature = "kasirmu-core-fuzz")]
+use metamorphic::check_metamorphic_refusals;
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 use foundation::cart::{Cart, CartError, CartLine, CartLineError};
@@ -997,6 +1034,36 @@ fn check_mutation_doors(cart: &Cart) {
         );
         assert_eq!(&mutated, cart, "padded remove_sku must not mutate");
 
+        // Case-flipped SKU must not remove the stored line: SKU
+        // identity is exact, never case-folded.
+        let flipped: String = first
+            .sku
+            .as_str()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        if flipped != first.sku.as_str()
+            && !cart.lines().iter().any(|line| line.sku.as_str() == flipped)
+        {
+            let mut mutated = cart.clone();
+            assert!(
+                matches!(
+                    mutated.remove_sku(&flipped),
+                    Err(CartError::SkuNotInCart(_))
+                ),
+                "remove_sku must not case-fold {flipped:?} onto the stored sku",
+            );
+            assert_eq!(&mutated, cart, "case-flipped remove_sku must not mutate");
+        }
+
         // Present SKU removes every duplicate, in order, exactly.
         let sku = first.sku.as_str().to_owned();
         let occurrences = cart
@@ -1077,6 +1144,73 @@ fn check_mutation_doors(cart: &Cart) {
     assert_eq!(mutated.discount_percent(), cart.discount_percent());
     assert_totals_exact(&mutated);
 
+    // `lines_mut` is a production door too: corrupting a line
+    // through the mutable slice (zeroed qty, foreign unit
+    // currency) must fail the totals closed, and merely reversing
+    // the lines must preserve them exactly.
+    if cart.line_count() > 0 {
+        let mut mutated = cart.clone();
+        mutated.lines_mut()[0].qty = 0;
+        assert_eq!(
+            (mutated.total(), mutated.discount_amount()),
+            (None, None),
+            "qty zeroed through lines_mut must fail closed"
+        );
+        let mut mutated = cart.clone();
+        mutated.lines_mut()[0].unit_price.currency = foreign;
+        assert_eq!(
+            (mutated.total(), mutated.discount_amount()),
+            (None, None),
+            "foreign unit currency through lines_mut must fail closed"
+        );
+        let mut mutated = cart.clone();
+        mutated.lines_mut().reverse();
+        assert_eq!(
+            (mutated.total(), mutated.discount_amount()),
+            (cart.total(), cart.discount_amount()),
+            "reversing lines through lines_mut must preserve totals"
+        );
+        assert_totals_exact(&mutated);
+    }
+
+    // A line whose unit price is in-currency but whose override is
+    // foreign appends through `add_line` (which checks the unit
+    // currency); the totals must then fail closed, never launder
+    // the foreign override into a payable.
+    let mut mutated = cart.clone();
+    let mut laundered = CartLine::new(
+        Sku::new("FUZZ-ORACLE-OVERRIDE"),
+        1,
+        Money {
+            minor_units: 100,
+            currency: cart.currency(),
+        },
+    );
+    laundered.overridden_price = Some(Money {
+        minor_units: 1,
+        currency: foreign,
+    });
+    mutated
+        .add_line(laundered)
+        .expect("in-currency unit price appends");
+    assert_eq!(
+        (mutated.total(), mutated.discount_amount()),
+        (None, None),
+        "foreign override must fail closed after add_line"
+    );
+
+    // Zero fixed discount clears the label exactly as a clamped
+    // negative does, leaving the percentage alone.
+    let mut mutated = cart.clone();
+    mutated.set_fixed_discount(0, Some("oracle".to_owned()));
+    assert_eq!(
+        (mutated.fixed_discount_minor(), mutated.discount_label()),
+        (0, None),
+        "zero fixed discount must clear the label"
+    );
+    assert_eq!(mutated.discount_percent(), cart.discount_percent());
+    assert_totals_exact(&mutated);
+
     // Fallible line constructor refuses non-positive quantities
     // instead of minting a corrupt line.
     for qty in [0, -1, i64::MIN] {
@@ -1107,6 +1241,7 @@ fn check_cart(cart: &Cart) {
 
     assert_totals_exact(cart);
     check_mutation_doors(cart);
+    check_metamorphic_refusals(cart);
 
     // Serde must not silently drop or rewrite any stored field: a
     // persisted cart that reloads as a different cart has lost money

@@ -46,6 +46,21 @@ use crate::webhook_destination::{
 /// Total per-attempt timeout (ADR-89 D5).
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Bound on one DNS lookup during destination vetting.
+///
+/// Resolution runs BEFORE the reqwest client exists, so
+/// [`SEND_TIMEOUT`] never covers it: an authoritative server that
+/// simply never answers would otherwise stall the drain (which
+/// awaits every claimed send) indefinitely, well past the 60 s
+/// claim lease. Five seconds is generous for a healthy resolver
+/// and keeps the whole attempt (DNS + POST) well inside the
+/// lease. A lookup that exceeds it fails as `unresolvable` — the
+/// same classification as any other resolution failure, so the
+/// retry/backoff path is unchanged. Dropping the lookup future
+/// does not cancel the underlying getaddrinfo; it only stops
+/// delivery waiting on it.
+const DNS_RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Response body cap: read at most this much, then discard.
 pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 
@@ -348,13 +363,14 @@ impl<R: Resolver> ReqwestSender<R> {
         let literal: Option<IpAddr> = destination.host.parse().ok();
         let answers: Vec<IpAddr> = match literal {
             Some(ip) => vec![ip],
-            None => match self
-                .resolver
-                .resolve(&destination.host, destination.port)
-                .await
+            None => match tokio::time::timeout(
+                DNS_RESOLVE_TIMEOUT,
+                self.resolver.resolve(&destination.host, destination.port),
+            )
+            .await
             {
-                Ok(answers) => answers,
-                Err(()) => {
+                Ok(Ok(answers)) => answers,
+                Ok(Err(())) | Err(_) => {
                     return Err(SendOutcome::Transport {
                         code: "unresolvable",
                     });

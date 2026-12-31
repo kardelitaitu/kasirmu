@@ -237,6 +237,19 @@ pub async fn create_token_handler(
     single_tenant: Option<Extension<SingleTenantSurface>>,
     Json(body): Json<CreateTokenRequest>,
 ) -> impl IntoResponse {
+    // A blank label mints a blank `sub` -- the actor the write audit
+    // and topology publish record as nobody -- and validation now
+    // refuses such a token, so minting one would hand back a dead
+    // credential. Refused before either path: the label is
+    // caller-chosen on both, and naming it leaks nothing.
+    if body.label.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid_label"})),
+        )
+            .into_response();
+    }
+
     // ADR sync-auth-hardening P3: terminal client-credentials path. A
     // registered terminal mints its own scoped token — no admin key needed.
     if let (Some(client_id), Some(client_secret)) =
@@ -268,6 +281,25 @@ pub async fn create_token_handler(
             verified.map_err(|e| e.to_string())
         };
         return match verified {
+            // A stored row carrying an identity no door would accept
+            // today (blank/padded tenant or terminal, written before
+            // the registration guards or directly) must not keep
+            // minting tokens that carry it. Same answer as a secret
+            // mismatch: naming the stored shape would confirm the row
+            // exists, and the remedy is re-registration either way.
+            Ok(Some(terminal))
+                if foundation::identity::classify_identity(&terminal.terminal_id).is_err()
+                    || terminal
+                        .tenant_id
+                        .as_deref()
+                        .is_some_and(|id| foundation::identity::classify_identity(id).is_err()) =>
+            {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({"error": "invalid_credentials"})),
+                )
+                    .into_response()
+            }
             Ok(Some(terminal)) => {
                 // Terminal client-credentials bind the `terminal` preset
                 // unconditionally (spec 0047 F2).  The escape hatch
@@ -607,7 +639,7 @@ pub async fn revoke_token_handler(
             .into_response();
     }
     let jti = body.jti.trim();
-    if jti.is_empty() || jti.len() > 128 {
+    if jti.is_empty() || jti.len() > crate::auth::MAX_JTI_LEN {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error": "invalid_jti"})),

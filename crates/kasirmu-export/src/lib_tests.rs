@@ -285,7 +285,7 @@ fn bundle_csv_neutralises_formula_product_name_end_to_end() {
     // Negative totals take the same prefix the CLI/UI rule applies, so
     // the three CSV surfaces cannot disagree about a cell.
     assert!(
-        contents.contains(",'-500\n"),
+        contents.contains(",1,'-500,p1,0,'-500,0.00\n"),
         "negative total must be neutralised like the CLI writer:\n{contents}"
     );
 }
@@ -474,19 +474,27 @@ fn bundle_csv_writes_every_section_exactly() {
 
     assert_eq!(
         read_exported(&files, "daily_revenue.csv"),
-        "date,total_minor,currency,sale_count\n2026-01-02,15000,IDR,3\n"
+        "date,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,\
+         gross_margin_percent,refund_minor,net_revenue_minor\n\
+         2026-01-02,15000,IDR,3,9000,6000,40.00,0,15000\n"
     );
     assert_eq!(
         read_exported(&files, "weekly_revenue.csv"),
-        "week_start,total_minor,currency,sale_count\n2025-12-29,70000,IDR,14\n"
+        "week_start,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,\
+         gross_margin_percent,refund_minor,net_revenue_minor\n\
+         2025-12-29,70000,IDR,14,0,70000,100.00,0,70000\n"
     );
     assert_eq!(
         read_exported(&files, "monthly_revenue.csv"),
-        "month,total_minor,currency,sale_count\n2026-01,300000,IDR,60\n"
+        "month,total_minor,currency,sale_count,cogs_minor,gross_profit_minor,\
+         gross_margin_percent,refund_minor,net_revenue_minor\n\
+         2026-01,300000,IDR,60,0,300000,100.00,0,300000\n"
     );
     assert_eq!(
         read_exported(&files, "top_products.csv"),
-        "currency,sku,name,total_qty,total_minor\nIDR,KOPI-01,\"Kopi, Tubruk\",10,50000\n"
+        "currency,sku,name,total_qty,total_minor,product_id,cogs_minor,\
+         gross_profit_minor,gross_margin_percent\n\
+         IDR,KOPI-01,\"Kopi, Tubruk\",10,50000,p1,30000,20000,40.00\n"
     );
     assert_eq!(
         read_exported(&files, "hourly_heatmap.csv"),
@@ -494,18 +502,20 @@ fn bundle_csv_writes_every_section_exactly() {
     );
     assert_eq!(
         read_exported(&files, "category_breakdown.csv"),
-        "currency,category_name,total_minor,sale_count,percentage\n\
-         IDR,\"Minuman \"\"Segar\"\"\",50000,10,33.3\n"
+        "currency,category_name,total_minor,sale_count,percentage,category_id\n\
+         IDR,\"Minuman \"\"Segar\"\"\",50000,10,33.3,c1\n"
     );
     assert_eq!(
         read_exported(&files, "low_stock_alerts.csv"),
-        "product_id,sku,name,current_qty,threshold\np2,SUSU-01,Susu,2,10\n"
+        "product_id,sku,name,current_qty,threshold,currency,price_minor,cost_minor\n\
+         p2,SUSU-01,Susu,2,10,IDR,8000,5000\n"
     );
     assert_eq!(
         read_exported(&files, "active_stock_alerts.csv"),
         "id,threshold_id,product_id,location_id,current_qty,threshold,status,\
-         triggered_at,product_sku,product_name\n\
-         ev1,th1,p2,loc1,2,10,active,2026-01-02T01:00:00Z,SUSU-01,Susu\n"
+         triggered_at,product_sku,product_name,acknowledged_at,resolved_at,\
+         acknowledged_by\n\
+         ev1,th1,p2,loc1,2,10,active,2026-01-02T01:00:00Z,SUSU-01,Susu,,,\n"
     );
     assert_eq!(
         read_exported(&files, "category_popularity.csv"),
@@ -1655,7 +1665,14 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
         (
             "sales",
             "sales",
-            &["id", "total_minor", "created_at", "status", "customer_id"],
+            &[
+                "id",
+                "total_minor",
+                "currency",
+                "created_at",
+                "status",
+                "customer_id",
+            ],
             Some("created_at"),
         ),
         (
@@ -1665,6 +1682,7 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
                 "sku",
                 "name",
                 "price_minor",
+                "currency",
                 "category_id",
                 "barcode",
                 "product_type",
@@ -1681,6 +1699,7 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
                 "phone",
                 "loyalty_points",
                 "total_spent_minor",
+                "currency",
                 "created_at",
             ],
             Some("created_at"),
@@ -1754,6 +1773,74 @@ fn custom_report_every_dataset_accepts_its_full_whitelist() {
 }
 
 #[test]
+fn custom_report_sales_currency_denominates_total() {
+    // Sales rows are per-currency (REP-06: revenue reports group by
+    // `sales.currency`), so a custom report selecting `total_minor`
+    // without its currency mixes denominations: 5,000 USD and 5,000
+    // IDR read as the same money. The currency column must be
+    // selectable beside the total it denominates.
+    let store = FakeReportStore::default();
+    *store.rows.borrow_mut() = vec![
+        vec!["s1".into(), "5000".into(), "USD".into()],
+        vec!["s2".into(), "5000".into(), "IDR".into()],
+    ];
+    let resp = build_custom_report(
+        &store,
+        report_req("sales", &["id", "total_minor", "currency"]),
+    )
+    .unwrap();
+    assert_eq!(resp.columns, vec!["id", "total_minor", "currency"]);
+    assert_eq!(
+        resp.rows,
+        vec![
+            vec!["s1".to_string(), "5000".to_string(), "USD".to_string()],
+            vec!["s2".to_string(), "5000".to_string(), "IDR".to_string()],
+        ]
+    );
+    let queries = store.queries.borrow();
+    assert_eq!(queries.len(), 1);
+    assert!(
+        queries[0]
+            .0
+            .starts_with("SELECT id, total_minor, currency FROM sales"),
+        "{}",
+        queries[0].0
+    );
+}
+
+#[test]
+fn custom_report_inventory_and_customers_currency_denominates_money() {
+    // Twin of the sales fix: products.price_minor is denominated by
+    // products.currency (NOT NULL; the low-stock CSV already pairs
+    // them) and customers.total_spent_minor by customers.currency
+    // (NOT NULL). Without a selectable currency, 5,000 USD and 5,000
+    // IDR read as the same money in these datasets too.
+    for (dataset, money, table) in [
+        ("inventory", "price_minor", "products"),
+        ("customers", "total_spent_minor", "customers"),
+    ] {
+        let store = FakeReportStore::default();
+        *store.rows.borrow_mut() = vec![
+            vec!["5000".into(), "USD".into()],
+            vec!["5000".into(), "IDR".into()],
+        ];
+        let resp = build_custom_report(&store, report_req(dataset, &[money, "currency"]))
+            .unwrap_or_else(|e| panic!("{dataset} currency must be selectable: {e:?}"));
+        assert_eq!(resp.columns, vec![money, "currency"], "{dataset}");
+        assert_eq!(resp.rows[0][1], "USD", "{dataset}");
+        assert_eq!(resp.rows[1][1], "IDR", "{dataset}");
+        let queries = store.queries.borrow();
+        assert!(
+            queries[0]
+                .0
+                .starts_with(&format!("SELECT {money}, currency FROM {table}")),
+            "{dataset}: {}",
+            queries[0].0
+        );
+    }
+}
+
+#[test]
 fn custom_report_refuses_unknown_dataset() {
     for key in ["orders", "Sales", "SALES", "", "sales; DROP TABLE sales"] {
         let store = FakeReportStore::default();
@@ -1776,16 +1863,17 @@ fn custom_report_refuses_unknown_dataset() {
 #[test]
 fn custom_report_refuses_unknown_columns_by_name() {
     let store = FakeReportStore::default();
-    // `currency` exists in the data but not on this dataset — the
-    // silent-drop shape COLUMN-WHITELIST-SILENT-DROP-01 removed.
-    let err = build_custom_report(&store, report_req("sales", &["id", "currency", "nope"]))
+    // A name the dataset lacks — the silent-drop shape
+    // COLUMN-WHITELIST-SILENT-DROP-01 removed. (`currency` used to be
+    // the example here; it is supported now, beside total_minor.)
+    let err = build_custom_report(&store, report_req("sales", &["id", "currencies", "nope"]))
         .expect_err("unknown columns must refuse, not vanish");
     match err {
         ExportError::Validation { field, message } => {
             assert_eq!(field, "columns");
-            assert!(message.contains("currency"), "{message}");
+            assert!(message.contains("currencies"), "{message}");
             assert!(message.contains("nope"), "{message}");
-            assert!(message.contains("total_minor"), "supported list: {message}");
+            assert!(message.contains("currency"), "supported list: {message}");
         }
         other => panic!("expected columns validation, got {other:?}"),
     }
@@ -2013,7 +2101,7 @@ fn custom_report_limit_boundary_and_refusal_precedence() {
     // Only-unknown columns refuse; they do not read as the empty
     // request. Whitespace-padded names are not trimmed into the
     // whitelist (mutation survivor: trimming requested names).
-    for columns in [&["currency"][..], &[" id"][..], &["id "][..]] {
+    for columns in [&["currencies"][..], &[" id"][..], &["id "][..]] {
         let store = FakeReportStore::default();
         let err = build_custom_report(&store, report_req("sales", columns))
             .expect_err("unknown-only columns must refuse");
@@ -2340,4 +2428,69 @@ fn write_csv_section_surfaces_header_row_and_flush_failures() {
     let mut buf: Vec<u8> = Vec::new();
     write_csv_section(&mut buf, header, rows).unwrap();
     assert_eq!(buf, expected.as_bytes());
+}
+
+#[test]
+fn bundle_csv_revenue_rows_carry_refund_cogs_and_net_for_conservation() {
+    // The bundle rows carry cogs/gross/refund/net (rows.rs), but the CSV
+    // writer emitted only gross total_minor: a refund-heavy day exported
+    // as positive revenue with the refund and the negative net invisible,
+    // so an accounting reader summing the CSV overstates revenue.
+    let cases: [(i64, i64, i64); 4] = [
+        (15_000, 9_000, 0),
+        (10_000, 4_000, 25_000),
+        (0, 0, 7_500),
+        (9_000_000_000, 1, 2),
+    ];
+    let mut bundle = empty_bundle();
+    for (i, (total, cogs, refund)) in cases.iter().enumerate() {
+        bundle.daily_revenue.push(DailyRevenueRow {
+            date: format!("2026-01-{:02}", i + 1),
+            total_minor: *total,
+            currency: "IDR".to_string(),
+            sale_count: 1,
+            cogs_minor: *cogs,
+            gross_profit_minor: total - cogs,
+            gross_margin_percent: 0.0,
+            refund_minor: *refund,
+            net_revenue_minor: total - refund,
+        });
+    }
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-conservation");
+    let files = write_analytics_bundle_csv(&bundle, scratch.path().to_str().unwrap()).unwrap();
+    let csv = read_exported(&files, "daily_revenue.csv");
+    let mut lines = csv.lines();
+    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
+    assert_eq!(
+        header,
+        [
+            "date",
+            "total_minor",
+            "currency",
+            "sale_count",
+            "cogs_minor",
+            "gross_profit_minor",
+            "gross_margin_percent",
+            "refund_minor",
+            "net_revenue_minor",
+        ],
+        "csv: {csv}"
+    );
+    // Round-trip: parse the exported cells back (stripping the deliberate
+    // formula-neutralising quote on negative numbers) and check money
+    // conservation from the file alone.
+    let cell = |cells: &[&str], name: &str| -> i64 {
+        let idx = header.iter().position(|h| *h == name).unwrap();
+        cells[idx].trim_start_matches('\'').parse().unwrap()
+    };
+    let rows: Vec<Vec<&str>> = lines.map(|l| l.split(',').collect()).collect();
+    assert_eq!(rows.len(), cases.len());
+    for (cells, (total, cogs, refund)) in rows.iter().zip(cases.iter()) {
+        assert_eq!(cells.len(), header.len(), "row: {cells:?}");
+        assert_eq!(cell(cells, "total_minor"), *total);
+        assert_eq!(cell(cells, "cogs_minor"), *cogs);
+        assert_eq!(cell(cells, "refund_minor"), *refund);
+        assert_eq!(cell(cells, "gross_profit_minor"), total - cogs);
+        assert_eq!(cell(cells, "net_revenue_minor"), total - refund);
+    }
 }

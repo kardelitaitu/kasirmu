@@ -31,7 +31,8 @@ use crate::error::TopologyError;
 use crate::persistence::topology_setting_key;
 use crate::revisions::{
     TopologyRevisionContext, TopologyRevisionGraph, canonical_topology_revision_payload,
-    insert_topology_revision_scoped, verify_topology_revision_signature,
+    insert_topology_revision_scoped, normalize_topology_change_note,
+    verify_topology_revision_signature,
 };
 
 // ── Replication Error Taxonomy ─────────────────────────────────────────
@@ -396,6 +397,79 @@ fn check_revision_containment(
         });
     }
 
+    // 4. Canonical-payload delimiter check (I5): the signed payload
+    // is colon-joined with no escaping or length prefix
+    // (`tenant:org:branch:revision:base:diagram-hash`, mirrored on
+    // the api signing side), so a scope field carrying ':' makes
+    // the attribution ambiguous -- tenant `a:b`/org `c` and tenant
+    // `a`/org `b:c` share one canonical payload, and a signature
+    // minted for the first scope verifies for the second. The
+    // publish door takes org/branch from the request body with no
+    // delimiter validation, so containment equality alone cannot
+    // distinguish the scopes. Until the canonical format is
+    // versioned on both signing sides, refuse whole any
+    // delimiter-bearing scope field (fail closed); colon-free
+    // scopes keep verifying against existing signatures unchanged.
+    // The reason names the field, never the value.
+    for (field, value) in [
+        ("tenant_id", &item.tenant_id),
+        ("org_id", &item.org_id),
+        ("branch_id", &item.branch_id),
+    ] {
+        if value.contains(':') {
+            return Err(TopologyReplicationError::InvalidTopology {
+                revision: item.revision,
+                reason: format!(
+                    "signed scope field `{field}` contains the canonical payload delimiter"
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+/// Unsigned-but-persisted field validation (I3): the canonical
+/// payload signs tenant/org/branch/revision/base/diagram only, yet
+/// the apply door stores `actor`, `published_by`, `change_note`,
+/// and the workspace counts verbatim into the immutable history.
+/// A duplicate is protected by the stored-row divergence check,
+/// but first apply has nothing to compare against, so a mutated
+/// transport copy (signature still valid) could poison the row --
+/// negative counts, a change note over the publish door limit,
+/// blank or padded attribution -- and the legitimate replay would
+/// then refuse as divergent forever. Refuse whole any unsigned
+/// value the producer could never have minted: counts are `usize`
+/// at the producer, the change note is stored in the publish
+/// door canonical (trimmed, length-capped) form, and attribution
+/// identities are non-blank, unpadded, and control-free. Reasons
+/// name the field, never the attacker-controlled value.
+fn check_unsigned_attribution_fields(
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    let refuse = |field: &str| TopologyReplicationError::InvalidTopology {
+        revision: item.revision,
+        reason: format!("unsigned field `{field}` is not in producer-canonical form"),
+    };
+    if item.workspace_creations < 0 {
+        return Err(refuse("workspace_creations"));
+    }
+    if item.workspace_updates < 0 {
+        return Err(refuse("workspace_updates"));
+    }
+    if item.workspace_archives < 0 {
+        return Err(refuse("workspace_archives"));
+    }
+    match normalize_topology_change_note(Some(&item.change_note)) {
+        Ok(canonical) if canonical == item.change_note => {}
+        _ => return Err(refuse("change_note")),
+    }
+    for (field, value) in [("actor", &item.actor), ("published_by", &item.published_by)] {
+        if value.is_empty() || value.trim() != value.as_str() || value.chars().any(char::is_control)
+        {
+            return Err(refuse(field));
+        }
+    }
     Ok(())
 }
 
@@ -405,6 +479,11 @@ pub fn verify_remote_topology_revision<'a>(
     config: &TopologyReplicationConfig,
 ) -> Result<(&'a str, Vec<Value>, Vec<Value>), TopologyReplicationError> {
     check_revision_containment(item, config)?;
+
+    // 3b. Unsigned-but-persisted fields must be producer-canonical
+    // before anything is stored (see the helper): first apply has
+    // no stored row for the divergence check to compare against.
+    check_unsigned_attribution_fields(item)?;
 
     // 4. Diagram presence (deflated revisions cannot be applied)
     let diagram = item
@@ -466,6 +545,29 @@ pub fn verify_remote_topology_revision<'a>(
     let nodes: Vec<Value> = nodes.to_vec();
     let wires: Vec<Value> = wires.to_vec();
 
+    // Inner/outer revision equality (I3/I4): the envelope carries its
+    // own `revision` and the live setting is stored byte-for-byte, so
+    // `current_topology_revision` reads the inner number while the
+    // replication watermark reads the revision row (the outer
+    // number). A signed pair that disagrees desyncs the two — inner
+    // ahead makes the next local save mint a far-future revision and
+    // every intervening remote revision duplicate-skips forever;
+    // inner behind re-mints an existing row number. The signature
+    // covers the diagram hash and the outer revision separately, so
+    // it cannot catch a producer that signed a mismatched pair; only
+    // this comparison can. A missing/non-integer inner revision
+    // reads as no revision at all and refuses the same way.
+    let inner_revision = parsed.get("revision").and_then(Value::as_u64);
+    if u64::try_from(item.revision).ok() != inner_revision || inner_revision.is_none() {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: format!(
+                "envelope revision {inner_revision:?} does not match outer revision {}",
+                item.revision
+            ),
+        });
+    }
+
     if let Err(e) = validate_semantic_json(&nodes, &wires) {
         return Err(TopologyReplicationError::InvalidTopology {
             revision: item.revision,
@@ -490,6 +592,174 @@ pub fn verify_remote_topology_revision<'a>(
 
 // ── Atomic Application ─────────────────────────────────────────────────
 
+/// Same-revision content check behind the duplicate shortcut (I4):
+/// idempotence covers a replay of the SAME revision, never silence
+/// for a divergent one. Two signed envelopes can carry one revision
+/// number with different diagrams (split-brain publish, a restored
+/// cloud backup re-minting the number, a producer bug); reporting
+/// the second as `SkippedDuplicate` keeps the stale topology on
+/// this terminal forever with a success report and no error
+/// anywhere. Refuse whole when divergence is provable from the
+/// stored row:
+///
+/// - stored and incoming diagrams both present and semantically
+///   different (parsed comparison, so a re-serialised replay of
+///   the same content still skips);
+/// - the signed `base_revision` differs (`None` and `Some(0)` are
+///   the same predecessor, matching the apply door);
+/// - the stored diagram is deflated but the stored signature
+///   under the same `key_id` differs from the incoming one: HMAC
+///   is deterministic, so with tenant/org/branch/revision/base
+///   already equal a different signature can only mean a
+///   different diagram hash. A different `key_id` proves nothing
+///   (key rotation re-signs identical content), so it skips;
+/// - the persisted-but-unsigned attribution metadata differs:
+///   the canonical payload covers tenant/org/branch/revision/
+///   base/diagram-hash only, yet the apply door stores `actor`,
+///   `published_by`, `change_note`, and the workspace counts
+///   verbatim into the immutable history. A replay carrying
+///   different values keeps a valid signature, so without this
+///   comparison a split-brain publish (or a mutated transport
+///   copy) at an applied number is silently reported as an
+///   idempotent duplicate. This is divergence detection against
+///   the stored row, not authentication: first-apply attribution
+///   stays unsigned until the canonical payload grows to cover
+///   it on both the signing and verifying sides. Fields the
+///   terminal recomputes or ignores on apply (`id`,
+///   `published_at`, `pinned`, node/wire counts, contract
+///   version) are not compared -- a legitimate replay differs
+///   there by construction.
+///
+/// No stored row or an absent incoming diagram prove nothing
+/// and keep the idempotent skip: the shortcut changes no state
+/// either way.
+fn check_duplicate_revision_content(
+    conn: &Connection,
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    type StoredRow = (
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+    );
+    let stored: Option<StoredRow> = conn
+        .query_row(
+            "SELECT diagram, base_revision, key_id, signature,
+                    actor, published_by, change_note,
+                    workspace_creations, workspace_updates, workspace_archives
+             FROM topology_revisions
+             WHERE branch_id = ?1 AND revision = ?2",
+            params![item.branch_id, item.revision],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        stored_diagram,
+        stored_base,
+        stored_key_id,
+        stored_signature,
+        stored_actor,
+        stored_published_by,
+        stored_change_note,
+        stored_creations,
+        stored_updates,
+        stored_archives,
+    )) = stored
+    else {
+        return Ok(());
+    };
+
+    let conflict = |reason: &str| TopologyReplicationError::InvalidTopology {
+        revision: item.revision,
+        reason: format!(
+            "revision {} already applied with different content: {reason}",
+            item.revision
+        ),
+    };
+
+    if stored_base.unwrap_or(0) != item.base_revision.unwrap_or(0) {
+        return Err(conflict("base_revision differs from the applied row"));
+    }
+
+    // Persisted-but-unsigned attribution (see the doc comment):
+    // compare exactly the fields the apply door stores verbatim.
+    // The reason names no values -- attribution strings are
+    // attacker-controlled on this path and do not belong in an
+    // error that may be logged or surfaced.
+    // A stored empty `actor` is the pre-metadata-column absent
+    // sentinel (the readers' `non_empty` convention), not a
+    // recorded attribution: it proves no divergence.
+    if (!stored_actor.is_empty() && stored_actor != item.actor)
+        || stored_published_by != item.published_by
+        || stored_change_note != item.change_note
+        || stored_creations != item.workspace_creations
+        || stored_updates != item.workspace_updates
+        || stored_archives != item.workspace_archives
+    {
+        return Err(conflict(
+            "unsigned attribution metadata differs from the applied row",
+        ));
+    }
+
+    match (&stored_diagram, &item.diagram) {
+        (Some(stored), Some(incoming)) => {
+            if stored != incoming {
+                let same_content = match (
+                    serde_json::from_str::<Value>(stored),
+                    serde_json::from_str::<Value>(incoming),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+                if !same_content {
+                    return Err(conflict("diagram differs from the applied row"));
+                }
+            }
+        }
+        (None, Some(_)) => {
+            // Deflated row: fall back to the deterministic-signature
+            // proof, only when every other canonical field is known
+            // equal (raw base included) and the key is the same.
+            let same_key = matches!(
+                (&stored_key_id, &item.key_id),
+                (Some(a), Some(b)) if !a.is_empty() && a == b
+            );
+            if same_key
+                && stored_base == item.base_revision
+                && let (Some(stored_sig), Some(incoming_sig)) = (&stored_signature, &item.signature)
+                && !stored_sig.is_empty()
+                && stored_sig != incoming_sig
+            {
+                return Err(conflict(
+                    "signature differs from the applied (deflated) row under the same key",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Apply a single verified remote revision within an atomic SQLite transaction (I2 & T3).
 pub fn apply_single_replicated_revision(
     conn: &mut Connection,
@@ -506,6 +776,9 @@ pub fn apply_single_replicated_revision(
     // 1. Monotonic ordering and idempotency check (I4 & T5)
     let incoming_rev = item.revision as u64;
     if incoming_rev <= local_watermark {
+        // Idempotence is for the same content: a divergent envelope
+        // at an applied number refuses instead of skipping silently.
+        check_duplicate_revision_content(conn, item)?;
         return Ok(RevisionApplyOutcome::SkippedDuplicate {
             revision: incoming_rev,
         });

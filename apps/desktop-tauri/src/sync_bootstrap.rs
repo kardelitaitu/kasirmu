@@ -239,6 +239,19 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
     }
 }
 
+/// Mirror `device_id` into the global terminals table and return the row id
+/// the pairing must name. `ensure_terminal_addressable` is a no-op when a row
+/// already covers the device (a boot-race auto-register landing between the
+/// caller's resolve and this mirror), so re-resolve and return that row.
+fn mirror_terminal_row(conn: &Connection, device_id: &str) -> Result<String, CoreError> {
+    let store = kasirmu_core::Store::new(conn);
+    let mirror = kasirmu_core::Terminal::new(device_id, device_id);
+    store.ensure_terminal_addressable(&mirror, kasirmu_bridge::memo::DEFAULT_TENANT_ID, None)?;
+    store
+        .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, device_id)?
+        .ok_or_else(|| CoreError::Internal("mirrored terminal row did not resolve".into()))
+}
+
 /// Resolve this terminal's client credentials, pairing it with the server
 /// on first run (ADR sync-auth-hardening P3).
 ///
@@ -273,14 +286,13 @@ async fn resolve_terminal_credentials(
 ) -> Option<(String, String)> {
     // Resolve the row id this DEVICE delivers as before anything else, in its
     // own scope: the identity the pairing should carry, if one can be found.
+    // A resolve ERROR is not "no row": it leaves any stored pairing untouched.
     let device_id = kasirmu_bridge::health::get_device_id().await.ok()?;
-    let resolved_row = {
-        let conn = db.lock().await;
-        let store = kasirmu_core::Store::new(&conn);
-        store
-            .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device_id)
-            .ok()
-            .flatten()
+    let Ok(resolved_row) = kasirmu_core::Store::new(&*db.lock().await)
+        .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device_id)
+        .inspect_err(|e| tracing::error!(error = %e, "sync bootstrap: terminal row unresolved; pairing untouched"))
+    else {
+        return None;
     };
 
     // Already paired — reuse the stored credentials, but only while the stored
@@ -324,14 +336,21 @@ async fn resolve_terminal_credentials(
             // `resolve_terminal_row_id` matches ANY row's id or device_id
             // in the tenant, so a pairing copied from another till (or
             // stored as this device's hostname) resolves while naming
-            // the wrong terminal in every minted claim.
-            if resolved_row.as_deref() == Some(id.as_str()) {
+            // the wrong terminal in every minted claim. The secret must
+            // also be presentable: the getter reads only an ALL-blank
+            // secret as absent, so a padded/control-bearing one would
+            // otherwise be reused and refused by the server on every
+            // launch, never repaired — the same whitespace/control
+            // verdict every minted-credential door applies.
+            if resolved_row.as_deref() == Some(id.as_str())
+                && !secret.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
                 return Some((id, secret));
             }
             tracing::info!(
                 paired = %id,
                 device = %device_id,
-                "sync bootstrap: stored pairing does not name this device's terminal row — re-pairing under the current terminal row"
+                "sync bootstrap: stored pairing is not reusable for this device — re-pairing under the current terminal row"
             );
         }
     }
@@ -348,21 +367,8 @@ async fn resolve_terminal_credentials(
             // No row yet: mirror one into the global table so the pairing
             // names a row that can be resolved on every later launch. The
             // mirror key is the hostname, the same identity a session will
-            // carry, so the NEXT resolve finds it. The Store borrow (not
-            // `Send`) dies inside this block, BEFORE the legacy fallback's
-            // await below.
-            let mirror_result = {
-                let conn = db.lock().await;
-                let store = kasirmu_core::Store::new(&conn);
-                let mirror = kasirmu_core::Terminal::new(&device_id, &device_id);
-                store
-                    .ensure_terminal_addressable(
-                        &mirror,
-                        kasirmu_bridge::memo::DEFAULT_TENANT_ID,
-                        None,
-                    )
-                    .map(|_| mirror.id)
-            };
+            // carry, so the NEXT resolve finds it.
+            let mirror_result = mirror_terminal_row(&*db.lock().await, &device_id);
             match mirror_result {
                 Ok(id) => {
                     tracing::info!(
@@ -406,11 +412,20 @@ async fn resolve_terminal_credentials(
         return None;
     }
 
-    // The server's canonical id for this pairing wins: it echoes the id back
-    // and that is what future claims will carry.
+    // A non-echoing registration names a terminal this device's row is
+    // not: the reuse arm would discard it and re-register (rotating the
+    // secret) every bootstrap. Refuse whole; the caller label-mints.
     let paired_id = registration
         .terminal_id
         .unwrap_or_else(|| terminal_id.clone());
+    if paired_id != terminal_id {
+        tracing::warn!(
+            paired = %paired_id,
+            requested = %terminal_id,
+            "sync bootstrap: registration did not echo the terminal id; not persisting the pairing"
+        );
+        return None;
+    }
     let device_secret = registration.device_secret?;
     let mut conn = db.lock().await;
     // Registration took network time: an operator who configured sync
@@ -442,22 +457,21 @@ async fn resolve_terminal_credentials(
     Some((paired_id, device_secret))
 }
 
-/// The legacy pairing id: a random UUID, kept stable across launches by
-/// persisting it on first use. A device whose pairing cannot name a terminal
-/// row still needs a stable client_id for the client-credentials mint path —
-/// the claim it produces simply identifies no recipient row, which is the
-/// pre-row-id behaviour this module is migrating away from.
+/// The legacy pairing id: a random UUID persisted on first use, for a
+/// device whose pairing cannot name a terminal row; its claim identifies
+/// no recipient row (the pre-row-id behaviour being migrated away from).
 ///
-/// `None` when no stable id can be had: a stored id that cannot be READ is
-/// not an absent one (minting over it would destroy the stored pairing
-/// before the server accepts a new one, leaving the old secret beside an
-/// unregistered id if registration then fails), and a minted id that cannot
-/// be PERSISTED is not stable (the next launch would mint another and
-/// orphan this registration). The caller falls back to admin-key / open
-/// minting in both cases, as it does for a rejected registration.
+/// A whitespace/control-bearing stored id is unpresentable as a client_id
+/// and is replaced like an absent one. `None` when no stable id can be
+/// had: an unreadable stored id is not absent — minting over it would
+/// destroy the pairing before the server accepts a replacement — and an
+/// unpersistable minted id is not stable. The caller then falls back to
+/// admin-key / open minting, as for a rejected registration.
 async fn legacy_pairing_id(db: &Arc<Mutex<Connection>>) -> Option<String> {
     let conn = db.lock().await;
-    match Settings::get_sync_terminal_id(&conn) {
+    match Settings::get_sync_terminal_id(&conn)
+        .map(|id| id.filter(|id| !id.chars().any(|c| c.is_whitespace() || c.is_control())))
+    {
         Ok(Some(id)) => Some(id),
         Ok(None) => {
             let id = uuid::Uuid::new_v4().simple().to_string();

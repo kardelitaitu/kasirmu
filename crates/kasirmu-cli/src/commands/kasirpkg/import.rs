@@ -628,6 +628,21 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                  notes = excluded.notes,
                  updated_at = excluded.updated_at",
         )?;
+        // CLI-KASIRPKG-CUSTOMER-CURRENCY-01: `currency` labels the
+        // carried `total_spent_minor`, so a blank package code resolves
+        // from THIS store's `currency.default` — mirroring core
+        // `create_customer` (CLI-CUSTOMER-CURRENCY-DEFAULT-01) — not
+        // the schema's hardcoded USD, which re-denominated an IDR
+        // store's imported balances. Unset/unparseable default falls
+        // back to USD, exactly like the create door.
+        let blank_currency = match Settings::get_default_currency(&tx)? {
+            Some(code) => code
+                .trim()
+                .parse::<foundation::Currency>()
+                .map(|parsed| parsed.to_string())
+                .unwrap_or_else(|_| "USD".to_owned()),
+            None => "USD".to_owned(),
+        };
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
             // IMPORT-CUSTOMER-BALANCE-SIGN-01 (bridge twin in
@@ -654,11 +669,18 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
             }
             let email_str = cust.email.map(|e| e.to_string());
             let phone_str = cust.phone.map(|p| p.to_string());
-            let currency = if cust.currency.trim().is_empty() {
-                "USD".to_owned()
-            } else {
-                cust.currency
-            };
+            // Carried-code handling delegates to the shared
+            // `modules_currency::customer_currency_code` helper the
+            // bridge twin uses (CLI-KASIRPKG-CUSTOMER-CURRENCY-01
+            // adoption): blank resolves from the store default above,
+            // a carried code lands canonical (trimmed, uppercased),
+            // and a non-blank code no reader can parse refuses the
+            // whole import instead of planting verbatim beside the
+            // balance; the `?` rolls the transaction back, like the
+            // negative-balance gates above.
+            let currency = modules_currency::customer_currency_code(&cust.id, &cust.currency)
+                .map_err(anyhow::Error::msg)?
+                .unwrap_or_else(|| blank_currency.clone());
             upsert.execute(rusqlite::params![
                 cust.id,
                 cust.name,

@@ -20,7 +20,19 @@ pub type LedgerCandidate = (Option<chrono::DateTime<chrono::Utc>>, String);
 /// Parse a ledger spelling to its instant: RFC3339 (any offset), the
 /// SQLite space spelling, or a bare date (both UTC) — the spellings
 /// `stamp_is_newer` in kasirmu-core's `db/locations.rs` accepts.
+///
+/// The field date must be spelled at canonical width
+/// (`YYYY-MM-DD`). The space/bare parsers otherwise accept
+/// single-digit fields (`2026-9-05 03:04:05`), and such a spelling
+/// sorts after later canonical stamps (`2026-9-...` above
+/// `2026-12-...`) while yielding no window threshold — as a
+/// table's string maximum it silently understated the floor by
+/// months. Refusing it keeps the garbage semantics: it surfaces
+/// raw and callers fail closed.
 pub fn parse_ledger_stamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    if !has_canonical_field_date(raw) {
+        return None;
+    }
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
         return Some(dt.with_timezone(&chrono::Utc));
     }
@@ -32,6 +44,32 @@ pub fn parse_ledger_stamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
                 .ok()
                 .map(|date| date.and_hms_opt(0, 0, 0).expect("midnight").and_utc())
         })
+}
+
+/// Whether `raw` starts with a zero-padded `YYYY-MM-DD` field
+/// date — the prefix `ledger_window_threshold` reads and the
+/// window scan's string ordering relies on.
+fn has_canonical_field_date(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() >= 10
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b"-"[0]
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b"-"[0]
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+/// Render a ledger instant canonically without ever understating
+/// it: millisecond shape for millisecond-aligned instants (the
+/// shape producers write), wider fractional digits when the
+/// instant carries sub-millisecond precision a `Millis` render
+/// would truncate away.
+fn render_ledger_instant(instant: chrono::DateTime<chrono::Utc>) -> String {
+    if instant.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
+        instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    } else {
+        instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+    }
 }
 
 /// The earliest field date that can still hold a table's instant
@@ -61,16 +99,14 @@ pub fn ledger_window_threshold(string_max: &str) -> Option<String> {
 /// not silently forgiven either.
 pub fn choose_ledger_max(a: Option<LedgerCandidate>, b: Option<LedgerCandidate>) -> Option<String> {
     let render = |candidate: LedgerCandidate| match candidate {
-        (Some(instant), _) => instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        (Some(instant), _) => render_ledger_instant(instant),
         (None, raw) => raw,
     };
     match (a, b) {
         (None, None) => None,
         (Some(candidate), None) | (None, Some(candidate)) => Some(render(candidate)),
         (Some(a), Some(b)) => Some(match (a.0, b.0) {
-            (Some(x), Some(y)) => x
-                .max(y)
-                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            (Some(x), Some(y)) => render_ledger_instant(x.max(y)),
             (None, Some(_)) if a.1 <= b.1 => render(b),
             (Some(_), None) if b.1 <= a.1 => render(a),
             _ => render(if a.1 > b.1 { a } else { b }),
@@ -81,3 +117,7 @@ pub fn choose_ledger_max(a: Option<LedgerCandidate>, b: Option<LedgerCandidate>)
 #[cfg(test)]
 #[path = "ledger_stamp_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ledger_stamp_proptests.rs"]
+mod proptests;

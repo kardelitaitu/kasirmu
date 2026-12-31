@@ -23,6 +23,18 @@
 //!   encrypts it into a valid envelope (payload JSON + row caps).
 //! * mode 2: the rest is already the compressed form; the harness
 //!   encrypts it as-is (arbitrary zstd frames, expansion bombs).
+//! * mode 3 (first byte exactly 3, so existing 0/1/2 seeds keep
+//!   their meaning): the harness synthesises an otherwise-valid
+//!   envelope of an exact total length at the seam's compressed
+//!   cap, or just past it. The 128 KiB input cap below can never
+//!   cross the seam's 256 KiB compressed cap, so without this mode
+//!   the size bound that refuses an oversized package before the
+//!   header or ciphertext is touched was the one import bound no
+//!   fuzz input could reach. Byte 1 bit 0 picks at-cap (must
+//!   import: the cap is inclusive) vs over-cap (must refuse with
+//!   the typed limit error naming the compressed bound, exact cap
+//!   and actual size); bit 1 picks format version 1 vs 2; byte 2
+//!   (mod 64) is how far past the cap the over-cap package sits.
 //!
 //! Byte 1 picks the format version written into the header (1 = no
 //! AAD, 2 = header bound as AAD, anything else = unsupported-version
@@ -56,18 +68,36 @@
 //!   with no duplicate known fields, `products`/`categories` present
 //!   as arrays, `sales`/`customers`/`users`/`settings` absent, null,
 //!   or arrays, every collection within the 4096-row cap and the
-//!   shared sale-lines budget within 4096. A reference-invalid
-//!   payload must refuse (a crossed cap with the typed
-//!   `PackageLimitExceeded` naming cap 4096); a reference-valid
-//!   payload of at most 8000 bytes must import — at that size the
-//!   node budget (16384) and sale-lines budget cannot trip, since
-//!   every charged node and every sale line consumes at least one
-//!   source byte — and on any `Ok` each collection must equal the
+//!   materialised (last-wins) sale-lines count within 4096. A
+//!   reference-invalid payload must refuse. Budget verdicts are
+//!   exact too: a second counting parse in the harness charges
+//!   every node the format spec charges (payload object,
+//!   top-level keys, collection
+//!   arrays or an optional arm's `null`, every row value and
+//!   object key — duplicate keys per occurrence, so a repeated
+//!   `lines` array charges the sale-lines budget again even
+//!   though the materialised row keeps only the last one — while
+//!   an unknown top-level arm is skipped uncharged beyond its
+//!   key). A reference-valid payload whose exact node count
+//!   crosses 16384 (the seam decompressed cap / 16) or whose
+//!   exact sale-lines count crosses 4096 must refuse with the
+//!   typed `PackageLimitExceeded` at cap + 1; which of the two
+//!   caps is named depends on which crossing the document reaches
+//!   first, so either cap is accepted. A reference-valid payload
+//!   within both exact budgets must import at any size (a huge
+//!   unknown arm, exactly 16384 nodes, exactly 4096 sale lines),
+//!   and on any `Ok` each collection must equal the
 //!   raw JSON field byte-for-value (absent/null optional = `None`,
 //!   present array = `Some` of exactly those rows, order included).
 //! * Mode 2: a zstd stream the harness cannot decode within the cap
 //!   must refuse; one that decodes past the cap must refuse with
 //!   `PackageLimitExceeded` at cap 262144.
+//! * Mode 3: a valid envelope of exactly 262144 bytes must import
+//!   with header/payload fidelity; the same envelope one or more
+//!   bytes longer must refuse with `PackageLimitExceeded` naming
+//!   the compressed bound at cap 262144 and the exact package
+//!   length — size is judged before decryption, so a package that
+//!   would otherwise import still refuses whole.
 //!
 //! Number boundaries are exact too: a number inside a known
 //! collection that overflows `f64` (`1e999`, a 400-digit integer)
@@ -105,6 +135,8 @@ use kasirmu_core::CoreError;
 use kasirmu_core::kasirpkg::{
     FUZZ_KASIRPKG_KEY, KasirpkgHeader, KasirpkgPayload, fuzz_import_kasirpkg,
 };
+#[cfg(feature = "kasirmu-core-fuzz")]
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 /// The fixed 512-byte header block length of the format.
 #[cfg(feature = "kasirmu-core-fuzz")]
@@ -115,8 +147,16 @@ const ROW_CAP: usize = 4096;
 /// The seam's decompressed-size cap.
 #[cfg(feature = "kasirmu-core-fuzz")]
 const DECOMPRESSED_CAP: usize = 256 * 1024;
-/// Reference-valid plaintexts at most this long must import: the
-/// node budget (16384) and sale-lines budget (4096) cannot trip.
+/// The seam's compressed-size cap: the whole package length
+/// (header block + ciphertext), judged before the header parse.
+#[cfg(feature = "kasirmu-core-fuzz")]
+const COMPRESSED_CAP: usize = 256 * 1024;
+/// The seam node budget: decompressed cap / 16 bytes per node.
+#[cfg(feature = "kasirmu-core-fuzz")]
+const NODE_CAP: u64 = 16_384;
+/// Fallback must-import bound if the counting parse ever fails on
+/// a reference-valid payload: at this size the node budget (16384)
+/// and sale-lines budget (4096) cannot trip.
 #[cfg(feature = "kasirmu-core-fuzz")]
 const MUST_OK_MAX_PLAIN: usize = 8000;
 /// Payload fields the bounded parser knows; duplicates of these are
@@ -182,6 +222,28 @@ fn envelope(version: u32, compressed: &[u8]) -> Vec<u8> {
     out
 }
 
+/// A valid envelope of exactly `total_len` bytes: the minimal
+/// payload's zstd frame padded to size with a zstd skippable frame
+/// (magic 0x184D2A50, which decoders step over), so the package
+/// would import cleanly at any length the size bound admits and
+/// length alone decides the verdict.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn envelope_of_exact_len(version: u32, total_len: usize) -> Vec<u8> {
+    let plain = br#"{"products":[],"categories":[]}"#;
+    let frame = zstd::encode_all(std::io::Cursor::new(&plain[..]), 3).expect("compress fixture");
+    // Total = header block + compressed + 16-byte GCM tag.
+    let compressed_len = total_len - HEADER_LEN - 16;
+    assert!(compressed_len >= frame.len() + 8, "fixture must fit");
+    let mut compressed = frame;
+    let pad_len = compressed_len - compressed.len() - 8;
+    compressed.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+    compressed.extend_from_slice(&u32::try_from(pad_len).expect("pad fits u32").to_le_bytes());
+    compressed.resize(compressed_len, 0);
+    let package = envelope(version, &compressed);
+    assert_eq!(package.len(), total_len, "exact-length fixture");
+    package
+}
+
 /// The known top-level fields of a JSON object, materialised as
 /// `Value`s, plus whether any known field was declared twice.
 /// Unknown fields are skipped unmaterialised through `IgnoredAny`
@@ -244,12 +306,16 @@ fn known_fields(
 /// The harness reference verdict for one decompressed payload.
 #[cfg(feature = "kasirmu-core-fuzz")]
 enum PayloadRef {
-    /// Shape-valid and within every cap; carries the raw JSON.
+    /// Shape-valid and within the row and last-wins sale-lines
+    /// caps; carries the raw JSON. Exact budget charges are
+    /// counted separately before the verdict is checked.
     Valid(serde_json::Value),
-    /// Must refuse with a generic (non-limit) error.
+    /// Must refuse (any error; a budget crossing reached before
+    /// the invalidity is a typed refusal, also accepted).
     Invalid,
-    /// A row/sale-lines cap is crossed; must refuse with the typed
-    /// limit error at cap 4096.
+    /// A row or last-wins sale-lines cap is crossed; must refuse
+    /// with the typed limit error (see the budget-refusal check
+    /// for which cap may be named).
     CapCrossed,
 }
 
@@ -296,6 +362,361 @@ fn payload_reference(plain: &[u8]) -> PayloadRef {
         return PayloadRef::CapCrossed;
     }
     PayloadRef::Valid(serde_json::Value::Object(object.clone()))
+}
+
+/// Exact budget charges for one payload, from a second parse that
+/// charges what the format spec charges: the payload object and
+/// every top-level key are nodes, a known collection array (or an
+/// optional arm's `null`) is a node, every row value and object
+/// key inside a known collection is a node — duplicate keys per
+/// occurrence, so a repeated `lines` array charges the sale-lines
+/// budget again even though the materialised row keeps only the
+/// last one — and an unknown top-level arm is skipped uncharged
+/// beyond its key. `None` when the counting parse itself fails
+/// (wrong shape, overflow number, excess depth): the shape
+/// reference already refuses those, and no budget verdict is
+/// derived from a failed count.
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct BudgetCounts {
+    nodes: u64,
+    sale_lines: usize,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+#[derive(Default)]
+struct BudgetCounter {
+    nodes: std::cell::Cell<u64>,
+    sale_lines: std::cell::Cell<usize>,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl BudgetCounter {
+    fn charge(&self) {
+        self.nodes.set(self.nodes.get() + 1);
+    }
+}
+
+/// What a counted value represents, for the sale-lines budget.
+#[cfg(feature = "kasirmu-core-fuzz")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CountContext {
+    Generic,
+    SaleRow,
+    SaleLines,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct CountSeed {
+    counter: std::rc::Rc<BudgetCounter>,
+    context: CountContext,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> DeserializeSeed<'de> for CountSeed {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(CountVisitor {
+            counter: self.counter,
+            context: self.context,
+        })
+    }
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct CountVisitor {
+    counter: std::rc::Rc<BudgetCounter>,
+    context: CountContext,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> Visitor<'de> for CountVisitor {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_string<E: serde::de::Error>(self, _v: String) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+        self.counter.charge();
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        self.counter.charge();
+        while seq
+            .next_element_seed(CountSeed {
+                counter: std::rc::Rc::clone(&self.counter),
+                context: CountContext::Generic,
+            })?
+            .is_some()
+        {
+            if self.context == CountContext::SaleLines {
+                self.counter
+                    .sale_lines
+                    .set(self.counter.sale_lines.get() + 1);
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        self.counter.charge();
+        while let Some(key) = map.next_key::<String>()? {
+            self.counter.charge();
+            let context = if self.context == CountContext::SaleRow && key == "lines" {
+                CountContext::SaleLines
+            } else {
+                CountContext::Generic
+            };
+            map.next_value_seed(CountSeed {
+                counter: std::rc::Rc::clone(&self.counter),
+                context,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// One known collection: the array is a node, each row counts in
+/// full (sale rows carry the `lines` context).
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct CollectionCountSeed {
+    counter: std::rc::Rc<BudgetCounter>,
+    sales: bool,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> DeserializeSeed<'de> for CollectionCountSeed {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CollectionCountVisitor {
+            counter: std::rc::Rc<BudgetCounter>,
+            sales: bool,
+        }
+        impl<'de> Visitor<'de> for CollectionCountVisitor {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a collection of rows")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                self.counter.charge();
+                while seq
+                    .next_element_seed(CountSeed {
+                        counter: std::rc::Rc::clone(&self.counter),
+                        context: if self.sales {
+                            CountContext::SaleRow
+                        } else {
+                            CountContext::Generic
+                        },
+                    })?
+                    .is_some()
+                {}
+                Ok(())
+            }
+        }
+        deserializer.deserialize_seq(CollectionCountVisitor {
+            counter: self.counter,
+            sales: self.sales,
+        })
+    }
+}
+
+/// An optional collection: `null` is one node, an array counts as
+/// a collection.
+#[cfg(feature = "kasirmu-core-fuzz")]
+struct OptionalCollectionCountSeed {
+    counter: std::rc::Rc<BudgetCounter>,
+    sales: bool,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> DeserializeSeed<'de> for OptionalCollectionCountSeed {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct OptionalCollectionCountVisitor {
+            counter: std::rc::Rc<BudgetCounter>,
+            sales: bool,
+        }
+        impl<'de> Visitor<'de> for OptionalCollectionCountVisitor {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional collection of rows")
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                self.counter.charge();
+                Ok(())
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                self.counter.charge();
+                Ok(())
+            }
+
+            fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+            where
+                D: serde::Deserializer<'de>,
+            {
+                CollectionCountSeed {
+                    counter: self.counter,
+                    sales: self.sales,
+                }
+                .deserialize(deserializer)
+            }
+        }
+        deserializer.deserialize_option(OptionalCollectionCountVisitor {
+            counter: self.counter,
+            sales: self.sales,
+        })
+    }
+}
+
+/// Count the exact budget charges of one decompressed payload.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn count_payload_budgets(plain: &[u8]) -> Option<BudgetCounts> {
+    struct PayloadCountSeed {
+        counter: std::rc::Rc<BudgetCounter>,
+    }
+    impl<'de> DeserializeSeed<'de> for PayloadCountSeed {
+        type Value = ();
+
+        fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct PayloadCountVisitor {
+                counter: std::rc::Rc<BudgetCounter>,
+            }
+            impl<'de> Visitor<'de> for PayloadCountVisitor {
+                type Value = ();
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a kasirpkg payload object")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    self.counter.charge();
+                    while let Some(key) = map.next_key::<String>()? {
+                        self.counter.charge();
+                        let counter = std::rc::Rc::clone(&self.counter);
+                        match key.as_str() {
+                            "products" | "categories" => {
+                                map.next_value_seed(CollectionCountSeed {
+                                    counter,
+                                    sales: false,
+                                })?;
+                            }
+                            "sales" => {
+                                map.next_value_seed(OptionalCollectionCountSeed {
+                                    counter,
+                                    sales: true,
+                                })?;
+                            }
+                            "customers" | "users" | "settings" => {
+                                map.next_value_seed(OptionalCollectionCountSeed {
+                                    counter,
+                                    sales: false,
+                                })?;
+                            }
+                            // Unknown arm: skipped uncharged beyond
+                            // its key, as the format spec charges it.
+                            _ => {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            deserializer.deserialize_map(PayloadCountVisitor {
+                counter: self.counter,
+            })
+        }
+    }
+
+    let counter = std::rc::Rc::new(BudgetCounter::default());
+    let mut deserializer = serde_json::Deserializer::from_slice(plain);
+    PayloadCountSeed {
+        counter: std::rc::Rc::clone(&counter),
+    }
+    .deserialize(&mut deserializer)
+    .ok()?;
+    deserializer.end().ok()?;
+    Some(BudgetCounts {
+        nodes: counter.nodes.get(),
+        sale_lines: counter.sale_lines.get(),
+    })
+}
+
+/// A crossed row, sale-lines, or node budget must refuse with the
+/// typed limit error at cap + 1. Which cap is named depends on
+/// which crossing the document reaches first (a payload can cross
+/// the node budget long before its 4097th row), so either the
+/// 4096 row/sale-lines cap or the 16384 node cap is accepted —
+/// but never a generic error, and never an `Ok`.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_typed_budget_refusal(
+    result: &Result<(KasirpkgHeader, KasirpkgPayload), CoreError>,
+    what: &str,
+) {
+    match result {
+        Err(CoreError::PackageLimitExceeded { cap, actual, .. }) => {
+            assert!(
+                *cap == ROW_CAP as u64 || *cap == NODE_CAP,
+                "{what} must name the 4096 or 16384 budget cap, got {cap}"
+            );
+            assert_eq!(*actual, cap + 1, "{what} must refuse at cap + 1");
+        }
+        other => panic!(
+            "{what} must refuse with PackageLimitExceeded, got {:?}",
+            other.as_ref().map(|_| "Ok").map_err(|e| e.to_string())
+        ),
+    }
 }
 
 /// On `Ok`, every collection must equal the raw JSON field exactly:
@@ -368,13 +789,27 @@ fn check_against_plaintext(
 ) {
     match payload_reference(plain) {
         PayloadRef::Valid(raw) => {
-            if plain.len() <= MUST_OK_MAX_PLAIN {
-                assert!(
+            match count_payload_budgets(plain) {
+                // Exact charges past a budget must refuse typed,
+                // even when the materialised shape looks innocent
+                // (duplicate `lines`/`a` keys collapse last-wins).
+                Some(counts) if counts.nodes > NODE_CAP || counts.sale_lines > ROW_CAP => {
+                    assert_typed_budget_refusal(result, "budget-crossed reference-valid payload");
+                }
+                // Within both exact budgets it must import at any
+                // size: refusing a valid package is a lost restore.
+                Some(_) => assert!(
+                    result.is_ok(),
+                    "reference-valid payload within exact budgets must import, got {:?}",
+                    result.as_ref().err()
+                ),
+                None if plain.len() <= MUST_OK_MAX_PLAIN => assert!(
                     result.is_ok(),
                     "reference-valid payload of {} bytes must import, got {:?}",
                     plain.len(),
                     result.as_ref().err()
-                );
+                ),
+                None => {}
             }
             if let Ok((_, payload)) = result {
                 assert_payload_fidelity(payload, &raw);
@@ -387,15 +822,9 @@ fn check_against_plaintext(
                 String::from_utf8_lossy(&plain[..plain.len().min(200)])
             );
         }
-        PayloadRef::CapCrossed => match result {
-            Err(CoreError::PackageLimitExceeded { cap, .. }) => {
-                assert_eq!(*cap, ROW_CAP as u64, "crossed cap must name 4096")
-            }
-            other => panic!(
-                "cap-crossed payload must refuse with PackageLimitExceeded, got {:?}",
-                other.as_ref().map(|_| "Ok").map_err(|e| e.to_string())
-            ),
-        },
+        PayloadRef::CapCrossed => {
+            assert_typed_budget_refusal(result, "cap-crossed payload");
+        }
     }
 }
 
@@ -576,10 +1005,59 @@ fn assert_raw_header_fidelity(header: &KasirpkgHeader, raw: &serde_json::Value) 
 
 #[cfg(feature = "kasirmu-core-fuzz")]
 fuzz_target!(|data: &[u8]| {
+    if data.len() < 2 {
+        return;
+    }
+    // Mode 3: compressed-cap boundary. The package is synthesised
+    // at an exact length around the seam's 256 KiB cap, which no
+    // admissible mode 0/1/2 input can reach (see the input cap
+    // below), so the size bound itself is what is judged here.
+    if data[0] == 3 {
+        let over_cap = data[1] & 1 == 1;
+        let version = if data[1] & 2 == 2 { 1 } else { 2 };
+        let extra = usize::from(data.get(2).copied().unwrap_or(0) % 64);
+        let total_len = if over_cap {
+            COMPRESSED_CAP + 1 + extra
+        } else {
+            COMPRESSED_CAP
+        };
+        let package = envelope_of_exact_len(version, total_len);
+        let result = fuzz_import_kasirpkg(&package);
+        if over_cap {
+            match &result {
+                Err(CoreError::PackageLimitExceeded { limit, actual, cap }) => {
+                    assert!(
+                        limit.contains("compressed"),
+                        "over-cap refusal must name the compressed bound, got {limit:?}"
+                    );
+                    assert_eq!(*cap, COMPRESSED_CAP as u64, "compressed cap value");
+                    assert_eq!(
+                        *actual, total_len as u64,
+                        "compressed refusal must report the exact package length"
+                    );
+                }
+                other => panic!(
+                    "valid envelope of {total_len} bytes past the compressed cap must                      refuse with PackageLimitExceeded, got {:?}",
+                    other.as_ref().map(|_| "Ok").map_err(|e| e.to_string())
+                ),
+            }
+        } else {
+            let (header, payload) = result.unwrap_or_else(|e| {
+                panic!("valid envelope of exactly the compressed cap must import: {e}")
+            });
+            assert_harness_header(&header, version);
+            assert_caps(&payload);
+            assert!(
+                payload.products.is_empty() && payload.categories.is_empty(),
+                "at-cap fixture payload must import exactly"
+            );
+        }
+        return;
+    }
     // The seam's compressed cap is 256 KiB; cap the harness input
     // below it so mode 1/2 envelopes stay admissible and the inner
     // bounds (decompressed size, row count) are what refuse.
-    if data.len() < 2 || data.len() > 128 * 1024 {
+    if data.len() > 128 * 1024 {
         return;
     }
     let (mode, version_byte, rest) = (data[0] % 3, data[1], &data[2..]);

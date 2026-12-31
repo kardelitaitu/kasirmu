@@ -29,6 +29,16 @@ impl SalesService {
         user_id: Option<String>,
         payment_method: String,
     ) -> Result<Sale, SalesError> {
+        // An empty cart is not a sale, matching the bridge checkout
+        // door: settling one minted a completed zero-total sale with
+        // no lines behind it. A zero-total cart with lines (comped
+        // items) stays legitimate — the refusal is on emptiness.
+        if cart.line_count() == 0 {
+            return Err(SalesError::validation(
+                "cart",
+                "cart is empty: a sale needs at least one line",
+            ));
+        }
         let mut sale = Sale::from_cart_with_user(cart, user_id).ok_or_else(|| {
             SalesError::validation("cart", "failed to construct sale from cart — corrupt total")
         })?;

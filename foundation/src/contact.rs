@@ -35,6 +35,7 @@ use crate::ValidationError;
 ///
 /// Guarantees:
 /// - Non-empty (after trimming)
+/// - No whitespace or control characters anywhere (header/terminal-safe)
 /// - Contains exactly one `@`
 /// - Local part (before `@`) is non-empty
 /// - Domain part (after `@`) is non-empty and contains at least one `.`
@@ -85,6 +86,13 @@ impl Email {
             return Err(ValidationError {
                 field: "email",
                 message: "email must not be empty".into(),
+            });
+        }
+
+        if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(ValidationError {
+                field: "email",
+                message: "email must not contain whitespace or control characters".into(),
             });
         }
 
@@ -152,6 +160,7 @@ impl std::fmt::Display for Email {
 ///
 /// Guarantees:
 /// - Non-empty (after trimming)
+/// - No control characters (spaces and punctuation stay valid)
 /// - Contains at least one digit
 ///
 /// This is a **structural** validation — it does not verify reachability
@@ -206,6 +215,12 @@ impl Phone {
             return Err(ValidationError {
                 field: "phone",
                 message: "phone must not be empty".into(),
+            });
+        }
+        if s.chars().any(char::is_control) {
+            return Err(ValidationError {
+                field: "phone",
+                message: "phone must not contain control characters".into(),
             });
         }
         if !s.chars().any(|c| c.is_ascii_digit()) {

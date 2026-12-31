@@ -23,7 +23,7 @@
 use kasirmu_crypto::{
     AtRestFamily, EnvelopeSurvey, current_key_id, decrypt_sync_api_key, encrypt_sync_api_key,
     install_key_derivation_active, is_current_envelope, opens_under_current_key_only,
-    set_install_key, survey_envelope,
+    previous_install_key_derivation_active, set_install_key, survey_envelope,
 };
 
 /// The whole S2b-1 contract, end to end on the production public API:
@@ -47,6 +47,15 @@ fn the_installed_key_governs_writes_and_the_previous_rows_still_read() {
     assert!(
         install_key_derivation_active(),
         "an installed key must report active"
+    );
+    // Mutation survivor (2026-12-31 sweep): the previous-key report read
+    // the CURRENT slot and no case noticed, because every process that
+    // installed a current key also primed a previous one or asserted
+    // neither. Installing the current key must not report a rotation in
+    // flight: this process never primes the previous slot.
+    assert!(
+        !previous_install_key_derivation_active(),
+        "installing the current key must not report a previous key"
     );
 
     // 4. Idempotent: a later install changes nothing and says so. A boot path

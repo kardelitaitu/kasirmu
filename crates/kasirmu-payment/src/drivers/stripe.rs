@@ -579,7 +579,14 @@ impl PaymentProcessor for StripePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(intent.id),
             auth_code: None,
             amount_charged: amount,
@@ -608,7 +615,14 @@ impl PaymentProcessor for StripePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(intent.id),
             auth_code: None,
             amount_charged: amount,
@@ -639,6 +653,35 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
         let intent = Self::parse_intent(&body)?;
         Self::verify_intent(&intent, Some(transaction_id), None)?;
+        // State guard (QRIS twin): only a captured intent holds
+        // money a refund can return. A hold (`requires_capture`)
+        // has amount_received 0, so the ceiling fallback below
+        // would name the authorized amount and submit a refund
+        // against money never captured, relying on the gateway
+        // to reject it. Refuse locally, before submitting.
+        match intent.status.as_str() {
+            "succeeded" => {}
+            "canceled" => {
+                return Err(PaymentError::Declined(format!(
+                    "Stripe intent {transaction_id} is canceled; refund refused"
+                )));
+            }
+            "requires_capture"
+            | "requires_payment_method"
+            | "requires_confirmation"
+            | "requires_action"
+            | "processing" => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "Stripe intent {transaction_id} is not yet captured ({}); refund refused",
+                    intent.status
+                )));
+            }
+            other => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "Stripe intent {transaction_id} is in unexpected state {other:?}; refund refused"
+                )));
+            }
+        }
         let original_currency = Self::to_currency(&intent.currency)?;
         // Refundable ceiling is what was captured: amount_received
         // once non-zero (partial capture), else the authorized
@@ -741,7 +784,14 @@ impl PaymentProcessor for StripePaymentProcessor {
 
         Ok(PaymentResult {
             success,
-            phase: PaymentPhase::Confirmed,
+            // Only success is Confirmed (refund twin): a
+            // non-success result is Issued, so a phase-checking
+            // caller does not book money that did not move.
+            phase: if success {
+                PaymentPhase::Confirmed
+            } else {
+                PaymentPhase::Issued
+            },
             transaction_id: Some(intent.id),
             auth_code: None,
             amount_charged: amount,

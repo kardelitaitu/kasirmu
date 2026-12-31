@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 217,
+   "lines": 221,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust booked bound cart claim claimed closed core crates cumulative currency every exists fails foundation guard header inventory kasirmu lines lokasi money negative opname penjualan platform products produk qty retur sinkronisasi split src still stok summary tests unit value",
+   "keywords": "adjust booked bound cart check claim claimed closed core crates cumulative currency every exists fails foundation header inventory kasirmu lines lokasi money negative opname penjualan platform products produk qty retur sinkronisasi split src still stok summary tests unit value",
    "audited": "2026-10-19"
   },
   {
@@ -360,7 +360,7 @@
     "Mitigations",
     "Related"
    ],
-   "keywords": "already apps architecture behavior bound broadcast cashier client commands core coursefired crates desktop emit existing filter kasir kasirmu kds modules multi none order penjualan pos sale salecompleted server src still string tablet tauri terminal test toko",
+   "keywords": "already apps architecture cashier clean client commands core coursefired crates desktop emits existing filter kasir kasirmu kds modules multi none order payload penjualan pos sale salecompleted server src still string tablet tag tauri terminal test toko",
    "audited": "2026-10-11"
   },
   {
@@ -1993,7 +1993,7 @@
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1216,
+   "lines": 1219,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
@@ -2032,7 +2032,7 @@
     "Q-D — Must the renewal-refusal response body be opaque? [deferrable] — DECIDED",
     "6. Non-Goals"
    ],
-   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core count device email evidence fail failure gate hold human kasirmu key kuota langganan legitimate licence license lisensi makes mobile never nothing operator option path pin products produk quota rather read reason recorded refund reporting retur returns row run section security ships sideload sideloading signal signature signed sinkronisasi src status still subscription tauri terminal test v1 why work",
+   "keywords": "above admin against alert android any api apk apps both bridge cannot carries change channel check core count device email evidence exactly fail failure gate hold human kasirmu key kuota langganan legitimate licence license lisensi makes mobile never nothing operator option path pin products produk quota rather read recorded refund reporting retur returns row run section security ships sideload sideloading signal signature signed sinkronisasi src status still subscription tauri terminal test v1 why work",
    "audited": "2026-10-11"
   },
   {
@@ -2607,7 +2607,7 @@
    "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
    "class": "claims",
    "title": "ADR-85: LAN trust model",
-   "lines": 114,
+   "lines": 118,
    "headings": [
     "ADR-85: LAN trust model",
     "1. Context",
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop device event handshake identity kds lease noise passphrase peer psk received refused shop snapshot src status store table tablet tauri terminal toko transition v1 v2"
+   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop event identity kds lease mobile noise passphrase peer psk refused setup shop snapshot src status store table tablet tauri terminal toko transition uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 861,
+   "lines": 863,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2681,7 +2681,7 @@
     "8. Amendment (2026-12-30) — X-OZ-Store-Id is the authoritative store binding",
     "9. Amendment (2026-12-30) — v1.1 stock and product events"
    ],
-   "keywords": "against amplop apps attempt audit body bound cancel cap capture class closed cloud crates create created creation daemon dead default delivery desktop destination disable door endpoint entity envelope every exactly fan global http inside inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan produk read receiver record refund registry resume retur row sale sales seats secret section send sinkronisasi src stok surface sync table terminal toko transaction type v2 void window"
+   "keywords": "against amplop apps attempt audit body bound cancel cap capture class closed cloud crates create created creation daemon dead default delivery desktop destination disable door endpoint entity envelope every exactly failure fan global http inside inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan produk read receiver record refund registry resume retry retur row sale sales seats secret section send sinkronisasi src stok surface sync toko transaction type v2 void window"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1642,
+   "lines": 1667,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery document door empty enable enabled entity envelope error event every exactly exchange expired fails failure fields fingerprint full gated grantable health host http identity images install invalid json kasirmu kategori keep legacy limit list listener live location lokasi loopback memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type updated v1 v7 view writes",
+   "keywords": "above address against amount amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery document door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable host http identity images invalid kasirmu kategori keep legacy limit list listener live location lokasi loopback memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type unknown updated v1 v7 validation view writes",
    "audited": "2026-12-09"
   },
   {
@@ -2839,7 +2839,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "again auditor auth automatically cadangan cart cash cashier check close core day dialog dmg end error feature features inventory karyawan latency open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
+   "keywords": "again auditor auth automatically cadangan cart cash cashier check close columns core currency day dialog dmg end error features inventory karyawan open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
    "audited": "2026-10-19"
   },
   {
@@ -2922,7 +2922,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create default delete desktop device dinamis directly door every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status still stock stok store stored table token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2963,7 +2963,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 370,
+   "lines": 372,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2985,7 +2985,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings call cart cashier deadline dev diskon entry error every fail field function invocation kasirmu key load loaded log lua must name never pajak pos read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any apply because bindings call cart cashier deadline dev diskon entry error every fail field function invocation kasirmu key load log lua must name never open pajak pos read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3614,7 +3614,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 108,
+   "lines": 110,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3631,7 +3631,7 @@
     "Session Lock",
     "Terminal status"
    ],
-   "keywords": "again another bill cannot cashier clock counts customer device enter future heartbeat label lanjutkan last min minutes name never number open party pelanggan pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size stored struk tab table tap ticket",
+   "keywords": "again another back bill cannot cashier clock counts customer device edit enter form future heartbeat label lanjutkan last min minutes name never number open pelanggan pembayaran pengguna penjualan produk read refund refused resume retur saved screen section stays stored tab table tap",
    "audited": "2026-10-11"
   },
   {
@@ -4185,7 +4185,7 @@
    "path": "docs/operations/lan-noise-pinning.md",
    "class": "claims",
    "title": "LAN peer pinning (noise-psk-v2)",
-   "lines": 81,
+   "lines": 87,
    "headings": [
     "LAN peer pinning (noise-psk-v2)",
     "The setting",
@@ -4195,7 +4195,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment ephemeral every exists handshake hex identity json list loopback open passphrase pending pinned refused row salt server src static still v1 value",
+   "keywords": "accepted apply apps back blank closed corrupt desktop device empty enrolment ephemeral handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
    "audited": "2026-12-26"
   },
   {
@@ -4240,7 +4240,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps btn builds cannot cart claim cli code confirm crates desktop destination dmg features free kasirmu lease merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt release retail row seed select sideload sideloading src stock stok struk tables toko v0",
+   "keywords": "account android apps btn builds cannot cart claim cli code confirm crates desktop destination dmg features free kasirmu lease merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt release retail row select sideload sideloading src stamp stock stok struk tables toko v0",
    "audited": "2026-12-08"
   },
   {
@@ -4268,7 +4268,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1985,
+   "lines": 1987,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4335,7 +4335,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev directory docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform production push rather read records recovery refuses release reports resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify volume wal warning web window without workflow written yml",
+   "keywords": "above account action against already amplop answers api applies back because bootstrap bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev dir directory docker drops edit either email empty envelope event exactly false full function github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin paddle pairing password path pause pembayaran permission platform production push rather read records recovery refuses registered release reports restart resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tables tauri terminal tests three toko total trigger true ttl unset until v0 v1 v2 value verify wal warning web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4468,24 +4468,6 @@
    ],
    "keywords": "acceptance active backlog command file files manager never owner records review root specs todo token written",
    "audited": "2026-12-08"
-  },
-  {
-   "path": "docs/plans/_active/plan-boolean-check-migration.md",
-   "class": "in-flight",
-   "title": "Boolean B: CHECK migration slice design",
-   "lines": 141,
-   "headings": [
-    "Boolean B: CHECK migration slice design",
-    "Census facts the design rests on",
-    "Repair ruling (already approved)",
-    "SQLite slice",
-    "PostgreSQL parity",
-    "Sync ingest",
-    "Slice 4: re-bank",
-    "Risks"
-   ],
-   "keywords": "bool column constraint entries exact foreign gate generator log pending reads rebuild refusals rows sinkronisasi table tables",
-   "token": "plan"
   },
   {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
@@ -4839,7 +4821,7 @@
     "Acceptance",
     "What I will NOT do without the owner saying so"
    ],
-   "keywords": "api apphandle appstate configure daemon dir fields landed local log logo opener round setup tauri test",
+   "keywords": "apphandle appstate configure dir driven fields landed log logo opener picker round setup tauri test wall",
    "token": "todo"
   },
   {
@@ -6595,6 +6577,24 @@
    "keywords": "api cashier code free harga key kuota langganan licence lisensi page password pos post premium price pro quota reset server session subscription v1 v2 v4 web",
    "audited": "2026-10-11",
    "token": "done"
+  },
+  {
+   "path": "docs/plans/_done/plan-boolean-check-migration.md",
+   "class": "in-flight",
+   "title": "Boolean B: CHECK migration slice design",
+   "lines": 141,
+   "headings": [
+    "Boolean B: CHECK migration slice design",
+    "Census facts the design rests on",
+    "Repair ruling (already approved)",
+    "SQLite slice",
+    "PostgreSQL parity",
+    "Sync ingest",
+    "Slice 4: re-bank",
+    "Risks"
+   ],
+   "keywords": "bool column constraint entries exact foreign gate generator log pending reads rebuild refusals rows sinkronisasi table tables",
+   "token": "plan"
   },
   {
    "path": "docs/records/README.md",
@@ -16438,7 +16438,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20072,
+   "lines": 20639,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16855,9 +16855,29 @@
     "Round 427 — 2026-12-30 · the cleanest pair of the campaign, and the floor to 88.9",
     "Round 428 — 2026-12-30 · the LAN identity refuses a store it cannot read",
     "Round 429 — 2026-12-30 · a discardable sweep, a load-sensitive flake, and the floor to 89.2",
-    "Round 430 — 2026-12-30 · a pair that confirms the floor without raising it"
+    "Round 430 — 2026-12-30 · a pair that confirms the floor without raising it",
+    "Round 431 — 2026-12-30 · a red HEAD repaired, and two arms that turned out not to exist",
+    "Round 432 — 2026-12-30 · the KDS refusal arm, found where the state machine puts it",
+    "Round 433 — 2026-12-30 · the failure arm survives once the move is legal",
+    "Round 434 — 2026-12-30 · the floor to 89.3, and what is actually left",
+    "Round 435 — 2026-12-30 · two instrument questions answered: nothing hidden, nothing raisable",
+    "Round 436 — 2026-12-30 · the boot surface starts when the image dir resolves",
+    "Round 437 — 2026-12-30 · the KDS emitter cannot be driven from a mock runtime, and it panics instead of failing",
+    "Round 438 — 2026-12-30 · the bootstrap declines a pairing it cannot make addressable",
+    "Round 439 — 2026-12-30 · a blocked round: the shared tree would not compile",
+    "Round 440 — 2026-12-30 · the round that was blocked last time landed, with one boundary found",
+    "Round 441 — 2026-12-30 · the self-refusal set: a listener that moved",
+    "Round 442 — 2026-12-30 · a load-sensitive probe repaired, and a pair that says the floor holds",
+    "Round 443 — 2026-12-30 · the restore path refuses what it cannot open",
+    "Round 444 — 2026-12-30 · desktoplink's success path is a boundary, and here is the evidence",
+    "Round 445 — 2026-12-30 · broken tables are a skipped tick, not an empty push",
+    "Round 446 — 2026-12-30 · a pair at 91.32-91.43, and the floor holds again",
+    "Round 447 — the bind-failure arm and the tick log (2026-12-30)",
+    "Round 448 — a rotation that cannot put its certificate back (2026-12-30)",
+    "Round 449 — two boot skips that must be loud and harmless (2026-12-31)",
+    "Round 450 — a revocation that outlives its audit row (2026-12-31)"
    ],
-   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
+   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
@@ -20784,7 +20804,7 @@
    "path": "docs/specs/_active/0046b-product-menu-images.md",
    "class": "in-flight",
    "title": "Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)",
-   "lines": 423,
+   "lines": 427,
    "headings": [
     "Spec 0046-bis — Product & Menu-Item Images (Optimized for Low-End Android)",
     "1. Goal",
@@ -20794,7 +20814,7 @@
     "5. Decision log",
     "6. Risks"
    ],
-   "keywords": "alternatives api bytes cache catalog cloud desktop grid hash image kasirmu never primary produk slot tablet v1 v2 volume",
+   "keywords": "api bytes cache catalog cloud desktop file grid hash image kasirmu never primary produk slot tablet v1 v2 volume",
    "audited": "2026-10-11"
   },
   {
@@ -21104,7 +21124,7 @@
    "path": "docs/specs/_active/tenant-lifecycle-admin.md",
    "class": "in-flight",
    "title": "Tenant Lifecycle Management — Admin API + UI",
-   "lines": 134,
+   "lines": 135,
    "headings": [
     "Tenant Lifecycle Management — Admin API + UI",
     "Problem",
@@ -21115,7 +21135,7 @@
     "Deployment order",
     "Out of scope (later)"
    ],
-   "keywords": "dashboard date delete device email expires grant jeda key langganan lanjutkan pause renew resume revoke revoked server shipped status subscription tier v1",
+   "keywords": "cascade dashboard date delete device email grant jeda key langganan lanjutkan pause renew resume revoke revoked server shipped status subscription tier v1",
    "audited": "2026-10-11"
   },
   {

@@ -74,6 +74,7 @@ impl From<ApiKeyError> for KeyDoorError {
             | ApiKeyError::RejectedPermissions(_) => Self::Invalid(e.to_string()),
             ApiKeyError::DuplicateHash
             | ApiKeyError::CorruptPermissions
+            | ApiKeyError::CorruptIdentity
             | ApiKeyError::Database(_) => Self::Internal(e.to_string()),
         }
     }

@@ -402,10 +402,6 @@ impl Store<'_> {
         }
 
         // 3. Legacy inventory table — ADR-18 §2a composite-PK rebuild deferred.
-        // When `allow_negative` is true, the CHECK (qty >= 0) constraint on the
-        // `inventory` table would reject a negative qty. We catch that error and
-        // log a warning instead of propagating it, because the stock_summary table
-        // (step 2) is the canonical source of truth for per-location stock.
         // Aggregate write: the inventory table has PRIMARY KEY (product_id) and
         // holds the cross-location total, so qty MUST be recomputed as the SUM
         // over the per-location stock_summary rows (the same value the
@@ -413,13 +409,28 @@ impl Store<'_> {
         // this one location's qty, which destroys the aggregate. location_id is
         // left untouched on conflict so it stops tracking whichever location
         // wrote last; it is only set on the initial INSERT.
+        // The aggregate FLOORS at zero, exactly as the rebuild in ledger.rs
+        // floors it: `inventory.qty` carries an unconditional
+        // CHECK (qty >= 0), so an opted-in location oversold below the
+        // strict locations' holdings makes the raw SUM negative. Writing
+        // it raw either left this row stale (the allow_negative swallow
+        // below) or — on a later adjustment at a STRICT location, where
+        // the swallow does not apply — refused that adjustment with a
+        // CHECK failure even though the strict location holds real
+        // stock. The per-location summary and the ledger keep the true
+        // negative; only this derived aggregate floors. Both arms compute
+        // the same floored SUM so a first INSERT after an oversell cannot
+        // stamp this location's qty as the cross-location total.
         let inventory_res = tx.execute(
             "INSERT INTO inventory (product_id, location_id, qty, updated_at)
-             VALUES (?1, ?2, ?3, ?4)
+             SELECT ?1, ?2,
+                    MAX(COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss
+                                  WHERE ss.item_id = ?1),
+                                 ?3),
+                        0),
+                    ?4
              ON CONFLICT(product_id) DO UPDATE SET
-                qty = COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss
-                                WHERE ss.item_id = excluded.product_id),
-                               excluded.qty),
+                qty = excluded.qty,
                 updated_at = excluded.updated_at",
             rusqlite::params![product_id, location_id.as_str(), new_qty, now],
         );

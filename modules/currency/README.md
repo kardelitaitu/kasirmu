@@ -76,6 +76,8 @@ Codes are canonicalized (trimmed, uppercased) on write and on pair lookup, so an
 - `get_currency_decimal_separator()` / `set_currency_decimal_separator(sep)` — `"dot"` or `"comma"`
 - `get_currency_thousands_separator()` / `set_currency_thousands_separator(sep)` — `"comma"`, `"dot"`, `"space"`, or `"none"`
 
+`customer_currency_code(id, raw)` — the kasirpkg import doors' shared customer-currency gate: blank reads `Ok(None)` (the door resolves the store default), a carried code reads back canonical `Some(code)`, and a non-blank invalid code is the door-ready refusal naming the customer; nothing is imported.
+
 Settings methods delegate to `platform_core::settings::Settings` (default-currency get/set canonicalise and validate in this repository first, above) and convert errors via the `Platform` variant on `CurrencyError`.
 
 ### Error Handling

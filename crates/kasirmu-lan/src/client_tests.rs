@@ -48,6 +48,23 @@ fn lan_event_parse_identifies_types() {
         LanEvent::RawJson(s) => assert_eq!(s, raw_json),
         other => panic!("expected RawJson event, got {other:?}"),
     }
+
+    // Surrounding whitespace does not demote a typed event to raw:
+    // parse trims before the tag-prefix check, the same contract
+    // event_station_scope pins on the delivery side. Without the
+    // trim a padded table line would reach consumers as RawJson and
+    // the typed table state would silently never apply.
+    let padded = format!("  {table_json}\n");
+    match LanEvent::parse(&padded) {
+        LanEvent::Table(TableSyncEvent::StatusChanged(ev)) => {
+            assert_eq!(ev.table.id, "tbl-live");
+        }
+        other => panic!("expected padded Table event, got {other:?}"),
+    }
+    match LanEvent::parse(&format!("\t{raw_json} \r")) {
+        LanEvent::RawJson(s) => assert_eq!(s, raw_json, "raw payload is the trimmed line"),
+        other => panic!("expected trimmed RawJson event, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -792,6 +809,10 @@ fn discover_caps_are_inclusive_at_the_peer_limits() {
         serde_json::from_str(&build_discover_str(&config)).expect("discover JSON");
     assert_eq!(sent["device_id"], at_cap_device);
     assert_eq!(sent["want_tables"], true);
+    assert_eq!(
+        sent["want_queue"], false,
+        "want_queue must be sent as configured, not opted in by default"
+    );
     let stations = sent["station_ids"].as_array().expect("station_ids array");
     assert_eq!(stations.len(), crate::peer::MAX_STATION_IDS);
     assert_eq!(stations[0], at_cap_station);
@@ -809,6 +830,16 @@ fn discover_caps_are_inclusive_at_the_peer_limits() {
         serde_json::from_str(&build_discover_str(&past_cap)).expect("discover JSON");
     assert!(sent["device_id"].is_null(), "past-cap device_id sent");
     assert_eq!(sent["station_ids"].as_array().map(Vec::len), Some(0));
+
+    let queue_opt_in = LanClientConfig {
+        want_queue: true,
+        want_tables: false,
+        ..past_cap.clone()
+    };
+    let sent: serde_json::Value =
+        serde_json::from_str(&build_discover_str(&queue_opt_in)).expect("discover JSON");
+    assert_eq!(sent["want_queue"], true);
+    assert_eq!(sent["want_tables"], false);
 
     let empty = LanClientConfig {
         device_id: Some(String::new()),

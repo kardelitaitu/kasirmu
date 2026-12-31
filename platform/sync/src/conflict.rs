@@ -260,6 +260,85 @@ fn flatten_stock_deltas(payload: &str) -> (Vec<Value>, bool) {
     (deltas, true)
 }
 
+/// Canonical identity of one leaf delta: object keys sorted
+/// recursively, integral floats folded to the integer they equal
+/// (`10.0`, `1e1`, `-0.0` -> `10`, `10`, `0`). The fold is
+/// exactness-checked both ways, so a large integer and the nearest
+/// float (9007199254740993 vs 9007199254740992.0) stay distinct
+/// facts — folding must never merge two different quantities into
+/// one leaf. Mirrors the applier walk's canonical form in
+/// `queue/appliers_envelope.rs`.
+fn canonical_delta_key(delta: &Value) -> String {
+    fn write(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&Value::String((*key).clone()).to_string());
+                    out.push(':');
+                    write(&map[*key], out);
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write(item, out);
+                }
+                out.push(']');
+            }
+            Value::Number(number) => write_number(number, out),
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    fn write_number(number: &serde_json::Number, out: &mut String) {
+        if let Some(int) = number.as_i64() {
+            out.push_str(&int.to_string());
+            return;
+        }
+        if let Some(uint) = number.as_u64() {
+            out.push_str(&uint.to_string());
+            return;
+        }
+        let Some(float) = number.as_f64() else {
+            out.push_str(&number.to_string());
+            return;
+        };
+        if float == 0.0 {
+            out.push('0');
+            return;
+        }
+        if float.fract() == 0.0 {
+            if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) {
+                let int = float as i64;
+                if int as f64 == float {
+                    out.push_str(&int.to_string());
+                    return;
+                }
+            }
+            if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
+                let uint = float as u64;
+                if uint as f64 == float {
+                    out.push_str(&uint.to_string());
+                    return;
+                }
+            }
+        }
+        out.push_str(&number.to_string());
+    }
+    let mut key = String::new();
+    write(delta, &mut key);
+    key
+}
+
 /// Resolve a conflict for stock movements using CRDT delta merge.
 ///
 /// Stock movements are immutable delta rows — both deltas are valid and
@@ -315,8 +394,18 @@ pub fn resolve_stock_crdt(local: &OfflineQueueItem, remote: &OfflineQueueItem) -
     // authority that refuses it as a conflict (dead-lettered, first
     // movement standing). Collapsing first-wins in the resolver would hide
     // that divergence silently. Exact duplicates still collapse above.
+    // The dedupe key is the CANONICAL form, not the verbatim
+    // serialisation: a relay that re-serialises through a float-typed
+    // layer respells `10` as `10.0` (and PG `jsonb` reorders keys), so
+    // keying on the verbatim text let a respelled replay of the same
+    // delta through as a second leaf — the merge was not idempotent
+    // under respelling and replicas merging the same pair through
+    // different relays held different winner payloads for one union.
+    // This is the same identity the pull applier's envelope walk and
+    // the ADR-78 effect key already dedupe on; the three walks must
+    // agree on what one fact is.
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    deltas.retain(|delta| seen.insert(delta.to_string()));
+    deltas.retain(|delta| seen.insert(canonical_delta_key(delta)));
 
     // The envelope shape is fixed by its four consumers in `queue.rs`: they read
     // `local` and `remote`. Keep those two keys for the first two deltas and

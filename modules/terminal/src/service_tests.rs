@@ -32,6 +32,44 @@ fn get_terminal_delegates_to_repository() {
     assert_eq!(t.updated_at, "2026-03-04T05:06:07Z");
 }
 
+/// The facade passes the id through exactly, never trimmed or
+/// case-folded: this lookup presents the terminal secret, so a
+/// facade that normalised the spelling would resolve a padded or
+/// case-variant id the repository door itself refuses or misses,
+/// handing the credential to a caller who never named the terminal
+/// exactly. Pattern and quote-bearing spellings resolve nothing.
+#[test]
+fn get_terminal_passes_id_through_exactly() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES ('t-1', 'POS-1', 'dev-1', 's3cret', 1)",
+        [],
+    )
+    .unwrap();
+
+    for pattern in ["%", "T-1", "' OR '1'='1"] {
+        assert!(
+            TerminalService::get_terminal(&conn, pattern)
+                .unwrap()
+                .is_none(),
+            "pattern/case-variant id {pattern:?} must resolve no terminal"
+        );
+    }
+    let err = TerminalService::get_terminal(&conn, " t-1").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+        "padded id: expected Validation on id, got {err:?}"
+    );
+    assert_eq!(
+        TerminalService::get_terminal(&conn, "t-1")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("s3cret")
+    );
+}
+
 #[test]
 fn get_terminal_missing_returns_none() {
     let conn = fresh();

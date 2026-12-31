@@ -680,6 +680,10 @@ async fn square_authorize_sends_caller_key_and_request_currency() {
     assert_eq!(body["idempotency_key"], "order-42-v1", "body: {body}");
     assert_eq!(body["amount_money"]["currency"], "EUR", "body: {body}");
     assert_eq!(body["amount_money"]["amount"], 2500, "body: {body}");
+    // Two-phase authorize is a hold: autocomplete on the wire would
+    // capture immediately and break the authorize->capture lifecycle
+    // (mutation survivor, Agent #3 2026-12-30).
+    assert_eq!(body["autocomplete"], false, "body: {body}");
 }
 
 #[tokio::test]
@@ -864,4 +868,169 @@ async fn square_over_ceiling_or_non_positive_capture_response_is_not_success() {
         result.amount_charged.minor_units,
         foundation::money::MAX_MINOR_UNITS
     );
+}
+
+#[tokio::test]
+async fn square_authorize_under_echo_is_invalid_response() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Mutation survivor (Agent #3, 2026-12-30): weakening the echo
+    // cross-check to `amount > expected` survived — only an over-echo
+    // was pinned. A hold for less than requested must not book as the
+    // requested authorization.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_under","status":"APPROVED","amount_money":{"amount":2499,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let err = proc.authorize(&charge_request(None)).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidResponse(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn square_receipt_for_an_approved_hold_is_refused() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Mutation survivor (Agent #3, 2026-12-30): admitting APPROVED
+    // alongside COMPLETED survived — an authorized hold has moved no
+    // money, so its receipt would fabricate settled funds.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/pay_hold"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"pay_hold","status":"APPROVED","amount_money":{"amount":5000,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let err = proc.receipt("pay_hold").await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidResponse(_)), "{err:?}");
+}
+
+// ── Refund state guard (PAYMENT-REFUND-STATE-GUARD-PARITY-01) ──
+// QRIS refuses a refund against a transaction that never settled
+// locally, before submitting. Square fetched the original payment
+// but never read its status: an APPROVED hold (or a CANCELED /
+// FAILED payment) was submitted for refund against money that was
+// never captured, relying on the gateway to reject it.
+
+#[tokio::test]
+async fn square_refund_against_an_uncaptured_payment_is_refused_before_submitting() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for (status, declined) in [
+        ("APPROVED", false),
+        ("PENDING", false),
+        ("CANCELED", true),
+        ("FAILED", true),
+        ("MYSTERY", false),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/payments/sq_uncaptured"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"payment":{{"id":"sq_uncaptured","status":"{status}","amount_money":{{"amount":5000,"currency":"USD"}}}}}}"#
+            )))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/refunds"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"refund":{"id":"sq_re_1","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_uncaptured"}}"#,
+            ))
+            .mount(&server)
+            .await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let amount = Money {
+            minor_units: 1000,
+            currency: "USD".parse().unwrap(),
+        };
+        let err = proc
+            .refund("sq_uncaptured", Some(amount), None)
+            .await
+            .expect_err(&format!("{status}: refund must refuse locally"));
+        if declined {
+            assert!(
+                matches!(err, PaymentError::Declined(_)),
+                "{status}: got {err:?}"
+            );
+        } else {
+            assert!(
+                matches!(err, PaymentError::InvalidResponse(_)),
+                "{status}: got {err:?}"
+            );
+        }
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1, "{status}: only the lookup may run");
+    }
+}
+
+// ── Phase parity (PAYMENT-REFUND-STATE-GUARD-PARITY-01) ───────
+// A non-success result reported `phase: Confirmed` — money
+// "definitively confirmed" — for a capture still APPROVED, a void
+// of a COMPLETED payment, and a FAILED authorize. The refund twin
+// already rules unconfirmed is Issued; QRIS capture/void either
+// succeed Confirmed or error. Only success is Confirmed here.
+
+#[tokio::test]
+async fn square_non_success_payment_ops_are_issued_not_confirmed() {
+    for (op, status) in [
+        ("complete", "APPROVED"),
+        ("complete", "CANCELED"),
+        ("cancel", "COMPLETED"),
+        ("cancel", "APPROVED"),
+    ] {
+        let result = square_payment_op(op, status).await;
+        assert!(!result.success, "{op} {status}");
+        assert_eq!(result.phase, PaymentPhase::Issued, "{op} {status}");
+        assert_eq!(result.message.as_deref(), Some(status), "{op} {status}");
+    }
+    for (op, status) in [("complete", "COMPLETED"), ("cancel", "CANCELED")] {
+        let result = square_payment_op(op, status).await;
+        assert!(result.success, "{op} {status}");
+        assert_eq!(result.phase, PaymentPhase::Confirmed, "{op} {status}");
+    }
+}
+
+#[tokio::test]
+async fn square_failed_authorize_is_issued_not_confirmed() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_failed","status":"FAILED","amount_money":{"amount":2500,"currency":"USD"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let mut request = charge_request(None);
+    request.amount = Money {
+        minor_units: 2500,
+        currency: "USD".parse().unwrap(),
+    };
+    let result = proc.authorize(&request).await.unwrap();
+    assert!(!result.success);
+    assert_eq!(result.phase, PaymentPhase::Issued);
 }

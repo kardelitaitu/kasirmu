@@ -273,24 +273,33 @@ func handleRenew(app core.App) func(e *core.RequestEvent) error {
 		}
 		newSub.Set("signed_payload", payloadStr)
 		newSub.Set("signature", signature)
-		if err := app.Save(newSub); err != nil {
+		// ── Persist atomically: new sub, expire old, consume key ──
+		// All three writes land or none do. The expire-old and
+		// consume-key saves were log-only: a failed key write still
+		// returned 200 with the signed extension while the key row
+		// stayed "unused", so the same purchased key could be
+		// replayed for another full term. Rolling back leaves the
+		// original subscription active and the key legitimately
+		// unused for exactly one healthy retry.
+		txErr := app.RunInTransaction(func(txApp core.App) error {
+			if err := txApp.Save(newSub); err != nil {
+				return err
+			}
+			currentSub.Set("status", "expired")
+			if err := txApp.Save(currentSub); err != nil {
+				return err
+			}
+			keyRecord.Set("status", "activated")
+			keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
+			keyRecord.Set("activated_by", req.TenantID)
+			return txApp.Save(keyRecord)
+		})
+		if txErr != nil {
+			log.Printf("/renew: failed to persist renewal for tenant %q (key %s): %v",
+				req.TenantID, maskLicenseKey(req.Key), txErr)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "failed to save subscription",
 			})
-		}
-
-		// ── Mark old subscription as expired ──────────────────────
-		currentSub.Set("status", "expired")
-		if err := app.Save(currentSub); err != nil {
-			log.Printf("WARNING: failed to mark old subscription as expired: %v", err)
-		}
-
-		// ── Mark key as activated ─────────────────────────────────
-		keyRecord.Set("status", "activated")
-		keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
-		keyRecord.Set("activated_by", req.TenantID)
-		if err := app.Save(keyRecord); err != nil {
-			log.Printf("WARNING: failed to mark key %s as activated: %v", maskLicenseKey(req.Key), err)
 		}
 
 		// ── Clear failure tracking for this key ─────────────────

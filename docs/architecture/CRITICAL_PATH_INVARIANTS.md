@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:192`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:207`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -55,14 +55,18 @@ opts in may oversell; a location that does not must be refused.
 >    The real Layer 2 is a **conditional trigger pair** on `stock_summary`.
 >    Describing the floor as defended unconditionally was a false assurance.
 
+**Coordinate refresh (2026-12-31).** The 2026-10-19 paragraph above is a dated record; its coordinates now read: canonical writer `adjust.rs:189`, `stock_summary` INSERT `adjust.rs:362-369`, legacy `inventory` upsert `adjust.rs:424-436`, `ConstraintViolation` downgrade `adjust.rs:437-449`, docstring `adjust.rs:172-186`. With the floored aggregate (below) the negative-SUM CHECK failure that downgrade describes can no longer occur on that path, so the swallow is now defence-in-depth. The "57 call sites" figure in that paragraph was not re-measured in this refresh.
+
+**Current aggregate behaviour (2026-12-31).** The legacy `inventory` aggregate write floors at zero — `MAX(COALESCE((SELECT SUM(ss.qty) FROM stock_summary ss WHERE ss.item_id = ?1), ?3), 0)` (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:425-436`), the same floor the ledger rebuild applies — because `inventory.qty` carries an unconditional `CHECK (qty >= 0)`. An opted-in location oversold below the strict locations' holdings therefore cannot make the cross-location SUM negative, leave the aggregate stale, or refuse a later adjustment at a strict location with a CHECK failure; the per-location `stock_summary` row and the ledger keep the true negative, only this derived aggregate floors. Pinned by `negative_opt_in_location_does_not_block_strict_location_adjustments` (`crates/kasirmu-core/src/db/products_stock_adjust_tests.rs:1449`).
+
 Where it is enforced — **two independent layers**, and the second is
 **conditional on the location binding**, which is the same conditionality as the
 invariant itself:
 
 | Layer | Where | What it does |
 |---|---|---|
-| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:269` | `checked_add` then `if sum < 0` → `CoreError::InsufficientStockAtLocation` inside `adjust_stock_at_location_with_reason` (overflow is a separate `Validation{field:"qty"}` refusal). The deprecated location-less doors (`products_stock_query.rs:448`, `products_stock_adjust/batch.rs:161`) still run — production callers remain: apps/mobile-tauri/src/commands/products.rs line 64, crates/kasirmu-api/src/routes/products.rs line 468, platform/sync/src/queue/appliers_stock.rs line 116 (`adjust_stock_in_tx`, no-location/no-summary arm), and the CLI (crates/kasirmu-cli/src/commands/catalog.rs line 229, via `adjust_stock_with_reason`) — but since 2026-12-28 they dispatch to this canonical writer at the canonical default location whenever the product has any `stock_summary` row, so the floor holds on those paths too; only no-summary-row legacy products take the old stamp. |
-| **Database (conditional)** | trigger pair `stock_summary_qty_nonnegative_{insert,update}` (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql`) | rejects the `stock_summary` upsert — but **only when that location's binding has NOT opted into `allow_negative_stock`**, so it never fights the opt-in path. `rusqlite::ErrorCode::ConstraintViolation` (primary code 19) is mapped to the same error variant, which also covers a CHECK's 787 (`adjust.rs:313`) |
+| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:319-334` | `checked_add` then `if sum < 0` → `CoreError::InsufficientStockAtLocation` inside `adjust_stock_at_location_with_reason` (overflow is a separate `Validation{field:"qty"}` refusal). The deprecated location-less doors (`products_stock_query.rs:448`, `products_stock_adjust/batch.rs:161`) still run — production callers remain: apps/mobile-tauri/src/commands/products.rs line 81, crates/kasirmu-api/src/routes/products.rs line 489, platform/sync/src/queue/appliers_stock.rs line 120 (`adjust_stock_in_tx`, no-location/no-summary arm), and the CLI (crates/kasirmu-cli/src/commands/catalog.rs line 229, via `adjust_stock_with_reason`) — but since 2026-12-28 they dispatch to this canonical writer at the canonical default location whenever the product has any `stock_summary` row, so the floor holds on those paths too; only no-summary-row legacy products take the old stamp. |
+| **Database (conditional)** | trigger pair `stock_summary_qty_nonnegative_{insert,update}` (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql`) | rejects the `stock_summary` upsert — but **only when that location's binding has NOT opted into `allow_negative_stock`**, so it never fights the opt-in path. `rusqlite::ErrorCode::ConstraintViolation` (primary code 19) is mapped to the same error variant, which also covers a CHECK's 787 (`adjust.rs:370-379`) |
 
 **Measured, not assumed:** relaxing the Rust guard to `v >= i64::MIN` still fails,
 on the conditional trigger, for a location that has not opted in. That was found

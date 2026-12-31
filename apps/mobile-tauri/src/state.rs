@@ -583,11 +583,16 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
 /// unbounded setting near `i64::MAX` overflows that addition (panic in
 /// debug, wrap to a born-expired session in release). Clamping fails
 /// closed: sooner than the absurd value asked for, never later.
+/// Surrounding whitespace is trimmed before parsing, as on desktop:
+/// the key is not typed, so the generic settings door (and sync
+/// replication of it) can store an operator paste verbatim, and a
+/// padded short TTL falling back to 24h would extend sessions past
+/// what the operator asked for.
 fn read_session_ttl_seconds(conn: &Connection) -> i64 {
     kasirmu_core::Settings::get(conn, "session.ttl_seconds")
         .ok()
         .flatten()
-        .and_then(|s| s.parse::<i64>().ok())
+        .and_then(|s| s.trim().parse::<i64>().ok())
         .filter(|ttl| *ttl > 0)
         .unwrap_or(86400)
         .min(366 * 86_400)

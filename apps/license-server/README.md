@@ -85,6 +85,9 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   add-on grant, or admin pause. The receipt email is sent after the lock is
   released, but still whenever a key was minted, even if the subscription save
   then fails.
+- **A malformed status body is refused, never ignored.** `POST /api/v1/license/status` treats an empty/whitespace body as a plain poll, but a sent body that is malformed, wrong-typed, oversized, or carries trailing data answers `400` `invalid JSON body` before any side effect — a revocation or fingerprint report is never silently dropped behind a 200. Unknown fields stay tolerated for forward compatibility.
+- **Status database failures fail closed, never as a verdict.** On `POST /api/v1/license/status`, a machine-lookup error (when `machine_id` is supplied) answers `500` `machine lookup failed` — only an empty result means not registered, never `device_revoked=false` for a possibly-revoked device; a failed revoke save answers `500` `machine revoke failed` with no `device_revoked=false` assurance and no hardware token (retry: it either performs the revoke or observes it persisted); and when no active subscription exists, a latest-subscription lookup error answers `500` `subscription lookup failed` instead of the `active`/`free` no-subscription defaults — only an empty result means a Free tenant.
+- **Renewal, pause, and resume persistence failures fail closed.** `POST /api/v1/license/renew` persists the replacement subscription, expiry of the old row, and key consumption in one transaction: any save failure answers 500 `failed to save subscription` with no signed payload, the original subscription stays active, and the key stays `unused` for exactly one healthy retry — a purchased key can never be replayed for a second term. A failed subscription save on pause/resume (either arm) likewise answers 500 (`failed to pause subscription` / `failed to resume subscription`), leaves the row untouched, and hands out no signed extension; a healthy retry then applies exactly once.
 - **Tenant creation adopts a race winner.** If a concurrent first purchase, trial claim, self-signup, or activation commits the tenant row between lookup and insert, the unique-email rejection adopts the winner — in webhook upsert and in activation alike — instead of failing a paid flow; a save failure with no winner row stays an honest error. The activation loser discards its never-stored minted `api_key`, re-locks tenant→key, and passes the same existing-tenant gates, so the race cannot bypass the `api_key` requirement.
 - **Revenue amounts are bounded before booking.** Revenue events and adjustments refuse amounts outside `1..=1_000_000_000_000` minor units before booking and before consuming the `event_id` dedup key. The webhook callers are best-effort: a refused capture books nothing, triggers no provider retry by itself, and is not a webhook error response — but it is no longer silent; every capture site (Midtrans/Paddle, revenue and adjustment) logs the refusal with the provider transaction/event id, so an over-ceiling amount is operator-visible in the server log.
 - **Expired subscriptions are never resurrected by side doors.** Pause refuses a subscription whose `expires_at` is at/before now (409 on both doors), resume credits elapsed pause only when the pause began before expiry, a period-less Paddle `subscription.resumed` keeps the persisted billing window instead of inventing a fresh cycle, and admin tier-override refuses `expired` and `grace_period` latest subscriptions with 409, and also any row whose `expires_at` is at/before now (active-but-lapsed and missing/zero expiry included) or whose status is unrecognised — renew first, then change tier; renew likewise refuses an unrecognised status instead of forcing it active. Only renew/grant (which move expiry into the future) or a period-bearing provider snapshot revive a lapsed row.
@@ -99,16 +102,26 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
   which code minted the key), and tenant email in the web
   register/OTP/password-reset, enterprise-trial, and contact log lines (the
   contact forwarded line no longer logs the submitter name; the Discord
-  payload is unchanged), the superuser/admin email in password-rotation
+  payload is unchanged), tenant email in trial-claim, trial-email/win-back
+  scanner, re-activation and activation race-adoption/reload,
+  identity-audit, web pause/resume audit-actor, and desktop-link
+  delivery-failure log lines, plus the masked emails in the identity error
+  returns, the `smtp.Rcpt` rejection error, and the trial
+  invalid-recipient error, the superuser/admin email in password-rotation
   hook and scanner log lines, and buyer/tenant email in Paddle and
   Midtrans webhook/checkout log lines (receipt-failure, revenue
   tenant-not-found, Midtrans Snap intent/token failures, and the shared
   webhook tenant upsert — created/concurrent-adopt/phone-backfill, also
   serving trial), plus the masked emails in the upsert save/reload errors
-  and the Midtrans `custom_field2` mismatch error. This is not yet every
-  email-bearing log line; remaining raw sites are tracked in findings. `safePrefix` (admin reason, PEM-decode error) escapes
+  and the Midtrans `custom_field2` mismatch error. Raw email remains only
+  in operator-identification lines pending a ruling — the build-integrity
+  scanner (tenant email and alert recipient), the SMTP sender-identity
+  probe, and the admin-identity boot warnings — and in the api-key rotation
+  notice invalid-recipient error. `safePrefix` (admin reason, PEM-decode error) escapes
   CR/LF literally and renders every other non-graphic rune or invalid UTF-8
   byte as `?`, never splitting a rune.
+- **A trial-lock lookup failure is not an absent claim.** Only `sql.ErrNoRows` means no prior claim; any other `trial_registrations` lookup error at mint fails closed (generic 500, nothing minted) instead of degrading to allow.
+- **A release-pin lookup failure is not an absent channel.** Only `sql.ErrNoRows` means unpinned; any other query error propagates — the admin GET answers 500 `release channel lookup failed` (not `pinned=false`) and POST rotation refuses instead of creating a duplicate channel row, writing nothing.
 - **Field names on the wire are frozen.** A rename is a client break, not a
   cleanup.
 - **No secrets in the repository.** Keys come from the environment.

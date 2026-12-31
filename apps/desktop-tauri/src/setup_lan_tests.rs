@@ -51,6 +51,39 @@ fn loopback_and_invalid_binds_resolve_fail_closed() {
     }
 }
 
+#[test]
+fn discovery_terminal_id_survives_a_contended_lock() {
+    // The discovery payload is built once and served all session. A
+    // single try_lock() that lost to a momentary holder baked an
+    // empty restaurant_pos_id into it: a registered terminal read as
+    // unregistered to every KDS peer until restart, silently. The
+    // identity read must retry briefly (the kernel-lock registration
+    // in configure already does, for the same reason) and recover the
+    // registered id once the holder releases.
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("pos-1".to_string())));
+    let guard = terminal_id.clone().try_lock_owned().expect("hold the lock");
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop(guard);
+    });
+    assert_eq!(
+        // 2000 attempts, not 250: the releaser is an OS thread and a full
+        // 1100-test sweep can starve it for longer than half a second, which
+        // made this test read the empty fallback and fail in some sweeps.
+        discovery_terminal_id(&terminal_id, 2000, std::time::Duration::from_millis(2)),
+        "pos-1",
+        "a contended terminal_id lock must not bake an empty POS identity into discovery"
+    );
+    releaser.join().expect("releaser thread");
+    // A genuinely unregistered terminal still reads empty: only the
+    // contended case changed.
+    let unregistered = tokio::sync::Mutex::new(None);
+    assert_eq!(
+        discovery_terminal_id(&unregistered, 1, std::time::Duration::ZERO),
+        ""
+    );
+}
+
 fn setting(db: &rusqlite::Connection, key: &str) -> Option<String> {
     kasirmu_core::Settings::get(db, key).unwrap()
 }
@@ -274,6 +307,44 @@ fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
         std::iter::empty()
     ));
     assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
+}
+
+#[test]
+fn unreadable_store_tenant_refuses_crdt_batch() {
+    // Flattening a failed license.tenant_id read to None read a
+    // database error as "unstamped", and the legacy rule then applied
+    // any single-tenant batch: a foreign tenant's deltas landed in
+    // this store (and its outbox) whenever the stamp read errored.
+    // The error must refuse, not default -- even for a batch that
+    // would belong to the unknown store.
+    let unreadable = || Err::<Option<String>, _>("settings unreadable".to_string());
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(unreadable(), ["tenant-foreign"]),
+        Err("settings unreadable".to_string())
+    );
+    assert!(crdt_batch_belongs_or_refuse(unreadable(), ["tenant-local"]).is_err());
+    // A genuinely unstamped store keeps the legacy apply, and a
+    // stamped store still judges every item. Only the error arm changed.
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(Ok::<_, String>(None), ["tenant-foreign"]),
+        Ok(true),
+        "never-stamped installs keep replicating"
+    );
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(
+            Ok::<_, String>(Some(" tenant-local ".to_string())),
+            ["tenant-local"]
+        ),
+        Ok(true)
+    );
+    assert_eq!(
+        crdt_batch_belongs_or_refuse(
+            Ok::<_, String>(Some("tenant-local".to_string())),
+            ["tenant-local", "tenant-foreign"]
+        ),
+        Ok(false),
+        "a foreign item smuggled behind a local one still refuses"
+    );
 }
 
 #[test]
@@ -1651,6 +1722,128 @@ fn the_live_queue_and_lease_projections_answer_from_an_unpoisoned_guard() {
     assert!(
         active_table_leases(&tracker, 1_000).is_empty(),
         "no lease held means an empty list, readable as genuinely empty"
+    );
+}
+
+#[test]
+fn concurrent_first_use_mints_one_lan_identity_for_every_caller() {
+    // Two first-use callers on separate connections (a second process
+    // starting against the same store DB) must not each mint an
+    // identity: the loser's sealed material is overwritten in
+    // settings, so it presents a pinnable-looking salt/device key
+    // this session that silently changes on the next start -- the
+    // exact failure the unpersistable-material arm refuses. The
+    // loopback path is worse: a passphrase/material pair minted
+    // under different winners leaves material sealed under a
+    // passphrase that no longer exists, refusing LAN peers on every
+    // later start. Every caller must return the one persisted
+    // identity, and a reload must present that same identity.
+    // Repeated rounds: the race window is the read-to-write gap, so
+    // one round can serialise by luck.
+    let dir = kasirmu_test_support::tempdir_with_prefix("kasirmu_desktop_lan_race_");
+    let path = dir.path().join("identity.db");
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let race = |load: fn(&rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config>| {
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let conn = rusqlite::Connection::open(&path).unwrap();
+                    // Match production: state/db_open gives 5 s.
+                    conn.busy_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    barrier.wait();
+                    load(&conn).map(|config| config.salt_hex())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap().expect("identity minted or adopted"))
+            .collect::<Vec<String>>()
+    };
+    for round in 0..10 {
+        let salts = race(|conn| load_or_create_psk_v2(conn, "operator-passphrase"));
+        assert!(
+            salts.windows(2).all(|w| w[0] == w[1]),
+            "round {round}: concurrent first use minted divergent identities: {salts:?}"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            load_or_create_psk_v2(&conn, "operator-passphrase")
+                .expect("persisted identity reloads")
+                .salt_hex(),
+            salts[0],
+            "round {round}: the identity every caller presented must be the persisted one"
+        );
+        kasirmu_core::Settings::remove(&conn, NOISE_V2_SETTING).unwrap();
+    }
+    for round in 0..6 {
+        let salts = race(load_or_create_loopback_psk_v2);
+        assert!(
+            salts.windows(2).all(|w| w[0] == w[1]),
+            "loopback round {round}: concurrent first use minted divergent identities: {salts:?}"
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            load_or_create_loopback_psk_v2(&conn)
+                .expect("persisted loopback identity reloads")
+                .salt_hex(),
+            salts[0],
+            "loopback round {round}: presented identity must be the persisted one"
+        );
+        kasirmu_core::Settings::remove(&conn, LOOPBACK_PSK_SETTING).unwrap();
+        kasirmu_core::Settings::remove(&conn, LOOPBACK_NOISE_V2_SETTING).unwrap();
+    }
+}
+
+#[test]
+fn create_sealed_setting_adopts_a_winner_without_rewriting_it() {
+    // The losing first-use caller re-reads under the write lock and
+    // must present the winner's identity, not mint over it.
+    let db = kasirmu_core::migrations::fresh_db();
+    let sealed = kasirmu_core::crypto::encrypt_lan_psk("winner-passphrase").unwrap();
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, &sealed).unwrap();
+    let (passphrase, minted) = create_sealed_setting(
+        &db,
+        LOOPBACK_PSK_SETTING,
+        decode_loopback_passphrase,
+        || panic!("adopting a winner must not mint"),
+    )
+    .expect("winner adopted");
+    assert_eq!(passphrase, "winner-passphrase");
+    assert!(!minted);
+    assert_eq!(
+        setting(&db, LOOPBACK_PSK_SETTING).as_deref(),
+        Some(sealed.as_str()),
+        "adopting the winner must not rewrite the sealed row"
+    );
+}
+
+#[test]
+fn create_sealed_setting_refuses_to_overwrite_a_corrupt_winner() {
+    // A non-blank row that appeared after the first read may be
+    // recoverable material: refuse, never overwrite it with a fresh
+    // identity that breaks every paired peer.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, "not-a-sealed-blob").unwrap();
+    assert!(
+        create_sealed_setting(
+            &db,
+            LOOPBACK_PSK_SETTING,
+            decode_loopback_passphrase,
+            || { panic!("a corrupt winner must not be minted over") }
+        )
+        .is_none()
+    );
+    assert_eq!(
+        setting(&db, LOOPBACK_PSK_SETTING).as_deref(),
+        Some("not-a-sealed-blob")
     );
 }
 

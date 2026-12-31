@@ -1249,3 +1249,473 @@ fn signed_malformed_envelope_shape_is_refused_whole_not_applied_as_empty() {
         );
     }
 }
+
+#[test]
+fn signed_envelope_revision_must_match_outer_revision() {
+    // Invariant I3/I4: the diagram envelope carries its own `revision`,
+    // and the live setting is stored byte-for-byte, so
+    // `current_topology_revision` later reads the INNER number while
+    // the replication watermark reads the revision ROW (the outer
+    // number). A signed envelope whose inner revision disagrees with
+    // the outer revision therefore desyncs the two: inner 999 makes
+    // the next local save mint revision 1000 (remote revisions
+    // 2..=999 then duplicate-skip forever, lost updates), inner 0
+    // makes it mint revision 1 again and collide with the replicated
+    // row. The signature covers the diagram hash and the outer
+    // revision, so only an explicit equality check catches a
+    // producer that signed a mismatched pair. Refuse whole: no
+    // setting write, no row, no watermark advance.
+    let config = test_config("branch-main", "tenant-1");
+
+    let mut inner_ahead: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_ahead["revision"] = json!(999);
+    let mut inner_zero: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_zero["revision"] = json!(0);
+    let mut inner_missing: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_missing.as_object_mut().unwrap().remove("revision");
+    let mut inner_string: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    inner_string["revision"] = json!("1");
+
+    for diagram in [
+        inner_ahead.to_string(),
+        inner_zero.to_string(),
+        inner_missing.to_string(),
+        inner_string.to_string(),
+    ] {
+        let mut conn = fresh_conn();
+        let mut rev = s21d_rev(1, None);
+        rev.diagram = Some(diagram.clone());
+        s21d_resign(&mut rev);
+        let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+            .expect_err("inner/outer revision mismatch must refuse whole");
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "diagram {diagram}: got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "diagram {diagram}: watermark must not advance"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "diagram {diagram}: no revision row may land");
+        let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+        assert!(
+            kasirmu_core::Settings::get(&conn, &setting_key)
+                .unwrap()
+                .is_none(),
+            "diagram {diagram}: live diagram setting must not be written"
+        );
+    }
+
+    // Positive control: the matching pair still applies, so the
+    // refusal is the mismatch, not a blanket rejection of revision 1.
+    let mut conn = fresh_conn();
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("matching inner/outer revision must apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}
+
+#[test]
+fn same_revision_different_content_is_refused_not_skipped_as_duplicate() {
+    // Invariant I4 is idempotence for the SAME revision, not silence
+    // for a divergent one: two signed envelopes can carry the same
+    // revision number with different diagrams (split-brain publish,
+    // restored cloud backup re-minting the number, producer bug).
+    // The duplicate shortcut runs before signature verification, so
+    // without a content comparison the divergent copy is reported
+    // as a successful SkippedDuplicate and the terminal keeps the
+    // stale topology forever with no error anywhere. Refuse whole
+    // instead; a byte-different but semantically identical replay
+    // (re-serialised JSON) must still skip.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config).unwrap();
+    apply_single_replicated_revision(&mut conn, &s21d_rev(2, Some(1)), &config).unwrap();
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    let setting_before = kasirmu_core::Settings::get(&conn, &setting_key)
+        .unwrap()
+        .expect("topology setting must exist");
+
+    // Divergent content at the watermark revision, validly signed.
+    let mut divergent: Value =
+        serde_json::from_str(&sample_valid_envelope("branch-main", 2)).unwrap();
+    divergent["nodes"][1]["name"] = json!("Register 99");
+    let mut rev = s21d_rev(2, Some(1));
+    rev.diagram = Some(divergent.to_string());
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("same revision with different content must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 2, .. }
+        ),
+        "got {err:?}"
+    );
+
+    // Divergent content at a stale revision below the watermark.
+    let mut stale: Value = serde_json::from_str(&sample_valid_envelope("branch-main", 1)).unwrap();
+    stale["nodes"][1]["name"] = json!("Register 98");
+    let mut rev = s21d_rev(1, None);
+    rev.diagram = Some(stale.to_string());
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("stale revision with different content must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, .. }
+        ),
+        "got {err:?}"
+    );
+
+    // Same diagram, different signed base_revision at the same number.
+    let mut rev = s21d_rev(2, Some(1));
+    rev.base_revision = None;
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("same revision with different base must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 2, .. }
+        ),
+        "got {err:?}"
+    );
+
+    // Refusal atomicity: watermark, live setting, and rows unchanged.
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        2
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &setting_key)
+            .unwrap()
+            .expect("topology setting must still exist"),
+        setting_before
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 2);
+
+    // Positive controls: exact replay and re-serialised (pretty)
+    // replay of the same content still skip idempotently.
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(2, Some(1)), &config)
+        .expect("exact replay must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 2 }
+    );
+    let mut pretty = s21d_rev(2, Some(1));
+    let parsed: Value = serde_json::from_str(pretty.diagram.as_deref().unwrap()).unwrap();
+    pretty.diagram = Some(serde_json::to_string_pretty(&parsed).unwrap());
+    s21d_resign(&mut pretty);
+    let outcome = apply_single_replicated_revision(&mut conn, &pretty, &config)
+        .expect("re-serialised replay of same content must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 2 }
+    );
+
+    // Deflated stored row: the diagram is pruned, but the stored
+    // signature under the same key still proves divergence — HMAC
+    // is deterministic, so a different signature over the same
+    // tenant/org/branch/revision/base can only mean a different
+    // diagram hash. Exact replay still skips.
+    conn.execute(
+        "UPDATE topology_revisions SET diagram = NULL WHERE branch_id = 'branch-main' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    let mut rev = s21d_rev(1, None);
+    rev.diagram = Some(stale.to_string());
+    s21d_resign(&mut rev);
+    let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+        .expect_err("divergent revision against a deflated row must refuse, not skip");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, .. }
+        ),
+        "got {err:?}"
+    );
+    let outcome = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
+        .expect("exact replay against a deflated row must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+}
+
+#[test]
+fn same_revision_mutated_unsigned_attribution_is_refused_not_skipped_as_duplicate() {
+    // The canonical payload the signature covers is tenant/org/branch/
+    // revision/base/diagram-hash only: `actor`, `published_by`,
+    // `change_note`, and the workspace counts ride unsigned, yet the
+    // apply door persists them verbatim into the immutable revision
+    // history. A replay of an applied revision with mutated
+    // attribution therefore keeps a valid signature and, without a
+    // stored-row comparison, is silently reported as an idempotent
+    // duplicate -- the divergence (split-brain publish or a mutated
+    // transport copy) is invisible. Refuse whole, exactly like a
+    // divergent diagram; an exact replay still skips. This is
+    // divergence detection against the stored row, not
+    // authentication: first-apply attribution remains unsigned until
+    // the canonical payload grows to cover it on both the signing
+    // (api publish) and verifying (here) sides.
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    let applied = s21d_rev(1, None);
+    apply_single_replicated_revision(&mut conn, &applied, &config).unwrap();
+
+    // Each persisted-but-unsigned field, mutated alone, signature
+    // untouched (it still verifies: none of these are signed).
+    type Mutation = Box<dyn Fn(&mut RemoteTopologyRevision)>;
+    let mutations: Vec<(&str, Mutation)> = vec![
+        ("actor", Box::new(|r| r.actor = "mallory".to_string())),
+        (
+            "published_by",
+            Box::new(|r| r.published_by = "mallory".to_string()),
+        ),
+        (
+            "change_note",
+            Box::new(|r| r.change_note = "rewritten history".to_string()),
+        ),
+        (
+            "workspace_creations",
+            Box::new(|r| r.workspace_creations = 99),
+        ),
+        ("workspace_updates", Box::new(|r| r.workspace_updates = 99)),
+        (
+            "workspace_archives",
+            Box::new(|r| r.workspace_archives = 99),
+        ),
+    ];
+    for (field, mutate) in mutations {
+        let mut rev = applied.clone();
+        mutate(&mut rev);
+        let err = apply_single_replicated_revision(&mut conn, &rev, &config)
+            .expect_err("same revision with mutated unsigned attribution must refuse, not skip");
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "mutated {field}: got {err:?}"
+        );
+    }
+
+    // Refusals changed nothing: stored attribution is the applied
+    // row's, watermark unmoved, exact replay still skips.
+    let (actor, published_by, change_note): (String, String, String) = conn
+        .query_row(
+            "SELECT actor, published_by, change_note FROM topology_revisions \
+             WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(actor, applied.actor);
+    assert_eq!(published_by, applied.published_by);
+    assert_eq!(change_note, applied.change_note);
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        1
+    );
+    let outcome = apply_single_replicated_revision(&mut conn, &applied, &config)
+        .expect("exact replay must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+
+    // Legacy row predating the actor column: stored `actor = ''`
+    // is the absent sentinel, not recorded attribution, so the
+    // exact replay still skips instead of false-refusing.
+    conn.execute(
+        "UPDATE topology_revisions SET actor = ''          WHERE branch_id = 'branch-main' AND revision = 1",
+        [],
+    )
+    .unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn, &applied, &config)
+        .expect("replay against a legacy actor-less row must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+}
+
+// ── First-apply unsigned-field validation ──────────────────────────────
+//
+// The canonical payload signs tenant/org/branch/revision/base/diagram
+// only; `actor`, `published_by`, `change_note`, and the workspace
+// counts are persisted verbatim into the immutable history. On a
+// duplicate the stored row catches divergence, but on FIRST apply
+// there is nothing to compare against: a mutated transport copy
+// (signature still valid) could poison the row -- negative counts,
+// an over-limit note the local publish door would refuse, blank or
+// padded attribution -- and the later legitimate replay would then
+// refuse as divergent forever. First apply must therefore refuse
+// unsigned values the producer could never have minted, whole,
+// leaving the watermark unmoved so the legitimate revision applies.
+#[test]
+fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_applies() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    type Mutate = fn(&mut RemoteTopologyRevision);
+    let poisons: &[(&str, Mutate)] = &[
+        ("negative workspace_creations", |r| {
+            r.workspace_creations = -1;
+        }),
+        ("negative workspace_updates", |r| {
+            r.workspace_updates = -2;
+        }),
+        ("negative workspace_archives", |r| {
+            r.workspace_archives = -3;
+        }),
+        ("change_note over the publish-door limit", |r| {
+            r.change_note = "x".repeat(501);
+        }),
+        ("change_note padded past canonical form", |r| {
+            r.change_note = format!("  {}  ", r.change_note);
+        }),
+        ("blank actor", |r| {
+            r.actor = String::new();
+        }),
+        ("padded actor", |r| {
+            r.actor = format!(" {} ", r.actor);
+        }),
+        ("control character in actor", |r| {
+            r.actor = "admin\nactor".to_string();
+        }),
+        ("blank published_by", |r| {
+            r.published_by = String::new();
+        }),
+        ("control character in published_by", |r| {
+            r.published_by = "admin\u{7}actor".to_string();
+        }),
+    ];
+
+    for (label, mutate) in poisons {
+        let mut conn = fresh_conn();
+        let mut poisoned = legitimate.clone();
+        mutate(&mut poisoned);
+
+        let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+            .expect_err(&format!("{label}: poisoned first apply must refuse"));
+        assert!(
+            matches!(err, TopologyReplicationError::InvalidTopology { .. }),
+            "{label}: expected InvalidTopology refusal, got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "{label}: refusal must not advance the watermark"
+        );
+
+        let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+            .unwrap_or_else(|e| panic!("{label}: legitimate revision must still apply: {e:?}"));
+        assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    }
+}
+
+// ── Canonical-payload delimiter repartition ────────────────────────────
+//
+// The canonical payload is colon-joined with no escaping or length
+// prefix (`tenant:org:branch:revision:base:diagram-hash`), and the
+// publish door takes `org_id`/`branch_id` from the request body with
+// no delimiter validation. A revision signed for tenant
+// `tenant-a:hq` / org `west` therefore has byte-identical canonical
+// bytes to tenant `tenant-a` / org `hq:west`: its signature
+// transplants across the tenant boundary onto a terminal configured
+// for the second scope, containment included. Until the canonical
+// format itself is versioned on both signing sides, a scope field
+// carrying the delimiter is ambiguous attribution and must refuse
+// whole (fail closed), leaving the watermark unmoved.
+#[test]
+fn canonical_delimiter_repartition_cannot_transplant_signature_across_tenant_org() {
+    let trusted_keys = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-a", "hq:west", "branch-main", trusted_keys);
+
+    // Signed for a DIFFERENT tenant/org pair whose colon-joined
+    // canonical payload is identical to this terminal's scope.
+    let signed_elsewhere = create_signed_remote_revision(
+        "branch-main",
+        "tenant-a:hq",
+        "west",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let diagram = signed_elsewhere.diagram.as_deref().unwrap();
+    assert_eq!(
+        canonical_topology_revision_payload("tenant-a:hq", "west", "branch-main", 1, None, diagram,),
+        canonical_topology_revision_payload("tenant-a", "hq:west", "branch-main", 1, None, diagram,),
+        "precondition: the two scopes share one canonical payload"
+    );
+
+    let mut transplanted = signed_elsewhere.clone();
+    transplanted.tenant_id = "tenant-a".to_string();
+    transplanted.org_id = "hq:west".to_string();
+
+    let mut conn = fresh_conn();
+    let err = apply_single_replicated_revision(&mut conn, &transplanted, &config)
+        .expect_err("delimiter-repartitioned signature must not transplant across scopes");
+    assert!(
+        matches!(err, TopologyReplicationError::InvalidTopology { .. }),
+        "expected InvalidTopology refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+
+    // The branch field is part of the same ambiguous join: a
+    // delimiter-bearing branch refuses even when signed for exactly
+    // this terminal's scope.
+    let trusted_keys = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    let branch_config =
+        TopologyReplicationConfig::new("tenant-a", "org-hq", "branch:main", trusted_keys);
+    let signed_for_branch = create_signed_remote_revision(
+        "branch:main",
+        "tenant-a",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let err = apply_single_replicated_revision(&mut conn, &signed_for_branch, &branch_config)
+        .expect_err("delimiter-bearing branch_id must refuse whole");
+    assert!(
+        matches!(err, TopologyReplicationError::InvalidTopology { .. }),
+        "expected InvalidTopology refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch:main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+}

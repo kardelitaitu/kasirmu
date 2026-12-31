@@ -1685,3 +1685,144 @@ async fn concurrency_permit_is_held_for_the_whole_send() {
     assert!(second.await.unwrap().is_ok());
     assert_eq!(client.entered.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+/// One scripted send outcome, consumed in attempt order.
+#[derive(Debug, Clone)]
+enum ScriptedOutcome {
+    RateLimited(u64, &'static str),
+    Api(&'static str),
+}
+
+/// A client whose per-attempt outcomes differ, unlike
+/// `FlakyRateLimitClient` (same Retry-After and message every
+/// attempt): identical outcomes cannot distinguish "honour each
+/// attempt's Retry-After / surface the last error" from "reuse the
+/// first attempt's values throughout".
+#[derive(Debug)]
+struct ScriptedClient {
+    attempts: Arc<std::sync::atomic::AtomicUsize>,
+    outcomes: std::sync::Mutex<std::collections::VecDeque<ScriptedOutcome>>,
+}
+
+impl ScriptedClient {
+    fn new(outcomes: Vec<ScriptedOutcome>) -> Arc<Self> {
+        Arc::new(Self {
+            attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            outcomes: std::sync::Mutex::new(outcomes.into()),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationClient for ScriptedClient {
+    async fn send_template(
+        &self,
+        _to: &str,
+        _template_name: &str,
+        _parameters: &[TemplateParameter],
+        _language: Option<&str>,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match self.outcomes.lock().unwrap().pop_front() {
+            Some(ScriptedOutcome::RateLimited(retry_after_seconds, message)) => {
+                Err(NotificationError::RateLimited {
+                    retry_after_seconds,
+                    message: message.into(),
+                })
+            }
+            Some(ScriptedOutcome::Api(message)) => Err(NotificationError::Api(message.into())),
+            None => Ok(NotificationStatus {
+                message_id: Some("scripted".into()),
+                accepted: true,
+                status: "sent".into(),
+            }),
+        }
+    }
+
+    async fn send_text(
+        &self,
+        _to: &str,
+        _body: &str,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        unimplemented!()
+    }
+
+    fn verify_webhook_signature(
+        &self,
+        _payload: &[u8],
+        _sig: &str,
+    ) -> crate::NotificationResult<bool> {
+        Ok(true)
+    }
+}
+
+/// Mutation pin: with a different Retry-After per attempt, each
+/// backoff must use that attempt's value (2 + 3 + 5 = 10s, not the
+/// first value repeated), and exhaustion must surface the LAST
+/// attempt's error (7s / "last"), not the first rate-limit seen.
+#[tokio::test(start_paused = true)]
+async fn retry_backoff_and_exhaustion_use_each_attempts_own_values() {
+    let client = ScriptedClient::new(vec![
+        ScriptedOutcome::RateLimited(2, "first"),
+        ScriptedOutcome::RateLimited(3, "second"),
+        ScriptedOutcome::RateLimited(5, "third"),
+        ScriptedOutcome::RateLimited(7, "last"),
+    ]);
+    let started = tokio::time::Instant::now();
+    let res = send_template_with_retry(
+        &fresh_limiter(),
+        &(client.clone() as Arc<dyn NotificationClient>),
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_scripted_exhaustion",
+    )
+    .await;
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(10),
+        "backoffs must honour each attempt's own Retry-After"
+    );
+    assert!(
+        matches!(
+            &res,
+            Err(NotificationError::RateLimited {
+                retry_after_seconds: 7,
+                message,
+            }) if message == "last"
+        ),
+        "exhaustion must surface the last attempt's error: {res:?}"
+    );
+    assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
+}
+
+/// Failure injection: a rate-limit followed by a non-rate-limit
+/// error stops retrying at once and surfaces that error — the
+/// retry loop must not keep backing off (or re-label the failure
+/// as rate limiting) once the provider answers differently.
+#[tokio::test(start_paused = true)]
+async fn rate_limit_then_api_error_stops_retrying_and_surfaces_api_error() {
+    let client = ScriptedClient::new(vec![
+        ScriptedOutcome::RateLimited(2, "slow down"),
+        ScriptedOutcome::Api("template rejected"),
+    ]);
+    let started = tokio::time::Instant::now();
+    let res = send_template_with_retry(
+        &fresh_limiter(),
+        &(client.clone() as Arc<dyn NotificationClient>),
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_scripted_api_after_rate_limit",
+    )
+    .await;
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert!(
+        matches!(&res, Err(NotificationError::Api(message)) if message == "template rejected"),
+        "{res:?}"
+    );
+    assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

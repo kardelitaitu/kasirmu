@@ -48,6 +48,14 @@ import sys
 # its own temp tree, so it is green while a real run is wrong.
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
+# Re-entry guard for the strict-argv self-test cases below: they call
+# main() in-process, so if main() ever regresses to running the
+# self-test for a companion-carrying argv, the nested self-test must
+# skip the argv cases instead of recursing until RecursionError --
+# the outer case then sees rc 0 and reports WRONG, which is the
+# clean failure that names the regression.
+_SELF_TEST_ARGV_PROBE = False
+
 ROW_RE = re.compile(r"^[ \t]*[-*][ \t]+\[[ \t]\][ \t]+(.*)$", re.M)
 # The optional :line / :line-line suffix is INSIDE the backticks but OUTSIDE the capture:
 # line numbers are not graded (header), the path is. Without the suffix group the closing
@@ -201,20 +209,76 @@ def self_test() -> int:
              "ui/src/gone-prior.ts" in stale2)
         case("a same-sentence cue before the citation still suppresses, counted",
              "ui/src/none2.ts" not in stale2 and "ui/src/none3.ts" not in stale2 and n_cues2 == 2)
+
+        # Strict argv: --self-test is the only flag and it must stand alone.
+        # "--self-test" used to be searched for anywhere in argv, so a
+        # companion argument rode along silently -- "--self-test --bogus"
+        # and "--self-test extra.md" both ran the self-test and exited 0,
+        # a green for a grading run (or a flag) nobody actually invoked.
+        # Every malformed shape must refuse rc 2 naming the offender,
+        # before any self-testing or grading; the positional-plan control
+        # pins the other direction, that a real plan path is still graded
+        # (plan2 carries stale citations, so grading it exits 1, not 2).
+        import contextlib
+        import io
+
+        def run_main(bad_argv):
+            global _SELF_TEST_ARGV_PROBE
+            buf = io.StringIO()
+            _SELF_TEST_ARGV_PROBE = True
+            try:
+                with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+                    rc = main(bad_argv)
+            finally:
+                _SELF_TEST_ARGV_PROBE = False
+            return rc, buf.getvalue()
+
+        if not _SELF_TEST_ARGV_PROBE:
+            for bad_argv, offender in (
+                (["--self-test", "--bogus-flag"], "--bogus-flag"),
+                (["--self-test", "extra.md"], "extra.md"),
+                (["extra.md", "--self-test"], "extra.md"),
+                (["--self-test", "--self-test"], "--self-test"),
+                (["--self-tset"], "--self-tset"),
+                ([str(plan2), "--bogus-flag"], "--bogus-flag"),
+            ):
+                rc, text = run_main(bad_argv)
+                shown = ["plan2.md" if a == str(plan2) else a for a in bad_argv]
+                case(f"unrecognised argv {shown!r} refuses rc 2 naming {offender!r}",
+                     rc == 2 and "unrecognised argument" in text and offender in text
+                     and "assertions" not in text and "open rows" not in text)
+            rc, text = run_main([str(plan2)])
+            case("a positional plan path is still graded, not refused",
+                 rc == 1 and "open rows" in text and "STALE" in text)
     return ok, bad  # type: ignore[return-value]
 
 
-def main() -> int:
-    if "--self-test" in sys.argv:
+def main(argv=None) -> int:
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args == ["--self-test"]:
         ok, bad = self_test()
         print(f"\nverify-plan-citations self-test: {ok + bad} assertions, {bad} failed")
         return 1 if bad else 0
 
-    unknown = [a for a in sys.argv[1:] if a.startswith("-")]
-    if unknown:
-        print(f"unknown flag(s): {' '.join(unknown)} -- usage: verify-plan-citations.py [plan.md ...] | --self-test")
+    # Strict argv, never ignored: --self-test is the only flag and must
+    # stand alone, every other argument is a plan path. Searching argv
+    # for "--self-test" anywhere let a companion ride along -- the
+    # self-test ran and exited 0 for a grading run nobody invoked.
+    # Name the companion (or the repeat), not the valid flag itself.
+    flag_like = [a for a in args if a.startswith("-")]
+    if flag_like:
+        if "--self-test" in args and len(args) > 1:
+            companions = [a for a in args if a != "--self-test"]
+            offender = companions[0] if companions else args[1]
+        else:
+            offender = flag_like[0]
+        print(f"verify-plan-citations: REFUSED -- unrecognised argument "
+              f"{offender!r}. This gate implements no such argument.",
+              file=sys.stderr)
+        print("  usage: python3 scripts/verify/verify-plan-citations.py "
+              "[plan.md ...] | --self-test", file=sys.stderr)
         return 2
-    plans = [pathlib.Path(a) for a in sys.argv[1:]] or sorted(
+    plans = [pathlib.Path(a) for a in args] or sorted(
         (ROOT / "docs" / "plans" / "_active").glob("*.md")
     )
     worst = 0

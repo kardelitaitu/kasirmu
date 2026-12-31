@@ -54,6 +54,17 @@ impl MerchantAccountInfo {
                 }
                 seen_known.push(t.tag);
             }
+            // Same empty-optional rule as validate() and the builder:
+            // a zero-length PAN/criteria sub-tag is a missing value
+            // wearing a present tag, indistinguishable from absent
+            // for other readers.
+            if matches!(t.tag, 0x01 | 0x03) && t.value.is_empty() {
+                return Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: String::new(),
+                    reason: "optional field must not be empty when set",
+                });
+            }
             match t.tag {
                 SUB_TAG_GUID => guid = t.value,
                 0x01 => merchant_pan = Some(t.value),
@@ -176,6 +187,21 @@ pub struct AdditionalData {
 impl AdditionalData {
     /// Parse the nested TLV value of tag 62.
     pub(crate) fn from_nested(value: &str) -> Result<Self, QrisError> {
+        // The container twin of the empty known sub-tag rule below:
+        // an empty template ("6200") is a present tag carrying no
+        // label at all, which the builder normalises to None and
+        // the serialiser silently drops -- so accepting it here
+        // would bless a payload that re-emits as a different one,
+        // and that a payer app refusing empty templates rejects.
+        // The merchant-slot twin already refuses via its mandatory
+        // provider GUID.
+        if value.is_empty() {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_ADDITIONAL_DATA,
+                value: String::new(),
+                reason: "additional data template must not be empty when present",
+            });
+        }
         let sub_tlvs = tlv::parse_nested(value)?;
         let mut data = Self::default();
         let mut seen_known: Vec<u8> = Vec::new();
@@ -188,6 +214,18 @@ impl AdditionalData {
                     return Err(QrisError::DuplicateTag(t.tag));
                 }
                 seen_known.push(t.tag);
+                // Same empty-optional rule as validate() and the
+                // builder: a zero-length known label (bill/reference/
+                // terminal/...) identifies no transaction and
+                // re-serialises as a TLV other readers may refuse
+                // or read as absent.
+                if t.value.is_empty() {
+                    return Err(QrisError::InvalidTagValue {
+                        tag: TAG_ADDITIONAL_DATA,
+                        value: String::new(),
+                        reason: "optional field must not be empty when set",
+                    });
+                }
             }
             match t.tag {
                 SUB_TAG_BILL_NUMBER => data.bill_number = Some(t.value),

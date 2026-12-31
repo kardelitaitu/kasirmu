@@ -56,6 +56,28 @@ pub(crate) fn prune_expired_sessions(
     before - store.len()
 }
 
+/// One session-cleanup cycle against the shared store, returning
+/// how many expired sessions were pruned. A poisoned lock is
+/// recovered, never skipped: std `RwLock` poison never clears on
+/// its own, so skipping would leave expired sessions in the store
+/// for the process life. Pruning is a removal path and cannot
+/// grant access; the poison itself is left in place so session
+/// resolution keeps failing closed on the same store.
+pub(crate) fn sweep_expired_sessions(
+    store: &std::sync::RwLock<HashMap<String, kasirmu_core::session::SessionContext>>,
+) -> usize {
+    let mut guard = match store.write() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            tracing::warn!(
+                "session store lock poisoned; recovering guard to prune expired sessions"
+            );
+            poisoned.into_inner()
+        }
+    };
+    prune_expired_sessions(&mut guard)
+}
+
 pub(crate) fn configure<R: tauri::Runtime>(
     app: &mut tauri::App<R>,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -70,11 +92,7 @@ pub(crate) fn configure<R: tauri::Runtime>(
                 daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let Ok(mut store) = session_store.write() else {
-                    tracing::warn!("session store lock poisoned — skipping cleanup cycle");
-                    continue;
-                };
-                let pruned = prune_expired_sessions(&mut store);
+                let pruned = sweep_expired_sessions(&session_store);
                 if pruned > 0 {
                     tracing::info!("tablet session cleanup: pruned {pruned} expired session(s)");
                 }
@@ -91,17 +109,14 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // Needed here too so a tablet-only deployment still keeps the
     // Memo status column truthful and honors the retention window.
     {
-        let sweep_handle = app_handle.clone();
+        let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("tablet memo expiry sweep", async move {
             let mut interval =
                 daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let Some(state) = sweep_handle.try_state::<AppState>() else {
-                    continue;
-                };
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                let conn = state.db.lock().await;
+                let conn = db.lock().await;
                 let store = kasirmu_core::db::Store::new(&conn);
                 match store.sweep_all_expired(&now) {
                     Ok(n) if n > 0 => {
@@ -142,17 +157,14 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // SKIPS the tick: the fail-closed projection is Free and a
     // purge triggered by corrupted data would be irreversible.
     {
-        let sweep_handle = app_handle.clone();
+        let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("tablet audit retention sweep", async move {
             let mut interval =
                 daemon_interval(Duration::from_secs(900), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
-                let Some(state) = sweep_handle.try_state::<AppState>() else {
-                    continue;
-                };
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-                let conn = state.db.lock().await;
+                let conn = db.lock().await;
                 let store = kasirmu_core::db::Store::new(&conn);
                 // `audit_retention_tier` owns the inverted
                 // fail-closed rule: no valid row, no sweep.
@@ -185,17 +197,14 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // tablet crosses a deadline within the hour. Best-effort: a failed
     // sweep only logs and retries next tick; it must never brick boot.
     {
-        let sweep_handle = app_handle.clone();
+        let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("tablet trash purge sweep", async move {
             let mut interval =
                 daemon_interval(Duration::from_secs(3600), FirstTick::Immediate).await;
             // First tick fires immediately: startup sweep, then hourly.
             loop {
                 interval.tick().await;
-                let Some(state) = sweep_handle.try_state::<AppState>() else {
-                    continue;
-                };
-                let conn = state.db.lock().await;
+                let conn = db.lock().await;
                 let store = kasirmu_core::db::Store::new(&conn);
                 match store.purge_expired_trash() {
                     Ok(counts) if counts.users > 0 || counts.roles > 0 => tracing::info!(
@@ -221,17 +230,14 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // recomputed canonical SHA-256). A broken chain is critical — it
     // means the audit log has been tampered with.
     {
-        let chain_handle = app_handle.clone();
+        let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("tablet audit chain verification", async move {
             let mut interval =
                 daemon_interval(Duration::from_secs(3600), FirstTick::Immediate).await;
             // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;
-                let Some(state) = chain_handle.try_state::<AppState>() else {
-                    continue;
-                };
-                let conn = state.db.lock().await;
+                let conn = db.lock().await;
                 let store = kasirmu_core::db::Store::new(&conn);
                 match store.verify_audit_chain() {
                     Ok(result) if result.is_valid => {

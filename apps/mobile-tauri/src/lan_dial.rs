@@ -23,6 +23,7 @@
 //! when a server was configured later in the same unreadable streak the
 //! refusal that actually kept the tablet off the LAN was silent.
 
+use foundation::identity::trimmed_identity;
 use platform_core::settings::LanPskState;
 
 /// What one daemon pass should do, and how the log-once state moves.
@@ -42,11 +43,22 @@ pub(crate) struct LanDialDecision {
 /// (`foundation::identity::trimmed_identity`, via the daemon), and a `Set`
 /// key arrives verbatim — surrounding space in a key is significant and must
 /// match the server's bytes, so it is never trimmed here either.
+///
+/// The Noise identity arrives as a loader, not a value, and is invoked
+/// only on a pass that actually dials. Loading it is not a pure read: an
+/// absent row generates, seals and persists a fresh static secret, and a
+/// corrupt row error-logs. The daemon used to load it before this
+/// decision on every pass, so an unpaired tablet minted a sealed
+/// identity it never presented — and one with a corrupt sealed row
+/// error-logged on every 5-second pass for the life of the process,
+/// the exact alert-muting spam the log-once flags above exist to
+/// prevent. A refused (unreadable-key) pass likewise presents nothing,
+/// so it must not load either.
 pub(crate) fn decide_lan_dial(
     server_addr: Option<String>,
     psk: LanPskState,
     device_id: Option<String>,
-    noise_static_secret_hex: Option<String>,
+    load_noise_identity: impl FnOnce() -> Option<String>,
     unreadable_psk_logged: bool,
 ) -> LanDialDecision {
     let Some(server_addr) = server_addr else {
@@ -73,7 +85,7 @@ pub(crate) fn decide_lan_dial(
                     LanPskState::Set(v) => Some(v),
                     _ => None,
                 },
-                noise_static_secret_hex,
+                noise_static_secret_hex: load_noise_identity(),
                 device_id,
                 station_ids: vec![],
                 want_queue: true,
@@ -81,6 +93,47 @@ pub(crate) fn decide_lan_dial(
             }),
             log_unreadable_psk: false,
             unreadable_psk_logged: false,
+        },
+    }
+}
+
+/// What reading `lan_client.server_addr` decided, and how the
+/// log-once state moves.
+pub(crate) struct ServerAddrRead {
+    /// The trimmed address to dial, or `None` to sit this pass out:
+    /// genuinely unconfigured, blank, or unreadable.
+    pub(crate) server_addr: Option<String>,
+    /// Log the unreadable read on this pass. True only on the first
+    /// failed read of a streak.
+    pub(crate) log_unreadable: bool,
+    /// The log-once flag to carry into the next pass.
+    pub(crate) unreadable_logged: bool,
+}
+
+/// Classify one `lan_client.server_addr` read.
+///
+/// Flattening the read with `.ok().flatten()` made a database error
+/// indistinguishable from "no server configured": the pass sat out
+/// (and a live session ended on recheck) with nothing logged, so a
+/// broken settings table looked exactly like a cleared pairing.
+/// Both still sit the pass out -- dialling or staying connected on
+/// a configuration that cannot be read is not fail-open's opposite
+/// worth having -- but the error is now loud once per streak, and
+/// a successful read (configured or not) ends the streak.
+pub(crate) fn server_addr_from_read<E>(
+    read: Result<Option<String>, E>,
+    unreadable_logged: bool,
+) -> ServerAddrRead {
+    match read {
+        Ok(value) => ServerAddrRead {
+            server_addr: trimmed_identity(value),
+            log_unreadable: false,
+            unreadable_logged: false,
+        },
+        Err(_) => ServerAddrRead {
+            server_addr: None,
+            log_unreadable: !unreadable_logged,
+            unreadable_logged: true,
         },
     }
 }

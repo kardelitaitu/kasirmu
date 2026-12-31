@@ -138,6 +138,14 @@ pub enum ApiKeyError {
     /// outside the mint allowlist. Verification fails closed: a
     /// tampered or corrupt row never verifies as valid.
     CorruptPermissions,
+    /// Stored identity (id, name, or store binding) is blank,
+    /// padded, control-carrying, or otherwise not a value mint
+    /// could have written. Verification fails closed for the same
+    /// reason as [`Self::CorruptPermissions`]: synthesized claims
+    /// bypass JWT validation, so a blank id/name would otherwise
+    /// authenticate as a blank `jti`/`sub` the JWT door refuses,
+    /// and its writes would audit to nobody.
+    CorruptIdentity,
     /// The database itself failed.
     Database(rusqlite::Error),
 }
@@ -162,6 +170,9 @@ impl fmt::Display for ApiKeyError {
             Self::DuplicateHash => write!(f, "API key hash already exists"),
             Self::CorruptPermissions => {
                 write!(f, "stored API key permissions are corrupt; refusing")
+            }
+            Self::CorruptIdentity => {
+                write!(f, "stored API key identity is corrupt; refusing")
             }
             Self::Database(e) => write!(f, "API key store database error: {e}"),
         }
@@ -420,7 +431,10 @@ impl ApiKeyStore {
     /// hash, whatever the presented shape. Stored permissions are
     /// re-validated against the mint allowlist on every verify, so
     /// a tampered row fails closed instead of granting keys the
-    /// allowlist would never mint. The store-binding decision
+    /// allowlist would never mint; the stored identity is
+    /// re-validated the same way, before any outcome is named, so
+    /// no arm carries a blank/padded id, name, or store binding
+    /// into synthesized claims or audit. The store-binding decision
     /// (key's `store_id` vs the served store) is 4B's; this returns
     /// the binding.
     pub fn verify(
@@ -450,6 +464,7 @@ impl ApiKeyStore {
         let Some((id, name, store_id, permissions, expires_at, revoked_at)) = row else {
             return Ok(VerifyOutcome::Unknown);
         };
+        validate_stored_identity(&id, &name, &store_id)?;
         let identity = ApiKeyIdentity { id, name, store_id };
         if revoked_at.is_some() {
             return Ok(VerifyOutcome::Revoked(identity));
@@ -674,6 +689,35 @@ fn generate_plaintext() -> String {
     let mut bytes = [0u8; 32];
     rand::rng().fill_bytes(&mut bytes);
     format!("{KEY_PREFIX}{}", hex::encode(bytes))
+}
+
+/// Longest stored key id verification accepts. The id becomes the
+/// synthesized claims `jti`, and the JWT door refuses a `jti` over
+/// its revoke-door cap (128) as individually unrevocable; a stored
+/// id past that is corruption, not a credential. Mint writes a
+/// 36-char UUID, so no minted key is near this.
+const MAX_STORED_KEY_ID_LEN: usize = 128;
+
+/// Re-judge a stored row's identity at verify, mint-equivalently:
+/// the id must classify as an identity (non-blank, no whitespace or
+/// control characters -- it becomes the claims `jti` and the
+/// write-audit `key_id`), the name must be exactly what
+/// [`validate_name`] would have stored (it becomes `sub`), and the
+/// store binding must be exactly what mint's identity validation
+/// would have stored. Anything else is a tampered or pre-guard row
+/// and fails closed, like corrupt stored permissions.
+fn validate_stored_identity(id: &str, name: &str, store_id: &str) -> Result<(), ApiKeyError> {
+    if id.len() > MAX_STORED_KEY_ID_LEN
+        || foundation::identity::classify_identity(id).is_err()
+        || validate_name(name).ok().as_deref() != Some(name)
+        || validate_identity_field(store_id, ApiKeyError::InvalidStoreId)
+            .ok()
+            .as_deref()
+            != Some(store_id)
+    {
+        return Err(ApiKeyError::CorruptIdentity);
+    }
+    Ok(())
 }
 
 /// Trim and validate a key name.

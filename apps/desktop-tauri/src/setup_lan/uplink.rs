@@ -7,9 +7,9 @@
 //! file stays inside the per-file size budget; behaviour and the
 //! reasoning in the doc comments below are unchanged by the move.
 
-use super::{apply_kds_snapshot_rebuild, collect_kds_tickets};
+use super::{apply_kds_snapshot_rebuild, collect_kds_tickets, crdt_batch_belongs_or_refuse};
 use crate::state::AppState;
-use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
+
 use kasirmu_bridge::ctx::EventSink;
 use std::sync::Arc;
 use tauri::Manager;
@@ -188,15 +188,19 @@ pub(super) fn handle_uplink_crdt_frame(ctx: &UplinkContext, trimmed: &str) {
         if let Ok(conn) = ctx.db_manager.open_store(&store_id)
             && let Ok(db) = conn.lock()
         {
-            let store_tenant = trimmed_identity(
-                kasirmu_core::Settings::get(&db, "license.tenant_id")
-                    .ok()
-                    .flatten(),
-            );
-            if !crdt_batch_belongs_to_store(
-                store_tenant.as_deref(),
+            let belongs = crdt_batch_belongs_or_refuse(
+                kasirmu_core::Settings::get(&db, "license.tenant_id"),
                 delta.batch.iter().map(|item| item.tenant_id.as_str()),
-            ) {
+            );
+            if !matches!(belongs, Ok(true)) {
+                if belongs.is_err() {
+                    tracing::warn!(
+                        store = %store_id,
+                        "refusing a replicated CRDT delta: store tenant unreadable"
+                    );
+                    outcomes.push(CrdtStoreOutcome::ApplyFailed);
+                    continue;
+                }
                 tracing::debug!(
                     store = %store_id,
                     "skipping a replicated CRDT delta for another tenant"

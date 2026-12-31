@@ -892,6 +892,32 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
 			_ = json.NewDecoder(e.Request.Body).Decode(&req) // malformed/empty → confirm mismatch below
 		}
+
+		// Serialize on the per-tenant lock every other admin tenant
+		// writer (activate/revoke/renew/tier-override/grant/contact
+		// edit/region/revoke-device), the tenant-facing
+		// renew/pause/resume paths, and the webhook writers hold, and
+		// re-fetch the tenant row under it, holding the lock through
+		// the cascade below. Without it, a contact edit landing
+		// between fetch and cascade changed the tenant email after
+		// the confirm_email check read the stale snapshot — the
+		// guard passed for an address the tenant no longer held —
+		// and a grant/activate/webhook creating a subscription,
+		// machine, or key linkage between the cascade reads left
+		// live rows attached to a deleted tenant (cascadeDelete
+		// is false), including a paid key still activatable after
+		// erasure. The fetch above only proves existence for the
+		// 404/body order; confirm_email, the admin-tenant guard,
+		// and the cascade all read the row re-fetched here.
+		// Mirrors handleAdminUpdateTenant above.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
+		if freshErr != nil {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		}
+		tenant = fresh
+
 		if normalizeEmail(req.ConfirmEmail) != tenant.GetString("email") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "confirm_email must match the tenant email"})
 		}

@@ -144,17 +144,24 @@ impl CliError {
     /// `message`, plus `entity`/`id` or `field` when the variant carries them.
     /// stdout is left empty: an error is not a data document.
     pub fn report(&self) {
-        if matches!(self, Self::Finding(_)) {
-            return;
+        if let Some(text) = self.report_text(crate::output::is_json()) {
+            eprintln!("{text}");
         }
-        if let Self::Usage(message) = self {
-            if !crate::output::is_json() {
-                eprintln!("{message}");
-                return;
-            }
-        } else if !crate::output::is_json() {
-            eprintln!("Error: {self}");
-            return;
+    }
+
+    /// The line [`Self::report`] writes to stderr, or `None` when the
+    /// variant stays silent. Split out so the silence is pinnable: a
+    /// negated Finding check (findings double-reported, every other
+    /// error swallowed) survived because stderr is not captured here.
+    fn report_text(&self, json: bool) -> Option<String> {
+        if matches!(self, Self::Finding(_)) {
+            return None;
+        }
+        if !json {
+            return Some(match self {
+                Self::Usage(message) => message.clone(),
+                _ => format!("Error: {self}"),
+            });
         }
         let mut error = serde_json::Map::new();
         error.insert("kind".to_string(), serde_json::json!(self.kind()));
@@ -172,9 +179,7 @@ impl CliError {
             Self::Usage(_) => {}
         }
         let document = serde_json::json!({ "error": error });
-        if let Ok(text) = serde_json::to_string(&document) {
-            eprintln!("{text}");
-        }
+        serde_json::to_string(&document).ok()
     }
 
     /// Classify an anyhow error raised by a handler.

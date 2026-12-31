@@ -36,6 +36,14 @@ use tokio::sync::RwLock;
 
 const DEFAULT_EXPIRY_HOURS: i64 = 24;
 
+/// How far ahead of the validator a token's `iat` may claim to be
+/// minted, in seconds. Mint and validate can run on different fleet
+/// machines, so a few seconds of clock skew is legitimate; anything
+/// beyond this is a pre-minted credential whose `exp - iat` lifetime
+/// looks bounded while its life from today is not, and whose future
+/// `iat` would also survive every revocation cutoff.
+const MAX_IAT_FUTURE_SKEW_SECS: u64 = 60;
+
 /// Longest lifetime a WEB / dashboard / script token may have, in hours (one day).
 ///
 /// M3, 2026-12-26: this used to be 8760 (a year) and it was the ONLY bound on
@@ -191,6 +199,11 @@ impl JwtCache {
 
 pub(crate) static JWT_CACHE: LazyLock<RwLock<JwtCache>> =
     LazyLock::new(|| RwLock::new(JwtCache::default()));
+
+/// Longest `jti` the revoke door will name. Validation refuses a
+/// longer one: a token the denylist cannot name is individually
+/// unrevocable, killable only by a cutoff that ends its siblings.
+pub(crate) const MAX_JTI_LEN: usize = 128;
 
 /// The payload embedded in every API token.
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -479,6 +492,26 @@ pub async fn validate_token_with_secret(
             };
             let claims = decode::<ApiTokenClaims>(token_str, &decoding_key, &validation)?.claims;
 
+            // jsonwebtoken never checks `iat`, so a token issued far in
+            // the future (`iat = now + 10y, exp = iat + 24h`) satisfied
+            // the lifetime cap below while living a decade from today —
+            // and its future `iat` sat past every revocation cutoff, so
+            // revoke-all could not kill it either. Refuse a not-yet-issued
+            // token as immature (the `nbf` twin), allowing only a small
+            // mint-clock skew: mint and validate can be different fleet
+            // machines, but skew is seconds, not years. `exp`/`nbf` keep
+            // zero leeway above; this bounds only how far ahead of the
+            // validator a mint clock may claim to be. Compared in u128
+            // so an `iat` past i64::MAX cannot wrap into the past.
+            if claims.iat as u128
+                > u128::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0)
+                    + u128::from(MAX_IAT_FUTURE_SKEW_SECS)
+            {
+                return Err(jsonwebtoken::errors::Error::from(
+                    jsonwebtoken::errors::ErrorKind::ImmatureSignature,
+                ));
+            }
+
             // M3: a token minted to outlive its class ceiling is refused even
             // though its signature is valid. That is what retires credentials
             // minted under the old one-year bound at their NEXT request, and it
@@ -505,6 +538,48 @@ pub async fn validate_token_with_secret(
         }
     };
 
+    // A present-but-invalid identity claim is not a scope. The mint and
+    // registration doors refuse blank/padded tenant and terminal ids,
+    // so a token carrying one is a legacy (pre-guard) credential or one
+    // minted from a stored row written before those guards: a blank
+    // tenant passed the tenantless refusal (which judges absence only)
+    // and scoped every such token to one shared phantom tenant, while
+    // a blank terminal claimed the device lifetime ceiling yet could
+    // never be terminal-revoked (that door refuses blank ids).
+    // Validation is the one door every surface passes -- including a
+    // cached entry, which is why the check sits after the cache read --
+    // so it refuses both, as `InvalidToken` rather than an expiry:
+    // re-minting through the same broken registration would reproduce
+    // the claim; an operator must fix the identity.
+    // The `jti` and `sub` are identity claims of the same kind. The
+    // revoke door trims its input and refuses blank or over-long
+    // ids, so a blank, padded, or over-`MAX_JTI_LEN` `jti` can never
+    // be named on the denylist verbatim -- individually unrevocable,
+    // killable only by a global/terminal cutoff that also ends every
+    // sibling credential. Mint always writes a UUID, so such a claim
+    // is legacy or foreign-minter material. A blank `sub` names no
+    // actor: it is what the write audit and topology publish record,
+    // and the local mint door already defaults a blank label rather
+    // than minting one. A label with interior spaces stays legitimate
+    // -- `sub` is a human label, not a matched identity -- so only
+    // blankness faults there.
+    let identity_claim_invalid = claims
+        .tenant_id
+        .as_deref()
+        .is_some_and(|id| foundation::identity::classify_identity(id).is_err())
+        || claims
+            .terminal_id
+            .as_deref()
+            .is_some_and(|id| foundation::identity::classify_identity(id).is_err())
+        || foundation::identity::classify_identity(&claims.jti).is_err()
+        || claims.jti.len() > MAX_JTI_LEN
+        || claims.sub.trim().is_empty();
+    if identity_claim_invalid {
+        return Err(jsonwebtoken::errors::Error::from(
+            jsonwebtoken::errors::ErrorKind::InvalidToken,
+        ));
+    }
+
     Ok(claims)
 }
 
@@ -515,7 +590,9 @@ pub async fn validate_token_with_secret(
 /// while it is still far from expiry.
 fn exceeds_lifetime_cap(claims: &ApiTokenClaims) -> bool {
     let cap_secs = max_lifetime_hours(claims.terminal_id.as_deref()) * 3600;
-    (claims.exp as i64) - (claims.iat as i64) > cap_secs
+    // u128, not i64: an `exp`/`iat` past i64::MAX must not wrap into a
+    // short or negative lifetime that slips under the cap.
+    (claims.exp as u128).saturating_sub(claims.iat as u128) > cap_secs as u128
 }
 
 /// Warn ONCE per process that an over-long token was refused.

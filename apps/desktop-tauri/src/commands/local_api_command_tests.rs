@@ -727,6 +727,7 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
         &session,
         "store-pin",
         kasirmu_core::permissions::SETTINGS_EDIT,
+        true,
     )
     .await
     .unwrap();
@@ -736,7 +737,8 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
             &state,
             &session,
             "store-b",
-            kasirmu_core::permissions::SETTINGS_EDIT
+            kasirmu_core::permissions::SETTINGS_EDIT,
+            true
         )
         .await,
         Err(AppError::PermissionDenied(_))
@@ -748,7 +750,8 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
             &state,
             &session,
             "",
-            kasirmu_core::permissions::SETTINGS_EDIT
+            kasirmu_core::permissions::SETTINGS_EDIT,
+            true
         )
         .await,
         Err(AppError::PermissionDenied(_))
@@ -1728,6 +1731,52 @@ async fn status_wrapper_refuses_served_store_outside_assignment_branches() {
         .await
         .unwrap();
     assert_eq!(s.store_id, "store-1");
+}
+
+/// A padded primary id is a stored (resolved) served store, not a
+/// caller-supplied target: downstream serves/opens it verbatim
+/// (`resolve_store_id` returns the primary row as-is, unlike a
+/// configured selection it trims), so authorizing its trimmed form
+/// would let a store-1 branch holder mint/read status for a
+/// different store database than their branch — the LAN gate
+/// already authorizes the served store verbatim. A padded served
+/// store names no branch; an unrestricted reader still reads it.
+#[tokio::test]
+async fn served_padded_primary_names_no_branch() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES (' store-1 ', 'Padded', '', '', 'USD', 'UTC', 1, 'x', 'x');",
+        )
+        .unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let refused = local_api_status_scoped("branch-token".into(), app.state()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch reader must not read status for a padded served store: {refused:?}"
+    );
+    let refused = local_api_mint_token_scoped(
+        "branch-token".into(),
+        "padded".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch editor must not mint for a padded served store: {refused:?}"
+    );
+    let s = local_api_status_scoped("reader-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, " store-1 ");
 }
 
 // ── Mutating doors: session/permission gates ───────────────────────
@@ -3007,4 +3056,197 @@ async fn key_create_revokes_the_minted_key_when_its_store_audit_fails() {
         .unwrap()
     };
     assert_eq!(live, 0, "the unauditable key must be revoked");
+}
+
+/// If the compensating revoke ALSO fails, the door must not claim
+/// the key was revoked: a live unaudited credential remains, and
+/// the operator needs its id to kill it by hand.
+#[tokio::test]
+async fn key_create_audit_failure_reports_a_failed_compensating_revoke() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let (conn, _path) =
+            local_api::open_api_store_connection(&state.db_manager, "store-1").unwrap();
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER block_key_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'audit blocked'); END;",
+        )
+        .unwrap();
+    }
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_key_revoke BEFORE UPDATE ON api_keys
+             BEGIN SELECT RAISE(ABORT, 'revoke blocked'); END;",
+        )
+        .unwrap();
+    }
+    let err = create_key_door(
+        &state,
+        "local-api-token",
+        "stranded",
+        "store-1",
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap_err();
+    let live_id: String = {
+        let db = state.db.lock().await;
+        db.query_row(
+            "SELECT id FROM api_keys WHERE revoked_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert!(
+        matches!(err, AppError::Internal(ref m)
+            if m.contains("revoke failed") && m.contains(&live_id)
+                && !m.contains("key revoked:")),
+        "{err:?} must name the still-live key {live_id}"
+    );
+}
+
+/// Revocation is the deliberate asymmetry: a key that must die cannot be
+/// kept alive by a broken audit trail. The failure is logged, the key stays
+/// revoked, and the door still answers success.
+#[tokio::test]
+async fn a_revoke_survives_an_audit_write_that_cannot_land() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let created = local_api_create_key_scoped(
+        "local-api-token".into(),
+        "survivor".into(),
+        "store-1".into(),
+        Some("audit".into()),
+        None,
+        false,
+        None,
+        state.clone(),
+    )
+    .await
+    .expect("the owner wrapper must mint");
+
+    {
+        let (conn, _path) =
+            kasirmu_local_api::open_api_store_connection(&state.db_manager, "store-1")
+                .expect("the bound api store opens");
+        let conn = conn.lock().await;
+        conn.execute_batch(
+            "CREATE TRIGGER block_key_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'audit blocked for test'); END;",
+        )
+        .unwrap();
+    }
+
+    assert!(
+        local_api_revoke_key_scoped(
+            "local-api-token".into(),
+            created.key.id.clone(),
+            state.clone()
+        )
+        .await
+        .expect("a broken audit trail must not block revocation"),
+        "the revoke still transitions the key"
+    );
+
+    let listed =
+        local_api_list_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].revoked_at.is_some(),
+        "the key must be dead even though its audit row is missing"
+    );
+}
+
+#[tokio::test]
+async fn revoke_key_blank_bound_store_is_not_the_primary_store() {
+    // Twin of the webhook bound-store rule: empty means primary
+    // only for a caller-supplied target. A key whose bound store
+    // is blank names no branch, so a branch editor assigned to
+    // the primary store (store-1 in key_app) must not revoke it
+    // by that mapping; an unrestricted editor still can, so a
+    // corrupt row stays cleanable.
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = create_key_door(
+        &state,
+        "local-api-token",
+        "foreign",
+        "store-b",
+        Some("audit".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE api_keys SET store_id = '  ' WHERE id = ?1",
+            rusqlite::params![foreign.key.id],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        revoke_key_door(&state, "branch-token", &foreign.key.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        revoke_key_door(&state, "local-api-token", &foreign.key.id)
+            .await
+            .unwrap(),
+        "unrestricted editor must still revoke a blank-bound key"
+    );
+}
+
+#[tokio::test]
+async fn revoke_key_padded_bound_store_names_no_branch() {
+    // Twin of the webhook padded-bound rule: producers store a
+    // key's bound store trimmed, so a padded value is corrupt.
+    // Authorizing the trimmed form let the branch editor revoke
+    // it while the best-effort audit opened the padded store id
+    // verbatim, refused it, and silently lost the audit row.
+    // A padded bound store names no branch; an unrestricted
+    // editor still revokes it, so the key stays killable.
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let foreign = create_key_door(
+        &state,
+        "local-api-token",
+        "foreign",
+        "store-b",
+        Some("audit".into()),
+        None,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE api_keys SET store_id = ' store-1 ' WHERE id = ?1",
+            rusqlite::params![foreign.key.id],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        revoke_key_door(&state, "branch-token", &foreign.key.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        revoke_key_door(&state, "local-api-token", &foreign.key.id)
+            .await
+            .unwrap(),
+        "unrestricted editor must still revoke a padded-bound key"
+    );
 }

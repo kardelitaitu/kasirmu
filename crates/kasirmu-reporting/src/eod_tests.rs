@@ -875,3 +875,115 @@ fn eod_zero_total_sale_does_not_headline_over_collections() {
     assert_eq!(report.receivable_collections_total, 0);
     assert!(report.mixed_currency);
 }
+
+/// Mutation pin: tender names that differ only in case or padding are
+/// one tender. Without the lowercase step the sheet printed `Cash` and
+/// `CASH` as two methods and split the day's cash total across them.
+#[test]
+fn eod_fold_merges_case_and_padding_variants_of_one_tender() {
+    let rows = fold_method_rows(
+        vec![
+            PaymentBreakdown {
+                method: " Cash ".into(),
+                count: 1,
+                total: 3_000,
+            },
+            PaymentBreakdown {
+                method: "CASH".into(),
+                count: 2,
+                total: 2_000,
+            },
+            PaymentBreakdown {
+                method: "card".into(),
+                count: 1,
+                total: 1_000,
+            },
+        ],
+        "other",
+    )
+    .unwrap();
+    let order: Vec<(&str, i64, i64)> = rows
+        .iter()
+        .map(|r| (r.method.as_str(), r.count, r.total))
+        .collect();
+    assert_eq!(
+        order,
+        vec![("cash", 3, 5_000), ("card", 1, 1_000)],
+        "case/padding variants fold into one cash row with summed count and total"
+    );
+}
+
+/// Mutation pin: `totals_by_currency` is largest takings first and
+/// the headline is that slice, even when the currency codes sort
+/// the other way. The older mixed-currency fixture had IDR both
+/// alphabetically first and largest, so a code-ordered sheet passed
+/// it. Equal takings break the tie on the code.
+#[test]
+fn eod_totals_by_currency_order_by_takings_not_code() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "eur-1", "EUR", 5_000, "completed", "cash", 0);
+    seed_eod_sale(&conn, "usd-1", "USD", 500_000, "completed", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    let slices: Vec<(&str, i64, i64)> = report
+        .totals_by_currency
+        .iter()
+        .map(|t| (t.currency.as_str(), t.sale_count, t.total_minor))
+        .collect();
+    assert_eq!(
+        slices,
+        vec![("USD", 1, 500_000), ("EUR", 1, 5_000)],
+        "largest takings first, not alphabetical"
+    );
+    assert_eq!(report.currency, "USD", "the headline is the largest slice");
+    assert_eq!(report.total_revenue, 500_000);
+
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "usd-tie", "USD", 7_000, "completed", "cash", 0);
+    seed_eod_sale(&conn, "eur-tie", "EUR", 7_000, "completed", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    let codes: Vec<&str> = report
+        .totals_by_currency
+        .iter()
+        .map(|t| t.currency.as_str())
+        .collect();
+    assert_eq!(
+        codes,
+        vec!["EUR", "USD"],
+        "equal takings: code breaks the tie"
+    );
+    assert_eq!(report.currency, "EUR");
+}
+
+/// Mutation pin: a blank tender name files under the caller's
+/// fallback label -- `other` for sales, `cash` for collections --
+/// and merges with a literal row of that label, instead of
+/// printing as an unnamed method row.
+#[test]
+fn eod_blank_tender_files_under_other_for_sales_and_cash_for_collections() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "blank-1", "IDR", 10_000, "completed", "   ", 0);
+    seed_eod_sale(&conn, "other-1", "IDR", 2_000, "completed", "other", 0);
+    seed_collection(&conn, "blank-coll", "IDR", 6_000, " ");
+    seed_collection(&conn, "cash-coll", "IDR", 1_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    let paid: Vec<(&str, i64, i64)> = report
+        .payment_breakdown
+        .iter()
+        .map(|p| (p.method.as_str(), p.count, p.total))
+        .collect();
+    assert_eq!(
+        paid,
+        vec![("other", 2, 12_000)],
+        "blank sale tender merges into other"
+    );
+    let collected: Vec<(&str, i64, i64)> = report
+        .receivable_breakdown
+        .iter()
+        .map(|p| (p.method.as_str(), p.count, p.total))
+        .collect();
+    assert_eq!(
+        collected,
+        vec![("cash", 2, 7_000)],
+        "blank collection tender merges into cash"
+    );
+}

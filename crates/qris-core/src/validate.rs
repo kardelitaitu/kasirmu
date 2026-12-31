@@ -330,6 +330,17 @@ fn validate_postal_and_additional(payload: &QrisPayload, errors: &mut Vec<QrisEr
         });
     }
     if let Some(ad) = &payload.additional_data {
+        // Constructed twin of the wire "6200" the parser refuses:
+        // a present template carrying nothing is dropped by the
+        // serialiser and normalised to None by the builder, so
+        // validation must not bless it either.
+        if ad.is_empty() {
+            errors.push(QrisError::InvalidTagValue {
+                tag: TAG_ADDITIONAL_DATA,
+                value: String::new(),
+                reason: "additional data template must not be empty when present",
+            });
+        }
         for field in [
             &ad.bill_number,
             &ad.mobile_number,

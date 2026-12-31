@@ -24,7 +24,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 | `Acquisition` | The result. `Acquisition::AlreadyRunning` means exit the process. |
 | `InstanceGuard` | Holds the claim for the process lifetime. |
 | `try_lock_exclusive`, `ExclusiveFileLock`, `FileLockError` | Cross-platform exclusive advisory file lock (`flock` / `LockFileEx`), released when the handle closes or the process dies. |
-| `get_disk_space`, `is_storage_low`, `LOW_STORAGE_THRESHOLD_BYTES`, `DiskSpace` | Volume capacity queries. |
+| `get_disk_space`, `is_storage_low`, `LOW_STORAGE_THRESHOLD_BYTES`, `DiskSpace` | Volume capacity queries. A destination behind a dangling symlink (leaf or intermediate) measures the symlink target's volume — where the write will land — not the link's parent volume; resolution then walks to the nearest existing ancestor. |
 
 ## Invariants
 

@@ -189,11 +189,33 @@ pub(crate) fn nudge_sync_daemon() {
 pub static LAN_CLIENT_HANDLE: std::sync::RwLock<Option<kasirmu_lan::LanClientHandle>> =
     std::sync::RwLock::new(None);
 
+/// Install `handle` as the uplink target, replacing any previous
+/// session's. Poison is recovered, like the sync wakeup hook
+/// above: an `Option<handle>` cannot be torn, and swallowing a
+/// poisoned lock would leave uplinks aimed at a stopped session
+/// (or nowhere) for the life of the process.
+pub(crate) fn install_lan_client_handle(handle: kasirmu_lan::LanClientHandle) {
+    *LAN_CLIENT_HANDLE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+}
+
+/// Drop the uplink target when a session ends (pairing cleared or
+/// configuration changed). Poison is recovered for the same
+/// reason as install: a swallowed clear would keep sending
+/// uplinks into the stopped client after unpairing.
+pub(crate) fn clear_lan_client_handle() {
+    *LAN_CLIENT_HANDLE
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
 /// Send a raw JSON uplink event (e.g. KdsSyncEvent or TableSyncEvent) to the LAN server.
 pub fn send_lan_uplink(msg: String) {
-    if let Ok(guard) = LAN_CLIENT_HANDLE.read()
-        && let Some(ref handle) = *guard
-    {
+    let guard = LAN_CLIENT_HANDLE
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(handle) = guard.as_ref() {
         let _ = handle.send(msg);
     }
 }
@@ -277,3 +299,7 @@ pub fn run() {
         kasirmu_logging::shutdown_file_logging();
     }
 }
+
+#[cfg(test)]
+#[path = "lib_tests.rs"]
+mod tests;

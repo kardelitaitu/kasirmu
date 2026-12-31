@@ -3069,3 +3069,33 @@ fn base64_reader_accepts_standard_nopad_and_urlsafe_padded_rows() {
         "dialect-secret!"
     );
 }
+
+/// Mutation survivor (2026-12-31 sweep): swapping the legacy and master
+/// tail of `candidate_keys_from` passed every case, because no case had
+/// all four sources present at once. The try order is documented on
+/// `candidate_keys` (install, previous, legacy, master) and decides
+/// which candidate's error surfaces when none authenticates, so pin the
+/// whole list exactly, not just its head.
+#[test]
+fn candidate_try_order_is_install_previous_legacy_master() {
+    let install = [0x11u8; 32];
+    let previous = [0x22u8; 32];
+    let master = [0x33u8; 32];
+    let keys = candidate_keys_from(
+        SMTP_AT_REST_DOMAIN,
+        Some(&install),
+        Some(&previous),
+        Some(&master),
+        derive_static_key,
+    );
+    assert_eq!(
+        keys,
+        vec![
+            hmac_key(&install, SMTP_AT_REST_DOMAIN),
+            hmac_key(&previous, SMTP_AT_REST_DOMAIN),
+            derive_static_key(SMTP_AT_REST_DOMAIN),
+            hmac_key(&master, SMTP_AT_REST_DOMAIN),
+        ],
+        "candidate try order must stay install, previous, legacy, master"
+    );
+}

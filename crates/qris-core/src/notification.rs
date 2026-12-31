@@ -251,8 +251,10 @@ fn is_outgoing_payment(lower_text: &str) -> bool {
     }
 
     // Subject + auxiliary chain + outgoing verb. Passive forms
-    // (dibayar/dikirim) are excluded: they describe money
-    // arriving. "anda transfer masuk" is incoming, not outgoing.
+    // (dibayar/dikirim) are excluded here: with no ke destination
+    // they describe money arriving, and the direction check
+    // below refuses them when a ke destination names another
+    // party. "anda transfer masuk" is incoming, not outgoing.
     let subject_re = match Regex::new(
         r"\b(?:anda|kamu) (?:(?:telah|sudah|baru saja|berhasil) ){0,2}(melakukan (?:pembayaran|transfer|pengiriman)|membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|mentransfer|transfer)\b",
     ) {
@@ -271,7 +273,7 @@ fn is_outgoing_payment(lower_text: &str) -> bool {
     // clause (the window may cross figure-internal dots, "50.000",
     // but not a sentence stop or ";"), naming a non-owner party.
     let verb_re = match Regex::new(
-        r"\b(?:transfer|ditransfer|mentransfer|pembayaran|bayar(?:kan)?|membayar(?:kan)?|dibayarkan|kirim(?:kan)?|mengirim(?:kan)?|terkirim|payment|paid|sent|send|pay)\b",
+        r"\b(?:transfer|ditransfer|mentransfer|pembayaran|bayar(?:kan)?|membayar(?:kan)?|dibayar|dibayarkan|kirim(?:kan)?|mengirim(?:kan)?|dikirim(?:kan)?|terkirim|payment|paid|sent|send|pay)\b",
     ) {
         Ok(re) => re,
         Err(_) => return true,
@@ -761,10 +763,19 @@ fn has_grouped_prefix(text: &str, start: usize, end: usize) -> bool {
 /// A label before the figure counts only within its own clause (after the
 /// last `,`, `.`, `;`, `|` or newline since the previous figure), so
 /// `saldo Rp 1.000.000. QRIS masuk Rp 50.000` taints only the first figure.
-/// A label after the figure counts only when it immediately follows and
-/// is not merely introducing the next figure (`Rp 50.000, biaya admin
-/// Rp 1.000` labels the fee, not the payment; `Rp 1.000.000 saldo akhir.
-/// QRIS masuk Rp 50.000` labels the balance). The payment phrase
+/// Punctuation between a label and its figure does not sever them: the
+/// dot in `Saldo Rp. 50.000` belongs to the currency spelling, and
+/// `Saldo akhir, Rp 50.000` is apposition, not a new clause -- splitting
+/// on that dot or comma lost the label and read a balance figure as
+/// money arriving (the Kotlin twin's `isNonPaymentFigure` strips the
+/// trailing currency token before the clause split for exactly this).
+/// Only a full stop with clause text after it -- a label in its own
+/// earlier sentence -- still bounds the clause. A label after the
+/// figure counts only when it immediately follows (a comma or other
+/// separator before it does not sever it either) and is not merely
+/// introducing the next figure (`Rp 50.000, biaya admin Rp 1.000`
+/// labels the fee, not the payment; `Rp 1.000.000 saldo akhir. QRIS
+/// masuk Rp 50.000` labels the balance). The payment phrase
 /// `saldo masuk` is not a balance label.
 fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index: usize) -> bool {
     let (start, end, _) = candidates[index];
@@ -779,7 +790,18 @@ fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index
     let before = lower.get(seg_start..start).unwrap_or("");
     let after = lower.get(end..seg_end).unwrap_or("");
 
-    let clause = before
+    // Strip the currency token immediately before the figure first:
+    // its dot ("Rp.") is spelling, not a clause boundary, and a label
+    // set off by a comma directly before it ("Saldo akhir, Rp ...")
+    // is apposition. A pattern that fails to compile sets the figure
+    // aside rather than admitting it as the payment.
+    let Ok(trailing_currency_re) = Regex::new(r"\b(?:rp\.?|idr)\s*$") else {
+        return true;
+    };
+    let clause_source = trailing_currency_re.replace(before, "");
+    let clause_source =
+        clause_source.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '|'));
+    let clause = clause_source
         .rsplit(['.', ',', ';', '|', '\n'])
         .next()
         .unwrap_or("")
@@ -788,7 +810,9 @@ fn is_non_payment_figure(lower: &str, candidates: &[(usize, usize, bool)], index
         return true;
     }
 
-    let after = after.trim_start_matches([' ', ':', '-']);
+    let after = after.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ':' | ',' | '-' | ';' | '|')
+    });
     if after.starts_with("saldo masuk") {
         return false;
     }

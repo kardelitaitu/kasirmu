@@ -1231,3 +1231,100 @@ async fn empty_permissions_list_is_422() {
         );
     }
 }
+
+/// A legacy `sync_terminals` row carrying a blank tenant (registered
+/// before the register door refused one, or written directly) must not
+/// keep minting: the token would carry the shared blank-tenant claim
+/// every other door refuses. The mint answers the same
+/// `invalid_credentials` as a secret mismatch -- the registration, not
+/// the presented secret, is what an operator must fix, and naming the
+/// stored shape would confirm the row exists to a credential holder.
+#[tokio::test]
+async fn terminal_credentials_with_a_blank_stored_tenant_mint_nothing() {
+    let state = state_with_admin_key(None);
+    {
+        let conn = state.db.lock().await;
+        conn.execute(
+            "INSERT INTO sync_terminals (terminal_id, secret_hash, label, tenant_id)
+             VALUES ('term-blank-tenant', ?1, 'front', '')",
+            rusqlite::params![crate::routes::terminals::hash_secret("device-secret-abc")],
+        )
+        .unwrap();
+    }
+    let response = create_token_handler(
+        State(state),
+        HeaderMap::new(),
+        None,
+        Json(body_with_credentials(
+            "pos-terminal",
+            "term-blank-tenant",
+            "device-secret-abc",
+        )),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "a blank stored tenant must not mint a blank-tenant token"
+    );
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "invalid_credentials");
+}
+
+/// A blank label mints a blank `sub`: the actor every write-audit row
+/// and topology publish would record as nobody. The local mint door
+/// defaults a blank label; this door refuses it instead of minting a
+/// credential validation will not honour -- on both the admin and
+/// the terminal-credentials paths, since the label is caller-chosen
+/// on each.
+#[tokio::test]
+async fn a_blank_label_mints_nothing_on_either_path() {
+    for label in ["", "   "] {
+        let mut body = request_body();
+        body.label = label.into();
+        let response = create_token_handler(
+            State(state_with_admin_key(None)),
+            HeaderMap::new(),
+            None,
+            Json(body),
+        )
+        .await
+        .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "admin mint with label {label:?} must be refused"
+        );
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "invalid_label");
+    }
+
+    let state = state_with_admin_key(None);
+    {
+        let conn = state.db.lock().await;
+        register_terminal(&conn, "term-blank-label", "device-secret-abc");
+    }
+    let response = create_token_handler(
+        State(state),
+        HeaderMap::new(),
+        None,
+        Json(body_with_credentials(
+            "  ",
+            "term-blank-label",
+            "device-secret-abc",
+        )),
+    )
+    .await
+    .into_response();
+    assert_eq!(
+        response.status(),
+        StatusCode::BAD_REQUEST,
+        "terminal mint with a blank label must be refused"
+    );
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["error"], "invalid_label");
+}

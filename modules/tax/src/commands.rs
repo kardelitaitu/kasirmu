@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use foundation::identity::classify_identity;
+use foundation::identity::{classify_identity, trimmed_identity_ref};
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::tax::TaxRateWindow;
@@ -241,11 +241,31 @@ pub fn scoped_scope(
     legal_entity_id: Option<&str>,
     location_id: Option<&str>,
 ) -> Result<kasirmu_core::db::tax::TaxRateScope, CoreError> {
-    if let Some(id) = legal_entity_id {
-        refuse_garbled_id("legal_entity_id", id)?;
-    }
-    if let Some(id) = location_id {
-        refuse_garbled_id("location_id", id)?;
+    // classify answers None for two different mistakes: both targets
+    // set, and a present-but-blank target (NULL means unscoped, so a
+    // blank id names no tier). Name the actual one, blank first: a
+    // blank location_id reported as a mutual-exclusion fault on
+    // legal_entity_id sends the operator to a field they filled in
+    // correctly — or never set — while the garbled field goes
+    // unnamed. The check therefore runs even when both targets are
+    // set; mutual exclusion is what remains once both spellings are
+    // well-formed. A non-blank but padded, interior-whitespace or
+    // control-bearing spelling is the garbled class
+    // `refuse_garbled_id` refuses for every other id at this
+    // boundary, with that same message.
+    for (field, value) in [
+        ("legal_entity_id", legal_entity_id),
+        ("location_id", location_id),
+    ] {
+        if let Some(id) = value {
+            if trimmed_identity_ref(Some(id)).is_none() {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("{field} must not be empty; NULL means unscoped"),
+                });
+            }
+            refuse_garbled_id(field, id)?;
+        }
     }
     kasirmu_core::db::tax::TaxRateScope::classify(legal_entity_id, location_id).ok_or_else(|| {
         CoreError::Validation {

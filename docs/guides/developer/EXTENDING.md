@@ -184,7 +184,7 @@ subset when it is wired):
 | GET | `/api/v1/memos/active?terminal_id=` | any valid token | the memos a terminal should currently display, same DTO shape as the desktop command so the banner consumes one type on every surface |
 | POST | `/api/v1/memos/{memo_id}/ack` | — | **terminal tokens only** — an admin-minted token has no terminal identity and cannot ack |
 | POST | `/api/v1/topology/plan` | — | scoped: `topology:read` (read-class POST, §5.2), **and the tenant must be Pro or above** — validates a desired-state graph and returns a diff preview (`created`/`updated`/`archived`/`type_changed`) without writing. 403 `plan_gate_exceeded` below Pro; 400 `branch_mismatch` when the graph's own branch profile disagrees with `branch_id`; 400 `invalid_topology` from `validate_semantic_json`; 503 `kill_switch_active` when an admin has disabled topology web authoring; 500 `rollout_control_check_failed` when the kill switch setting cannot be read — an unreadable brake refuses, it is not treated as released |
-| POST | `/api/v1/topology/publish` | — | same Pro+ gate; appends an **HMAC-SHA256-signed** revision (`key_id` + `signature` in the response) in one transaction with an immutable audit row. **Optimistic concurrency**: a stale `base_revision` is a 409 `topology_revision_conflict` carrying `current_revision`, not a silent overwrite. Optional step-up auth via `X-Step-Up-PIN` or `step_up_pin`; a blank PIN is 401 `invalid_step_up_pin`. 500 `rollout_control_check_failed` when the kill switch setting cannot be read — same refusal-as-released rule |
+| POST | `/api/v1/topology/publish` | — | same Pro+ gate; appends an **HMAC-SHA256-signed** revision (`key_id` + `signature` in the response) in one transaction with an immutable audit row. **Optimistic concurrency**: a stale `base_revision` is a 409 `topology_revision_conflict` carrying `current_revision`, not a silent overwrite. Optional step-up auth via `X-Step-Up-PIN` or `step_up_pin`; a blank PIN is 401 `invalid_step_up_pin`. 400 `invalid_topology` when `tenant_id`/`org_id`/`branch_id` contains `:` — the signed canonical payload is colon-joined unescaped, so a delimiter-bearing scope is ambiguous and refused whole, minting no revision (checked before the kill switch; the message names the field, never the value). 500 `rollout_control_check_failed` when the kill switch setting cannot be read — same refusal-as-released rule |
 | GET | `/api/v1/topology/revisions/pull` | `topology:write` (not `topology:read`) | terminal replication watermark: `branch_id` plus optional `since_revision` and `limit` (clamped 1–100, default 50), ordered by ascending revision. Returns an **empty list** while shadow mode is active — terminals do not apply revisions in that phase. 500 `rollout_control_check_failed` when the shadow-mode setting cannot be read — an unreadable flag never hands revisions out. A revision row that cannot be decoded answers 500 `database_error` rather than being dropped: a skipped row would sit behind the terminal's advanced watermark forever |
 
 > The three `memos` routes were added by the 2026-09-07 cloud-read ruling, four days
@@ -226,7 +226,7 @@ signature only, no bearer token and no admin key), 4 `admin-key`, and
 | GET | `/api/sync/snapshot` | `tenant-bearer` | full snapshot pull (ETag/304, 15-min per-tenant cache) |
 | GET | `/api/sync/conflicts` | `tenant-bearer` | list sync conflicts |
 | POST | `/api/sync/conflicts/{id}/resolve` | `tenant-bearer` | resolve a sync conflict |
-| POST | `/api/payment/midtrans/qris` | `tenant-bearer` | create a Midtrans QRIS charge; amount outside `1..=1_000_000_000_000` minor units refused locally as `400`, other processor errors `502` |
+| POST | `/api/payment/midtrans/qris` | `tenant-bearer` | create a Midtrans QRIS charge; amount outside `1..=1_000_000_000_000` minor units refused locally as `400`, other processor errors `502`; `idempotency_key` is tenant-scoped (blank = derived from tenant+sale), reuse for a different sale/amount refuses `409` before the gateway, exact replay returns the original order |
 | GET | `/api/payment/midtrans/{order_id}/status` | `tenant-bearer` | Midtrans charge status |
 | POST | `/api/webhooks/stripe` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
 | POST | `/api/webhooks/square` | `provider-signature` (HMAC) | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored`; formal dispute/chargeback evidence is likewise terminal for finalizing (below) |
@@ -372,7 +372,27 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
   Still mint short-lived and re-mint — revocation is the emergency
   brake, not the lifecycle.
 - Validation is exact at `exp` (zero leeway, `nbf` enforced); the 60 s
-  validation cache never extends a token past its own `exp`.
+  validation cache never extends a token past its own `exp`. A token whose
+  `iat` is more than 60 s ahead of the validator is refused as not-yet-issued
+  (`invalid_token`); only small mint-clock skew is allowed, so a pre-minted
+  future token cannot outlive its class ceiling or sit past every revocation
+  cutoff.
+- Identity claims are judged exact at validation, cache included: a present
+  `tenant_id`/`terminal_id` and the `jti` must be non-empty and free of
+  whitespace and control characters (`jti` at most 128 bytes, the revoke
+  door's `invalid_jti` limit), and `sub` must be non-blank (interior spaces
+  are a legitimate label) — otherwise `invalid_token`, not an expiry: such a
+  token is legacy or foreign-minted, and re-minting through the same broken
+  registration reproduces it, so fix the identity. Mint refuses a blank
+  `label` up front (400 `invalid_label`, both paths), and terminal mint
+  against a stored registration carrying an inexact tenant/terminal id
+  answers 401 `invalid_credentials`, the same as a secret mismatch;
+  re-register.
+- Revocation denials are monotonic — re-denying never shortens the horizon,
+  and a supplied past horizon is treated as unknown. If the revocation store
+  is unreadable at cold start (no snapshot yet), validation fails closed
+  (`token_revoked`) and retries on the next request rather than caching an
+  empty record; with a snapshot, the last known record is kept.
 
 ### 4.3 401 taxonomy (act on the code, not the message)
 
@@ -511,7 +531,10 @@ handler's terminal-identity check is its gate).
   in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0). Exchange-rate
   `effective_date` values are canonicalized to zero-padded `YYYY-MM-DD` on
   write: a non-padded spelling (`2026-8-1`) is accepted, stored as
-  `2026-08-01`, and collides with its padded twin as a 409 duplicate.
+  `2026-08-01`, and collides with its padded twin as a 409 duplicate. A
+  create whose pair is the same currency after case normalization
+  (`usd`→`USD`) is refused 400 (`from_currency and to_currency must
+  differ`) and stores nothing, on both the Postgres and SQLite paths.
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
 - **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
   with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).
@@ -1107,9 +1130,11 @@ documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
 embed. Userinfo and fragments are refused; query strings are
 allowed but never logged. Loopback destinations on the desktop's
 own listener ports are refused. Enforcement is **per send, every
-attempt**: resolve fresh, classify every answer (mixed answers
-refuse), pin the vetted addresses, follow no redirects (3xx is a
-failure), use no proxy, 10 s timeout, response capped at 64 KiB
+attempt**: resolve fresh (5 s DNS bound; a lookup that exceeds it
+fails as `unresolvable` and retries like any resolution failure),
+classify every answer (mixed answers refuse), pin the vetted
+addresses, follow no redirects (3xx is a failure), use no proxy,
+10 s send timeout, response capped at 64 KiB
 and discarded. Registration checks what is decidable without DNS,
 so a typo fails early — but DNS can change, and the per-send
 check is the authority. There is no accept-invalid-certificates

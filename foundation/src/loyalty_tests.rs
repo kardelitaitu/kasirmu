@@ -148,6 +148,53 @@ fn gift_card_nullable_fields() {
     assert!(back.created_by.is_none());
 }
 
+#[test]
+fn gift_card_debug_redacts_card_number() {
+    // The card number is the sole bearer credential since the PIN was
+    // removed: whoever holds it can redeem the balance. A stray `{:?}`
+    // in a log line must not hand it out, while non-secret fields stay
+    // visible for diagnosis. The issuance input carries the same number
+    // and must redact it too.
+    let card = GiftCard {
+        id: "gc-debug".into(),
+        card_number: "GC-SECRET-9876".into(),
+        initial_balance_minor: 50000,
+        current_balance_minor: 35000,
+        currency: "IDR".into(),
+        status: "active".into(),
+        issued_to: "John".into(),
+        issue_date: "2025-01-01".into(),
+        expiry_date: None,
+        created_by: None,
+        updated_at: "2025-06-01".into(),
+    };
+    let dbg = format!("{card:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "GiftCard Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("gc-debug"), "{dbg}");
+    assert!(dbg.contains("35000"), "{dbg}");
+    assert!(dbg.contains("active"), "{dbg}");
+
+    let input = IssueGiftCardInput {
+        card_number: "GC-SECRET-9876".into(),
+        initial_amount_minor: 50000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "user-1".into(),
+        expiry_date: None,
+    };
+    let dbg = format!("{input:?}");
+    assert!(
+        !dbg.contains("GC-SECRET-9876"),
+        "IssueGiftCardInput Debug leaked card_number: {dbg}"
+    );
+    assert!(dbg.contains("<redacted>"), "{dbg}");
+    assert!(dbg.contains("50000"), "{dbg}");
+}
+
 // ── GiftCardTransaction ─────────────────────────────────────────
 
 #[test]
@@ -580,4 +627,117 @@ fn reversal_deltas_at_i64_extremes_partition_exactly() {
         Some(0)
     );
     assert_eq!(loyalty_reversal_delta(-10, 100, 100, 0), Some(0));
+}
+
+#[test]
+fn lifetime_spend_legacy_branch_negative_prior_cannot_inflate_delta() {
+    // The main branch clamps a negative prior cumulative to zero
+    // (corrupt rows), and the loyalty twin clamps a negative prior
+    // reversal the same way. The no-denominator legacy branch must
+    // too: otherwise a negative prior (e.g. SUM of corrupt negative
+    // refund rows) makes the delta exceed the cumulative refund
+    // itself, deducting lifetime spend that was never refunded --
+    // and a still-negative cumulative deducts spend at all.
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 20, 0, -5), 20);
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 0, 0, -100), 0);
+    assert_eq!(lifetime_spend_reversal_delta(None, -5, -100, -10), 0);
+    assert_eq!(lifetime_spend_reversal_delta(None, 50, 0, i64::MIN), 50);
+    // Honest legacy inputs are unchanged.
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 70, 0, 20), 50);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Full-range oracle for the points twin: arbitrary i64 inputs
+    /// (corrupt rows included) always yield `Some` delta in
+    /// `0..=max(earned, 0)`, exactly the cumulative half-up target
+    /// less the clamped prior reversal. No input mints points back
+    /// or reverses more than was earned.
+    #[test]
+    fn loyalty_reversal_matches_i128_oracle_at_full_range(
+        earned in any::<i64>(),
+        cumulative in any::<i64>(),
+        sale_total in any::<i64>(),
+        already_reversed in any::<i64>(),
+    ) {
+        let expected: i128 = if sale_total <= 0 || cumulative <= 0 || earned <= 0 {
+            0
+        } else {
+            let share = i128::from(cumulative.min(sale_total));
+            let target = (2 * i128::from(earned) * share + i128::from(sale_total))
+                / (2 * i128::from(sale_total));
+            (target - i128::from(already_reversed.max(0)))
+                .clamp(0, i128::from(earned))
+        };
+        let delta = loyalty_reversal_delta(earned, cumulative, sale_total, already_reversed)
+            .expect("capped target always fits i64");
+        prop_assert_eq!(i128::from(delta), expected);
+        prop_assert!(delta >= 0 && delta <= earned.max(0));
+    }
+
+    /// Full-range oracle for the lifetime-spend twin, including the
+    /// no-denominator legacy branch: arbitrary i64 inputs yield
+    /// exactly the clamped cumulative-target delta, never negative,
+    /// never past the effective base (main branch) or past the
+    /// clamped cumulative refund (legacy branch).
+    #[test]
+    fn lifetime_spend_reversal_matches_i128_oracle_at_full_range(
+        base in prop::option::of(any::<i64>()),
+        cumulative in any::<i64>(),
+        sale_total in any::<i64>(),
+        prior in any::<i64>(),
+    ) {
+        let expected: i128 = if sale_total <= 0 {
+            (i128::from(cumulative.max(0)) - i128::from(prior.max(0))).max(0)
+        } else {
+            let effective = match base {
+                Some(b) if b > 0 => i128::from(b),
+                _ => i128::from(sale_total),
+            };
+            let target = |c: i64| {
+                let share = i128::from(c.clamp(0, sale_total));
+                (2 * effective * share + i128::from(sale_total))
+                    / (2 * i128::from(sale_total))
+            };
+            (target(cumulative) - target(prior)).max(0)
+        };
+        let delta = lifetime_spend_reversal_delta(base, cumulative, sale_total, prior);
+        prop_assert_eq!(i128::from(delta), expected);
+        prop_assert!(delta >= 0);
+    }
+
+    /// Twin parity and monotonicity: with the same positive base /
+    /// award and no prior reversal, both twins return the identical
+    /// delta for any cumulative refund (their rounding forms differ
+    /// -- doubled vs `den / 2` -- so this pins them equal), and a
+    /// larger cumulative refund never reverses less.
+    #[test]
+    fn reversal_twins_agree_and_are_monotone_in_cumulative(
+        amount in 1_i64..=i64::MAX,
+        sale_total in 1_i64..=i64::MAX,
+        cum_a in any::<i64>(),
+        cum_b in any::<i64>(),
+    ) {
+        let (lo, hi) = if cum_a <= cum_b { (cum_a, cum_b) } else { (cum_b, cum_a) };
+        for cumulative in [lo, hi] {
+            prop_assert_eq!(
+                loyalty_reversal_delta(amount, cumulative, sale_total, 0),
+                Some(lifetime_spend_reversal_delta(
+                    Some(amount),
+                    cumulative,
+                    sale_total,
+                    0
+                ))
+            );
+        }
+        prop_assert!(
+            loyalty_reversal_delta(amount, lo, sale_total, 0).unwrap()
+                <= loyalty_reversal_delta(amount, hi, sale_total, 0).unwrap()
+        );
+        prop_assert!(
+            lifetime_spend_reversal_delta(Some(amount), lo, sale_total, 0)
+                <= lifetime_spend_reversal_delta(Some(amount), hi, sale_total, 0)
+        );
+    }
 }

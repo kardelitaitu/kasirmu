@@ -538,8 +538,8 @@ func TestSliceQ_StatusRefusalsAndFaultFallbacks(t *testing.T) {
 		t.Errorf("subscription fault body = %v, want generic error with no tier verdict", body)
 	}
 
-	// A revoke whose save fails must report device_revoked=false and
-	// leave the machine unrevoked in the DB: claiming a revocation
+	// A revoke whose save fails must fail closed (500, no token minted)
+	// and leave the machine unrevoked in the DB: claiming a revocation
 	// that did not persist would strand the operator's lockout.
 	seedMachine(t, app, "aaaa00000000009", "statqactive0001")
 	saveFault := &sliceQFaultApp{App: app, failSave: "tenant_machines"}
@@ -547,11 +547,11 @@ func TestSliceQ_StatusRefusalsAndFaultFallbacks(t *testing.T) {
 		"Bearer statq-active-key-01",
 		strings.NewReader(`{"machine_id":"aaaa00000000009","revoke":true}`))
 	_ = handleStatus(saveFault)(e)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("revoke save fault: got %d, want 200: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("revoke save fault: got %d, want 500 fail-closed: %s", rec.Code, rec.Body.String())
 	}
-	if body := sliceQDecode(t, rec); body["device_revoked"] != false || body["revoke_performed"] != false {
-		t.Errorf("revoke save fault body = %v, want revoked/performed false", body)
+	if body := sliceQDecode(t, rec); body["error"] != "machine revoke failed" || body["hardware_token"] != nil {
+		t.Errorf("revoke save fault body = %v, want generic error with no hardware token", body)
 	}
 	machine, err := app.FindFirstRecordByData("tenant_machines", "machine_id", "aaaa00000000009")
 	if err != nil {

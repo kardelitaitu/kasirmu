@@ -34,7 +34,12 @@ the profile is an input, not a trusted measurement.
 Malformed input refuses with exit 2 instead of grading: missing profile,
 missing/invalid mode line, a block that does not parse, negative or
 non-integer statement/execution counts, a _test.go entry, an empty
-profile, a floors file whose floors are not numbers in (0, 100]. An
+profile, a floors file whose floors are not numbers in (0, 100], and a
+duplicated block (same file and range twice): go cover never emits one,
+and repeating a covered block dilutes the uncovered statements beside
+it -- 19 copies of a 1-statement covered block beside 1 uncovered graded
+a 50% file at the 95% floor. The Rust/UI coverage gates refuse the same
+duplication in their reports; this is their Go twin. An
 absent number must never read as a passing one. A file whose blocks sum
 to 0 statements (declarations only) is reported as unmeasured and does
 not fail the per-file floor -- there is nothing to cover -- but it is
@@ -111,6 +116,7 @@ def parse_profile(path):
     if mode not in ("mode: set", "mode: count", "mode: atomic"):
         raise Refuse("coverprofile mode line invalid: %r" % lines[0])
     per_file = {}
+    seen_blocks = set()
     blocks = 0
     for lineno, line in enumerate(lines[1:], start=2):
         if not line.strip():
@@ -123,6 +129,21 @@ def parse_profile(path):
         if base.endswith("_test.go"):
             raise Refuse(
                 "coverprofile line %d names a test file: %s" % (lineno, base))
+        # Block identity is graded identity: basename + range. Keying on
+        # the full profile path would let the same block re-enter under an
+        # alias package prefix and dilute exactly the same way, since
+        # grading below is by basename. A repeat with different
+        # stmts/count is contradictory, not a second measurement.
+        identity = (base, m.group("start"), m.group("startcol"),
+                    m.group("end"), m.group("endcol"))
+        if identity in seen_blocks:
+            raise Refuse(
+                "coverprofile line %d duplicates block %s:%s.%s,%s.%s -- "
+                "go cover emits each block once; a repeat dilutes the "
+                "uncovered statements beside it"
+                % (lineno, base, identity[1], identity[2],
+                   identity[3], identity[4]))
+        seen_blocks.add(identity)
         stmts = int(m.group("stmts"))
         count = int(m.group("count"))
         entry = per_file.setdefault(base, [0, 0])
@@ -274,6 +295,27 @@ def self_test():
     expect("test file entry refuses", 2,
            "mode: set\nexample.com/m/a_test.go:1.1,2.1 20 1\n", good_floors)
     expect("no blocks refuses", 2, "mode: set\n", good_floors)
+    # A duplicated covered block must not dilute an uncovered one: honest
+    # a.go is 1/2 = 50%, but 19 copies of the covered block read 19/20 =
+    # 95.00 and graded clean before this refusal.
+    duplicated = ("mode: set\n"
+                  + "example.com/m/a.go:1.1,2.1 1 1\n" * 19
+                  + "example.com/m/a.go:3.1,4.1 1 0\n"
+                  + "example.com/m/b.go:1.1,2.1 20 1\n")
+    expect("duplicated covered block refuses", 2, duplicated, good_floors)
+    # Same block, contradictory count: not a second measurement.
+    expect("contradictory duplicate block refuses", 2,
+           "mode: set\n"
+           "example.com/m/a.go:1.1,2.1 20 0\n"
+           "example.com/m/a.go:1.1,2.1 20 1\n"
+           "example.com/m/b.go:1.1,2.1 20 1\n", good_floors)
+    # The same block under an alias package prefix is still a duplicate:
+    # grading is by basename, so the alias dilutes identically.
+    expect("alias-prefix duplicate block refuses", 2,
+           "mode: set\n"
+           "example.com/m/a.go:1.1,2.1 1 1\n"
+           "example.com/other/a.go:1.1,2.1 1 1\n"
+           "example.com/m/b.go:1.1,2.1 20 1\n", good_floors)
     # Malformed floors refuse.
     expect("floor above 100 refuses", 2, boundary,
            dict(good_floors, per_file_floor=100.1))
