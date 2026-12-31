@@ -390,7 +390,51 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		}
 		var req regionUpdateRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// Region and reason are both required, so a body carrying
+		// an instruction the struct cannot see must refuse instead
+		// of moving anyway: an unknown field (e.g. residency) was
+		// ignored while the operator believed it constrained the
+		// move, a case-variant "Region" key matched only by
+		// encoding/json's case-insensitive fallback, and null
+		// region/reason decoded to "" and refused only by accident
+		// of the downstream checks. Presence is checked on the raw
+		// object because null and absent decode identically into
+		// the struct, and unmarshalling the whole body also
+		// refuses a second trailing JSON object. Mirrors the admin
+		// update-tenant / grant-subscription field refusals in
+		// this file.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "region", "reason":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in set-region body (use region or reason)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+			var value string
+			if err := json.Unmarshal(fields[name], &value); err != nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
