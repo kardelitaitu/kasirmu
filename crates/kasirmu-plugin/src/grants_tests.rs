@@ -451,3 +451,24 @@ fn dangling_symlink_grants_file_is_an_error_not_empty_grants() {
         "expected Manifest refusal, got {err:?}"
     );
 }
+
+/// A schema version BELOW the supported one refuses too, not only a
+/// future one: version 0 names no format this build ever defined, so
+/// reading it as the current shape would arm approvals from a file
+/// whose meaning was never agreed (mutation pin: `!=` weakened to
+/// `>` passed the whole suite, which only tested version 99).
+#[test]
+fn schema_version_below_supported_is_rejected() {
+    let dir = kasirmu_test_support::tempdir();
+    std::fs::write(
+        dir.path().join(GRANTS_FILE_NAME),
+        r#"{"schema_version":0,"grants":{"p":["cart:read"]}}"#,
+    )
+    .unwrap();
+
+    let err = load(dir.path()).expect_err("schema_version 0 must refuse, not load as current");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
