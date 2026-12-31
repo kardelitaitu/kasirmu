@@ -475,7 +475,7 @@ async fn finish_snapshot_recovery(
         let conn = db_clone.blocking_lock();
         let store = Store::new(&conn);
         let imported = import_snapshot(&store, &snapshot)?;
-        store.set_sync_pull_state(anchor.as_deref(), None)?;
+        store.set_sync_pull_state(crate::queue::recovery_anchor(anchor.as_deref()), None)?;
         Ok::<usize, SyncError>(imported)
     })
     .await;
@@ -1226,6 +1226,12 @@ pub(crate) fn monotonic_anchor(prev: Option<&str>, page: &[OfflineQueueItem]) ->
         .map(|i| i.created_at.as_str())
         .filter(|stamp| crate::queue::anchorable_created_at(stamp))
         .max();
+    // A poisoned PREVIOUS anchor (durable from before the page-stamp
+    // filter, or from a recovery that trusted the server) must not
+    // win the max either: preserving it strands every real row
+    // behind it forever. Dropping it lets the page stamp take over,
+    // or clears the anchor for a full re-pull the ledger absorbs.
+    let prev = prev.filter(|stamp| crate::queue::anchorable_created_at(stamp));
     std::cmp::max(prev, page_max).map(str::to_owned)
 }
 

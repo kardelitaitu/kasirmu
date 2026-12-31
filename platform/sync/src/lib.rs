@@ -1250,7 +1250,10 @@ impl SyncEngine {
                             // server omitted `oldest_available`, clear the
                             // anchor instead — the next pull starts fresh
                             // and the idempotency ledger absorbs any replay.
-                            store.set_sync_pull_state(oldest_available.as_deref(), None)?;
+                            store.set_sync_pull_state(
+                                crate::queue::recovery_anchor(oldest_available.as_deref()),
+                                None,
+                            )?;
                         }
                         Err(e) => {
                             // ADR #11: Propagate server migration redirect so
