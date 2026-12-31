@@ -138,7 +138,23 @@ impl Store<'_> {
         // checked for every entry, not only for the SKUs this sale carries: a
         // rule that returns a 0 or negative rate must be refused, never
         // silently ignored.
-        for (sku, rate_bps, _) in lua_overrides {
+        for (i, (sku, rate_bps, is_inclusive)) in lua_overrides.iter().enumerate() {
+            // AGENT3-1953-LUA-DUP-OVERRIDE-01: overrides arrive per cart
+            // line but are consumed per SKU (first match below), so a
+            // conflicting duplicate would silently tax every same-SKU line
+            // at the first verdict. Refuse conflicts; identical duplicates
+            // are the normal duplicate-SKU cart shape and stay accepted.
+            if lua_overrides[..i]
+                .iter()
+                .any(|(s, r, inc)| s == sku && (r != rate_bps || inc != is_inclusive))
+            {
+                return Err(CoreError::Validation {
+                    field: "lua_overrides",
+                    message: format!(
+                        "conflicting Lua tax overrides for SKU '{sku}': duplicate entries must agree on rate_bps and is_inclusive"
+                    ),
+                });
+            }
             if !(0..=MAX_TAX_RATE_BPS).contains(rate_bps) {
                 return Err(CoreError::Validation {
                     field: "rate_bps",

@@ -390,6 +390,54 @@ fn lua_override_uses_winning_rate_statutory_rounding() {
     assert_eq!(breakdown[0]["rounding_source"], "statutory");
 }
 
+/// AGENT3-1953-LUA-DUP-OVERRIDE-01: overrides are produced per cart line
+/// but consumed per SKU (first match), so two same-SKU lines whose plugin
+/// verdicts differ would silently tax both at the first verdict. Conflicting
+/// duplicates must refuse in the pre-pass, leaving the sale unmutated;
+/// identical duplicates are the normal duplicate-SKU cart shape and stay
+/// accepted.
+#[test]
+fn conflicting_duplicate_lua_overrides_refuse_identical_ones_apply() {
+    let conn = fresh();
+    let s = store(&conn);
+    let sku = "DUP-OVERRIDE-SKU";
+    for conflicting in [
+        vec![
+            (sku.to_string(), 1000, false),
+            (sku.to_string(), 1500, false),
+        ],
+        vec![
+            (sku.to_string(), 1000, false),
+            (sku.to_string(), 1000, true),
+        ],
+    ] {
+        let mut sale = make_test_sale_with_line("line-dup", sku, 10000, idr());
+        let err = s
+            .compute_sale_tax(&mut sale, &conflicting, RoundingMode::HalfUp)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::CoreError::Validation {
+                    field: "lua_overrides",
+                    ..
+                }
+            ),
+            "conflicting duplicates must refuse, got {err:?}"
+        );
+        assert_eq!(sale.lines[0].tax_amount.minor_units, 0, "sale unmutated");
+        assert!(sale.lines[0].tax_breakdown_json.is_none());
+    }
+    let mut sale = make_test_sale_with_line("line-dup-ok", sku, 10000, idr());
+    let identical = vec![
+        (sku.to_string(), 1000, false),
+        (sku.to_string(), 1000, false),
+    ];
+    s.compute_sale_tax(&mut sale, &identical, RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.lines[0].tax_amount.minor_units, 1000);
+}
+
 // ── Edge Cases ───────────────────────────────────────────────────────
 
 /// Test: Verify empty lua_overrides slice doesn't break tax computation.
