@@ -1270,6 +1270,38 @@ fn custom_report_date_refusal_propagates_without_querying() {
 }
 
 #[test]
+fn custom_report_inverted_date_range_refuses_without_querying() {
+    // Twin parity: the CLI report and the API daily-summary doors refuse
+    // an inverted range; this door ran `BETWEEN start AND end` with
+    // start after end and returned an empty report that reads as
+    // "no sales in range" instead of naming the caller's typo.
+    let store = FakeReportStore::default();
+    let mut req = report_req("sales", &["id", "total_minor"]);
+    req.start_date = Some("2026-02-01".to_string());
+    req.end_date = Some("2026-01-01".to_string());
+    let err = build_custom_report(&store, req).expect_err("inverted range must refuse");
+    assert!(
+        matches!(
+            err,
+            ExportError::Validation {
+                field: "start_date",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert!(store.queries.borrow().is_empty());
+
+    // Equal bounds are a legitimate single-day report, not inverted.
+    let store = FakeReportStore::default();
+    let mut req = report_req("sales", &["id"]);
+    req.start_date = Some("2026-01-15".to_string());
+    req.end_date = Some("2026-01-15".to_string());
+    build_custom_report(&store, req).unwrap();
+    assert_eq!(store.queries.borrow().len(), 1);
+}
+
+#[test]
 fn custom_report_non_date_dataset_ignores_date_bounds() {
     // Pinned current behaviour: inventory/staff/tax_rates have no date
     // filter, so supplied bounds are neither checked nor applied.

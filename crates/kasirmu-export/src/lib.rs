@@ -1230,6 +1230,22 @@ pub fn build_custom_report<S: CustomReportStore>(
         if let Some(end) = req.end_date.as_deref() {
             store.check_date_bound("end_date", end)?;
         }
+        // An inverted range matches nothing by construction, so it
+        // would return an empty report that reads as "no rows in
+        // range" rather than naming the caller's typo — the CLI and
+        // API report doors refuse it, and this door must not be the
+        // twin that silently empties. Both bounds just passed
+        // `check_date_bound`, so they are `YYYY-MM-DD` and compare
+        // correctly as strings; equal bounds stay a single-day report.
+        if let (Some(start), Some(end)) = (req.start_date.as_deref(), req.end_date.as_deref())
+            && start > end
+        {
+            return Err(ExportError::Validation {
+                field: "start_date",
+                message: format!("start_date {start} is after end_date {end}"),
+            }
+            .into());
+        }
         let start = req
             .start_date
             .clone()
