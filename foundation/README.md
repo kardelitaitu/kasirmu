@@ -56,7 +56,7 @@ wired at the bottom of each production file. Property tests are the
   serialisation re-parses them: a minted lowercase code emits canonical
   uppercase (`usd` → `USD`), and bytes that are not a three-letter
   alphabetic code refuse at serialise time rather than writing money that
-  reads back as a different currency or not at all.
+  reads back as a different currency or not at all. `Currency` as a JSON map key canonicalises, so two spellings of one code in one object collapse last-wins; do not key a map by `Currency` over untrusted JSON.
 - **Loyalty/lifetime-spend reversals never over-reverse.** Both reversal deltas are cumulative-target based and floored at zero; a negative prior cumulative refund or prior reversal (corrupt rows) reads as zero already reversed — including the lifetime-spend legacy branch for a non-positive sale total, where the delta is `max(cumulative - max(prior, 0), 0)` and never exceeds the cumulative refund itself.
 - **Contact values are header/terminal-safe.** `Email` refuses whitespace or control characters anywhere after end-trimming; `Phone` refuses control characters (spaces and punctuation stay valid). Both refusals apply on deserialize too, so a stored or wire value carrying CR/LF/ESC/NUL never reads back as a validated contact.
 - **Product identity values are printer/terminal-safe.** `Barcode` and `Sku` trim padding, then refuse any remaining control character (ESC, newline, NUL, DEL): `Barcode::new` returns a `ValidationError` on `barcode`, `Sku::try_new` returns `None`, `Sku::new` panics, and deserialisation shares both doors, so a stored or wire value carrying one never reads back as a validated code — a stored barcode degrades to absent instead.
