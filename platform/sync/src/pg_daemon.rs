@@ -1288,7 +1288,7 @@ fn apply_push_outcomes(
     for (item, outcome) in pending.iter().zip(results.iter()) {
         match outcome {
             crate::transport::PushOutcome::Accepted => {
-                if let Err(e) = store.mark_offline_synced(&item.id) {
+                if let Err(e) = queue.mark_synced(store, &item.id) {
                     tracing::error!(
                         item_id = %item.id,
                         error = %e,
@@ -1309,7 +1309,7 @@ fn apply_push_outcomes(
                     item_id = %item.id,
                     "pg sync daemon: duplicate-id replay, item already on server, marking synced"
                 );
-                if let Err(e) = store.mark_offline_synced(&item.id) {
+                if let Err(e) = queue.mark_synced(store, &item.id) {
                     tracing::error!(
                         item_id = %item.id,
                         error = %e,

@@ -1790,6 +1790,35 @@ fn pg_apply_push_outcomes_stale_rejection_never_flips_a_synced_row() {
     assert!(last_error.is_none());
 }
 
+/// The reverse stale order in the PG applier: a genuine rejection
+/// applied first, then the acceptance from the cycle whose push
+/// landed. The server holds the item, so the row must converge to
+/// synced instead of staying terminally `failed` by apply order.
+#[test]
+fn pg_apply_push_outcomes_acceptance_after_rejection_converges_to_synced() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let id = enqueue_item(&conn, "sale.create", "{\"total\":100}");
+    let pending = store.list_pending_offline().unwrap();
+    queue
+        .mark_failed(&store, &id, "pg insert failed: deadlock detected")
+        .unwrap();
+
+    let results = vec![crate::transport::PushOutcome::Accepted];
+    let error = apply_push_outcomes(&queue, &store, &pending, &results);
+
+    assert!(
+        error.is_none(),
+        "late acceptance applies cleanly: {error:?}"
+    );
+    assert_eq!(
+        status_of(&conn, &id),
+        "synced",
+        "an acceptance landing after a rejection must converge to synced"
+    );
+}
+
 /// The predicate is `starts_with`, so it must be ANCHORED: a reason that
 /// merely MENTIONS a duplicate id is still a rejection.
 #[test]

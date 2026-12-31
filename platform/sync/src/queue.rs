@@ -266,13 +266,83 @@ impl SyncQueue {
     }
 
     /// Mark an item as successfully synced.
+    ///
+    /// Compare-and-set on `pending`/`failed`, mirroring
+    /// [`SyncQueue::mark_failed`]: this door is only ever called
+    /// with a server-held verdict (an acceptance, or a duplicate-id
+    /// replay proving an earlier push landed), so a row an earlier
+    /// cycle already marked `failed` must still converge to
+    /// `synced`. The core door's `pending`-only CAS left such a row
+    /// terminally `failed` — no requeue path — purely because the
+    /// rejection applied before the acceptance, while the reverse
+    /// order converged. Outcome application must not depend on
+    /// which cycle applies first. An already-`synced` row is the
+    /// idempotent no-op, and an unknown id keeps the core door's
+    /// `NotFound` contract.
     pub fn mark_synced(&self, store: &Store<'_>, id: &str) -> Result<(), CoreError> {
-        store.mark_offline_synced(id)
+        if store.conn().is_autocommit() {
+            let tx = store.conn().unchecked_transaction()?;
+            Self::mark_synced_on(&tx, id)?;
+            tx.commit()?;
+            Ok(())
+        } else {
+            Self::mark_synced_on(store.conn(), id)
+        }
     }
 
-    /// Mark multiple items as successfully synced in a single transaction (O-H21).
+    /// Mark multiple items as successfully synced in a single
+    /// transaction (O-H21), with the same `pending`/`failed`
+    /// convergence as [`SyncQueue::mark_synced`]: the batch is the
+    /// door the push-outcome appliers call, so a failed row in it
+    /// is a landed mutation awaiting its mark, not a dead letter.
+    /// An unknown id errors and, in autocommit, rolls the whole
+    /// batch back rather than half-applying it.
     pub fn mark_synced_batch(&self, store: &Store<'_>, ids: &[String]) -> Result<(), CoreError> {
-        store.mark_offline_synced_batch(ids)
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if store.conn().is_autocommit() {
+            let tx = store.conn().unchecked_transaction()?;
+            for id in ids {
+                Self::mark_synced_on(&tx, id)?;
+            }
+            tx.commit()?;
+            Ok(())
+        } else {
+            for id in ids {
+                Self::mark_synced_on(store.conn(), id)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The guarded synced write shared by both doors above, on a
+    /// connection or a caller-owned transaction (`Transaction`
+    /// derefs to `Connection`).
+    fn mark_synced_on(conn: &rusqlite::Connection, id: &str) -> Result<(), CoreError> {
+        let affected = conn.execute(
+            "UPDATE offline_queue SET status = 'synced', \
+             synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?1 AND status IN ('pending', 'failed')",
+            rusqlite::params![id],
+        )?;
+        if affected == 1 {
+            return Ok(());
+        }
+        // Rows == 0: the id is absent, or present already synced.
+        // Only the first is an error; probe instead of guessing.
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(CoreError::NotFound {
+                entity: "offline_queue",
+                id: id.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Mark an item as failed with an error message.
@@ -352,11 +422,36 @@ impl SyncQueue {
             _ => "crdt merge",
         };
         let tx = store.conn().unchecked_transaction()?;
-        // Mark the local item with a conflict marker and sync it. This
-        // joins the transaction above (`mark_offline_resolved` opens
-        // its own only in autocommit), so a failure below un-marks it.
+        // Mark the local item with a conflict marker and sync it,
+        // inside the transaction above, so a failure below un-marks
+        // it. The CAS admits `failed` alongside `pending`, like
+        // `mark_synced`: a resolution is a server-held verdict, and
+        // one landing after an earlier cycle's genuine rejection
+        // must still converge the row to synced instead of leaving
+        // it terminally `failed` behind the applied winner. An
+        // already-synced row keeps its earlier marker; an unknown
+        // id keeps the core door's `NotFound` contract.
         if let Some(ref local) = resolved.local {
-            store.mark_offline_resolved(&local.id, resolution_tag)?;
+            let marker = format!("resolved: conflict ({resolution_tag})");
+            let affected = tx.execute(
+                "UPDATE offline_queue SET status = 'synced', \
+                 synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), last_error = ?1 \
+                 WHERE id = ?2 AND status IN ('pending', 'failed')",
+                rusqlite::params![marker, local.id],
+            )?;
+            if affected == 0 {
+                let exists: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM offline_queue WHERE id = ?1",
+                    rusqlite::params![local.id],
+                    |row| row.get(0),
+                )?;
+                if exists == 0 {
+                    return Err(CoreError::NotFound {
+                        entity: "offline_queue",
+                        id: local.id.clone(),
+                    });
+                }
+            }
         }
         // If the winner is a merged item (neither purely local nor remote),
         // enqueue it for the next sync cycle.

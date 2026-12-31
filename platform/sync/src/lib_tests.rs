@@ -2155,6 +2155,40 @@ fn apply_push_outcomes_accepted_marks_synced() {
     );
 }
 
+/// The reverse stale order: a genuine rejection applied first, then
+/// the acceptance from the cycle whose push actually landed. The
+/// server holds the item, so the row must converge to synced —
+/// leaving it `failed` strands a landed mutation behind a terminal
+/// marker purely because of apply order.
+#[test]
+fn apply_push_outcomes_acceptance_after_rejection_converges_to_synced() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let item = store
+        .enqueue_offline("sale.create", "{\"total\":100}")
+        .unwrap();
+    queue
+        .mark_failed(&store, &item.id, "pg insert failed: deadlock detected")
+        .unwrap();
+
+    let results = vec![transport::PushOutcome::Accepted];
+    apply_push_outcomes(&queue, &store, std::slice::from_ref(&item), &results).unwrap();
+
+    let stored = store
+        .list_all_offline()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == item.id)
+        .unwrap();
+    assert_eq!(
+        stored.status,
+        kasirmu_core::offline::OfflineQueueStatus::Synced,
+        "an acceptance landing after a rejection must converge to synced"
+    );
+    assert!(stored.synced_at.is_some());
+}
+
 /// `Conflict` is unchanged: it still goes through the shared ADR #21 resolver
 /// (`apply_push_conflict`), which marks the row resolved with an auditable tag
 /// rather than dead-lettering it.
