@@ -1078,36 +1078,32 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     if (printingBillRef.current) return;
     printingBillRef.current = true;
     try {
-      const receipt = buildPrintBillReceipt({
+      await printBillAndReport({
+        sessionToken,
         billTable,
-        lines,
-        subtotal,
-        // Narrowed by the guard above: with a non-null total this is that total, or
-        // that total plus exclusive tax.
-        total: payableTotal ?? total,
-        activeCurrency,
-        taxAmount: cartTax > 0 ? { minor_units: cartTax, currency: activeCurrency } : undefined,
-        // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
-        // discount and the service charge, so the bill has to print them or it
-        // cannot add up on paper. The figures come from the cart's own derived
-        // amounts (usePosState: discount by SUBTRACTION, service by its floor),
-        // never from a second rounding here.
-        discount: discountAmount,
-        serviceCharge: serviceChargeAmount,
-        tip: tipAmount,
-        customerName,
-        storeTz,
-        locale: numLocale,
-      });
-      await printSalesReceipt(sessionToken, receipt);
-      addToast({
-        message: requiredLocalized(l10n, 'pos-toast-bill-printed', { table: billTable }),
-        type: 'success',
-      });
-    } catch (err) {
-      addToast({
-        message: l10nErrorMessage(err, l10n, 'pos-toast-bill-print-failed'),
-        type: 'error',
+        addToast,
+        l10n,
+        receiptArgs: {
+          billTable,
+          lines,
+          subtotal,
+          // Narrowed by the guard above: with a non-null total this is that
+          // total, or that total plus exclusive tax; the tax row prints only
+          // when there is tax to show.
+          ...resolvePrintBillTotals({ payableTotal, total, cartTax, activeCurrency }),
+          activeCurrency,
+          // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
+          // discount and the service charge, so the bill has to print them or it
+          // cannot add up on paper. The figures come from the cart's own derived
+          // amounts (usePosState: discount by SUBTRACTION, service by its floor),
+          // never from a second rounding here.
+          discount: discountAmount,
+          serviceCharge: serviceChargeAmount,
+          tip: tipAmount,
+          customerName,
+          storeTz,
+          locale: numLocale,
+        },
       });
     } finally {
       printingBillRef.current = false;
@@ -2577,6 +2573,58 @@ function buildPrintBillReceipt(args: {
     storeTz: args.storeTz,
     locale: args.locale,
   });
+}
+
+/**
+ * The bill's payable total and its tax row, derived together so the row can
+ * never print a tax the total does not contain: `payableTotal` is the cart
+ * total plus exclusive tax when that tax is known, and the tax row appears
+ * only when there is tax to show. `total` arrives narrowed non-null by the
+ * handler's guard.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolvePrintBillTotals(args: {
+  payableTotal: Money | null;
+  total: Money;
+  cartTax: number;
+  activeCurrency: string;
+}): { total: Money; taxAmount: Money | undefined } {
+  return {
+    total: args.payableTotal ?? args.total,
+    taxAmount:
+      args.cartTax > 0
+        ? { minor_units: args.cartTax, currency: args.activeCurrency }
+        : undefined,
+  };
+}
+
+/**
+ * Build, print and report the interim bill. The receipt is built inside the
+ * same `try` as the print, as it was in the handler, so a build failure
+ * reports as a print failure rather than escaping unreported; the handler
+ * keeps the validation and the re-entry latch around this call.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function printBillAndReport(args: {
+  sessionToken: string;
+  billTable: string;
+  receiptArgs: Parameters<typeof buildPrintBillReceipt>[0];
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+}): Promise<void> {
+  try {
+    const receipt = buildPrintBillReceipt(args.receiptArgs);
+    await printSalesReceipt(args.sessionToken, receipt);
+    args.addToast({
+      message: requiredLocalized(args.l10n, 'pos-toast-bill-printed', { table: args.billTable }),
+      type: 'success',
+    });
+  } catch (err) {
+    args.addToast({
+      message: l10nErrorMessage(err, args.l10n, 'pos-toast-bill-print-failed'),
+      type: 'error',
+    });
+  }
 }
 
 // ── Open-bill cart_data serialization ────────────────────────────────────
