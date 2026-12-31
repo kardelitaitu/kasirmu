@@ -1,4 +1,20 @@
 {
+  "_probe_nondeterminism_2026_12_31": {
+    "_why": "Two measured lines are schedule-dependent, not test-dependent: each is the final statement of a SPAWNED task that races the coverage sweep's own shutdown. If the task finishes before nextest tears the runtime down the line counts; otherwise it does not. Measured spread across pairs: 1 line (round 424) up to 14 lines (round 181).",
+    "lines": {
+      "apps/desktop-tauri/src/setup_cloud.rs": "server-origin attestation coroutine (spawn_once) log/return statement",
+      "apps/desktop-tauri/src/setup_daemons.rs:481": "audit-chain verification daemon's spawned tick"
+    },
+    "rule": "A single sweep percentage is a FLOOR, not a point. Derive a floor only from a PAIR whose denominators match and take the LOWER run; treat a spread of up to ~14 lines as probe noise rather than a regression. Never lower a floor because of it.",
+    "witness": "Every before/after pair must carry a witness that is not the number. Cheapest witness: the TEST COUNT printed by the run. cago may reuse a stale test binary when only a test file changed (a 'before' run secretly equal to 'after'), and a filtered run whose filter matches nothing still exits 0.",
+    "follow_up": "The honest fix is instrumentation (have the test join the spawned task before returning) rather than tolerance; until then these two lines are allowlisted as known-nondeterministic so no future sweep chases them."
+  },
+  "_app_floor_freeze_2026_12_31": {
+    "_why": "Owner decision 2026-12-31. The remaining dark lines in kasirmu-app (~900 at the 2026-12-30 sweep) are boot orchestration: AppState::new, app_setup::configure, app_builder::run and the enabled-LAN boot path. They are reachable only by splitting boot into value-taking stages (seam 3), which changes boot ORDER. The generic-runtime route is closed because AppState stores Option<AppHandle<Wry>> (state.rs:572).",
+    "decision": "FREEZE the kasirmu-app floor at its current rung. Do NOT buy further kasirmu-app percentage with mock-runtime lines whose only witness is an instrument: a green line on a boot stage proves a stage ran in a mock, not that the application boots.",
+    "alternative_pursued": "Boot confidence moves to behavioural tests: a headless boot smoke (scratch data dir, migrated DB, main window reached) and the migration/upgrade path. Seam 3 is NOT scheduled for coverage reasons; it is worth building only if stage-level boot FAILURE tests (unreadable settings, failed migration, locked recovery) are wanted as a product capability.",
+    "scope": "kasirmu-app only. Library and module floors continue to ratchet on measured pairs; shell coverage moves to kasirmu-mobile once a baseline exists."
+  },
   "_comment": "Per-crate Rust line-coverage floors. Read by scripts/verify/verify-coverage-floors.py. See done-todo-codebase-reliability.md P1-2 for why the figure is a ratchet rather than a target.",
   "_measured": {
     "date": "2026-12-26",
