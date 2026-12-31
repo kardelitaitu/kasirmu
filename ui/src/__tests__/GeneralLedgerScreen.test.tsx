@@ -7,6 +7,8 @@ import type {
   LedgerAccount,
   LedgerBalanceSheet,
   LedgerIncomeStatement,
+  LedgerJournal,
+  LedgerJournalDetail,
   LedgerMapping,
   TrialBalanceRow,
 } from '@/api/ledger';
@@ -28,6 +30,9 @@ const api = vi.hoisted(() => ({
   trialBalance: vi.fn(),
   incomeStatement: vi.fn(),
   balanceSheet: vi.fn(),
+  listJournals: vi.fn(),
+  getJournal: vi.fn(),
+  reverseJournal: vi.fn(),
 }));
 
 vi.mock('@/api/ledger', () => ({
@@ -40,6 +45,9 @@ vi.mock('@/api/ledger', () => ({
   getLedgerIncomeStatementScoped: (token: string, start: string, end: string) =>
     api.incomeStatement(token, start, end),
   getLedgerBalanceSheetScoped: (token: string, asOf: string) => api.balanceSheet(token, asOf),
+  listLedgerJournalsScoped: (token: string, args: unknown) => api.listJournals(token, args),
+  getLedgerJournalScoped: (token: string, journalId: string) => api.getJournal(token, journalId),
+  reverseLedgerJournalScoped: (token: string, args: unknown) => api.reverseJournal(token, args),
 }));
 
 const ws = vi.hoisted(() => ({ sessionToken: 'token-1' as string | null }));
@@ -91,6 +99,46 @@ function trialRow(over: Partial<TrialBalanceRow>): TrialBalanceRow {
 }
 
 // skipcq: JS-0067 -- ES module scope, not the global scope
+function journal(over: Partial<LedgerJournal>): LedgerJournal {
+  return {
+    id: 'jrnl-1',
+    sourceType: 'sale',
+    sourceId: 'sale-1',
+    description: 'Sale posting',
+    currency: 'IDR',
+    postedAt: '2026-12-31T00:00:00Z',
+    ...over,
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function journalDetail(over: Partial<LedgerJournalDetail>): LedgerJournalDetail {
+  return {
+    ...journal({}),
+    tenantId: 'tenant-1',
+    lines: [
+      {
+        accountId: 'acct-cash',
+        accountCode: '1000',
+        accountName: 'Cash',
+        direction: 'debit',
+        amountMinor: 150000,
+        currency: 'IDR',
+      },
+      {
+        accountId: 'acct-revenue',
+        accountCode: '4000',
+        accountName: 'Sales revenue',
+        direction: 'credit',
+        amountMinor: 150000,
+        currency: 'IDR',
+      },
+    ],
+    ...over,
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function incomeStatement(over: Partial<LedgerIncomeStatement>): LedgerIncomeStatement {
   return {
     rows: [],
@@ -133,14 +181,18 @@ beforeEach(() => {
   api.seedChart.mockResolvedValue(16);
   api.upsertMapping.mockResolvedValue(mapping({}));
   api.setMappingActive.mockResolvedValue(true);
+  api.listJournals.mockResolvedValue([]);
+  api.getJournal.mockResolvedValue(null);
+  api.reverseJournal.mockResolvedValue(true);
 });
 
 describe('GeneralLedgerScreen — reads', () => {
-  it('shows the loading state while the three reads are in flight', async () => {
+  it('shows the loading state while the four reads are in flight', async () => {
     const pending = new Promise(() => {});
     api.listAccounts.mockReturnValue(pending);
     api.listMappings.mockReturnValue(pending);
     api.trialBalance.mockReturnValue(pending);
+    api.listJournals.mockReturnValue(pending);
     await renderScreen();
     expect(screen.getByText(/loading/i)).toBeInTheDocument();
   });
@@ -150,7 +202,9 @@ describe('GeneralLedgerScreen — reads', () => {
     await renderScreen();
     expect(screen.getByText(/no accounts yet/i)).toBeInTheDocument();
     expect(screen.getByText(/no mappings configured/i)).toBeInTheDocument();
-    expect(screen.getByText(/no journals posted/i)).toBeInTheDocument();
+    // Both the trial-balance card and the journals card name the empty state.
+    expect(screen.getAllByText(/no journals posted/i)).toHaveLength(2);
+    expect(screen.getByRole('heading', { name: /^journals$/i })).toBeInTheDocument();
     expect(screen.getByText(/posting is off/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /seed standard chart/i })).toBeDisabled();
     expect(screen.getByRole('button', { name: /save mapping/i })).toBeDisabled();
@@ -159,6 +213,9 @@ describe('GeneralLedgerScreen — reads', () => {
     expect(api.trialBalance).not.toHaveBeenCalled();
     expect(api.incomeStatement).not.toHaveBeenCalled();
     expect(api.balanceSheet).not.toHaveBeenCalled();
+    expect(api.listJournals).not.toHaveBeenCalled();
+    expect(api.getJournal).not.toHaveBeenCalled();
+    expect(api.reverseJournal).not.toHaveBeenCalled();
   });
 
   it('renders chart, mappings and a balanced trial balance; posting is ON', async () => {
@@ -193,6 +250,7 @@ describe('GeneralLedgerScreen — reads', () => {
     expect(api.listAccounts).toHaveBeenCalledWith(TOKEN);
     expect(api.listMappings).toHaveBeenCalledWith(TOKEN);
     expect(api.trialBalance).toHaveBeenCalledWith(TOKEN);
+    expect(api.listJournals).toHaveBeenCalledWith(TOKEN, { limit: 25 });
   });
 
   it('an inactive revenue mapping leaves posting OFF and imbalance is named', async () => {
@@ -215,9 +273,10 @@ describe('GeneralLedgerScreen — reads', () => {
     api.listAccounts.mockResolvedValue(null);
     api.listMappings.mockResolvedValue(null);
     api.trialBalance.mockResolvedValue(null);
+    api.listJournals.mockResolvedValue(null);
     await renderScreen();
     expect(await screen.findByText(/no accounts yet/i)).toBeInTheDocument();
-    expect(screen.getByText(/no journals posted/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/no journals posted/i)).toHaveLength(2);
   });
 
   it('unmounting mid-load swallows the late rejection', async () => {
@@ -465,5 +524,67 @@ describe('GeneralLedgerScreen — financial statements', () => {
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(screen.getByText(/no revenue or expense postings/i)).toBeInTheDocument();
     expect(screen.getByText(/no asset, liability, or equity postings/i)).toBeInTheDocument();
+  });
+});
+
+describe('GeneralLedgerScreen — journals', () => {
+  it('lists journals, inspects lines and posts a reversal with the trimmed reason', async () => {
+    api.listJournals.mockResolvedValue([journal({})]);
+    api.getJournal.mockResolvedValue(journalDetail({}));
+    await renderScreen();
+    expect(await screen.findByText('Sale posting')).toBeInTheDocument();
+    expect(screen.getByText(/sale · sale-1/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /inspect journal jrnl-1/i }));
+    expect(await screen.findByText(/journal lines/i)).toBeInTheDocument();
+    expect(api.getJournal).toHaveBeenCalledWith(TOKEN, 'jrnl-1');
+    expect(screen.getByText('Cash')).toBeInTheDocument();
+    expect(screen.getByText('Sales revenue')).toBeInTheDocument();
+    expect(screen.getByText(/^debit$/i)).toBeInTheDocument();
+    expect(screen.getByText(/^credit$/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/reason \(optional\)/i), {
+      target: { value: '  wrong tender  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /post reversal/i }));
+    expect(await screen.findByText(/reversal posted/i)).toBeInTheDocument();
+    expect(api.reverseJournal).toHaveBeenCalledWith(TOKEN, {
+      journalId: 'jrnl-1',
+      reason: 'wrong tender',
+    });
+  });
+
+  it('an already-reversed journal reports it instead of a success notice', async () => {
+    api.listJournals.mockResolvedValue([journal({})]);
+    api.getJournal.mockResolvedValue(journalDetail({}));
+    api.reverseJournal.mockResolvedValue(false);
+    await renderScreen();
+    fireEvent.click(await screen.findByRole('button', { name: /inspect journal jrnl-1/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /post reversal/i }));
+    expect(await screen.findByText(/already reversed/i)).toBeInTheDocument();
+    expect(api.reverseJournal).toHaveBeenCalledWith(TOKEN, {
+      journalId: 'jrnl-1',
+      reason: null,
+    });
+  });
+
+  it('inspecting a reversal journal shows its lines without a reversal action', async () => {
+    api.listJournals.mockResolvedValue([
+      journal({ id: 'jrnl-2', sourceType: 'reversal', sourceId: 'jrnl-1' }),
+    ]);
+    api.getJournal.mockResolvedValue(
+      journalDetail({ id: 'jrnl-2', sourceType: 'reversal', sourceId: 'jrnl-1' }),
+    );
+    await renderScreen();
+    fireEvent.click(await screen.findByRole('button', { name: /inspect journal jrnl-2/i }));
+    expect(await screen.findByText(/journal lines/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /post reversal/i })).not.toBeInTheDocument();
+  });
+
+  it('a failed journal inspect surfaces an alert', async () => {
+    api.listJournals.mockResolvedValue([journal({})]);
+    api.getJournal.mockRejectedValue(new Error('gone'));
+    await renderScreen();
+    fireEvent.click(await screen.findByRole('button', { name: /inspect journal jrnl-1/i }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(screen.queryByText(/journal lines/i)).not.toBeInTheDocument();
   });
 });
