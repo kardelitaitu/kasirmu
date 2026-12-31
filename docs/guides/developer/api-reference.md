@@ -335,9 +335,9 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 - **`create_exchange_rate_scoped`** [D+T] — Create an exchange rate in the store resolved from a session token. ADR #7. Codes are trimmed/uppercased; a pair that is the same currency after normalization (e.g. `USD`→`usd`) is refused at the repository with `Validation` on `to_currency`, behind the bridge's verbatim compare. The effective date is stored canonical zero-padded; impossible dates refuse `Validation` on `effective_date`. A duplicate `(pair, effective_date)` refuses `Validation` on `effective_date` (never a raw Db/internal error), original rate untouched; use upsert to replace deliberately.
 - **`delete_exchange_rate_scoped`** [D+T] — Delete an exchange rate in the store resolved from a session token. ADR #7.
-- **`get_latest_exchange_rate_scoped`** [D+T] — Return the latest exchange rate for a pair effective on/before the given date (forward fallback), store resolved from a session token. Pair lookups normalize codes the same way, so any accepted spelling reads its own row back. A non-padded as-of date is canonicalized the same way; an impossible one refuses. A stored non-positive rate is treated as absent on this and the list/latest reads, falling back to the newest valid rate.
-- **`list_exchange_rates_scoped`** [D+T] — List exchange rates in the store resolved from a session token. ADR #7.
-- **`list_latest_exchange_rates_scoped`** [D+T] — The current rate for every pair (CUR-11), store resolved from a session token.
+- **`get_latest_exchange_rate_scoped`** [D+T] — Return the latest exchange rate for a pair effective on/before the given date (forward fallback), store resolved from a session token. Pair lookups normalize codes the same way, so any accepted spelling reads its own row back. A non-padded as-of date is canonicalized the same way; an impossible one refuses. A stored unusable rate — non-positive, same-currency pair, or non-canonical (non-zero-padded / month- or day-out-of-range) effective date — is treated as absent on this and the list/latest reads, falling back to the newest usable rate.
+- **`list_exchange_rates_scoped`** [D+T] — List exchange rates in the store resolved from a session token. ADR #7. Stored unusable rates (non-positive, same-currency, non-canonical-date) read as absent.
+- **`list_latest_exchange_rates_scoped`** [D+T] — The current rate for every pair (CUR-11), store resolved from a session token. Stored unusable rates (non-positive, same-currency, non-canonical-date) read as absent.
 
 ### `commands::features` (4)
 
@@ -684,7 +684,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`list_open_bills_scoped`** [D+T] — List open bills for the store resolved from a session token. ADR #7.
 - **`override_cart_deduction_location_scoped`** [D+T] — Override the deduction location lock on an active cart.
 - **`override_line_price_scoped`** [D+T] — Override a line price within the store resolved from a session token.
-- **`preview_promoted_total_from_lines_scoped`** [D+T] — Preview the promotion-reduced payable from raw cart lines.
+- **`preview_promoted_total_from_lines_scoped`** [D+T] — Preview the promotion-reduced payable from raw cart lines. A blank or control-bearing line SKU refuses `Invalid` (`sku must not contain control characters`) rather than panicking; a padded real SKU previews under its trimmed identity.
 - **`preview_promoted_total_scoped`** [D+T] — Preview the promotion-reduced payable for a cart without mutating it.
 - **`set_cart_discount_scoped`** [D+T] — Set a cart discount within the store resolved from a session token.
 - **`start_sale_scoped`** [D+T] — Start a new sale in the store resolved from a session token. ADR #7.

@@ -83,6 +83,8 @@ Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.
 
+Both doors also refuse a case variant of a typed key before touching the table (`SettingsRepository::get`/`set`, and `SettingsService::get`/`set` through them): `currency.default`, `store.default_currency`, `rate_sync.base_currency`, `credit.max_limit`, `credit.reminder_interval`, `receipt.margin_top`/`_bottom`/`_left`/`_right`, and `tax.rounding_mode` are matched by exact spelling by the typed-value gate and every canonical reader, so a variant such as `CREDIT.MAX_LIMIT` would land as a distinct row that silently never takes effect. It refuses `Validation` on `key` naming the canonical spelling — on read too, even if a variant row already exists. Exact spellings and case variants of ordinary keys are unaffected. Pinned by `typed_key_case_variants_refuse_on_both_doors`.
+
 The write door also asks the table-capacity question (`Settings::settings_capacity_refusal`, inside the write transaction on the canonical value, exactly as the tracked funnel asks it): growth past 8192 keys, 2048 keys in one namespace, or 16 MiB total refuses `Validation` on `value` with nothing written, while overwriting an existing row still lands under the key/namespace caps (a byte-growing overwrite past 16 MiB still refuses); a capacity-scan storage failure surfaces as `Db`, never as a validation refusal. Pinned by `set_asks_the_table_capacity_gate`.
 
 Still unguarded: no `settings:edit` permission check (the permission this
