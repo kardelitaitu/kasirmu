@@ -1522,3 +1522,31 @@ fn s35b_empty_authority_columns_read_as_absent_everywhere() {
         other => panic!("expected a restorable revision, got {other:?}"),
     }
 }
+
+#[test]
+fn canonical_payload_spells_absent_base_revision_as_none() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): spelling an
+    // absent base revision as "" instead of "none" passed the
+    // suite. The canonical payload is the signed format (ADR-66):
+    // signer and verifier must agree byte-for-byte, and "none"
+    // keeps an absent base distinct from every numeric spelling.
+    let payload =
+        canonical_topology_revision_payload("tenant-a", "org-hq", "branch-main", 7, None, "{}");
+    let (scope, hash) = payload.rsplit_once(':').unwrap();
+    assert_eq!(scope, "tenant-a:org-hq:branch-main:7:none");
+    assert_eq!(hash.len(), 64, "envelope hash is SHA-256 hex: {payload}");
+    assert!(
+        hash.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+
+    let with_base =
+        canonical_topology_revision_payload("tenant-a", "org-hq", "branch-main", 7, Some(6), "{}");
+    assert!(
+        with_base.starts_with("tenant-a:org-hq:branch-main:7:6:"),
+        "{with_base}"
+    );
+    assert_ne!(payload, with_base);
+    // The envelope is hashed, never embedded verbatim.
+    assert!(!payload.contains("{}"));
+}
