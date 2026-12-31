@@ -33,6 +33,12 @@ in_comment or the handler rule reddens here instead of quietly reporting a clean
 USAGE
   python3 scripts/checks/check-dead-controls.py             # report
   python3 scripts/checks/check-dead-controls.py --self-test # prove the detector still sees
+
+Any other argument is REFUSED (exit 2, naming the offender): --self-test is
+the only flag this gate implements and it stands alone, so an unknown flag, a
+typo (--self-tes), a positional, or a companion used to be searched past and
+the ordinary sweep ran instead -- a green verdict for a surface nobody asked
+for, indistinguishable from the bare run.
 """
 
 import os
@@ -354,24 +360,62 @@ def _shell_ladder_body():
                   "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
-        # rung 5 -- the refusal floor: no features tree under the fixture root.
+        # rung 5 -- strict argv: --self-test stands alone and nothing else is
+        # accepted. Every argument used to be searched past (only the exact
+        # --self-test string was read), so --bogus-flag, the typo --self-tes,
+        # a positional and --self-test with a companion all exited 0 on a
+        # clean tree, grading a surface nobody asked for. Each malformed
+        # shape must refuse rc 2 naming the offender before self-testing or
+        # sweeping; rungs 2 and 4 are the positive controls (bare, lone flag).
+        root = build(tmp, {"ui/src/features/x/Screen.tsx": GOOD})
+        for bad_argv in (("--bogus-flag",), ("--self-tes",), ("some-positional",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test")):
+            rc, said = run(root, *bad_argv)
+            unknown = [a for a in bad_argv if a != "--self-test"]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if rc != 2 or "unrecognised argument" not in said or offender not in said \
+                    or "SELF-TEST OK" in said or "candidate(s)" in said:
+                print("  x rung 5: argv %r must refuse rc 2 naming %r without "
+                      "grading (rc=%r said=%r)" % (bad_argv, offender, rc, said[-240:]),
+                      file=sys.stderr)
+                return 1
+        shell += 1
+        # rung 6 -- the refusal floor: no features tree under the fixture root.
         empty = tempfile.mkdtemp(dir=tmp, prefix="empty_")
         rc, said = run(empty)
         if rc != 2 or "read no .tsx" not in said:
-            print("  x rung 5: an empty corpus must refuse rc 2 "
+            print("  x rung 6: an empty corpus must refuse rc 2 "
                   "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
             return 1
         shell += 1
 
-    print("DEAD-CONTROLS SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print("DEAD-CONTROLS SHELL LADDER OK (%d cases through argv and root: "
+          "inert, handled, design-exempt, nested --self-test, strict argv, "
+          "empty corpus; no repository file touched)" % shell)
     return 0
 
 
 def main(argv=None, root=None):
     """r175: argv and root parameterized, the r166..r174 contract -- root
     redirects the sweep, so a fixture cannot half-run against the real ui tree."""
-    if "--self-test" in (sys.argv[1:] if argv is None else argv):
+    args = list(sys.argv[1:] if argv is None else argv)
+    # Strict argv, never ignored: --self-test is the only flag and it stands
+    # alone. Searching argv for that one string let unknown flags, typos
+    # (--self-tes swept the tree), positionals and companions ride along
+    # silently to a green verdict. Refuse rc 2 naming the offender (the
+    # first unrecognised argument, or the companion/repeat when every
+    # argument is the known flag) before self-testing or sweeping.
+    if args and args != ["--self-test"]:
+        unknown = [a for a in args if a != "--self-test"]
+        offender = unknown[0] if unknown else args[1]
+        sys.stderr.write(
+            "check-dead-controls: REFUSED -- unrecognised argument %r. "
+            "This gate implements no such argument.\n" % offender)
+        sys.stderr.write(
+            "  usage: python3 scripts/checks/check-dead-controls.py [--self-test]\n")
+        return 2
+    if args == ["--self-test"]:
         return self_test()
     # Grade the detector before the tree: a BTN_RE or full_tag regression would make
     # every file report zero and this script would print a clean sweep over a deaf scan.
