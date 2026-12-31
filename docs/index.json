@@ -3616,7 +3616,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 110,
+   "lines": 115,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3631,9 +3631,10 @@
     "Tablet Usage",
     "Language",
     "Session Lock",
-    "Terminal status"
+    "Terminal status",
+    "LAN terminal approval"
    ],
-   "keywords": "again another back bill cannot cashier clock counts customer device edit enter form future heartbeat label lanjutkan last min minutes name never number open pelanggan pembayaran pengguna penjualan produk read refund refused resume retur saved screen section stays stored tab table tap",
+   "keywords": "again another back bill cannot cashier clock counts customer decision device edit enter form label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan produk read refund refused resume retur saved screen section stays still stored tab table tap time",
    "audited": "2026-10-11"
   },
   {
