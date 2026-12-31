@@ -2229,3 +2229,49 @@ fn merge_same_product_rows_keeps_sale_time_sku_eras_apart() {
         "same product, same currency, two sale-time skus: two rows, revenue order"
     );
 }
+
+/// A bound can be a real calendar day yet have no representable UTC
+/// instant edge: `9999-12-31` in a UTC store needs the half-open end
+/// `10000-01-01`, which SQLite `strftime` returns as NULL (surfacing
+/// as a database error, not a refusal), and `0000-01-01` in a +07:00
+/// store starts at `-001-12-31T17:00:00.000Z`, a string that sorts
+/// before every stored timestamp and silently widens the window to
+/// all history before the end bound. Both are caller-bound problems,
+/// so both refuse as Validation naming the bound, like a malformed
+/// or reversed bound. Neighbouring representable days stay legitimate.
+#[test]
+fn menu_engineering_refuses_bounds_with_no_representable_instant_edge() {
+    let conn = fresh();
+    match query_menu_engineering(&conn, "9999-12-31", "9999-12-31") {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "end_date"),
+        Err(other) => panic!("9999-12-31 must refuse as Validation, got {other:?}"),
+        Ok(result) => panic!(
+            "9999-12-31 has no representable end edge, got {} rows",
+            result.rows.len()
+        ),
+    }
+    assert!(
+        query_menu_engineering(&conn, "9999-12-30", "9999-12-30").is_ok(),
+        "the day before the edge is representable and stays legitimate"
+    );
+
+    conn.execute(
+        "INSERT INTO locations (id, name, timezone, is_primary)
+         VALUES ('store-tz', 'TZ Store', 'Asia/Jakarta', 1)
+         ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, is_primary = 1",
+        [],
+    )
+    .unwrap();
+    match query_menu_engineering(&conn, "0000-01-01", "0000-01-01") {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "start_date"),
+        Err(other) => panic!("0000-01-01 at +07:00 must refuse as Validation, got {other:?}"),
+        Ok(result) => panic!(
+            "0000-01-01 at +07:00 starts before year zero, got {} rows",
+            result.rows.len()
+        ),
+    }
+    assert!(
+        query_menu_engineering(&conn, "0001-01-01", "0001-01-01").is_ok(),
+        "the first representable local day stays legitimate"
+    );
+}
