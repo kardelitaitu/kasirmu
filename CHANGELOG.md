@@ -52,6 +52,7 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Table section rename is double-tap safe per section**: a second tap on rename Save while the first rename is in flight is dropped in the UI instead of re-writing every table in the section from the pre-rename row and persisting the section list twice; renaming a different section mid-flight still works, and a refused rename can be retried deliberately.
 - **Sync batch sizing charges every string field**: the batch byte estimate now charges the exact JSON-escaped size of every queue-item string field (`id`, `action`, `last_error`, `tenant_id`, timestamps, origin terminal, sale id) on top of the payload bound, instead of letting a fixed envelope absorb them — a long stored `last_error` or peer-minted id can no longer push a supposedly-fitting batch past the 64 KiB body limit; such batches simply split earlier.
 - **PKCE verifier never prints**: `Pkce` `Debug` redacts the verifier, the secret half of the device-link pair; the public challenge stays visible.
 - **Merged corrupted crypto envelopes refuse like the window form**: a stored value whose brand/version separator was corrupted away, leaving a `v` tail of at most four characters (digits or not) behind the stem, classifies `Malformed` and fails closed instead of passing through as legacy plaintext or being sealed over by a rotation sweep; past that bar the shape stays a legacy lookalike.
