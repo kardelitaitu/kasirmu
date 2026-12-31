@@ -29,7 +29,7 @@ Currently, the coursing lifecycle in `kasir.mu` exhibits an architectural asymme
    - In the frontend (`ui/src/features/sales/usePosState.ts:248,261`), `fireCourse` mutates local React state only (`setLines`).
    - At checkout, `publishFiredCourses` (`ui/src/features/sales/PaymentModal.tsx:883`) groups the fired
      lines and calls the `publishCourseFiredScoped` wrapper (`:896`), which invokes
-     `publish_course_fired_scoped` at `crates/kasirmu-bridge/src/pos/cart.rs:528`. Its two Tauri
+     `publish_course_fired_scoped` at `crates/kasirmu-bridge/src/pos/cart.rs:513`. Its two Tauri
      wrappers are `publish_course_fired_scoped` at
      `apps/desktop-tauri/src/commands/pos.rs:154` and `apps/mobile-tauri/src/commands/pos.rs:121`.
      *(Corrected 2026-12-08: the original sentence pointed at the filter line three above the call,
