@@ -1130,9 +1130,11 @@ pub fn get_report_schedule<S: SettingsStore>(
 
 /// Build a custom report from user-selected columns and filters.
 ///
-/// Column names are validated against a per-dataset whitelist — unrecognized
-/// columns are silently dropped. This prevents SQL injection while allowing
-/// flexible column selection from predefined options.
+/// Column names are validated against a per-dataset whitelist — an
+/// unrecognized column refuses the request. This prevents SQL injection
+/// while allowing flexible column selection from predefined options. A
+/// date bound on a dataset with no date filter likewise refuses, rather
+/// than returning the whole table under a date-scoped request.
 ///
 /// # Supported datasets
 ///
@@ -1204,6 +1206,32 @@ pub fn build_custom_report<S: CustomReportStore>(
             rows: Vec::new(),
             truncated: false,
         });
+    }
+
+    // A bound this dataset cannot apply must refuse, not vanish:
+    // inventory/staff/tax_rates have no date filter, so honouring
+    // neither bound returned the whole table under a request that
+    // reads as date-scoped -- silent widening, the BR-C3 shape, and
+    // the opposite of the unknown-column refusal above. The UI sends
+    // null bounds for these datasets, so only a caller naming a
+    // window it cannot get is refused, with the bound named.
+    if !dataset.has_date_filter
+        && let Some(field) = if req.start_date.is_some() {
+            Some("start_date")
+        } else if req.end_date.is_some() {
+            Some("end_date")
+        } else {
+            None
+        }
+    {
+        return Err(ExportError::Validation {
+            field,
+            message: format!(
+                "dataset '{}' has no date filter; remove {field} instead of                  exporting the whole table as if it were date-scoped",
+                req.dataset
+            ),
+        }
+        .into());
     }
 
     // Apply limit and offset (clamped to MAX_LIMIT)

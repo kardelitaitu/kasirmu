@@ -1302,21 +1302,52 @@ fn custom_report_inverted_date_range_refuses_without_querying() {
 }
 
 #[test]
-fn custom_report_non_date_dataset_ignores_date_bounds() {
-    // Pinned current behaviour: inventory/staff/tax_rates have no date
-    // filter, so supplied bounds are neither checked nor applied.
-    let store = FakeReportStore {
-        refuse_dates: true,
-        ..Default::default()
-    };
-    let mut req = report_req("inventory", &["sku"]);
-    req.start_date = Some("not-a-date".to_string());
-    req.end_date = Some("also-not".to_string());
-    build_custom_report(&store, req).unwrap();
-    assert!(store.date_checks.borrow().is_empty());
-    let queries = store.queries.borrow();
-    assert!(!queries[0].0.contains("WHERE"), "{}", queries[0].0);
-    assert!(queries[0].1.is_empty());
+fn custom_report_non_date_dataset_refuses_date_bounds() {
+    // inventory/staff/tax_rates have no date filter, so a supplied bound
+    // cannot be honoured. Silently ignoring it returned the WHOLE table
+    // under a request that reads as date-scoped -- the same silent-widening
+    // shape as an ignored export window (BR-C3) and the opposite of the
+    // unknown-column refusal above. Refuse, naming the bound, and do not
+    // query. The UI already sends null bounds for these datasets.
+    for (dataset, column) in [
+        ("inventory", "sku"),
+        ("staff", "username"),
+        ("tax_rates", "name"),
+    ] {
+        for (start, end, field) in [
+            (Some("2026-01-01"), None, "start_date"),
+            (None, Some("2026-01-31"), "end_date"),
+            (Some("2026-01-01"), Some("2026-01-31"), "start_date"),
+        ] {
+            let store = FakeReportStore::default();
+            let mut req = report_req(dataset, &[column]);
+            req.start_date = start.map(str::to_string);
+            req.end_date = end.map(str::to_string);
+            let err = build_custom_report(&store, req)
+                .expect_err("a bound the dataset cannot apply must refuse");
+            assert!(
+                matches!(
+                    err,
+                    ExportError::Validation { field: f, .. } if f == field
+                ),
+                "{dataset} start={start:?} end={end:?}: got {err:?}"
+            );
+            assert!(
+                store.queries.borrow().is_empty(),
+                "{dataset} must not query"
+            );
+        }
+
+        // No bounds is still the legitimate unfiltered report.
+        let store = FakeReportStore::default();
+        build_custom_report(&store, report_req(dataset, &[column])).unwrap();
+        assert_eq!(store.queries.borrow().len(), 1, "{dataset}");
+        assert!(
+            !store.queries.borrow()[0].0.contains("WHERE"),
+            "{dataset}: {}",
+            store.queries.borrow()[0].0
+        );
+    }
 }
 
 #[test]
