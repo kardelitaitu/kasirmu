@@ -69,16 +69,21 @@ pub struct SaleLineMargin {
     /// total — a 20% discount read as a margin above 100% of revenue.
     pub margin_minor: i64,
     /// Margin as a percentage of the line total (`margin / total × 100`).
-    /// 0.0 when the line total is zero. Negative for loss-leader lines.
+    /// 0.0 when the line total is non-positive. Negative for loss-leader lines.
     pub margin_percent: f64,
 }
 
 /// Compute the margin percentage of a line.
 ///
-/// `margin / line_total × 100`, guarded against a zero line total (fully
-/// discounted lines report a 0% margin rather than ±∞).
+/// `margin / line_total × 100`, guarded against a non-positive line
+/// total: fully discounted lines report a 0% margin rather than ±∞,
+/// and a negative stored total (override/discount past zero —
+/// `sale_lines.line_minor` has no CHECK) must not flip the sign, or
+/// a loss line whose margin is more negative than its total reports
+/// a positive percent and reads as profitable. Same `> 0` guard the
+/// revenue/shift margin twins use.
 pub fn margin_percent(margin_minor: i64, line_total_minor: i64) -> f64 {
-    if line_total_minor == 0 {
+    if line_total_minor <= 0 {
         0.0
     } else {
         (margin_minor as f64) / (line_total_minor as f64) * 100.0
