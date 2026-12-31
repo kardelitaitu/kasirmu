@@ -205,7 +205,7 @@ fn validate_template_parameter(param: &TemplateParameter) -> NotificationResult<
                 .text
                 .as_deref()
                 .ok_or_else(|| invalid("text parameter has no text"))?;
-            if text.is_empty() || text.contains(['\n', '\t']) {
+            if text.trim().is_empty() || text.contains(['\n', '\t']) {
                 return Err(invalid(
                     "text parameter must be non-empty without newlines/tabs",
                 ));
@@ -233,7 +233,7 @@ fn validate_template_parameter(param: &TemplateParameter) -> NotificationResult<
                 }
                 Some(_) => {}
             }
-            if param.text.as_deref().is_none_or(|t| t.is_empty()) {
+            if param.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
                 return Err(invalid("currency parameter has no fallback text"));
             }
         }
