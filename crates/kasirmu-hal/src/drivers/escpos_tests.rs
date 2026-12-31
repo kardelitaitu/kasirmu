@@ -31,6 +31,32 @@ fn cut_commands_are_correct() {
 }
 
 #[test]
+fn cut_command_selects_the_exact_bytes_for_the_configured_cut() {
+    // Exact bytes, not the constants compared to themselves: GS V 0 is
+    // a full cut, GS V 1 leaves a tab. This pins the selection the
+    // Android Bluetooth driver makes through this seam, since that
+    // driver does not compile in a host test run and a swapped arm
+    // there was previously invisible.
+    assert_eq!(cut_command(false), &[0x1D, 0x56, 0x00]);
+    assert_eq!(cut_command(true), &[0x1D, 0x56, 0x01]);
+}
+
+#[test]
+fn print_payload_at_exactly_the_maximum_is_allowed_and_one_over_is_refused() {
+    // MAX_PRINT_PAYLOAD_BYTES is the maximum *allowable* size, so a
+    // payload of exactly that length passes and only MAX + 1 refuses.
+    // A `>=` gate in the shared check — the gate the Android
+    // Bluetooth driver now routes both of its size checks through —
+    // must fail here.
+    assert!(check_print_payload_len(0).is_ok());
+    assert!(check_print_payload_len(MAX_PRINT_PAYLOAD_BYTES).is_ok());
+    assert!(matches!(
+        check_print_payload_len(MAX_PRINT_PAYLOAD_BYTES + 1),
+        Err(crate::error::HalError::Protocol(_))
+    ));
+}
+
+#[test]
 fn kick_drawer_commands_are_correct() {
     // ESC p 0 25 50 — pin 2, 25*2ms on, 50*2ms off
     assert_eq!(KICK_DRAWER_PIN2, &[0x1B, 0x70, 0x00, 0x19, 0x32]);
