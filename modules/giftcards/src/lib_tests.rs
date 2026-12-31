@@ -408,7 +408,7 @@ fn redemption_replay_honours_only_the_exact_original_amount() {
     }
 }
 
-fn refusal_field(result: Result<(), GiftCardRefusal>) -> &'static str {
+fn refusal_field<T: std::fmt::Debug>(result: Result<T, GiftCardRefusal>) -> &'static str {
     match result {
         Err(GiftCardRefusal::Validation { field, .. }) => field,
         other => panic!("expected Validation refusal, got {other:?}"),
@@ -799,4 +799,233 @@ fn nested_debug_never_prints_the_bearer_card_number() {
     );
     assert!(dbg.contains("<redacted>"), "{dbg}");
     assert!(dbg.contains("5000"), "issued amount stays visible: {dbg}");
+}
+
+#[test]
+fn redemption_due_ceiling_arithmetic_at_this_surface() {
+    // The amount-due ceiling is the money bound on redemption: stored
+    // value may leave the card only up to what the sale actually owes.
+    // Pin the whole derivation at this vertical's public surface — a
+    // dropped tip/service term, a max() for min(), or a negative
+    // tendered sum read as headroom each let a card pay more than the
+    // sale is worth.
+    let mut sale = settlement_row(10_000);
+    sale.tip_minor = 300;
+    sale.service_charge_minor = 200;
+
+    // Line-derived ceiling (6000 + 500 tax + 300 tip + 200 service)
+    // is smaller than the stored total, so it caps the due; the exact
+    // due is redeemable, one minor unit more refuses.
+    assert_eq!(
+        models::validate_redemption_due(7_000, &sale, "sale-1", 2, 6_000, 500, 0).unwrap(),
+        7_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            7_001, &sale, "sale-1", 2, 6_000, 500, 0
+        )),
+        "amount_minor"
+    );
+
+    // A stored total smaller than the lines caps instead: the ceiling
+    // is the smaller of the two, never the larger.
+    sale.total_minor = 5_000;
+    assert_eq!(
+        models::validate_redemption_due(5_000, &sale, "sale-1", 2, 9_000, 0, 0).unwrap(),
+        5_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            5_001, &sale, "sale-1", 2, 9_000, 0, 0
+        )),
+        "amount_minor"
+    );
+
+    // No line rows (legacy/manual sale): the stored total is the
+    // ceiling and the line sums are not consulted at all, however
+    // corrupt.
+    sale.total_minor = 10_000;
+    assert_eq!(
+        models::validate_redemption_due(10_000, &sale, "sale-1", 0, i64::MAX, i64::MAX, 0).unwrap(),
+        10_000
+    );
+
+    // Partial tender reduces the due exactly; a fully tendered sale
+    // has nothing due and refuses on the sale, not the amount.
+    assert_eq!(
+        models::validate_redemption_due(4_000, &sale, "sale-1", 0, 0, 0, 6_000).unwrap(),
+        4_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1, &sale, "sale-1", 0, 0, 0, 10_000
+        )),
+        "sale_id"
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1, &sale, "sale-1", 0, 0, 0, 10_001
+        )),
+        "sale_id"
+    );
+
+    // A negative tendered sum (corrupt/synced payment rows) counts as
+    // nothing tendered, never as headroom above the ceiling.
+    assert_eq!(
+        models::validate_redemption_due(10_000, &sale, "sale-1", 0, 0, 0, -5_000).unwrap(),
+        10_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            10_001, &sale, "sale-1", 0, 0, 0, -5_000
+        )),
+        "amount_minor"
+    );
+
+    // Ceiling arithmetic overflow refuses as MoneyOverflow with the
+    // exact operands, whether the tax term or the tip term overflows;
+    // it never wraps into a small or negative ceiling.
+    assert_eq!(
+        models::validate_redemption_due(1, &sale, "sale-1", 1, i64::MAX, 1, 0).unwrap_err(),
+        GiftCardRefusal::MoneyOverflow {
+            left: i64::MAX,
+            right: 1,
+            currency: "IDR".into(),
+        }
+    );
+    sale.tip_minor = 1;
+    sale.service_charge_minor = 0;
+    assert!(matches!(
+        models::validate_redemption_due(1, &sale, "sale-1", 1, i64::MAX, 0, 0),
+        Err(GiftCardRefusal::MoneyOverflow { .. })
+    ));
+    sale.tip_minor = 300;
+    sale.service_charge_minor = 200;
+
+    // A non-positive stored total owes nothing; an extreme
+    // ceiling/tendered pair refuses as nothing due instead of
+    // panicking on the subtraction.
+    sale.total_minor = 0;
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1, &sale, "sale-1", 0, 0, 0, 0
+        )),
+        "sale_id"
+    );
+    sale.total_minor = i64::MIN;
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1,
+            &sale,
+            "sale-1",
+            0,
+            0,
+            0,
+            i64::MAX
+        )),
+        "sale_id"
+    );
+
+    // The amount door runs before the due derivation: a non-positive
+    // redemption refuses on the amount even against a sale with
+    // nothing due.
+    for amount in [0, -1, i64::MIN] {
+        assert_eq!(
+            refusal_field(models::validate_redemption_due(
+                amount, &sale, "sale-1", 0, 0, 0, 0
+            )),
+            "amount_minor",
+            "amount {amount}"
+        );
+    }
+}
+
+#[test]
+fn card_for_redemption_door_order_and_balance_boundary() {
+    // Door order is status -> expiry -> currency -> balance, so the
+    // refusal a cashier sees names the first thing wrong with the
+    // card, and a wrong-denomination tender on a well-funded card is
+    // a currency error, never "insufficient balance".
+    let frozen_expired = gift_card(100, "frozen", Some("2020-01-01T00:00:00Z"));
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &frozen_expired,
+            10_000,
+            Some("USD")
+        )),
+        "status"
+    );
+
+    let active_expired = gift_card(100, "active", Some("2020-01-01T00:00:00Z"));
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &active_expired,
+            10_000,
+            Some("USD")
+        )),
+        "expiry_date"
+    );
+
+    let active = gift_card(100, "active", None);
+    assert_eq!(
+        models::validate_card_for_redemption(&active, 10_000, Some("USD")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into()),
+        "currency is reported before balance, card denomination first"
+    );
+
+    // Balance boundary is inclusive: the exact remaining balance
+    // redeems, one minor unit more refuses on the balance field.
+    assert!(models::validate_card_for_redemption(&active, 100, Some("IDR")).is_ok());
+    assert!(models::validate_card_for_redemption(&active, 100, None).is_ok());
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &active,
+            101,
+            Some("IDR")
+        )),
+        "current_balance_minor"
+    );
+
+    // A corrupt negative stored balance spends nothing: even a single
+    // minor unit refuses at the balance door.
+    let negative = gift_card(-5_000, "active", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &negative,
+            1,
+            Some("IDR")
+        )),
+        "current_balance_minor"
+    );
+
+    // Status identity is exact: case or padding variants of "active"
+    // are not active, so a synced/garbled status can never spend.
+    for status in ["Active", "ACTIVE", " active", "active "] {
+        let card = gift_card(100, status, None);
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(&card, 1, Some("IDR"))),
+            "status",
+            "status {status:?}"
+        );
+    }
+
+    // Denomination identity is exact too: a lower-case caller currency
+    // does not match the canonical stored code (callers canonicalise
+    // at issue; the money doors string-compare).
+    assert_eq!(
+        models::validate_card_for_redemption(&active, 1, Some("idr")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "idr".into())
+    );
+
+    // The amount door itself: non-positive refuses, any positive
+    // amount passes this door (balance/due doors bound it later).
+    for amount in [0, -1, i64::MIN] {
+        assert_eq!(
+            refusal_field(models::validate_redeem_amount(amount)),
+            "amount_minor",
+            "amount {amount}"
+        );
+    }
+    assert!(models::validate_redeem_amount(1).is_ok());
+    assert!(models::validate_redeem_amount(i64::MAX).is_ok());
 }
