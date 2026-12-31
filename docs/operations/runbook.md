@@ -373,7 +373,9 @@ data is exposed:
 | `/api/sync/snapshot` | 50/min per tenant |
 | `/api/sync/status` | 300/min per tenant |
 | `/api/v1/tokens` | 30/min per client IP |
-| License activate/renew/status | 5/hr per IP (persisted to SQLite — survives restarts) |
+| License activate/renew (credential lanes) | 5/hr per IP (persisted to SQLite — survives restarts) |
+| License status (`POST /api/v1/license/status`) | 240/hr per IP, own in-memory bucket (resets on restart; Settings screen polls every 30s) |
+| License attest | 60/hr per IP, own in-memory bucket |
 
 Sync timestamps are bounded and canonicalized at ingest: envelope, location, snapshot, and materialize stamps must parse as RFC 3339 at or after 2000-01-01 and at most 300 seconds in the future on cloud ingest (24 hours on snapshot import), and are stored as canonical UTC-millisecond `Z` so offset or second-precision spellings cannot misorder last-writer-wins. A settings item whose LWW envelope stamp is not believed is refused per item; a snapshot carrying an unbelieved stamp is refused whole.
 
