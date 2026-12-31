@@ -363,10 +363,10 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`freeze_gift_card_scoped`** [D+T] — Freeze a gift card (scoped).
 - **`get_gift_card_balance_scoped`** [D+T] — Get the current balance of a gift card (scoped).
 - **`get_gift_card_scoped`** [D+T] — Get a gift card by its card number or internal ID (scoped).
-- **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session).
+- **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session). The recorded ledger note carries the amount only, never the card number.
 - **`list_gift_cards_scoped`** [D+T] — List all gift cards with optional filtering by status (scoped).
 - **`redeem_gift_card_scoped`** [D+T] — Redeem (spend) a gift card balance against a sale (scoped). The re-derived due cap never exceeds the sale ceiling: a negative already-tendered sum counts as nothing tendered, never as headroom above the ceiling, and a non-positive redemption amount refuses on `amount_minor` before the replay/due checks.
-- **`top_up_gift_card_scoped`** [D+T] — Add value (top up) to an existing gift card (scoped).
+- **`top_up_gift_card_scoped`** [D+T] — Add value (top up) to an existing gift card (scoped). The recorded ledger note carries the amount only, never the card number.
 - **`unfreeze_gift_card_scoped`** [D+T] — Unfreeze a previously frozen gift card (scoped).
 
 ### `commands::hardware` (11)
@@ -986,7 +986,7 @@ compiled cold-boot market profile.
 
 ### `commands::topology` (10)
 
-- **`apply_topology_diff`** [D] — Apply a full topology diff atomically (Critical #4).
+- **`apply_topology_diff`** [D] — Apply a full topology diff atomically (Critical #4). Refuses warehouse `stock`/`capacity`/`lowStockThreshold` metadata that is present, numeric, and negative or non-finite with `warehouse-invalid-capacity-metadata` on every tier.
 - **`can_save_topology`** [D] — Return whether the authenticated session can save topology changes.
 - **`delete_topology_template`** [D] — Delete one template. Returns `false` when there was nothing to delete.
 - **`list_topology_revisions`** [D] — ADR #46 §1/§8: one branch's deploy history, newest first, metadata only. Gated on `AUDIT_VIEW`, not `TOPOLOGY_WRITE`, and the branch must sit inside the caller's assignment (unnamed history likewise refused to branch-scoped callers).

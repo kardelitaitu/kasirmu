@@ -250,6 +250,8 @@ graph enforces how stock flows in using capacity:
    cap at Apply so the editor's live gate and the screen's Apply boundary
    can never disagree.
 
+**Current backend gate (2026-12-31):** before the tier check, present numeric `stock`/`capacity`/`lowStockThreshold` metadata must be finite and non-negative on every tier, refusing with `warehouse-invalid-capacity-metadata`; absent/non-numeric fields skip. The capacity and servicing arms run on Pro, Premium and Enterprise (rule 5's "pro/enterprise" predates Premium). Stock Rooms therefore carry three design-time numbers, not two.
+
 The first implementation scope is declarative configuration of existing
 capabilities—workspace instances, branch ownership, routing, and settings. It
 does not generate arbitrary source code, React screens, database tables, or
