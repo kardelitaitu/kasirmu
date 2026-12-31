@@ -850,3 +850,85 @@ fn out_of_range_exif_orientation_does_not_refuse_a_valid_jpeg() {
         );
     }
 }
+
+#[test]
+fn truncated_jpeg_is_refused_at_the_decode_door() {
+    // Failure injection: the JPEG decoder fills missing scan data with
+    // grey instead of erroring, so a half-uploaded photo used to be
+    // accepted and re-encoded as a valid image with a grey bottom
+    // half — silent corruption, where truncated PNG/WebP refuse. A
+    // complete JPEG ends with the EOI marker (FF D9); anything whose
+    // last non-whitespace bytes are not EOI is truncated or carries
+    // trailing payload, and must refuse as InvalidImage at the single
+    // decode door, so every byte-level entry inherits the refusal.
+    let img = RgbImage::from_fn(200, 200, |x, y| {
+        image::Rgb([(x ^ y) as u8, x as u8, y as u8])
+    });
+    let mut jpeg = Vec::new();
+    img.write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .unwrap();
+    assert_eq!(
+        &jpeg[jpeg.len() - 2..],
+        &[0xFF, 0xD9],
+        "fixture ends in EOI"
+    );
+
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
+    let transform = |input: &[u8]| {
+        pipeline.transform(
+            "photo.jpg",
+            input,
+            CropMode::TrimBorders,
+            None,
+            ImageFormat::Png,
+            Quality::Medium,
+            &[],
+        )
+    };
+    assert!(transform(&jpeg).is_ok(), "complete JPEG must be accepted");
+
+    // Trailing ASCII whitespace (padding some writers append) is not
+    // truncation and stays accepted.
+    let mut padded = jpeg.clone();
+    padded.extend_from_slice(b"\r\n");
+    assert!(
+        transform(&padded).is_ok(),
+        "whitespace-padded JPEG accepted"
+    );
+
+    let half = &jpeg[..jpeg.len() / 2];
+    let missing_eoi = &jpeg[..jpeg.len() - 2];
+    let mut trailing_payload = jpeg.clone();
+    trailing_payload.extend_from_slice(b"PK\x03\x04appended-payload");
+    for (label, input) in [
+        ("half-truncated", half),
+        ("missing EOI", missing_eoi),
+        ("trailing payload", &trailing_payload[..]),
+    ] {
+        assert!(
+            matches!(transform(input), Err(MediaError::InvalidImage(_))),
+            "transform must refuse {label} JPEG"
+        );
+        assert!(
+            matches!(
+                crate::compress::compress(input, ImageFormat::Png, Quality::Medium),
+                Err(MediaError::InvalidImage(_))
+            ),
+            "compress must refuse {label} JPEG"
+        );
+        assert!(
+            matches!(
+                crate::thumbnail::generate_thumbnail(input, ImageDimensions::new(64, 64)),
+                Err(MediaError::InvalidImage(_))
+            ),
+            "thumbnail must refuse {label} JPEG"
+        );
+        assert!(
+            matches!(
+                crate::crop::auto_crop(input, CropMode::TrimBorders, None),
+                Err(MediaError::InvalidImage(_))
+            ),
+            "crop must refuse {label} JPEG"
+        );
+    }
+}

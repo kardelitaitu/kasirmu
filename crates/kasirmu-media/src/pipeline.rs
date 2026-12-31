@@ -231,7 +231,8 @@ impl<S: MediaStorage> MediaPipeline<S> {
 ///
 /// [`MediaError::InvalidDimensions`] if the input exceeds any limit,
 /// or [`MediaError::InvalidImage`] if the format/dimensions cannot be
-/// read or the decode fails.
+/// read, a JPEG is truncated (no EOI marker — the decoder would fill
+/// the missing scan grey instead of erroring), or the decode fails.
 pub(crate) fn decode_within_limits(
     bytes: &[u8],
     limits: &MediaLimits,
@@ -241,6 +242,27 @@ pub(crate) fn decode_within_limits(
             "input exceeds {} bytes",
             limits.max_input_bytes
         )));
+    }
+    // JPEG completeness: the decoder fills missing scan data with grey
+    // instead of erroring, so a truncated upload (interrupted write or
+    // transfer) would otherwise be accepted and re-encoded as a valid
+    // image with a grey tail — silent corruption, where truncated
+    // PNG/WebP refuse in their decoders. A complete JPEG ends with the
+    // EOI marker (FF D9), allowing trailing ASCII whitespace padding
+    // some writers append; anything else after the marker is trailing
+    // payload the re-encode would silently strip, and a missing marker
+    // is truncation. This catches real truncation, not a forged EOI
+    // appended to a cut scan — the decoder still fills that grey.
+    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Jpeg)) {
+        let trimmed = match bytes.iter().rposition(|b| !b.is_ascii_whitespace()) {
+            Some(last) => &bytes[..=last],
+            None => bytes,
+        };
+        if !trimmed.ends_with(&[0xFF, 0xD9]) {
+            return Err(MediaError::InvalidImage(
+                "truncated JPEG: missing EOI marker".into(),
+            ));
+        }
     }
     let cursor = std::io::Cursor::new(bytes);
     let (width, height) = image::ImageReader::new(cursor)
