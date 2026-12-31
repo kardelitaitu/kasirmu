@@ -953,8 +953,10 @@ func TestFeatureGrants_MissingOrNullGrantsRefusedNotClear(t *testing.T) {
 // did not happen), and duplicate keys resolved by decoder accident -- a
 // duplicated "grants" merged into one map instead of either
 // instruction, and a duplicated feature key silently picked one of
-// two conflicting instructions. Such bodies must refuse 400, name the
-// offending field, and write nothing. Mirrors the license-addons /
+// two conflicting instructions. A grants value that is not an object
+// (a list of feature keys, a string grant value) and an empty body
+// likewise refuse instead of being read as a clear or a no-op. Such
+// bodies must refuse 400, name the offending field, and write nothing. Mirrors the license-addons /
 // set-region strict-field refusals.
 func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *testing.T) {
 	app, mux := dashboardMux(t)
@@ -983,6 +985,9 @@ func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *test
 		{"trailing garbage", `{"grants":{"supports_qris":true}} garbage`, "invalid JSON body"},
 		{"duplicate grants clears", `{"grants":{"supports_qris":true},"grants":{}}`, "duplicate"},
 		{"duplicate feature key", `{"grants":{"supports_qris":true,"supports_qris":false}}`, "duplicate"},
+		{"grants as array of keys", `{"grants":["supports_qris"]}`, "invalid JSON body"},
+		{"grant value as string", `{"grants":{"supports_qris":"yes"}}`, "invalid JSON body"},
+		{"empty body", ``, "invalid JSON body"},
 	} {
 		rec := doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key", tc.body)
 		if rec.Code != http.StatusBadRequest {

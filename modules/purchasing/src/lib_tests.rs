@@ -696,9 +696,10 @@ fn manifest_declared_surface_is_exactly_the_stub_declaration() {
 /// claim no `database_namespace` table prefix: a foreign prefix such as
 /// `sales_` passes kernel format validation while silently claiming
 /// another module's namespace, and claiming any prefix at all must be a
-/// deliberate promotion step. The description's stub claim is pinned for
-/// the same reason: the migration that moves supplier/PO logic here
-/// must update it deliberately.
+/// deliberate promotion step. The description's placement claim is
+/// pinned for the same reason: command DTOs and bodies sit below the
+/// bridge doors while supplier/PO tables stay in kasirmu-core, and a
+/// migration that moves those tables here must update it deliberately.
 #[test]
 fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     use platform_kernel::ModuleManifest;
@@ -715,8 +716,8 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     assert_eq!(
         manifest.description,
         "Supplier records, purchase orders, goods receipt, and \
-         landed-cost updates. Stub: lifecycle only, domain logic not \
-         yet migrated."
+         landed-cost updates. Command DTOs and bodies below the bridge \
+         doors; supplier/PO tables stay in kasirmu-core."
     );
     assert_eq!(manifest.author, "kasir.mu contributors");
     assert_eq!(

@@ -1237,19 +1237,19 @@ fn validation_takes_owned_text_and_manifest_contract_is_exact() {
 }
 
 /// The manifest pins above parse generic JSON, so they cannot see the
-/// kernel schema, mirroring the reporting and promotions stubs:
-/// `ModuleManifest` denies unknown fields and `validate` refuses an
-/// empty name and a non-semver version, so a manifest drifting past
-/// those rules is one tooling rejects while this crate stays green.
-/// Parse the shipped file through the kernel type itself and pin every
-/// typed field exactly. In particular the stub owns no stores — card
-/// tables and SQL live in kasirmu-core inside the settlement
-/// transaction — so it must claim no `database_namespace` table
-/// prefix: a `sales_` prefix would pass generic-JSON pins and kernel
-/// format validation alike while silently claiming the sales
+/// kernel schema: `ModuleManifest` denies unknown fields and
+/// `validate` refuses an empty name and a non-semver version, so a
+/// manifest drifting past those rules is one tooling rejects while
+/// this crate stays green. Parse the shipped file through the kernel
+/// type itself and pin every typed field exactly. In particular this
+/// module owns no stores — command bodies sit below the bridge doors
+/// while card tables and SQL live in kasirmu-core inside the
+/// settlement transaction — so it must claim no `database_namespace`
+/// table prefix: a `sales_` prefix would pass generic-JSON pins and
+/// kernel format validation alike while silently claiming the sales
 /// namespace redemption is evaluated against. Description and author
-/// are pinned exactly, not by substring or omission, so the stub
-/// claim tooling reads can only change deliberately.
+/// are pinned exactly, not by substring or omission, so the
+/// placement claim tooling reads can only change deliberately.
 #[test]
 fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     use platform_kernel::ModuleManifest;
@@ -1266,8 +1266,9 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     assert_eq!(
         manifest.description,
         "Gift card issuance, balance tracking, redemption, and \
-         transaction history. Stub: lifecycle only, domain logic not \
-         yet migrated out of modules/loyalty."
+         transaction history. Command bodies below the bridge doors; \
+         card tables stay in kasirmu-core, types and pure rules in \
+         foundation."
     );
     assert_eq!(manifest.author, "kasir.mu contributors");
     assert_eq!(manifest.dependencies, GiftCardsModule::new().dependencies());
