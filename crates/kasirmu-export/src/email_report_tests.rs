@@ -1816,6 +1816,21 @@ fn merge_supplied_blank_optional_fields_clear_not_encrypt() {
         !smtp_password_configured(&s).unwrap(),
         "a blank supplied password must not encrypt into a configured secret"
     );
+    // The persisted blob itself must carry nulls, not the supplied
+    // whitespace: the read doors above blank whitespace on the way
+    // out, so asserting only through them cannot tell a cleared
+    // field from a stored blank one (mutation-proven: narrowing the
+    // merge clear to the empty string survived those assertions).
+    let raw = s.get_setting(SMTP_CONFIG_SETTINGS_KEY).unwrap().unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert!(
+        stored["username"].is_null(),
+        "a supplied blank username must persist as null: {raw}"
+    );
+    assert!(
+        stored["password"].is_null(),
+        "a supplied blank password must persist as null: {raw}"
+    );
 }
 
 /// The read door agrees with the configured-boolean: blank stored
