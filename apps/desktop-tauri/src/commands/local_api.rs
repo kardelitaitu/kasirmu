@@ -241,6 +241,19 @@ async fn run_set_enabled(
         // enabled intent: a server started without it (boot auto-start
         // race) would otherwise report success here and stay off next
         // boot. A persist failure here mutates nothing; it just errs.
+        // A diverged persisted port that collides (9180 / LAN)
+        // refuses first, like a stopped enable: persisting the
+        // intent over it would report success now and strand the
+        // next boot on the collision. Server untouched.
+        let db = state.db.lock().await;
+        let persisted = local_api::resolve_port(&db).map_err(AppError::Internal)?;
+        let lan_port = local_api::lan::read_lan_settings(&db)
+            .map_err(AppError::Internal)?
+            .port;
+        drop(db);
+        if let Some(msg) = crate::setup_local_api::loopback_port_collision(persisted, lan_port) {
+            return Err(AppError::Invalid(msg));
+        }
         persist(state, local_api::SETTINGS_ENABLED, "1").await?;
     } else {
         start_and_store(state, image_dir, 0).await?;

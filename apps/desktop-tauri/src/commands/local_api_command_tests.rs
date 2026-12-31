@@ -604,6 +604,60 @@ async fn enable_refuses_persisted_port_colliding_with_configured_lan_port() {
 }
 
 #[tokio::test]
+async fn enable_while_running_refuses_diverged_persisted_terminal_port() {
+    // Already running on a good port, but the persisted port has
+    // diverged onto 9180 (inherited value, restored backup): an
+    // idempotent enable must not report success while persisting
+    // enabled=1 over a value the next boot will refuse -- that
+    // strands the API off at boot after a success here. Refuse
+    // like the stopped enable, leaving the running server and
+    // the enabled intent untouched; setting the port back to the
+    // serving port is the remedy, after which enable succeeds.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    assert_ne!(port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+    start_and_store(&state, image_dir.clone(), 0).await.unwrap();
+    {
+        let db = state.db.lock().await;
+        persist_setting(
+            &db,
+            local_api::SETTINGS_PORT,
+            &crate::setup_local_api::TERMINAL_CHANNEL_PORT.to_string(),
+        )
+        .unwrap();
+    }
+    let err = run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    assert!(
+        err.to_string().contains("9180") && err.to_string().contains("terminal"),
+        "error must name the terminal channel collision: {err}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "refusal must not stop the running server");
+    assert!(!s.enabled, "refusal must not persist the enabled intent");
+    assert_eq!(s.port, crate::setup_local_api::TERMINAL_CHANNEL_PORT);
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{port}/api/v1")),
+        "server keeps serving the good port"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+
+    // The remedy: align the persisted port to the serving port,
+    // then the idempotent enable succeeds and persists intent.
+    let s = run_set_port(&state, image_dir.clone(), port).await.unwrap();
+    assert_eq!(s.port, port);
+    let s = run_set_enabled(&state, image_dir, true).await.unwrap();
+    assert!(s.enabled && s.running);
+}
+
+#[tokio::test]
 async fn rotate_secret_swaps_key_and_keeps_server_up() {
     let (state, image_dir, port, _scratch) = lifecycle_state();
     run_set_enabled(&state, image_dir.clone(), true)
