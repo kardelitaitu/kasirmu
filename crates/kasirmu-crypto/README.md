@@ -23,8 +23,12 @@ itself gone) is judged by the same bar as the window form: a `v`
 tail of at most four characters behind a stem of at least three,
 digits or not (`…v`, `…vx`, `…v2x`, `…v100`); past that bar
 (`…v1000`, or a stem under three) the same shape stays a legacy
-lookalike and passes through. Only values with no envelope shape
-pass through.
+lookalike and passes through. The version segment is judged by exact spelling, not numeric value:
+zero-padded forms (`kasirmu.v02.…`, `v002`) classify `Malformed`,
+never `V2` — the header is AEAD additional data, so a respelled row
+can never open and must not survey as converted. Zero-padded unknown
+versions (`v03`) still survey as unknown version 3. Only values with
+no envelope shape pass through.
 
 Key derivation is the interesting part, because old rows must still decrypt after
 a key scheme changes.

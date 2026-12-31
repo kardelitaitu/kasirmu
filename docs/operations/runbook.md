@@ -1172,7 +1172,10 @@ than it sounds:
   wrote it. A malformed v2 value still fails closed on read — shape alone is not
   proof it authenticates.
 - **`UNKNOWN ENVELOPE`** → a `kasirmu.v<N>.` value this build refuses; leave it
-  untouched for a newer build.
+  untouched for a newer build. One exception: a zero-padded spelling of the
+  current version (`kasirmu.v02.…`) lands here by glob but is a corrupted v2
+  row the reader judges `Malformed` — re-save the credential through its
+  owning surface; it is not a newer format to leave for a future build.
 - **`V1-BASE64-SHAPED`** → either a genuine pre-v2 ciphertext or a plaintext that
   happens to look like one; the v1 envelope carries no prefix, version or marker,
   so a hand-authored value in that character class is indistinguishable by inspection.

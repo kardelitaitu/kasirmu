@@ -52,6 +52,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Zero-padded crypto envelope versions survey malformed, not v2**: `kasirmu.v02.…`/`v002` rows classify `Malformed`, refuse in every family, and read `Unreadable` to a rotation sweep instead of surveying as current v2 rows a sweep could tally as converted; `v03` still surveys as unknown version 3.
+
+- **Email analytics filter clears category sections**: the scheduled-report filter now clears unselected `category_popularity`/`category_forecast` like every other section, so a filtered bundle never carries unselected data; the emailed report is unchanged (the sections are not rendered).
+
 - **Legacy non-positive stored exchange rates read as absent**: a zero/negative `rate_millionths` row (possible via the column default; writes refuse it) is skipped by every local currency read — list, latest-per-pair, pair, and as-of/forward-fallback — which fall back to the newest valid rate instead of converting money at a zero or negative rate.
 
 - **Tablet table leases refuse garbled held carts and discovered entries**: a replicated acquire whose present `held_cart_id` is blank, padded, or control-carrying is refused whole (an absent cart stays legitimate), and a discovery-snapshot entry with an unparseable `acquired_at` or a garbled present `held_cart_id` is likewise refused whole — neither installed nor announced — instead of squatting under a cart key no release can match.

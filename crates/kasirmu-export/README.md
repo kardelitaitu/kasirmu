@@ -96,6 +96,12 @@ custom-report SQL builder, and the `Store` inherent methods.
   unknown name refuses the whole export as a `report_types`
   validation error; a selection whose reports are all empty is a
   successful no-op that never contacts the warehouse.
+- The email schedule filter clears every bundle section it does not
+  select — all ten, including `category_popularity`/`category_forecast`,
+  which have no email checkbox and are not rendered: a filtered bundle
+  never carries unselected data into a future renderer or another
+  consumer. Naming either section in `report_types` keeps it in the
+  bundle (cloud-selection vocabulary) but does not email it.
 - Snowflake completion is HTTP 200 only: a 202 (statement still
   executing), any other non-200, or a post-dispatch transport error
   stops at the first non-completing batch and returns a failed result
