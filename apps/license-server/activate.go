@@ -1065,7 +1065,14 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 				keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
 				keyRecord.Set("activated_by", tenantID)
 				if err := app.Save(keyRecord); err != nil {
-					log.Printf("WARNING: failed to mark key %s as activated: %v", maskLicenseKey(req.Key), err)
+					// Fail closed: granting the payload while the key
+					// row stays "unused" leaves it replayable. The
+					// webhook subscription already exists, so a
+					// healthy retry reuses it and consumes the key.
+					log.Printf("activate: failed to mark webhook key %s as activated: %v", maskLicenseKey(req.Key), err)
+					return e.JSON(http.StatusInternalServerError, map[string]any{
+						"error": "failed to activate license key",
+					})
 				}
 				keyFailTracker.clearKey(req.Key)
 				resp := map[string]any{
@@ -1167,18 +1174,29 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 		}
 		subRecord.Set("signed_payload", payloadStr)
 		subRecord.Set("signature", signature)
-		if err := app.Save(subRecord); err != nil {
+
+		// ── Persist atomically: subscription + consume key ────────
+		// Both writes land or none do. The consume-key save was
+		// log-only: a failed key write still returned 200 with the
+		// signed payload while the key row stayed "unused", so the
+		// same purchased key could be replayed to mint another
+		// subscription. Rolling back leaves no subscription and the
+		// key legitimately unused for exactly one healthy retry.
+		txErr := app.RunInTransaction(func(txApp core.App) error {
+			if err := txApp.Save(subRecord); err != nil {
+				return err
+			}
+			keyRecord.Set("status", "activated")
+			keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
+			keyRecord.Set("activated_by", tenantID)
+			return txApp.Save(keyRecord)
+		})
+		if txErr != nil {
+			log.Printf("activate: failed to persist activation for tenant %q (key %s): %v",
+				tenantID, maskLicenseKey(req.Key), txErr)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "failed to save subscription",
 			})
-		}
-
-		// ── Mark key as activated ─────────────────────────────────
-		keyRecord.Set("status", "activated")
-		keyRecord.Set("activated_at", time.Now().UTC().Format(time.RFC3339))
-		keyRecord.Set("activated_by", tenantID)
-		if err := app.Save(keyRecord); err != nil {
-			log.Printf("WARNING: failed to mark key %s as activated: %v", maskLicenseKey(req.Key), err)
 		}
 
 		// ── Clear failure tracking for this key ─────────────────
