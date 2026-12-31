@@ -49,14 +49,14 @@ crate that owns the file.
 **Also settled: the two engines are live, and this page could not say so before.** The 2026-10-11
 stamp recorded "NOT re-measured: … whether any consumer reads the margin report today". They are
 both consumed by both shells: `get_menu_engineering_scoped` at
-`apps/desktop-tauri/src/commands/reports.rs:63` returns
+`apps/desktop-tauri/src/commands/reports.rs:45` returns
 `kasirmu_reporting::menu_engineering::MenuEngineeringResult`, and `get_sale_line_margins_scoped`
-at `apps/desktop-tauri/src/commands/reports.rs:85` returns
+at `apps/desktop-tauri/src/commands/reports.rs:68` returns
 `kasirmu_reporting::margin::SaleLineMargin`. Both are registered in the desktop handler list
-(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:372` and
-`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:373`), and mirrored in the
-tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/app_builder.rs:296` and
-`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/app_builder.rs:297`).
+(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:378` and
+`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:379`), and mirrored in the
+tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/app_builder.rs:292` and
+`get_sale_line_margins_scoped` at `apps/mobile-tauri/src/app_builder.rs:293`).
 
 **Re-verified, unchanged:** `src/` holds `error.rs`, `lib.rs`, `margin.rs`, `menu_engineering.rs`
 plus their `*_tests.rs` siblings and `lib_tests.rs`; `lib.rs` declares exactly three `pub mod`s at
