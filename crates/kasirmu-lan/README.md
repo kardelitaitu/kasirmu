@@ -86,6 +86,13 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   the next transition refreshes it.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
+  An absent `lan_server.bind` and an unreadable one both fail closed to
+  loopback, but they are not the same operator state: absent is a deliberate
+  loopback-only install, while a failed settings read is error-logged
+  (`lan_server.bind could not be read; treating it as unset and refusing any
+  external bind`, `resolve_lan_bind_read`,
+  `apps/desktop-tauri/src/setup_lan.rs:1130`) because a configured external
+  bind may exist and LAN peers just lost their listener.
 - **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
   hello (`{`) are refused with upgrade warnings; nothing serves them any more.
   V2 derives its key via Argon2id over the passphrase and the announced salt
@@ -144,6 +151,12 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   `acquired_at` by more than 2 seconds — within that tolerance the
   release clears the lease, absorbing stamp truncation and modest clock
   jitter. An unparseable stamp proves no ordering and blocks neither.
+- **Dropping the last `LanClientHandle` clone ends the client.** Handle
+  drop without `stop()` is a shutdown, not a leak: the client task exits
+  whether it is connected or sleeping in reconnect backoff, instead of
+  redialling with no backoff or spinning its read loop
+  (`crates/kasirmu-lan/src/client.rs:278,413,503`). `stop()` remains the
+  explicit form.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test
