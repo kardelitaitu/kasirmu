@@ -1609,3 +1609,41 @@ async fn run_cycle_does_not_delete_an_unreadable_cached_image() {
     assert_eq!(mgr.lru.len(), 1, "the entry stays tracked for the retry");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cycle_inputs_distinguish_a_failed_read_from_an_unconfigured_tablet() {
+    // Phase 1 flattened both reads: a failed sync-config read became
+    // `None` (byte-identical to sync disabled/unconfigured) and a
+    // failed referenced-images read became an empty catalog, so a
+    // broken store silently stalled every download cycle forever
+    // with nothing in the log naming the failure. A failed read
+    // aborts the cycle as a failure; only a genuinely absent config
+    // is the quiet no-op, and an empty-but-read catalog stays a
+    // readable empty set.
+    let config = || SyncConfig {
+        server_url: "https://example.invalid".to_string(),
+        api_key: Some("sk-test".to_string()),
+    };
+    let referenced = vec![("aaaaaaaaaaaaaaaa".to_string(), 1)];
+
+    assert!(
+        cycle_inputs::<&str, &str>(Err("settings unreadable"), Ok(referenced.clone())).is_none(),
+        "a failed config read must abort the cycle, not read as unconfigured"
+    );
+    assert!(
+        cycle_inputs::<&str, &str>(Ok(Some(config())), Err("product_images unreadable")).is_none(),
+        "a failed referenced-images read must abort, not read as an empty catalog"
+    );
+    assert!(
+        cycle_inputs::<&str, &str>(Ok(None), Ok(referenced.clone())).is_none(),
+        "sync disabled/unconfigured stays the quiet no-op"
+    );
+    let (got_config, got_referenced) =
+        cycle_inputs::<&str, &str>(Ok(Some(config())), Ok(referenced.clone()))
+            .expect("readable inputs run the cycle");
+    assert_eq!(got_config.server_url, "https://example.invalid");
+    assert_eq!(got_referenced, referenced);
+    let (_, empty) = cycle_inputs::<&str, &str>(Ok(Some(config())), Ok(Vec::new()))
+        .expect("an empty catalog that was actually read is not a failure");
+    assert!(empty.is_empty());
+}

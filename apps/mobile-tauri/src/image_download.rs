@@ -517,6 +517,47 @@ fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
     Some((target.trim_end_matches('/').to_owned(), token))
 }
 
+/// Judge the two phase-1 store reads: the inputs a cycle may run
+/// on, or `None` to sit this cycle out.
+///
+/// A failed read is not an absent one. Flattening the config read
+/// with `.ok().flatten()` made a broken settings store
+/// byte-identical to sync disabled/unconfigured, and
+/// `unwrap_or_default()` on the referenced-images read made a
+/// broken `product_images` read an empty catalog -- either way
+/// every cycle silently downloaded nothing, forever, with no log
+/// line naming the failure (every other failure in this module
+/// warns). Failures warn and abort the cycle for a retry; only a
+/// genuinely absent config is the quiet no-op, and an empty
+/// catalog that was actually read stays empty. Generic over the
+/// error types so the decision is testable without breaking a
+/// real store, the `resolve_image_download_cache_dir` split.
+fn cycle_inputs<E1: std::fmt::Display, E2: std::fmt::Display>(
+    config: Result<Option<SyncConfig>, E1>,
+    referenced: Result<Vec<(String, i32)>, E2>,
+) -> Option<(SyncConfig, Vec<(String, i32)>)> {
+    let config = match config {
+        Ok(config) => config?,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "image download: sync config read failed, retrying next cycle"
+            );
+            return None;
+        }
+    };
+    match referenced {
+        Ok(referenced) => Some((config, referenced)),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "image download: referenced-images read failed, retrying next cycle"
+            );
+            None
+        }
+    }
+}
+
 impl ImageDownloadManager {
     /// Create a new manager with the default 256 MB budget.
     pub fn new() -> Self {
@@ -550,16 +591,17 @@ impl ImageDownloadManager {
             return;
         };
         // Phase 1: brief lock.
-        let (config, referenced): (Option<SyncConfig>, Vec<(String, i32)>) = {
+        let inputs = {
             let guard = db.lock().await;
             let store = kasirmu_core::Store::new(&guard);
-            let config = SyncConfig::from_settings(&store).ok().flatten();
             // Collect all (hash, slot) assignments from product_images.
-            let referenced = store.list_all_product_images().unwrap_or_default();
-            (config, referenced)
+            cycle_inputs(
+                SyncConfig::from_settings(&store),
+                store.list_all_product_images(),
+            )
         };
 
-        let Some(config) = config else {
+        let Some((config, referenced)) = inputs else {
             return;
         };
         let Some((base_url, token)) = validated_download_config(&config) else {
