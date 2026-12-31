@@ -47,7 +47,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   ├─ load_all                               platform/startup/src/lib.rs:185
   │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:326
   │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:594
-  │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:395
+  │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:337
   │    ├─ per module, in order:
   │    │    on_load                          platform/kernel/src/kernel/lifecycle.rs:366
   │    │    on_context(KernelContext)        platform/kernel/src/kernel/lifecycle.rs:377
@@ -97,7 +97,7 @@ dependency is `KernelError::MissingDependency`; a cycle is
 before its dependents'.
 
 Immediately after the sort, and **before any `on_load` runs**, `load_all` calls
-`verify_capabilities` (`platform/kernel/src/kernel/lifecycle.rs:395`). This is the
+`verify_capabilities` (`platform/kernel/src/kernel/lifecycle.rs:337`). This is the
 fail-fast point: a module that declared a required capability it was not granted
 stops the boot with `KernelError::MissingCapability { module, missing }` naming
 both. Because the check runs before the loop
