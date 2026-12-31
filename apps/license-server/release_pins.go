@@ -203,6 +203,15 @@ func handleAdminSetReleasePins(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
+		// A missing or null pins field is not an explicit clear: it
+		// decodes to a nil slice, while {"pins":[]} decodes to an empty
+		// non-nil one. Treating nil as the empty set let a typo in the
+		// field name clear the channel with a 200, and an empty set
+		// reads as Unknown rather than Mismatch, so pinning silently
+		// stopped applying. Refuse and leave the stored set untouched.
+		if req.Pins == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "pins is required (send an empty array to clear the channel)"})
+		}
 		if strings.TrimSpace(req.Note) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "note is required (audit trail)"})
 		}
