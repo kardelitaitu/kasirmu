@@ -70,14 +70,29 @@ CLOSING_VERBS = ("resolve", "fix", "close", "finish")
 SECTION_RE = re.compile(r"^## (?:\u00a711[A-Z]*|11\.)\s.*$", re.MULTILINE)
 
 
+def _git_exe() -> str | None:
+    """The absolute path of the git executable, or None when it is absent.
+
+    subprocess is never handed the bare name "git": a partial executable
+    path resolves through whatever PATH the caller inherited (Bandit
+    B607), which is exactly the substitution a ledger gate must not be
+    open to. Resolved at call time, like the REPO default in git().
+    """
+    return shutil.which("git")
+
+
 def git(*args: str, repo: Path | None = None) -> str:
     """Run a git command from the repo root and return stdout (empty on failure).
 
     repo (r228): a caller-named tree overrides the module REPO default. The
     default is read at CALL time, so the self-test's REPO patch keeps working.
+    A missing git executable is a failure like any other: empty stdout.
     """
+    exe = _git_exe()
+    if exe is None:
+        return ""
     out = subprocess.run(
-        ["git", *args],
+        [exe, *args],
         cwd=repo or REPO,
         capture_output=True,
         text=True,
@@ -391,12 +406,13 @@ def _git_plumbing_cases(bad: list[str]) -> int:
     """
     global REPO
     extra = 0
-    if not shutil.which("git"):
+    exe = _git_exe()
+    if exe is None:
         print("  (git unavailable: the plumbing cases are skipped)")
         return extra
     with tempfile.TemporaryDirectory() as td:
         g = Path(td)
-        subprocess.run(["git", "init", "-q"], cwd=g, capture_output=True, check=False)
+        subprocess.run([exe, "init", "-q"], cwd=g, capture_output=True, check=False)
         _saved_repo = REPO
         try:
             REPO = g
@@ -560,12 +576,18 @@ def _ladder_mkrepo(tmp, rung_n, journal=None, commits=()):
         (base / "docs/plans/_done").mkdir(parents=True, exist_ok=True)
         (base / "docs/plans/_done/done-todo-optimize-crates.md").write_text(
             journal, encoding="utf-8", newline="\n")
-    for msg in commits:
-        subprocess.run(["git", "init", "-q"], cwd=base, capture_output=True, check=False)
-        subprocess.run(["git", "add", "-A"], cwd=base, capture_output=True, check=False)
-        subprocess.run(["git", "-c", "user.email=l@l", "-c", "user.name=L",
-                        "commit", "-q", "-m", msg], cwd=base, capture_output=True,
-                       check=False)
+    if commits:
+        exe = _git_exe()
+        if exe is None:
+            raise OSError("git executable not found on PATH")
+        for msg in commits:
+            subprocess.run([exe, "init", "-q"], cwd=base, capture_output=True,
+                           check=False)
+            subprocess.run([exe, "add", "-A"], cwd=base, capture_output=True,
+                           check=False)
+            subprocess.run([exe, "-c", "user.email=l@l", "-c", "user.name=L",
+                            "commit", "-q", "-m", msg], cwd=base,
+                           capture_output=True, check=False)
     return base
 
 
