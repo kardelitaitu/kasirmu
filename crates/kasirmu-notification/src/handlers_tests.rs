@@ -1895,3 +1895,31 @@ fn stale_acceptance_must_not_refresh_or_resurrect_a_claim() {
         "acceptance resurrected a released claim"
     );
 }
+
+#[test]
+fn dedupe_claim_after_acceptance_refresh_does_not_panic_on_earlier_now() {
+    // Failure injection: claim() captures Instant::now() before taking
+    // the dedupe lock. A publisher thread descheduled between that
+    // capture and the lock can enter claim_at with a `now` EARLIER than
+    // the acceptance timestamp a concurrent send just refreshed into
+    // the set. Instant::duration_since panics in that ordering, on the
+    // publisher thread; the future-dated entry must simply read as
+    // age zero (still inside its window).
+    let dedupe = Arc::new(EventDedupe::default());
+    let t0 = Instant::now();
+    let claim = dedupe.claim_at("key", t0).expect("first claim");
+    let mut guard = ClaimGuard::new(Arc::clone(&dedupe), "key".to_string(), claim);
+    guard.disarm_at(t0 + Duration::from_secs(60));
+    assert!(
+        dedupe
+            .claim_at("key", t0 + Duration::from_secs(30))
+            .is_none(),
+        "refreshed claim still suppresses a claim stamped before acceptance"
+    );
+    assert!(
+        dedupe
+            .claim_at("other", t0 + Duration::from_secs(30))
+            .is_some(),
+        "an unrelated key still claims"
+    );
+}
