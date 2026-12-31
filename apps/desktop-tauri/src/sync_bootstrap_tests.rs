@@ -1350,7 +1350,7 @@ async fn a_device_with_neither_a_row_nor_a_readable_identity_is_not_registered()
         .expect("break the mirror and the settings table");
     let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
 
-    let credentials = super::resolve_terminal_credentials(&db, "dev-orphan").await;
+    let credentials = super::resolve_terminal_credentials(&db, "dev-orphan", false).await;
     assert!(
         credentials.is_none(),
         "no row, no legacy identity: the pairing must not be invented"
@@ -1369,7 +1369,7 @@ async fn a_mirror_failure_still_pairs_under_a_persisted_legacy_id() {
         .expect("break the mirror");
     let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
 
-    let credentials = super::resolve_terminal_credentials(&db, "dev-legacy").await;
+    let credentials = super::resolve_terminal_credentials(&db, "dev-legacy", false).await;
     // Measured behaviour: a persisted legacy id does NOT rescue a store whose
     // terminals table is gone. The bootstrap declines rather than registering
     // a pairing it cannot make addressable, which is the fail-closed rule.
@@ -1418,7 +1418,7 @@ async fn an_unresolvable_terminal_row_never_re_pairs_over_a_stored_pairing() {
         terminal.id
     };
 
-    let credentials = resolve_terminal_credentials(&db, &url).await;
+    let credentials = resolve_terminal_credentials(&db, &url, false).await;
     server.await.unwrap();
 
     assert!(
@@ -1582,5 +1582,183 @@ async fn a_whitespace_bearing_stored_secret_is_not_reused_and_re_pairs() {
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
         Some("jwt-recorded"),
         "the repaired pairing must mint and provision sync"
+    );
+}
+
+/// Serve a bootstrap whose stored secret the server no longer accepts:
+/// minting with `stale-secret` answers `stale_status`, registration
+/// rotates to `dev-secret-rotated`, and only that secret mints.
+/// Records every path; stops after exactly `requests` requests.
+async fn spawn_refusing_mint_server(
+    stale_status: u16,
+    requests: usize,
+) -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let paths = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let paths_srv = std::sync::Arc::clone(&paths);
+    let task = tokio::spawn(async move {
+        for _ in 0..requests {
+            // Idle timeout above the 2s probe-retry delay: a bootstrap
+            // that makes fewer calls than expected must fail its
+            // assertions, never hang the test on `server.await`.
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 32 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_owned();
+            paths_srv.lock().unwrap().push(path.clone());
+            let (status, body) = if path == "/health" {
+                (200u16, "{\"status\":\"ok\"}".to_string())
+            } else if path == "/api/v1/terminals" {
+                let sent = request.split("\r\n\r\n").nth(1).unwrap_or_default();
+                let id = serde_json::from_str::<serde_json::Value>(sent)
+                    .ok()
+                    .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                (
+                    200u16,
+                    format!(
+                        "{{\"terminal_id\":\"{id}\",\"device_secret\":\"dev-secret-rotated\"}}"
+                    ),
+                )
+            } else if request.contains("stale-secret") {
+                (
+                    stale_status,
+                    "{\"error\":\"invalid client credentials\"}".to_string(),
+                )
+            } else if request.contains("dev-secret-rotated") {
+                (
+                    200u16,
+                    "{\"token\":{\"token\":\"jwt-rotated\",\"expires_at\":null,\"token_id\":\"tr2\"}}"
+                        .to_string(),
+                )
+            } else {
+                (401u16, "{\"error\":\"no credentials\"}".to_string())
+            };
+            let response = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    (url, paths, task)
+}
+
+/// Seed a stored pairing that still resolves for this device, carrying
+/// the secret the server in `spawn_refusing_mint_server` refuses.
+async fn seed_refused_stored_pairing(db: &Arc<Mutex<Connection>>) -> String {
+    let device = kasirmu_bridge::health::get_device_id().await.unwrap();
+    let conn = db.try_lock().unwrap();
+    let store = kasirmu_core::Store::new(&conn);
+    let terminal = kasirmu_core::Terminal::new("Front counter", &device);
+    store.create_terminal(&terminal).unwrap();
+    Settings::set_sync_terminal_id(&conn, &terminal.id).unwrap();
+    Settings::set_sync_terminal_secret(&conn, "stale-secret").unwrap();
+    terminal.id
+}
+
+#[tokio::test]
+async fn a_stored_pairing_the_server_refuses_is_repaired_by_re_pairing() {
+    // The stored pairing resolves locally and its secret is presentable,
+    // but the server no longer accepts it (secret rotated or the server
+    // database reset since pairing). Reusing it mints a 401 on every
+    // attempt of every launch: the URL is never persisted, so the
+    // bootstrap retries the same dead secret forever and sync never
+    // auto-provisions even though the server answers and registration
+    // would rotate a working secret. A refused mint must re-pair once
+    // and mint with the rotated secret.
+    let (url, paths, server) = spawn_refusing_mint_server(401, 4).await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let row_id = seed_refused_stored_pairing(&db).await;
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().filter(|p| *p == "/api/v1/terminals").count(),
+        1,
+        "a refused stored pairing must re-register exactly once: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the re-pairing still names this device's terminal row"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-rotated"),
+        "the refused secret must be replaced by the rotated one"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-rotated"),
+        "the repaired pairing must mint and provision sync"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some(url.as_str()),
+        "provisioning must persist the server URL"
+    );
+}
+
+#[tokio::test]
+async fn a_transient_mint_failure_never_rotates_a_stored_pairing() {
+    // A 500 from the mint endpoint proves nothing about the stored
+    // secret: the server may be mid-restart. Rotating the pairing on a
+    // transient failure churns a working credential (and a registration
+    // that lands while the mint endpoint is down still leaves sync
+    // unprovisioned). Only a credential refusal (401/403) re-pairs;
+    // anything else keeps the stored pairing and retries as before.
+    let (url, paths, server) = spawn_refusing_mint_server(500, 6).await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let row_id = seed_refused_stored_pairing(&db).await;
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert!(
+        !seen.iter().any(|p| p == "/api/v1/terminals"),
+        "a transient mint failure must not re-register: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some(row_id.as_str()),
+        "the stored pairing id must survive a transient mint failure"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("stale-secret"),
+        "the stored secret must not be rotated by a transient failure"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap(),
+        None,
+        "no token was minted, so nothing may be provisioned"
     );
 }

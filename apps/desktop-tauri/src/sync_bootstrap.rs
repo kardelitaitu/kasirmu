@@ -185,14 +185,14 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
             // with client credentials. Pairing is skipped when credentials
             // are already stored, and falls back to admin-key / open minting
             // when the server does not support registration.
-            let client_credentials = resolve_terminal_credentials(&db, server_url).await;
+            let client_credentials = resolve_terminal_credentials(&db, server_url, false).await;
 
-            let token = match client_credentials {
-                Some((client_id, client_secret)) => {
+            let mut token = match &client_credentials {
+                Some(credentials) => {
                     sync_client::request_token_client_credentials(
                         server_url,
-                        &client_id,
-                        &client_secret,
+                        &credentials.terminal_id,
+                        &credentials.device_secret,
                     )
                     .await
                 }
@@ -207,6 +207,34 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
                     .await
                 }
             };
+            // A stored pairing can resolve locally yet be dead at the
+            // server (secret rotated, server database reset since
+            // pairing): minting with it is refused on every attempt of
+            // every launch, the URL is never persisted, and the same
+            // dead secret is retried forever. A credential refusal
+            // therefore re-pairs once -- registration rotates the
+            // secret -- and mints again. A transient mint failure
+            // proves nothing about the secret and never rotates it,
+            // and a pairing registered in this same attempt is not
+            // re-registered: its refusal is not a stale stored secret.
+            if !token.ok
+                && client_credentials
+                    .as_ref()
+                    .is_some_and(|credentials| credentials.reused_stored)
+                && mint_was_refused(&token.status)
+            {
+                tracing::info!(
+                    "sync bootstrap: stored pairing refused by the server - re-pairing once"
+                );
+                if let Some(repaired) = resolve_terminal_credentials(&db, server_url, true).await {
+                    token = sync_client::request_token_client_credentials(
+                        server_url,
+                        &repaired.terminal_id,
+                        &repaired.device_secret,
+                    )
+                    .await;
+                }
+            }
             if let (true, Some(key)) = (token.ok, token.token) {
                 let mut conn = db.lock().await;
                 // Final re-check under the same lock the persist takes:
@@ -252,6 +280,26 @@ fn mirror_terminal_row(conn: &Connection, device_id: &str) -> Result<String, Cor
         .ok_or_else(|| CoreError::Internal("mirrored terminal row did not resolve".into()))
 }
 
+/// Whether a failed mint was the server refusing the credential, as
+/// opposed to being unreachable or failing transiently. The status
+/// text is the only channel the mint reports on; prefix, not
+/// substring, so a transport error naming a URL that merely contains
+/// those digits refused nothing -- the same classification
+/// `probe_sync_auth` applies.
+fn mint_was_refused(status: &str) -> bool {
+    status.starts_with("Server returned 401") || status.starts_with("Server returned 403")
+}
+
+/// Terminal credentials the bootstrap can mint with, and whether they
+/// came from the stored pairing. Provenance decides the repair: only
+/// a refused STORED secret is re-paired, never one registered in the
+/// same attempt.
+struct TerminalCredentials {
+    terminal_id: String,
+    device_secret: String,
+    reused_stored: bool,
+}
+
 /// Resolve this terminal's client credentials, pairing it with the server
 /// on first run (ADR sync-auth-hardening P3).
 ///
@@ -276,14 +324,18 @@ fn mirror_terminal_row(conn: &Connection, device_id: &str) -> Result<String, Cor
 /// the token minting working — the claim it carries simply identifies no
 /// recipient row, exactly as before.
 ///
-/// Returns `Some((terminal_id, device_secret))` when the terminal is paired
-/// (either already stored or freshly registered). Returns `None` when the
-/// server rejected registration — the caller falls back to admin-key/open
-/// minting so legacy dev servers keep working.
+/// Returns the credentials when the terminal is paired (either already
+/// stored or freshly registered). Returns `None` when the server
+/// rejected registration — the caller falls back to admin-key/open
+/// minting so legacy dev servers keep working. `force_repair` skips
+/// the stored-pairing reuse arm: the caller sets it after the server
+/// refused the stored secret, so registration rotates a working one
+/// under the same terminal identity.
 async fn resolve_terminal_credentials(
     db: &Arc<Mutex<Connection>>,
     server_url: &str,
-) -> Option<(String, String)> {
+    force_repair: bool,
+) -> Option<TerminalCredentials> {
     // Resolve the row id this DEVICE delivers as before anything else, in its
     // own scope: the identity the pairing should carry, if one can be found.
     // A resolve ERROR is not "no row": it leaves any stored pairing untouched.
@@ -342,16 +394,22 @@ async fn resolve_terminal_credentials(
             // otherwise be reused and refused by the server on every
             // launch, never repaired — the same whitespace/control
             // verdict every minted-credential door applies.
-            if resolved_row.as_deref() == Some(id.as_str())
-                && !secret.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
-                return Some((id, secret));
+            let reusable = resolved_row.as_deref() == Some(id.as_str())
+                && !secret.chars().any(|c| c.is_whitespace() || c.is_control());
+            if reusable && !force_repair {
+                return Some(TerminalCredentials {
+                    terminal_id: id,
+                    device_secret: secret,
+                    reused_stored: true,
+                });
             }
-            tracing::info!(
-                paired = %id,
-                device = %device_id,
-                "sync bootstrap: stored pairing is not reusable for this device — re-pairing under the current terminal row"
-            );
+            if !reusable {
+                tracing::info!(
+                    paired = %id,
+                    device = %device_id,
+                    "sync bootstrap: stored pairing is not reusable for this device — re-pairing under the current terminal row"
+                );
+            }
         }
     }
 
@@ -454,7 +512,11 @@ async fn resolve_terminal_credentials(
         return None;
     }
     tracing::info!(terminal_id = %paired_id, "paired sync terminal with server");
-    Some((paired_id, device_secret))
+    Some(TerminalCredentials {
+        terminal_id: paired_id,
+        device_secret,
+        reused_stored: false,
+    })
 }
 
 /// The legacy pairing id: a random UUID persisted on first use, for a
