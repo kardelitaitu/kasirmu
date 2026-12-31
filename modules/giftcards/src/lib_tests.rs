@@ -1361,3 +1361,51 @@ fn redemption_due_corrupt_line_count_and_service_overflow() {
         }
     );
 }
+
+#[test]
+fn redemption_replay_refuses_non_debit_stored_deltas() {
+    // Sign invariant on the idempotent-replay door: only a stored
+    // DEBIT (negative ledger delta) can honour a replay. A zero or
+    // positive delta is a credit row (issue/top-up) or corruption
+    // matched against the (card, sale) key by mistake; honouring it
+    // at its exact magnitude -- the `abs()` shape -- would book a
+    // tender that never left the card, and honouring a zero delta
+    // would answer "redeemed" for no debit at all. Magnitude alone
+    // must never be enough: the sign is the proof of debit.
+    for (stored_delta, replayed) in [
+        (0, 1),
+        (0, 5_000),
+        (1, 1),
+        (5_000, 5_000),
+        (5_000, 4_999),
+        (i64::MAX, i64::MAX),
+    ] {
+        assert_eq!(
+            refusal_field(models::validate_replay_amount(
+                stored_delta,
+                replayed,
+                "sale-1",
+                "IDR"
+            )),
+            "amount_minor",
+            "non-debit stored delta {stored_delta} must refuse replay of {replayed}"
+        );
+    }
+
+    // Debit boundaries still honour exactly: the smallest debit and
+    // the largest representable one, each only at its own amount.
+    models::validate_replay_amount(-1, 1, "sale-1", "IDR")
+        .expect("smallest debit replays at its exact amount");
+    models::validate_replay_amount(-i64::MAX, i64::MAX, "sale-1", "IDR")
+        .expect("largest debit replays at its exact amount");
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            -i64::MAX,
+            i64::MAX - 1,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "largest debit refuses one minor unit less"
+    );
+}
