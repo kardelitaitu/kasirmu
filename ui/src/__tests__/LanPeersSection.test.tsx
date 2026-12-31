@@ -257,4 +257,62 @@ describe('LanPeersSection', () => {
     expect(screen.queryAllByTestId('settings-lan-peer-row')).toHaveLength(0);
   });
 
+  it('approves a peer once for a double tap while the first approve is in flight', async () => {
+    // busyKey only disables the button once React re-renders; the handler
+    // itself has no re-entry guard, so a double tap inside one batch
+    // dispatches approve twice. The replay can only fail or re-pin a peer
+    // the first tap already settled, and both answers race setPeers.
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([peer]);
+    let releaseApprove: ((v: PendingLanPeerDto[]) => void) | undefined;
+    const heldApprove = new Promise<PendingLanPeerDto[]>((resolve) => {
+      releaseApprove = resolve;
+    });
+    lanMocks.approveLanPeerScoped.mockImplementation(() => heldApprove);
+    renderSection();
+    const approveBtn = await screen.findByText('Approve');
+
+    await act(async () => {
+      fireEvent.click(approveBtn);
+      fireEvent.click(approveBtn);
+    });
+
+    expect(lanMocks.approveLanPeerScoped).toHaveBeenCalledTimes(1);
+    releaseApprove?.([]);
+    expect(await screen.findByText('No terminals are waiting for approval.')).toBeTruthy();
+  });
+
+  it('holds a second peer action while one is in flight, then releases', async () => {
+    // busyKey holds ONE key, so a second peer's buttons stay live while the
+    // first action is in flight. Two concurrent actions race their returned
+    // lists into setPeers: the slower answer can resurrect a peer the other
+    // action already settled, and the first finally clears the second
+    // action's busy mark. Actions must serialise; the latch must release
+    // once the first settles so the next peer can be decided deliberately.
+    const other = { ...peer, key: '11'.repeat(32), addr: '192.168.1.45:9180' };
+    lanMocks.listPendingLanPeersScoped.mockResolvedValue([peer, other]);
+    let releaseApprove: ((v: PendingLanPeerDto[]) => void) | undefined;
+    const heldApprove = new Promise<PendingLanPeerDto[]>((resolve) => {
+      releaseApprove = resolve;
+    });
+    lanMocks.approveLanPeerScoped.mockImplementation(() => heldApprove);
+    renderSection();
+
+    const approveButtons = await screen.findAllByText('Approve');
+    fireEvent.click(approveButtons[0]!);
+    const rejectButtons = screen.getAllByText('Reject');
+    fireEvent.click(approveButtons[1]!);
+    fireEvent.click(rejectButtons[1]!);
+
+    expect(lanMocks.approveLanPeerScoped).toHaveBeenCalledTimes(1);
+    expect(lanMocks.rejectLanPeerScoped).not.toHaveBeenCalled();
+
+    releaseApprove?.([other]);
+    expect(await screen.findByText(/192\.168\.1\.45/)).toBeTruthy();
+    lanMocks.approveLanPeerScoped.mockResolvedValue([]);
+    fireEvent.click(screen.getByText('Approve'));
+    await waitFor(() => {
+      expect(lanMocks.approveLanPeerScoped).toHaveBeenCalledTimes(2);
+    });
+  });
+
 });

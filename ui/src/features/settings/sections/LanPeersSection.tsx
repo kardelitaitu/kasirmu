@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useToast } from '@/components/Toast';
@@ -41,6 +41,17 @@ export default function LanPeersSection() {
 
   const [peers, setPeers] = useState<PendingLanPeerDto[] | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  // Synchronous re-entry latch for approve/reject, same shape as the
+  // stock-transfer send and gift-card freeze guards. busyKey alone cannot
+  // hold the line: it only disables a button once React re-renders (a
+  // double tap in one batch reaches the handler twice), and it names ONE
+  // key, so a second peer's buttons stay live mid-flight. Concurrent
+  // actions race their returned lists into setPeers -- the slower answer
+  // can resurrect a peer the other action already settled -- and the
+  // first finally clears the second action's busy mark. One shared latch
+  // serialises peer decisions instead of keying per peer; released in
+  // finally so a failed action can be retried deliberately.
+  const actionPendingRef = useRef(false);
 
   const refresh = useCallback(async () => {
     if (!sessionToken) return;
@@ -71,6 +82,8 @@ export default function LanPeersSection() {
         addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      if (actionPendingRef.current) return;
+      actionPendingRef.current = true;
       setBusyKey(key);
       try {
         setPeers(await approveLanPeerScoped(sessionToken, key));
@@ -79,6 +92,7 @@ export default function LanPeersSection() {
         addToast({ message: l10n.getString('settings-lan-peers-action-failed'), type: 'error' });
         void refresh();
       } finally {
+        actionPendingRef.current = false;
         setBusyKey(null);
       }
     }
@@ -92,6 +106,8 @@ export default function LanPeersSection() {
         addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      if (actionPendingRef.current) return;
+      actionPendingRef.current = true;
       setBusyKey(key);
       try {
         setPeers(await rejectLanPeerScoped(sessionToken, key));
@@ -100,6 +116,7 @@ export default function LanPeersSection() {
         addToast({ message: l10n.getString('settings-lan-peers-action-failed'), type: 'error' });
         void refresh();
       } finally {
+        actionPendingRef.current = false;
         setBusyKey(null);
       }
     }
@@ -190,6 +207,7 @@ export default function LanPeersSection() {
                 <Button
                   variant="ghost"
                   loading={busyKey === peer.key}
+                  disabled={busyKey !== null && busyKey !== peer.key}
                   onClick={() => void onApprove(peer.key)}
                 >
                   <Localized id="settings-lan-peers-approve">
@@ -198,7 +216,7 @@ export default function LanPeersSection() {
                 </Button>
                 <Button
                   variant="ghost"
-                  disabled={busyKey === peer.key}
+                  disabled={busyKey !== null}
                   onClick={() => void onReject(peer.key)}
                 >
                   <Localized id="settings-lan-peers-reject">
