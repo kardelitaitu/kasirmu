@@ -712,6 +712,112 @@ async fn engine_applies_replayed_remote_item_only_once() {
     assert_eq!(ledger_rows, 1, "ledger must hold exactly one receipt");
 }
 
+/// Spawn a mock server whose FIRST pull returns a garbled page (no
+/// items, but a `next_cursor`) and every later pull returns a
+/// genuinely empty page (no cursor).
+async fn spawn_empty_page_cursor_engine_server() -> String {
+    use crate::transport::{PullResponse, PushOutcome, PushResponse};
+    use axum::{
+        Json, Router,
+        extract::State,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pulls = Arc::new(AtomicUsize::new(0));
+
+    async fn handle_push(Json(items): Json<Vec<serde_json::Value>>) -> Json<PushResponse> {
+        Json(PushResponse {
+            results: vec![PushOutcome::Accepted; items.len()],
+        })
+    }
+    async fn handle_pull(
+        State(pulls): State<Arc<AtomicUsize>>,
+        Json(_req): Json<serde_json::Value>,
+    ) -> Json<PullResponse> {
+        // The producer only emits a cursor when a full page overflowed,
+        // so an empty page carrying one is garbled: following it can
+        // never advance the anchor, and a server minting a fresh cursor
+        // per empty page would keep this loop pulling forever.
+        let first = pulls.fetch_add(1, Ordering::SeqCst) == 0;
+        Json(PullResponse {
+            items: Vec::new(),
+            next_cursor: first.then(|| "garbled-cursor".to_string()),
+        })
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(|| async { axum::http::StatusCode::OK }))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull))
+        .with_state(pulls);
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    format!("http://localhost:{port}")
+}
+
+/// Engine parity with both daemons' empty-page stall
+/// (`http_harness_empty_pull_page_with_cursor_surfaces_stall`,
+/// `harness_empty_pull_page_with_cursor_surfaces_stall_not_clean_cycle`):
+/// an empty pull page carrying a `next_cursor` must surface as the
+/// cycle error with the durable anchor retained, never be followed
+/// (persisting the garbled cursor could skip rows on the next cycle)
+/// and never report a clean cycle. A genuinely empty page stays clean.
+#[tokio::test]
+async fn engine_empty_pull_page_with_cursor_surfaces_stall() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = spawn_empty_page_cursor_engine_server().await;
+    let db = migrations::fresh_db();
+    let store = Store::new(&db);
+
+    let engine = SyncEngine::new(SyncConfig {
+        server_url: server_url.clone(),
+        api_key: None,
+    });
+
+    // Timeout-guarded: following ever-advancing garbled cursors is a
+    // livelock, and a regression must fail this test, not hang it.
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        engine.run_sync_cycle(&store),
+    )
+    .await
+    .expect("empty page with a cursor must not livelock the pull loop");
+    match result {
+        Err(SyncError::Transport(msg)) => {
+            assert!(
+                msg.contains("empty pull page"),
+                "stall must be named, got: {msg}"
+            );
+        }
+        other => panic!("expected Transport stall error, got {other:?}"),
+    }
+    let pull_state = store.get_sync_pull_state().unwrap();
+    assert_eq!(
+        pull_state.since, None,
+        "garbled page must not move the anchor"
+    );
+    assert_eq!(
+        pull_state.cursor, None,
+        "garbled cursor must not be persisted"
+    );
+
+    // Recovery: a genuinely empty page (no cursor) is a clean cycle.
+    let recovered = engine.run_sync_cycle(&store).await.unwrap();
+    assert_eq!(recovered.pulled, 0, "empty page pulls nothing");
+}
+
 /// Spawn a mock server whose pull endpoint ALWAYS returns a malformed
 /// remote sale (a line referencing a product that does not exist), so
 /// `apply_remote_atomic` fails on every attempt.

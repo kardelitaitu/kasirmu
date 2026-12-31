@@ -1334,6 +1334,25 @@ impl SyncEngine {
                 "pulled page"
             );
 
+            // Empty-page stall (parity with both daemons): the producer
+            // only emits a cursor when a full page overflowed, so an
+            // empty page carrying one is garbled and can never advance
+            // the anchor. Following it persisted the garbled cursor as
+            // the durable resume point (rows behind it could be skipped
+            // next cycle), reported a clean cycle when the cursor then
+            // repeated, and looped forever inside this cycle when the
+            // server minted a fresh cursor per empty page. Surface it
+            // and retain the anchor, exactly as the daemon lanes do.
+            if pull_result.items.is_empty() && pull_result.next_cursor.is_some() {
+                tracing::error!(
+                    "sync engine: empty pull page carried a next_cursor; retaining pull anchor"
+                );
+                return Err(SyncError::Transport(
+                    "empty pull page carried a next_cursor; refusing to report a clean cycle while the pull anchor cannot advance"
+                        .to_string(),
+                ));
+            }
+
             // SYNC-01: apply each item atomically — the domain mutation and
             // its idempotency receipt commit together, and a poison item is
             // dead-lettered after its retry budget — exactly like the
