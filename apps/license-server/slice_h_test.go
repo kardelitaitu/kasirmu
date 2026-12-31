@@ -1012,7 +1012,9 @@ func TestSliceH_RenewSaveFailures(t *testing.T) {
 	}
 	app.Cleanup()
 
-	// Old-sub expire + key-mark failures are warnings only.
+	// Old-sub expire + key-mark failures fail closed: the renewal
+	// writes are atomic, so a failed key consumption must not grant
+	// the extension while leaving the key replayable.
 	resetRateLimiters()
 	app, se = setupDirectApp(t)
 	defer app.Cleanup()
@@ -1030,8 +1032,18 @@ func TestSliceH_RenewSaveFailures(t *testing.T) {
 	})
 	rec = servePost(t, se, "/api/v1/license/renew", "Bearer slicehrnwfailk2", nil,
 		`{"tenant_id":"slicehrnwfail02","key":"OZ-SLICEH-RNWWARN"}`)
-	if rec.Code != http.StatusOK {
-		t.Errorf("renew warning paths: got %d, want 200: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("renew expire/key save failures: got %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	key, _ = app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-RNWWARN")
+	if key.GetString("status") != "unused" {
+		t.Errorf("key consumed on rolled-back renew: %q", key.GetString("status"))
+	}
+	subs, _ := app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tenant_id}", "", 0, 0,
+		map[string]any{"tenant_id": "slicehrnwfail02"})
+	if len(subs) != 1 || subs[0].GetString("status") != "active" {
+		t.Errorf("rolled-back renew left %d subs, want original 1 active", len(subs))
 	}
 }
 
