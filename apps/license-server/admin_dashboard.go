@@ -19,7 +19,6 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -341,10 +340,45 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 		var req renewRequest
 		if e.Request.Body != nil {
 			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-			if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-				// Malformed/oversized body must not silently renew
+			raw, readErr := io.ReadAll(e.Request.Body)
+			if readErr != nil {
+				// Oversized/unreadable body must not silently renew
 				// for the 365-day default.
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			}
+			if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
+				// An empty body or {} is the deliberate 365-day
+				// default. A body carrying an instruction the
+				// struct cannot see must refuse instead of
+				// decoding to the zero value and granting that
+				// default year: a misspelled field name, an
+				// explicit null, days:0, or an empty expires_at
+				// all used to renew +365d. Presence is checked
+				// on the raw object because null and absent
+				// decode identically into the struct.
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+				}
+				for name, value := range fields {
+					if name != "days" && name != "expires_at" {
+						return e.JSON(http.StatusBadRequest, map[string]any{"error": "unknown field in renew body (use days or expires_at)"})
+					}
+					if string(value) == "null" {
+						return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+					}
+				}
+				dec := json.NewDecoder(strings.NewReader(string(raw)))
+				dec.DisallowUnknownFields()
+				if err := dec.Decode(&req); err != nil {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+				}
+				if _, present := fields["days"]; present && req.Days == 0 {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": "days must be between 1 and 3650"})
+				}
+				if _, present := fields["expires_at"]; present && req.ExpiresAt == "" {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be YYYY-MM-DD"})
+				}
 			}
 		}
 		if req.Days < 0 || req.Days > 3650 {
