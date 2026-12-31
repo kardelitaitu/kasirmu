@@ -460,6 +460,9 @@ fn cli3_phc_validation_rejects_shapes_the_verifier_cannot_verify() {
     for ok in [
         real.replacen("$v=19$", "$", 1),
         real.replacen("$m=19456,", "$", 1),
+        // Mutation survivor: v=16 (0x10) is a version the verifier
+        // computes, so creation must accept it; only v=19 was exercised.
+        real.replacen("$v=19$", "$v=16$", 1),
     ] {
         validate_phc_pin_hash(&ok).unwrap_or_else(|e| panic!("'{ok}' still verifies: {e}"));
     }

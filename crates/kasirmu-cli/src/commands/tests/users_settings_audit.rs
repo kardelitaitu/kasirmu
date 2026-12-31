@@ -550,6 +550,74 @@ fn user_update_refuses_blank_or_overlong_username_and_display_name() {
     }
 }
 
+/// Mutation survivors: the update bounds are `> 100` / `> 255`, so values
+/// exactly at the create bounds are accepted. Only overlong values were
+/// pinned, so `>=` mutants refusing the boundary itself survived.
+#[test]
+fn user_update_accepts_username_and_display_name_at_the_length_bounds() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+    let username = "u".repeat(100);
+    let display_name = "d".repeat(255);
+
+    run_user_update(
+        &store,
+        &created.id,
+        Some(&username),
+        Some(&display_name),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let user = store.get_user(&created.id).unwrap().expect("user exists");
+    assert_eq!(user.username, username);
+    assert_eq!(user.display_name, display_name);
+}
+
+/// Mutation survivor: renaming onto another user's username is a conflict
+/// (exit 5), matching create. The pre-check guard was only exercised by
+/// renames to free names, so inverting it (`==` for `!=`) skipped the
+/// check exactly when it mattered and let the raw UNIQUE fault surface.
+#[test]
+fn user_update_rename_onto_another_user_is_a_conflict() {
+    let conn = setup_in_memory_db();
+    let store = make_store(&conn);
+    let created = make_user(&store);
+    let other = store
+        .create_user(
+            "asmith",
+            &kasirmu_core::auth::hash_pin("4321").unwrap(),
+            "Ann Smith",
+            "role-staff",
+        )
+        .expect("create the second user");
+
+    // Case/whitespace variants normalise onto the taken name.
+    let error = run_user_update(&store, &created.id, Some("  ASmith "), None, None, None)
+        .expect_err("renaming onto a taken username must be refused");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Conflict { .. }), "got {cli:?}");
+    assert_eq!(cli.exit_code(), 5);
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().username,
+        "jdoe",
+        "a refused rename writes nothing"
+    );
+    assert_eq!(
+        store.get_user(&other.id).unwrap().unwrap().username,
+        "asmith"
+    );
+
+    // Keeping one's own name (any case) is not a collision.
+    run_user_update(&store, &created.id, Some("JDoe"), None, None, None).unwrap();
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().username,
+        "jdoe"
+    );
+}
+
 #[test]
 fn user_set_pin_stores_a_verifiable_hash_and_never_the_plaintext() {
     let conn = setup_in_memory_db();
@@ -608,6 +676,24 @@ fn user_set_pin_refuses_a_pin_outside_the_length_bounds() {
     let cli = error.downcast::<CliError>().expect("typed CliError");
     assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
     assert_eq!(cli.exit_code(), 4);
+
+    // Mutation survivor: the 64-character ceiling is inclusive. A 65-char
+    // PIN is refused and writes nothing; exactly 64 is accepted.
+    let before = store.get_user(&created.id).unwrap().unwrap().pin_hash;
+    let error = run_user_set_pin(&store, &created.id, &"7".repeat(65)).expect_err("too long");
+    let cli = error.downcast::<CliError>().expect("typed CliError");
+    assert!(matches!(cli, CliError::Validation { field: "pin", .. }));
+    assert_eq!(cli.exit_code(), 4);
+    assert_eq!(
+        store.get_user(&created.id).unwrap().unwrap().pin_hash,
+        before,
+        "a refused PIN writes nothing"
+    );
+
+    let pin64 = "7".repeat(64);
+    run_user_set_pin(&store, &created.id, &pin64).unwrap();
+    let after = store.get_user(&created.id).unwrap().unwrap().pin_hash;
+    assert!(kasirmu_core::auth::verify_pin(&pin64, &after).unwrap());
 }
 
 /// The clap dispatcher itself: every `user` arm must reach its handler.

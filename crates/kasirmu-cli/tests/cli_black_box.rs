@@ -1275,6 +1275,42 @@ fn db_status_applied_never_exceeds_the_registry_total() {
     assert_eq!(migrations["total"], check["total"]);
 }
 
+/// Mutation survivor: `db status` applied is registry-minus-pending. Every
+/// other status fixture is fully migrated (pending 0), where a
+/// `total + pending` mutant reads identically. Drop two ledger rows so
+/// pending is non-zero and the arithmetic is observable; status and
+/// `migrate --check` must still agree.
+#[test]
+fn db_status_applied_is_total_minus_pending_when_migrations_are_pending() {
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute(
+        "DELETE FROM schema_migrations WHERE id IN (SELECT id FROM schema_migrations LIMIT 2)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let check = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&check), 1, "stderr: {}", stderr(&check));
+    let check: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(check["pending"].as_array().unwrap().len(), 2);
+
+    let out = store.run(&["db", "status", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let migrations = &value["migrations"];
+    assert_eq!(migrations["pending"], 2);
+    assert_eq!(
+        migrations["applied"].as_i64().unwrap() + 2,
+        migrations["total"].as_i64().unwrap(),
+        "applied + pending must equal the registry total: {migrations}"
+    );
+    assert_eq!(migrations["applied"], check["applied"]);
+}
+
 #[test]
 fn db_check_is_clean_on_a_migrated_store() {
     let store = Store::new();
@@ -1368,6 +1404,14 @@ fn db_vacuum_is_a_dry_run_until_confirmed() {
     let value: serde_json::Value = serde_json::from_slice(&confirmed.stdout).unwrap();
     assert_eq!(value["confirmed"], true);
     assert!(value["size_after_bytes"].as_i64().unwrap() > 0);
+    // Mutation survivor: reclaimed is before-minus-after, never their sum.
+    let before_bytes = value["size_before_bytes"].as_i64().unwrap();
+    let after_bytes = value["size_after_bytes"].as_i64().unwrap();
+    assert_eq!(
+        value["reclaimed_bytes"].as_i64().unwrap(),
+        before_bytes - after_bytes,
+        "reclaimed must be size_before - size_after: {value}"
+    );
 }
 
 #[test]
@@ -1918,6 +1962,45 @@ fn seeded_admin(store: &Store) -> serde_json::Value {
         .clone()
 }
 
+/// Mutation survivor: the user lane's truncation probe is `rows > limit`.
+/// Product and sale exact-fit pages were pinned, the user twin was not, so
+/// a `>=` mutant reported an exactly-full user page as truncated.
+#[test]
+fn user_list_exactly_full_page_is_not_reported_truncated() {
+    let store = Store::new();
+    assert_eq!(code(&store.run(&["init-db"])), 0);
+
+    // init-db seeds exactly one user: --limit 1 is an exact fit.
+    let exact = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
+    assert_eq!(code(&exact), 0, "stderr: {}", stderr(&exact));
+    let rows: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert!(
+        !stderr(&exact).contains("truncated"),
+        "exactly --limit users exist, so nothing is truncated: {}",
+        stderr(&exact)
+    );
+
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id) \
+         SELECT 'user-second', 'second', pin_hash, 'Second', role_id FROM users LIMIT 1",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let cut = store.run(&["user", "list", "--limit", "1", "--format", "json"]);
+    assert_eq!(code(&cut), 0, "stderr: {}", stderr(&cut));
+    let rows: serde_json::Value = serde_json::from_slice(&cut.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert!(
+        stderr(&cut).contains("truncated to 1 row(s); pass --offset 1 to continue"),
+        "a cut user page must say so: {}",
+        stderr(&cut)
+    );
+}
+
 #[test]
 fn user_update_keeps_omitted_fields_and_can_deactivate() {
     let store = Store::new();
@@ -2163,6 +2246,29 @@ fn audit_list_filters_window_actor_action_and_outcome() {
     let rows: serde_json::Value = serde_json::from_slice(&failure.stdout).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(rows[0]["id"], "aud-4");
+
+    // Mutation survivor: the probe fetches limit + 1 rows, so a cut page
+    // notes the truncation and an exact-fit page does not. Dropping the
+    // +1 kept every row assertion green while the note never fired.
+    let cut = store.run(&["audit", "list", "--limit", "2", "--format", "json"]);
+    assert_eq!(code(&cut), 0, "stderr: {}", stderr(&cut));
+    let rows: serde_json::Value = serde_json::from_slice(&cut.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(
+        stderr(&cut).contains("truncated to 2 row(s); pass --offset 2 to continue"),
+        "a cut audit page must say so: {}",
+        stderr(&cut)
+    );
+
+    let exact = store.run(&["audit", "list", "--limit", "4", "--format", "json"]);
+    assert_eq!(code(&exact), 0, "stderr: {}", stderr(&exact));
+    let rows: serde_json::Value = serde_json::from_slice(&exact.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 4);
+    assert!(
+        !stderr(&exact).contains("truncated"),
+        "an exact-fit audit page is not cut: {}",
+        stderr(&exact)
+    );
 
     let page = store.run(&[
         "audit", "list", "--limit", "2", "--offset", "2", "--format", "json",
