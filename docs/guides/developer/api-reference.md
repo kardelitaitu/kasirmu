@@ -694,7 +694,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 
 ### `commands::product_variants` (5)
 
-Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name/barcode and invalid currency refuse `Invalid` before any write. On create and update, `price_minor` and `currency` must be provided together: exactly one present refuses `Invalid` ("price_minor and currency must be provided together") before any write — on update before the variant lookup, so no other patch field applies either; both absent means no price override on create and price unchanged on update.
+Variant doors are gated on `products:read` (list/get), `products:create`, `products:update`, `products:delete`; blank sku/name, blank or control-carrying barcode, and invalid currency refuse `Invalid` before any write. On create and update, `price_minor` and `currency` must be provided together: exactly one present refuses `Invalid` ("price_minor and currency must be provided together") before any write — on update before the variant lookup, so no other patch field applies either; both absent means no price override on create and price unchanged on update.
 
 - **`create_product_variant_scoped`** [D+T] — Create a product variant (scoped).
 - **`delete_product_variant_scoped`** [D+T] — Scoped variant of `delete_product_variant` (ADR #7).
