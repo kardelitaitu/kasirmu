@@ -173,8 +173,16 @@ func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 // grant on a tenant with no subscription yet) is not a current flow; if it
 // ever becomes one, it is an extension layered on top of this endpoint, not a
 // change to it.
+// Grants is map[string]*bool, not map[string]bool, so the three
+// spellings stay distinguishable: a missing or null grants field
+// decodes to a nil map (no instruction — refused, since treating it
+// as a clear would silently drop an admin's withhold instructions
+// and re-enable the feature), an explicit {} decodes to an empty
+// non-nil map (the deliberate clear), and a null value for one key
+// decodes to a nil *bool (refused, rather than Go's bool decoder
+// silently reading it as a false withhold nobody asked for).
 type SetFeatureGrantsRequest struct {
-	Grants map[string]bool `json:"grants"`
+	Grants map[string]*bool `json:"grants"`
 }
 
 // SetFeatureGrantsResponse is returned on success.
@@ -223,6 +231,12 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
+		if req.Grants == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "grants field is required (send {\"grants\":{}} to clear all grants)",
+			})
+		}
+
 		// Validate the requested keys against the authoritative allowlist.
 		cleaned := make(map[string]bool)
 		for k, v := range req.Grants {
@@ -238,7 +252,12 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 					"error": "unknown feature key: " + k + " (must be one of supports_qris, supports_analytics, supports_loyalty, supports_daily_dashboard, supports_cloud_sync)",
 				})
 			}
-			cleaned[k] = v
+			if v == nil {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "grant value for " + k + " must be true or false, not null",
+				})
+			}
+			cleaned[k] = *v
 		}
 
 		// Serialize on the per-tenant lock the tenant-facing

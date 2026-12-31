@@ -805,3 +805,88 @@ func TestRenew_CopiesFeatureGrantsToNewSubscriptionRow(t *testing.T) {
 		t.Errorf("cloud_sync after renew = %v (present %v), want explicit withhold still grafting", v, ok)
 	}
 }
+
+// TestFeatureGrants_MissingOrNullGrantsRefusedNotClear: an explicit
+// clear is {"grants":{}}. A body with the grants field missing, null, or
+// misspelled ({"grant":...}) carries NO instruction — it must refuse
+// rather than silently clear every grant AND withhold, which would
+// re-enable a feature an admin deliberately turned off. A null value
+// for one key is likewise not a bool instruction: Go's decoder would
+// read it as false (a withhold the admin never asked for).
+func TestFeatureGrants_MissingOrNullGrantsRefusedNotClear(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-missing@test.com")
+	url := "/api/v1/admin/subscriptions/" + subID + "/feature-grants"
+
+	rec := doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key",
+		`{"grants":{"supports_analytics":true,"supports_cloud_sync":false}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seed grants: got %d: %s", rec.Code, rec.Body.String())
+	}
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	seededPayload := sub.GetString("signed_payload")
+
+	for _, tc := range []struct{ name, body string }{
+		{"missing field", `{}`},
+		{"null grants", `{"grants":null}`},
+		{"misspelled field", `{"grant":{"supports_analytics":true}}`},
+		{"null value", `{"grants":{"supports_qris":null}}`},
+	} {
+		rec := doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key", tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d (%s), want 400 refusal, not a silent clear/withhold",
+				tc.name, rec.Code, rec.Body.String())
+		}
+		sub, err := app.FindRecordById("subscriptions", subID)
+		if err != nil {
+			t.Fatalf("find sub after %s: %v", tc.name, err)
+		}
+		raw, _ := json.Marshal(sub.Get("feature_grants"))
+		if !strings.Contains(string(raw), "supports_cloud_sync") {
+			t.Errorf("%s: stored grants = %s, want seeded grant+withhold untouched", tc.name, raw)
+		}
+		if sub.GetString("signed_payload") != seededPayload {
+			t.Errorf("%s: signed_payload changed by refused request", tc.name)
+		}
+	}
+
+	// All-false is a real instruction (withhold everything), distinct
+	// from a clear: it persists and signs explicit false entries.
+	rec = doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key",
+		`{"grants":{"supports_qris":false,"supports_analytics":false,"supports_loyalty":false,"supports_daily_dashboard":false,"supports_cloud_sync":false}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("all-false: got %d: %s", rec.Code, rec.Body.String())
+	}
+	sub, err = app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub after all-false: %v", err)
+	}
+	if !strings.Contains(sub.GetString("signed_payload"), `"supports_qris":false`) {
+		t.Errorf("all-false payload missing explicit withhold: %s", sub.GetString("signed_payload"))
+	}
+	if got := featureGrantsForTenant(app, sub.GetString("tenant_id")); len(got) != len(FeatureGrantKeys) {
+		t.Errorf("all-false reader grants = %v, want every key present", got)
+	}
+
+	// Explicit clear still works: {} is the one spelling that drops
+	// every instruction and returns the tier's own answer.
+	rec = doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key", `{"grants":{}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("explicit clear: got %d: %s", rec.Code, rec.Body.String())
+	}
+	sub, err = app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub after clear: %v", err)
+	}
+	if strings.Contains(sub.GetString("signed_payload"), `"features"`) {
+		t.Errorf("cleared payload still carries features block: %s", sub.GetString("signed_payload"))
+	}
+	if got := featureGrantsForTenant(app, sub.GetString("tenant_id")); got != nil {
+		t.Errorf("cleared reader grants = %v, want nil (no instruction)", got)
+	}
+}
