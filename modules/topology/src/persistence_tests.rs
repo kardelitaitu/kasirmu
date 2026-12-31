@@ -567,3 +567,52 @@ fn semantic_ownership_registry_verdicts_are_exact() {
     assert!(validate_semantic_ownership(&global, &nodes, &wires).is_err());
     validate_semantic_ownership(&store_db, &nodes, &wires).unwrap();
 }
+
+#[test]
+fn stale_expected_revision_conflicts_in_both_directions() {
+    // Manual-mutant survivor (2026-12-31, Agent #3): weakening the
+    // save guard to `expected > current` passed the suite, so a
+    // STALE writer (expected behind current) could silently
+    // overwrite a newer envelope — the lost-update the IMMEDIATE
+    // transaction exists to prevent. Both directions must refuse
+    // with `topology-revision-conflict` and write nothing.
+    let conn = conn();
+    let key = topology_setting_key(Some("main")).unwrap();
+    let node =
+        |id: &str| serde_json::json!({"id": id, "type": "store", "name": id, "x": 0.0, "y": 0.0});
+    let save = |expected: u64, id: &str| {
+        save_topology_json_at_key_with_revision(
+            &conn,
+            vec![node(id)],
+            vec![],
+            &key,
+            &[],
+            Some(expected),
+            None,
+            None,
+            None,
+        )
+    };
+    assert_eq!(save(0, "store-1").unwrap(), 1);
+    let stored = kasirmu_core::Settings::get(&conn, &key).unwrap();
+
+    for stale in [0u64, 2] {
+        let err = save(stale, "store-2").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation { ref code, .. }
+                    if code == "topology-revision-conflict"
+            ),
+            "expected {stale}: {err:?}"
+        );
+        assert_eq!(
+            kasirmu_core::Settings::get(&conn, &key).unwrap(),
+            stored,
+            "a conflicted save must not move the envelope"
+        );
+        assert_eq!(current_topology_revision(&conn, &key).unwrap(), 1);
+    }
+    // The matching expectation still saves and bumps exactly once.
+    assert_eq!(save(1, "store-2").unwrap(), 2);
+}
