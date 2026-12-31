@@ -1429,3 +1429,68 @@ fn mutation_survivor_lexical_shapes_are_decided_correctly() {
             .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
     }
 }
+
+// ── Transaction control is host state, not plugin SQL ──────────────
+
+/// `PluginDb` runs on a connection the host owns, so a plugin that can
+/// issue BEGIN/COMMIT/ROLLBACK/SAVEPOINT controls the host's
+/// transaction: COMMIT publishes a half-finished host write, ROLLBACK
+/// discards it, and a bare BEGIN leaves every later host write
+/// uncommitted inside the plugin's transaction. None of these verbs
+/// name a table, so the prefix scan cannot see them; they must refuse
+/// as statement-initial verbs in any case, stacked or alone, while
+/// the same words as column names, CASE...END, or literal text stay
+/// legitimate.
+#[test]
+fn validate_sql_refuses_transaction_control_verbs() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "BEGIN",
+        "begin immediate",
+        "BEGIN EXCLUSIVE TRANSACTION",
+        "COMMIT",
+        "commit transaction",
+        "END",
+        "ROLLBACK",
+        "rollback to savepoint sp1",
+        "SAVEPOINT sp1",
+        "RELEASE sp1",
+        "release savepoint sp1",
+        "/* c */ BEGIN",
+        "-- c\nROLLBACK",
+        "INSERT INTO plugin_test_items VALUES (1); ROLLBACK",
+        "INSERT INTO plugin_test_items VALUES (1); COMMIT",
+        "SELECT * FROM plugin_test_items; BEGIN",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "transaction control must refuse as PermissionDenied: {sql} -> {err:?}"
+        );
+    }
+    for sql in [
+        "SELECT begin, commit, rollback, savepoint FROM plugin_test_items",
+        "SELECT CASE WHEN id = 1 THEN 'a' ELSE 'b' END FROM plugin_test_items",
+        "INSERT INTO plugin_test_items VALUES ('BEGIN')",
+        "INSERT INTO plugin_test_items VALUES ('x; ROLLBACK')",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
+    }
+
+    // End to end: the stacked form must not run its first statement
+    // either — validation refuses the batch before the engine.
+    let conn = Connection::open_in_memory().unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_test_items (id INTEGER)")
+        .unwrap();
+    let err = db
+        .execute("INSERT INTO plugin_test_items VALUES (1); ROLLBACK")
+        .unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)));
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_test_items")
+            .unwrap(),
+        "[{\"n\":0}]"
+    );
+}
