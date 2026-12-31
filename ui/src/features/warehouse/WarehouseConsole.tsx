@@ -119,6 +119,20 @@ export default function WarehouseConsole() {
   const [scanInput, setScanInput] = useState('');
   const scanInputRef = useRef<HTMLInputElement>(null);
 
+  // Re-entry guard for the three Complete writes (send / transfer receive /
+  // PO receive), shared so only one stock write is ever in flight from this
+  // console. None of their buttons has a busy/disabled state -- the footer
+  // and popup copies stay live for the whole IPC round trip -- so a double
+  // tap dispatched the handler twice. The backend refuses a receive replay
+  // (a full transfer receive lands in received, a PO receive moves the
+  // order out of approved), so the second tap landed in the catch and
+  // toasted a stock-adjust error over a receive that had succeeded, and
+  // both taps raced session.clear(). Send is worse once its destination
+  // picker lands: each dispatch creates a NEW transfer, so a replay would
+  // deduct the source twice. Released in finally so a failed write can be
+  // retried deliberately. Same shape as StockTransfersScreen sendPendingRef.
+  const completePendingRef = useRef(false);
+
   // Popup sessions (F1 receive / F2 send) — persistent, independent state.
   const [receivePopupOpen, setReceivePopupOpen] = useState(false);
   const [sendPopupOpen, setSendPopupOpen] = useState(false);
@@ -237,6 +251,8 @@ export default function WarehouseConsole() {
   // ── Complete SEND ──────────────────────────────────────────────────
   const completeSend = useCallback(async () => {
     if (!sessionToken || session.isEmpty || !session.destinationLocationId) return;
+    if (completePendingRef.current) return;
+    completePendingRef.current = true;
     try {
       const created = await createStockTransfer(
         sessionToken,
@@ -269,12 +285,16 @@ export default function WarehouseConsole() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       addToast({ type: 'error', message: l10nErrorMessage(err, l10n, 'warehouse-adjust-error') });
+    } finally {
+      completePendingRef.current = false;
     }
   }, [sessionToken, session, locationId, l10n, addToast]);
 
   // ── Complete RECEIVE (transfer) ────────────────────────────────────
   const completeReceive = useCallback(async () => {
     if (!sessionToken || session.isEmpty || !session.transferId) return;
+    if (completePendingRef.current) return;
+    completePendingRef.current = true;
     try {
       const receivedLines: ReceivedLineInput[] = session.lines
         .filter((l) => l.transferLineId)
@@ -295,6 +315,8 @@ export default function WarehouseConsole() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       addToast({ type: 'error', message: l10nErrorMessage(err, l10n, 'warehouse-adjust-error') });
+    } finally {
+      completePendingRef.current = false;
     }
   }, [sessionToken, session, l10n, addToast]);
 
@@ -428,6 +450,8 @@ export default function WarehouseConsole() {
 
   const completeReceivePo = useCallback(async () => {
     if (!sessionToken || session.isEmpty || !session.poId) return;
+    if (completePendingRef.current) return;
+    completePendingRef.current = true;
     try {
       const input = session.lines
         .filter((l) => l.poLineId)
@@ -450,6 +474,8 @@ export default function WarehouseConsole() {
       setRefreshKey((k) => k + 1);
     } catch (err) {
       addToast({ type: 'error', message: l10nErrorMessage(err, l10n, 'warehouse-adjust-error') });
+    } finally {
+      completePendingRef.current = false;
     }
   }, [sessionToken, session, l10n, addToast]);
 

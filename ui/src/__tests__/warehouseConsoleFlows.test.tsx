@@ -12,7 +12,7 @@
 // of these cases is that those two agree with the screen.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
@@ -610,5 +610,85 @@ describe('WarehouseConsole chrome: grid, popups, dialogs, shell split', () => {
     await userEvent.click(screen.getByText('Receive from purchase order'));
     expect(apiMocks.listPos).not.toHaveBeenCalled();
     expect(screen.getByText('No approved purchase orders')).toBeInTheDocument();
+  });
+
+  it("receives a transfer once for a double tap while the first receive is in flight", async () => {
+    // Neither Complete Receive button (session footer, receive popup) has a
+    // busy/disabled state and the handler had no synchronous guard, so the
+    // button stayed live for the whole IPC round trip. The backend refuses
+    // the replay (receive_transfer only accepts in_transit/received_partial,
+    // and a full receive lands in received), so the second tap landed in
+    // the catch and toasted Failed to adjust stock over a receive that had
+    // succeeded -- and both taps raced session.clear().
+    apiMocks.inTransit.mockResolvedValue([TRANSFER]);
+    let rejectReceive: ((e: Error) => void) | undefined;
+    apiMocks.receiveTransfer.mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectReceive = reject; }),
+    );
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText("Receive from transfer"));
+    await userEvent.click(await screen.findByText(/TR-001/));
+    const popup = document.querySelector(".warehouse-popup") as HTMLElement;
+    const complete = within(popup).getByRole("button", { name: /Complete Receive/ });
+
+    await act(async () => {
+      fireEvent.click(complete);
+      fireEvent.click(complete);
+    });
+    expect(
+      apiMocks.receiveTransfer.mock.calls.length,
+      "a double tap on Complete Receive received the transfer twice; the " +
+        "backend refuses the replay, so the operator gets a stock-adjust " +
+        "error toast over a receive that succeeded",
+    ).toBe(1);
+
+    // The guard releases when the write settles, even on failure: the
+    // session survives a refused receive and a deliberate retry must reach
+    // the handler again, not be swallowed by a latched ref.
+    await act(async () => { rejectReceive?.(new Error("boom")); });
+    await waitFor(() => expect(apiMocks.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "error" }),
+    ));
+    apiMocks.receiveTransfer.mockResolvedValue({ transfer_number: "TR-001" });
+    await userEvent.click(within(popup).getByRole("button", { name: /Complete Receive/ }));
+    await waitFor(() => expect(apiMocks.receiveTransfer).toHaveBeenCalledTimes(2));
+  });
+
+  it("receives a purchase order once for a double tap while the first receive is in flight", async () => {
+    // Same unguarded shape as the transfer receive above. The backend
+    // refuses the replay (receive_purchase_order_with_lines only accepts an
+    // approved order; the first receive moves it to received), so the
+    // second tap toasted an error over stock that had already landed.
+    apiMocks.listPos.mockResolvedValue([PO]);
+    let releaseReceive: ((v: unknown) => void) | undefined;
+    apiMocks.receivePo.mockImplementation(
+      () => new Promise((resolve) => { releaseReceive = resolve; }),
+    );
+    renderConsole();
+    await bindLocation();
+    await userEvent.click(fn(/Receive/));
+    await userEvent.click(await screen.findByText("Receive from purchase order"));
+    await userEvent.click(await screen.findByText(/PO-100/));
+    const popup = document.querySelector(".warehouse-popup") as HTMLElement;
+    const complete = within(popup).getByRole("button", { name: /Complete Receive/ });
+
+    await act(async () => {
+      fireEvent.click(complete);
+      fireEvent.click(complete);
+    });
+    expect(
+      apiMocks.receivePo.mock.calls.length,
+      "a double tap on Complete Receive received the purchase order twice; " +
+        "the backend refuses the replay, so the operator gets a stock-adjust " +
+        "error toast over a receive that succeeded",
+    ).toBe(1);
+
+    await act(async () => { releaseReceive?.({ po_number: "PO-100" }); });
+    await waitFor(() => expect(apiMocks.addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "success" }),
+    ));
+    expect(apiMocks.receivePo).toHaveBeenCalledTimes(1);
   });
 });
