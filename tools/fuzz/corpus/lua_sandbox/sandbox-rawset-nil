@@ -1,0 +1,2 @@
+marker = (rawset == nil) and 1 or 0
+-- sandbox probe 7 padding: seed length selects its sandbox probe, do not trim xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

@@ -1,0 +1,2 @@
+marker = (_G.io == nil and _G.os.execute == nil and _G.load == nil) and 1 or 0
+-- sandbox probe 22 padding: seed length selects its sandbox probe, do not trim xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
