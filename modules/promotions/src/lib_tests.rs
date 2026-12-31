@@ -213,3 +213,29 @@ fn seeded_lifecycle_sequence_never_fails_or_mutates_identity() {
         );
     }
 }
+
+/// Display is the operator-facing contract of this error type, mirroring
+/// the identical `Db`/`NotFound`/`Validation` shape in the giftcards
+/// module: a swapped field/message or entity/id rendering would survive
+/// the substring assertions above (both halves are still present, just
+/// transposed, so a refusal could read as though the message were the
+/// field), so pin the whole rendering of every variant.
+#[test]
+fn error_display_formats_are_exact() {
+    assert_eq!(
+        PromotionsError::validation("discount_bps", "must be between 0 and 10000").to_string(),
+        "validation error on discount_bps: must be between 0 and 10000"
+    );
+    assert_eq!(
+        PromotionsError::NotFound {
+            entity: "promotion",
+            id: "promo-42".into(),
+        }
+        .to_string(),
+        "not found: promotion promo-42"
+    );
+    assert_eq!(
+        PromotionsError::from(rusqlite::Error::QueryReturnedNoRows).to_string(),
+        format!("database error: {}", rusqlite::Error::QueryReturnedNoRows)
+    );
+}
