@@ -157,7 +157,7 @@ into:
 - **The shop already has a LAN channel, and it is not this.** Terminals talk over
   `kasirmu-lan`: Noise XXpsk3 (`Noise_XXpsk3_25519_ChaChaPoly_SHA256`,
   `crates/kasirmu-lan/src/noise.rs:71`) on port 9180
-  (`apps/desktop-tauri/src/setup_lan.rs:888,907`), where the PSK is the shop boundary and
+  (`apps/desktop-tauri/src/setup_lan.rs:1144,1163`), where the PSK is the shop boundary and
   identity inside it is asserted-then-bound (ADR-85 D1–D4). That channel carries leases,
   KDS and delta broadcast between the shop's own terminals. An integration host is not a
   terminal, must never hold the shop PSK, and gains nothing from asserted identity; the
