@@ -1080,3 +1080,64 @@ fn non_integer_stored_balance_propagates_as_error() {
         "huge REAL current balance must error, not saturate to i64::MAX"
     );
 }
+
+// ── Mutation pin: identity is byte-exact, never NUL-truncated ──────────
+//
+// The exact-identity pins above cover blank, padded, case, wildcard and
+// row-id probes, but none carries an embedded NUL. A lookup that treated
+// the presented identity as a C string (truncating at the first NUL, as
+// a CString/FFI-shaped refactor would) passed every existing test, yet
+// it widens a bearer credential: presenting "GC-NUL\0junk" — a number
+// the issuer never issued — would resolve the real card's spendable
+// balance, and a customer probe with a NUL suffix would resolve another
+// holder's points. Identity comparison must stay byte-exact over the
+// whole string: the NUL-bearing twin row resolves only to itself, and
+// NUL-suffixed probes of the plain row resolve to nothing.
+
+#[test]
+fn nul_suffix_never_truncates_identity_to_the_real_row() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-nul", "Plain");
+    seed_customer(&conn, "cust-nul\u{0}twin", "Nul Twin");
+    seed_loyalty_account(&conn, "acct-nul", "cust-nul", 1_111, 1_111);
+    seed_loyalty_account(&conn, "acct-nul-twin", "cust-nul\u{0}twin", 2_222, 2_222);
+    seed_gift_card(&conn, "gc-nul", "GC-NUL", 11_100, "IDR");
+    seed_gift_card(&conn, "gc-nul-twin", "GC-NUL\u{0}TWIN", 22_200, "IDR");
+
+    let repo = LoyaltyRepository::new(&conn);
+
+    // Each stored identity resolves to its own balance, byte-exact.
+    let plain = repo.get_account_by_customer("cust-nul").unwrap().unwrap();
+    assert_eq!(plain.id, "acct-nul");
+    assert_eq!(plain.points, 1_111);
+    let twin = repo
+        .get_account_by_customer("cust-nul\u{0}twin")
+        .unwrap()
+        .unwrap();
+    assert_eq!(twin.id, "acct-nul-twin");
+    assert_eq!(twin.points, 2_222);
+    let card = repo.get_gift_card_by_number("GC-NUL").unwrap().unwrap();
+    assert_eq!(card.id, "gc-nul");
+    assert_eq!(card.current_balance_minor, 11_100);
+    let card_twin = repo
+        .get_gift_card_by_number("GC-NUL\u{0}TWIN")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card_twin.id, "gc-nul-twin");
+    assert_eq!(card_twin.current_balance_minor, 22_200);
+
+    // A NUL suffix on the plain identity is a different, unissued
+    // identity: it must not truncate onto the plain row's balance.
+    for probe in ["cust-nul\u{0}", "cust-nul\u{0}junk"] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "NUL-suffixed probe {probe:?} must not resolve the plain account"
+        );
+    }
+    for probe in ["GC-NUL\u{0}", "GC-NUL\u{0}junk"] {
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "NUL-suffixed probe {probe:?} must not resolve the plain gift card"
+        );
+    }
+}
