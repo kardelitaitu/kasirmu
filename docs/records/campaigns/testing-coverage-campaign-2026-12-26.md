@@ -20807,3 +20807,20 @@ Pair on `kasirmu-mobile` from a `git archive` snapshot of `4eeb19a59` (`worktree
 **The floor is taken from the CI shape, not the friendliest reading.** CI instruments every target; `--all-targets` on the same crate reads **7974/10665 = 74.768%** — 169 more instrumented lines from the shell `main.rs`, almost all dark. So the floor is `74.768 − 2.0 = 72.768 → 72.7`, not the `74.0` the lib pair alone would justify. Block `_ratchet_mobile_2026_12_31`; the prior 60.9 was a workspace-era reading about 15 points under the measured figure.
 
 **Board after this round:** `kasirmu-mobile` floor 72.7 against 74.77 measured; `kasirmu-app` 89.3 against 91.39–91.52. The tablet is now the campaign target, with ~25% dark and its largest files `commands/updater.rs` (280 dark), `setup_lan.rs` (222), `commands/products.rs` (123), `commands/sync.rs` (92), `commands/fiscal.rs` (92).
+
+## Round 452 — the tablet shims the suite never called (2026-12-31)
+
+Two tablet command files sat at **0%** behind suites that do not call commands. The pattern is the one the desktop shell hit twice: a store-level or wire-shape suite sitting beside a shim looks like coverage in `ls` and measures zero.
+
+| File | Before | After | Suite | Commit |
+|---|---|---|---|---|
+| `commands/fiscal.rs` | 0/92 (0.00%) | **85/92 = 92.39%** | 4/4 green | `9d12cf216` |
+| `commands/legal_entities.rs` | 0/47 (0.00%) | **43/47 = 91.49%** | 2/2 green | `86efcc79a` |
+
+Both pairs are same-filter (`-- 'commands::fiscal'`, `-- 'commands::legal_entities'`), each side preceded by `cargo llvm-cov clean --profraw-only`. The remaining dark lines in both files are `#[tauri::command]` decorators and signature continuations.
+
+**Porting note that repeats.** The tablet test files are `#[path]` sibling modules, so a ported block cannot reuse `use super::*` from the file above it — it lives in a nested `mod doors` that imports through `crate::commands::<module>::*`. The desktop fiscal suite transferred unchanged once that shell was written, which means the two shells now assert the same seven fiscal doors field for field.
+
+**Two fixture traps banked.** (a) `git checkout -- <test file>` before a before/after pair and copy the working file back afterwards — the pair harness must own exactly one file, or a failed run leaves the suite reverted (the round-185 lesson, now standard). (b) A `tempdir()` guard cannot outlive the mock runtime reliably; `tempdir().keep()` gives the manager a path that is not removed mid-test, which is what the fiscal fixture does and the legal-entity fixture now does too.
+
+**Foreign drift banked in the same commit as the fiscal suite:** `scripts/db/write-transactions-baseline.json` re-keyed `platform/sync/src/queue.rs:260:.execute` → `:289:.execute` after another lane grew `fn mark_failed` above it. The commit was blocked three times by that census before the re-key; the gate reads the working tree, the hook grades the commit tree, and only the baseline key links the two.
