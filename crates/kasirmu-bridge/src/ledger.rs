@@ -103,16 +103,16 @@ pub struct LedgerMappingDto {
 /// The stored purpose and tender method for one typed mapping key.
 fn key_parts(key: &LedgerMappingKey) -> (String, String) {
     match key {
-        LedgerMappingKey::Revenue => ("revenue".to_string(), String::new()),
-        LedgerMappingKey::Returns => ("returns".to_string(), String::new()),
+        LedgerMappingKey::Revenue => ("revenue".to_string(), String::default()),
+        LedgerMappingKey::Returns => ("returns".to_string(), String::default()),
         LedgerMappingKey::Tender(method) => ("tender".to_string(), method.clone()),
-        LedgerMappingKey::PayoutExpense => ("expense".to_string(), String::new()),
-        LedgerMappingKey::PayoutCash => ("cash".to_string(), String::new()),
-        LedgerMappingKey::ReceivableAccount => ("receivable".to_string(), String::new()),
-        LedgerMappingKey::PayableAccount => ("payable".to_string(), String::new()),
-        LedgerMappingKey::Cogs => ("cogs".to_string(), String::new()),
-        LedgerMappingKey::Inventory => ("inventory".to_string(), String::new()),
-        LedgerMappingKey::TaxPayable => ("tax".to_string(), String::new()),
+        LedgerMappingKey::PayoutExpense => ("expense".to_string(), String::default()),
+        LedgerMappingKey::PayoutCash => ("cash".to_string(), String::default()),
+        LedgerMappingKey::ReceivableAccount => ("receivable".to_string(), String::default()),
+        LedgerMappingKey::PayableAccount => ("payable".to_string(), String::default()),
+        LedgerMappingKey::Cogs => ("cogs".to_string(), String::default()),
+        LedgerMappingKey::Inventory => ("inventory".to_string(), String::default()),
+        LedgerMappingKey::TaxPayable => ("tax".to_string(), String::default()),
     }
 }
 
