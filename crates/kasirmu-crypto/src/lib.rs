@@ -1997,15 +1997,13 @@ fn looks_like_corrupted_envelope(value: &str) -> bool {
     // Merged form: the brand/version separator itself was corrupted or
     // deleted, leaving <brand><version>.<key-id>.<payload> in three
     // segments. Judge the alphanumeric skeleton of the head segment: a
-    // version tail ("…v<digits>") behind a stem of at least three.
+    // version tail behind a stem of at least three, held to the same bar
+    // as the window form's version segment — a `v` segment of at most
+    // four characters, digits or not ("…v2", "…v2x", "…vx", "…v").
     if parts.len() == 3 && key_id_shape(parts[1]) && looks_like_v1_ciphertext(parts[2]) {
         let head: Vec<u8> = parts[0].bytes().filter(u8::is_ascii_alphanumeric).collect();
         for (index, byte) in head.iter().enumerate() {
-            if *byte == b'v'
-                && index >= 3
-                && index + 1 < head.len()
-                && head[index + 1..].iter().all(u8::is_ascii_digit)
-            {
+            if *byte == b'v' && index >= 3 && head.len() - index <= 4 {
                 return true;
             }
         }
