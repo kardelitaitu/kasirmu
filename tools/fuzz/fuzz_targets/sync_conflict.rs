@@ -77,6 +77,25 @@
 //! duplicates (flat, nested, negative-zero, in `extra`) collapsing
 //! and near-miss quantities staying distinct.
 //!
+//! Strengthened 2026-12-31 (later run): the stock winner was checked
+//! field by field, so a field added to `OfflineQueueItem` tomorrow
+//! would be laundered unchecked until someone remembered to extend
+//! the list — the winner is now compared whole against the local
+//! item with only payload/retry/`v`/`last_error`/`synced_at`/id
+//! overridden, so any new field defaults to expecting the local
+//! value. Fresh-id checks only proved distinctness from the two
+//! inputs, so a deterministic derived id (local id plus a suffix, a
+//! payload hash) would have passed while colliding with the winner
+//! row of a repeat merge of the same pair (crash retry, second
+//! replica); a repeat merge must now mint a different id and
+//! otherwise reproduce the winner exactly. Replicas that merged in
+//! opposite orders and then merge each other's winners must absorb
+//! to the reference envelope with the local winner's metadata
+//! (cross-winner convergence), a state pairwise checks never
+//! present. Corpus seeds are byte-exact inputs, so the corpus now
+//! carries the same `-text` gitattribute as `sku_parse`: a CR-bearing
+//! seed must not be silently LF-normalised on commit.
+//!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
 //!
@@ -651,40 +670,27 @@ fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
         expected_stock_payload(local, remote),
         "stock winner must carry every distinct leaf delta exactly once, in order"
     );
-    assert_eq!(stock.winner.action, local.action, "stock: local action");
+    // Whole winner, not a field list: the merged item is the local
+    // item with payload, retry/`v` maxima, local-preferred
+    // `last_error`, cleared `synced_at` and a fresh id. Comparing
+    // whole means a field added to `OfflineQueueItem` later is
+    // expected to carry the local value until the contract says
+    // otherwise, instead of passing laundered because nobody
+    // extended a field list here.
+    let mut expected_winner = local.clone();
+    expected_winner.payload = expected_stock_payload(local, remote);
+    expected_winner.retry_count = local.retry_count.max(remote.retry_count);
+    expected_winner.v = local.v.max(remote.v);
+    expected_winner.last_error = local
+        .last_error
+        .clone()
+        .or_else(|| remote.last_error.clone());
+    expected_winner.synced_at = None;
+    expected_winner.id = stock.winner.id.clone();
     assert_eq!(
-        stock.winner.retry_count,
-        local.retry_count.max(remote.retry_count),
-        "stock: retry_count is the max"
+        stock.winner, expected_winner,
+        "stock: winner must be exactly the local item with merged payload/metadata"
     );
-    assert_eq!(stock.winner.v, local.v.max(remote.v), "stock: v is the max");
-    assert_eq!(
-        stock.winner.last_error,
-        local
-            .last_error
-            .clone()
-            .or_else(|| remote.last_error.clone()),
-        "stock: last_error prefers local"
-    );
-    assert_eq!(stock.winner.status, local.status, "stock: local status");
-    assert_eq!(
-        stock.winner.created_at, local.created_at,
-        "stock: local created_at"
-    );
-    assert_eq!(stock.winner.synced_at, None, "stock: never pre-synced");
-    assert_eq!(
-        stock.winner.tenant_id, local.tenant_id,
-        "stock: local tenant"
-    );
-    assert_eq!(
-        stock.winner.priority, local.priority,
-        "stock: local priority"
-    );
-    assert_eq!(
-        stock.winner.origin_terminal_id, local.origin_terminal_id,
-        "stock: local origin"
-    );
-    assert_eq!(stock.winner.sale_id, local.sale_id, "stock: local sale_id");
     assert!(!stock.winner.id.is_empty(), "stock: fresh id present");
     assert_ne!(
         stock.winner.id, local.id,
@@ -693,6 +699,24 @@ fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     assert_ne!(
         stock.winner.id, remote.id,
         "stock: winner id must not reuse the remote row id"
+    );
+    // Fresh per merge, not merely distinct from the inputs: a
+    // deterministic derived id (local id plus a suffix, a payload
+    // hash) is distinct from both inputs yet collides with the
+    // winner row a repeat merge of the same pair inserts (crash
+    // retry, a second replica merging the same conflict). The
+    // repeat must mint a different id and otherwise reproduce the
+    // winner exactly — merge determinism aside from the id.
+    let repeated = resolve_stock_crdt(local, remote);
+    assert_ne!(
+        repeated.winner.id, stock.winner.id,
+        "stock: repeat merge must mint a fresh winner id, not a derived one"
+    );
+    let mut repeated_winner = repeated.winner.clone();
+    repeated_winner.id = stock.winner.id.clone();
+    assert_eq!(
+        repeated_winner, stock.winner,
+        "stock: repeat merge must reproduce the winner (fresh id aside)"
     );
 
     // Convergence: merging in the opposite order carries the same
@@ -705,6 +729,45 @@ fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     assert_eq!(
         leaves, swapped_leaves,
         "stock merge must converge to the same delta multiset either order"
+    );
+
+    // Cross-winner convergence: two replicas that merged in opposite
+    // orders, then merge each other's winners, must absorb to
+    // exactly the reference envelope of the two winners and keep
+    // the local winner's metadata (retry/`v` maxima and
+    // local-preferred `last_error` already agree between the
+    // winners, so nothing may drift). Pairwise checks never present
+    // two merged envelopes with winner metadata as the pair.
+    let cross = resolve_stock_crdt(&stock.winner, &swapped.winner);
+    assert_eq!(
+        cross.local.as_ref(),
+        Some(&stock.winner),
+        "cross: local echo"
+    );
+    assert_eq!(
+        cross.remote.as_ref(),
+        Some(&swapped.winner),
+        "cross: remote echo"
+    );
+    assert_eq!(
+        cross.winner.payload,
+        expected_stock_payload(&stock.winner, &swapped.winner),
+        "cross-winner merge must reproduce the reference envelope"
+    );
+    let mut cross_winner = cross.winner.clone();
+    cross_winner.id = stock.winner.id.clone();
+    cross_winner.payload = stock.winner.payload.clone();
+    assert_eq!(
+        cross_winner, stock.winner,
+        "cross-winner metadata must equal the local winner (fresh id and payload aside)"
+    );
+    assert_ne!(
+        cross.winner.id, stock.winner.id,
+        "cross: winner id must be fresh"
+    );
+    assert_ne!(
+        cross.winner.id, swapped.winner.id,
+        "cross: winner id must not reuse the swapped winner row id"
     );
 
     // No-growth over repeated self-merges, NOT string equality: a
@@ -814,6 +877,10 @@ fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
         assert_ne!(
             resolved.winner.id, remote.id,
             "stock dispatch: winner id must not reuse the remote row id"
+        );
+        assert_ne!(
+            resolved.winner.id, stock.winner.id,
+            "stock dispatch: winner id must be fresh per merge, not derived"
         );
     } else {
         let expected = if local.action.starts_with("sale.")
