@@ -2376,3 +2376,61 @@ fn rate_bound_boundary_sweep_refuses_outside_and_displays_exactly_inside() {
     );
     prop_assert_invariants(&conn, "boundary sweep");
 }
+
+/// The refusal MESSAGE names the garbled field, not a constant: the
+/// operator reads the message, so a blank `location_id` whose
+/// message blames `legal_entity_id` (or a garbled `category_id`
+/// whose message blames `id`) sends them to a field they filled in
+/// correctly while the garbled field goes unnamed — the exact
+/// misdirection `scoped_scope`'s blank-first ordering exists to
+/// prevent. Mutation round 2027-01-01 (agent3 slice C): replacing
+/// the interpolated field in both refusal messages with a constant
+/// survived — every earlier fixture asserted the typed `field`
+/// variant and a message substring, never that the message itself
+/// names the same field.
+#[test]
+fn refusal_messages_name_the_garbled_field_not_a_constant() {
+    let message_of = |err: CoreError| match err {
+        CoreError::Validation { field, message } => (field, message),
+        other => panic!("expected Validation, got {other:?}"),
+    };
+
+    let (field, message) = message_of(scoped_scope(Some("ent-1"), Some("")).unwrap_err());
+    assert_eq!(field, "location_id");
+    assert!(
+        message.starts_with("location_id must not be empty"),
+        "blank-location message must name location_id: {message}"
+    );
+
+    let (field, message) = message_of(scoped_scope(Some(""), Some("default")).unwrap_err());
+    assert_eq!(field, "legal_entity_id");
+    assert!(
+        message.starts_with("legal_entity_id must not be empty"),
+        "blank-entity message must name legal_entity_id: {message}"
+    );
+
+    let conn = temp_conn();
+    let (field, message) = message_of(
+        run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: " cat-1".into(),
+                tax_rate_ids: vec![],
+            },
+        )
+        .unwrap_err(),
+    );
+    assert_eq!(field, "category_id");
+    assert!(
+        message.starts_with("category_id must not be blank"),
+        "garbled-category message must name category_id: {message}"
+    );
+
+    let (field, message) =
+        message_of(run_list_tax_rate_rounding_modes(&conn, &[" r-1"]).unwrap_err());
+    assert_eq!(field, "rate_ids");
+    assert!(
+        message.starts_with("rate_ids must not be blank"),
+        "garbled-batch message must name rate_ids: {message}"
+    );
+}
