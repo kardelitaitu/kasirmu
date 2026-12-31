@@ -1858,3 +1858,100 @@ fn unicode_expansion_never_aliases_an_exchange_rate_pair() {
         "pair listing by expansion spelling must not alias the SSP pair"
     );
 }
+
+#[test]
+fn legacy_non_positive_stored_rates_are_never_returned_as_usable() {
+    // Write paths refuse rate_millionths <= 0, but the schema column is
+    // `INTEGER NOT NULL DEFAULT 0` with no CHECK, so a legacy/foreign
+    // writer can leave a zero or negative row behind. Every read path
+    // used to return such a row verbatim: get_latest would hand a
+    // converter a zero rate (money converts to nothing) or a negative
+    // one, and the list paths disagreed with nothing -- they all
+    // surfaced it. A non-positive stored row must be treated as
+    // absent everywhere, falling back to the newest valid rate.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-01-01")
+        .unwrap();
+    // Legacy rows seeded directly, bypassing create validation: a
+    // zero rate newer than the valid USD->EUR rate, a pair whose only
+    // row is negative, and a future zero ahead of a valid future rate.
+    for (id, from, to, rate, date) in [
+        ("legacy-zero", "USD", "EUR", 0_i64, "2026-02-01"),
+        ("legacy-negative", "EUR", "JPY", -500_000, "2026-01-15"),
+        ("legacy-future-zero", "USD", "JPY", 0, "2026-03-01"),
+    ] {
+        conn.execute(
+            "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+             VALUES (?1, ?2, ?3, ?4, 'legacy', ?5)",
+            rusqlite::params![id, from, to, rate, date],
+        )
+        .unwrap();
+    }
+    repo.create_exchange_rate("USD", "JPY", 149_500_000, "ecb", "2026-04-01")
+        .unwrap();
+
+    // get_latest: newest stored row is the zero, but the valid older
+    // rate is the current usable one.
+    let got = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-02-15")
+        .unwrap()
+        .expect("valid older rate must still be selected");
+    assert_eq!(
+        (got.effective_date.as_str(), got.rate_millionths),
+        ("2026-01-01", 900_000),
+        "zero stored rate must not shadow the valid rate"
+    );
+    // A pair with only a negative row has no usable rate at all.
+    assert!(
+        repo.get_latest_exchange_rate("EUR", "JPY", "2026-02-15")
+            .unwrap()
+            .is_none(),
+        "negative-only pair must read as absent, not as a usable rate"
+    );
+    // Forward-looking fallback skips the future zero too.
+    let fwd = repo
+        .get_latest_exchange_rate("USD", "JPY", "2026-02-15")
+        .unwrap()
+        .expect("valid future rate must be selected");
+    assert_eq!(
+        (fwd.effective_date.as_str(), fwd.rate_millionths),
+        ("2026-04-01", 149_500_000),
+        "forward fallback must skip the zero stored rate"
+    );
+
+    // Twin agreement: no list path surfaces a non-positive row, and
+    // list_latest still reports the pair's newest *valid* rate.
+    for rows in [
+        repo.list_exchange_rates().unwrap(),
+        repo.list_latest_exchange_rates().unwrap(),
+        repo.list_exchange_rates_for_pair("USD", "EUR").unwrap(),
+    ] {
+        assert!(
+            rows.iter().all(|r| r.rate_millionths > 0),
+            "list paths must never return a non-positive rate: {rows:?}"
+        );
+    }
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    let eur = latest
+        .iter()
+        .find(|r| r.from_currency == "USD" && r.to_currency == "EUR")
+        .expect("USD->EUR pair must remain listed via its valid rate");
+    assert_eq!(eur.rate_millionths, 900_000);
+    assert!(
+        !latest
+            .iter()
+            .any(|r| r.from_currency == "EUR" && r.to_currency == "JPY"),
+        "negative-only pair must not appear in latest rates"
+    );
+    assert_eq!(
+        repo.list_exchange_rates_for_pair("EUR", "JPY")
+            .unwrap()
+            .len(),
+        0,
+        "pair listing must treat the negative row as absent"
+    );
+}

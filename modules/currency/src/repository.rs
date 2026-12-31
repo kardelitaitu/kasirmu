@@ -129,6 +129,12 @@ impl<'a> CurrencyRepository<'a> {
     ///
     /// Prevents unbounded memory growth when long-lived stores accumulate
     /// thousands of daily rate changes. Ordered newest first.
+    ///
+    /// Non-positive stored rows are treated as absent on every read
+    /// path in this repository: writes refuse `rate_millionths <= 0`,
+    /// but the schema column defaults to 0 with no CHECK, so a
+    /// legacy/foreign row can hold one -- returning it would hand a
+    /// converter a zero or negative rate and convert money wrongly.
     pub fn list_exchange_rates_bounded(
         &self,
         limit: u32,
@@ -137,6 +143,7 @@ impl<'a> CurrencyRepository<'a> {
         let mut stmt = self.conn.prepare(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
+             WHERE rate_millionths > 0
              ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC
              LIMIT ?1",
         )?;
@@ -177,6 +184,7 @@ impl<'a> CurrencyRepository<'a> {
                  SELECT e2.id FROM exchange_rates e2
                  WHERE e2.from_currency = er.from_currency
                    AND e2.to_currency = er.to_currency
+                   AND e2.rate_millionths > 0
                  ORDER BY e2.effective_date DESC, e2.created_at DESC, e2.rowid DESC
                  LIMIT 1
              )
@@ -215,7 +223,7 @@ impl<'a> CurrencyRepository<'a> {
         let mut stmt = self.conn.prepare(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
-             WHERE from_currency = ?1 AND to_currency = ?2
+             WHERE from_currency = ?1 AND to_currency = ?2 AND rate_millionths > 0
              ORDER BY effective_date DESC, created_at DESC",
         )?;
         let rows = stmt.query_map(rusqlite::params![from_currency, to_currency], |row| {
@@ -257,6 +265,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
              WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date <= ?3
+               AND rate_millionths > 0
              ORDER BY effective_date DESC, created_at DESC
              LIMIT 1",
             rusqlite::params![from_currency, to_currency, as_of_date],
@@ -283,6 +292,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
              WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date > ?3
+               AND rate_millionths > 0
              ORDER BY effective_date ASC, created_at ASC
              LIMIT 1",
             rusqlite::params![from_currency, to_currency, as_of_date],
