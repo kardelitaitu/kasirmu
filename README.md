@@ -148,15 +148,18 @@ journals, reversals, trial balance, account balances, statements incl.
 opening balances, account hierarchy, and income statement / balance sheet /
 cash flow queries in `kasirmu-core`), a seedable standard 16-account
 chart, persisted account mappings, a Settings → General Ledger screen
-(seed, mappings, trial balance, income statement and balance sheet), and opt-in automated sale posting have
+(seed, mappings, trial balance, income statement, balance sheet, and
+journal list/detail/reversal), and opt-in automated sale posting have
 landed. Posting is off until an active revenue mapping exists; then a
 completed sale writes a balanced journal (debit each tender account,
-credit revenue for the gross total — no tax/COGS split yet) and a
+credit revenue — gross, or total − tax when an active tax mapping splits
+recorded tax to tax payable; an active COGS+inventory mapping pair adds
+the cost pair, and exactly one of that pair active refuses the sale) and a
 missing tender mapping rolls the sale back. Automated cash-payout posting
 (opt-in expense+cash mapping pair) and receivable/payable settlement
 posting (opt-in control mapping, fail-closed on a missing tender
 mapping) have also landed; automated refund/void posting and any ledger
-API surface have not.
+HTTP API surface have not.
 
 ### Transparent gap disclosure (v0.0.44 in development; v0.0.43 latest published)
 
@@ -182,9 +185,10 @@ API surface have not.
   SQLite + Postgres-mirrored schema). Nothing posts until the merchant
   seeds the chart and activates the relevant mappings in Settings →
   General Ledger (revenue for sales, expense+cash for cash payouts,
-  receivable/payable control for settlements); refunds and voids do not
+  receivable/payable control for settlements, COGS+inventory as a pair
+  and tax for the sale split); refunds and voids do not
   post automatically yet, the income statement and balance sheet have a
-  screen but cash flow does not, and there is no ledger API surface.
+  screen but cash flow does not, and there is no ledger HTTP API surface.
 - **Payments in progress:** QRIS (static and dynamic) works today, free on
   every plan including Free. In-store Midtrans e-wallet/cards (Plus+) and
   Stripe cards (Pro+) are not live yet — webhook hardening has landed,
