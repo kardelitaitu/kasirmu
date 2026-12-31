@@ -336,8 +336,10 @@ impl LruTracker {
     }
 
     /// Evict least-recently-used files until the total is within budget.
-    /// Returns the hashes that should be deleted from disk.
-    pub fn evict(&mut self) -> Vec<String> {
+    /// Returns the `(hash, size)` pairs that should be deleted from
+    /// disk; the size rides along so a failed delete can restore the
+    /// entry exactly (see [`Self::restore_failed_evictions`]).
+    pub fn evict(&mut self) -> Vec<(String, u64)> {
         self.evict_except(&std::collections::HashSet::new())
     }
 
@@ -348,7 +350,10 @@ impl LruTracker {
     /// (seed time protects referenced hashes until the present scan
     /// has refreshed their recency; the cycle-end eviction then
     /// enforces the budget without protection).
-    pub fn evict_except(&mut self, protected: &std::collections::HashSet<&str>) -> Vec<String> {
+    pub fn evict_except(
+        &mut self,
+        protected: &std::collections::HashSet<&str>,
+    ) -> Vec<(String, u64)> {
         let mut to_delete = Vec::new();
         while self.total_bytes > self.budget_bytes {
             let Some(index) = self
@@ -360,9 +365,28 @@ impl LruTracker {
             };
             let (hash, size) = self.entries.remove(index).expect("index from position");
             self.total_bytes = self.total_bytes.saturating_sub(size);
-            to_delete.push(hash);
+            to_delete.push((hash, size));
         }
         to_delete
+    }
+
+    /// Put back eviction victims whose file could not be deleted.
+    ///
+    /// Eviction removes the entry before the caller unlinks the
+    /// file; discarding a failed unlink left the bytes on disk
+    /// outside the LRU -- uncounted and unevictable for the life of
+    /// the process. Restoring at the front keeps the victim at its
+    /// LRU rank (a failed delete must not promote it), so the next
+    /// eviction retries it first. A hash tracked again in the
+    /// meantime already counts its bytes and is not duplicated.
+    pub fn restore_failed_evictions(&mut self, failed: Vec<(String, u64)>) {
+        for (hash, size) in failed.into_iter().rev() {
+            if self.entries.iter().any(|(h, _)| h == &hash) {
+                continue;
+            }
+            self.total_bytes = self.total_bytes.saturating_add(size);
+            self.entries.push_front((hash, size));
+        }
     }
 
     /// Total bytes currently tracked.
@@ -872,10 +896,25 @@ impl ImageDownloadManager {
         // later download touched the LRU without anything ever
         // evicting again and the cache grew past its budget for the
         // life of the process.
-        for hash in self.lru.evict() {
-            let _ =
-                tokio::fs::remove_file(cache_dir.join("images").join(format!("{hash}.webp"))).await;
+        let mut failed_evictions = Vec::new();
+        for (hash, size) in self.lru.evict() {
+            match tokio::fs::remove_file(cache_dir.join("images").join(format!("{hash}.webp")))
+                .await
+            {
+                Ok(()) => {}
+                // Proven absent: the tracking may retire.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(
+                        hash,
+                        error = %e,
+                        "image download: eviction delete failed, keeping the entry tracked"
+                    );
+                    failed_evictions.push((hash, size));
+                }
+            }
         }
+        self.lru.restore_failed_evictions(failed_evictions);
     }
 
     /// Seed the LRU from the on-disk cache (mtime-order = age estimate).
@@ -1026,9 +1065,23 @@ impl ImageDownloadManager {
         }
         // Evict anything already over budget, sparing referenced
         // hashes (see the fn doc).
-        for hash in self.lru.evict_except(protected) {
-            let _ = std::fs::remove_file(img_dir.join(format!("{hash}.webp")));
+        let mut failed_evictions = Vec::new();
+        for (hash, size) in self.lru.evict_except(protected) {
+            match std::fs::remove_file(img_dir.join(format!("{hash}.webp"))) {
+                Ok(()) => {}
+                // Proven absent: the tracking may retire.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(
+                        hash = %hash,
+                        error = %e,
+                        "image download: seed eviction delete failed, keeping the entry tracked"
+                    );
+                    failed_evictions.push((hash, size));
+                }
+            }
         }
+        self.lru.restore_failed_evictions(failed_evictions);
         true
     }
 }

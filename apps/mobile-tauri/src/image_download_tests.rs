@@ -30,7 +30,7 @@ fn lru_touch_and_evict_respects_budget() {
     assert_eq!(lru.total_bytes(), 120);
     let evicted = lru.evict();
     // Total 120 > 100 → must evict at least one entry (LRU = a).
-    assert_eq!(evicted, vec!["aaaaaaaaaaaaaaaa".to_owned()]);
+    assert_eq!(evicted, vec![("aaaaaaaaaaaaaaaa".to_owned(), 60)]);
     assert_eq!(lru.total_bytes(), 60);
     assert_eq!(lru.len(), 1);
 }
@@ -48,7 +48,7 @@ fn lru_touch_refreshes_most_recently_used() {
     assert_eq!(lru.total_bytes(), 220);
     let evicted = lru.evict();
     // b is now the LRU (a was refreshed).
-    assert_eq!(evicted, vec!["bbbbbbbbbbbbbbbb".to_owned()]);
+    assert_eq!(evicted, vec![("bbbbbbbbbbbbbbbb".to_owned(), 80)]);
 }
 
 #[test]
@@ -60,6 +60,38 @@ fn lru_remove_frees_bytes() {
     assert_eq!(freed, 100);
     assert_eq!(lru.total_bytes(), 200);
     assert_eq!(lru.len(), 1);
+}
+
+/// Restoring failed evictions preserves LRU order and bytes: the
+/// oldest victim is retried first, and a failed delete never
+/// promotes its file ahead of entries that were newer than it.
+#[test]
+fn lru_restore_failed_evictions_preserves_order_and_bytes() {
+    let mut lru = LruTracker::new(100);
+    lru.touch("aaaaaaaaaaaaaaaa", 60);
+    lru.touch("bbbbbbbbbbbbbbbb", 60);
+    lru.touch("cccccccccccccccc", 60);
+    let evicted = lru.evict();
+    assert_eq!(
+        evicted,
+        vec![
+            ("aaaaaaaaaaaaaaaa".to_owned(), 60),
+            ("bbbbbbbbbbbbbbbb".to_owned(), 60)
+        ]
+    );
+    assert_eq!(lru.total_bytes(), 60);
+
+    lru.restore_failed_evictions(evicted);
+    assert_eq!(lru.len(), 3);
+    assert_eq!(lru.total_bytes(), 180);
+    // The retry evicts in the original order, oldest first.
+    assert_eq!(
+        lru.evict(),
+        vec![
+            ("aaaaaaaaaaaaaaaa".to_owned(), 60),
+            ("bbbbbbbbbbbbbbbb".to_owned(), 60)
+        ]
+    );
 }
 
 #[test]
@@ -1016,6 +1048,60 @@ async fn run_cycle_evicts_lru_after_downloads_exceed_the_budget() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The cycle-end twin of the seed eviction failure: a victim whose
+/// delete fails must stay tracked, or its bytes leave the budget
+/// while the file stays on disk. A non-empty directory squatting
+/// on the unreferenced victim name makes `remove_file` fail
+/// deterministically without blocking the download that triggers
+/// the eviction (the present scan only retires squatters on
+/// referenced names).
+#[tokio::test]
+async fn run_cycle_eviction_delete_failure_keeps_the_victim_tracked() {
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body.clone()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    // The tracked LRU victim, undeletable by `remove_file`.
+    let old_hash = "aaaaaaaaaaaaaaaa";
+    let old_path = tmp.join("images").join(format!("{old_hash}.webp"));
+    std::fs::create_dir_all(old_path.join("squatter")).unwrap();
+    assert!(
+        std::fs::remove_file(&old_path).is_err(),
+        "fixture: the victim name must refuse remove_file"
+    );
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(body.len() as u64);
+    mgr.lru.touch(old_hash, body.len() as u64);
+    mgr.seeded = true;
+
+    mgr.run_cycle(&db, &tmp).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+
+    assert!(
+        tmp.join("images").join(format!("{hash}.webp")).exists(),
+        "the downloaded image must be cached"
+    );
+    assert!(
+        old_path.exists(),
+        "fixture: the failed delete left the victim"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        2,
+        "a victim whose delete failed must stay tracked for a later retry"
+    );
+    assert_eq!(
+        mgr.lru.total_bytes(),
+        2 * body.len() as u64,
+        "bytes still on disk must still count against the budget"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[tokio::test]
 async fn run_cycle_cache_hit_refreshes_lru_recency() {
     // A verified present file is a cache hit, and a hit must refresh
@@ -1723,6 +1809,80 @@ fn seed_lru_partial_scan_is_retried_not_seeded() {
     assert_eq!(mgr.lru.len(), 1, "a 100-byte budget keeps one of 160 bytes");
     assert!(!older.exists(), "the older file is the eviction victim");
     assert!(newer.exists(), "the newer file survives the retried seed");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A failed eviction delete must not drop the victim from the LRU.
+///
+/// `evict_except` removed the victim from tracking and the caller
+/// discarded the `remove_file` result (`let _ =`). One failed
+/// unlink -- a read-only cache directory, a transient storage
+/// error -- therefore left the file on disk with its bytes outside
+/// the LRU: uncounted against the budget and unevictable for the
+/// life of the process, the same leak the partial-seed fix closed
+/// for unscanned files. Only a delete that succeeded, or a file
+/// proven absent, may retire the tracking; any other failure keeps
+/// the entry (at its LRU rank) so a later cycle retries it.
+#[cfg(unix)]
+#[test]
+fn seed_lru_eviction_delete_failure_keeps_the_victim_tracked() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp =
+        crate::state::test_scratch_root().join(format!("oz-imgevict-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    let older = img_dir.join("aaaaaaaaaaaaaaaa.webp");
+    let newer = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&older, vec![0u8; 80]).unwrap();
+    std::fs::write(&newer, vec![0u8; 80]).unwrap();
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&older, base);
+    set_mtime(&newer, base + std::time::Duration::from_secs(60));
+
+    // Read + execute without write: the scan can list and stat
+    // every file, but no unlink inside the directory can succeed.
+    std::fs::set_permissions(&img_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let fixture_undeletable = std::fs::symlink_metadata(&older).is_ok()
+        && std::fs::remove_file(&older).is_err()
+        && older.exists();
+
+    // Budget cannot hold both: seed-time eviction must pick the
+    // older file, fail to delete it, and keep tracking it.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(100);
+    let seeded = mgr.seed_lru(&tmp, &std::collections::HashSet::new());
+
+    // Restore before asserting so cleanup works either way.
+    let _ = std::fs::set_permissions(&img_dir, std::fs::Permissions::from_mode(0o755));
+    assert!(
+        fixture_undeletable,
+        "fixture: files must stat while unlink fails"
+    );
+    assert!(seeded, "the scan itself was complete");
+    assert!(
+        older.exists() && newer.exists(),
+        "fixture: the failed delete left both files on disk"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        2,
+        "a victim whose delete failed must stay tracked for a later retry"
+    );
+    assert_eq!(
+        mgr.lru.total_bytes(),
+        160,
+        "bytes still on disk must still count against the budget"
+    );
+
+    // Once deletion can succeed, the retained entry is evictable:
+    // re-seeding enforces the budget against the older file.
+    assert!(mgr.seed_lru(&tmp, &std::collections::HashSet::new()));
+    assert_eq!(mgr.lru.len(), 1, "a 100-byte budget keeps one of 160 bytes");
+    assert!(!older.exists(), "the older file is the eviction victim");
+    assert!(newer.exists(), "the newer file survives eviction");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
