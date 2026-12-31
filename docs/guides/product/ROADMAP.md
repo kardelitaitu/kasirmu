@@ -633,14 +633,14 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 
 ## Phase 8 — Financial ERP & General Ledger
 > **Goal:** Transform sales reports into a compliant double-entry general ledger.
-> **Status:** **In progress — core foundation landed 2026-12-30** (chart of accounts, atomic balanced journal posting with immutable journal identities and idempotent source keys, reversals, account activation/listing and parent hierarchy, journal listing, account activity and statements (incl. opening balances), trial balance, signed account balances, and income statement / balance sheet / cash flow queries in `kasirmu-core`; SQLite migrations `20261230_general_ledger.sql` and `20261230_ledger_account_mappings.sql` with Postgres mirrors, RLS deferred until a cloud write path exists; persisted tenant/currency account mappings, sale and refund mapping resolution, atomic mapped-finalize and mapped-refund doors, and mapping list/activate-deactivate management landed in core, unwired into checkout or the refund UI). No automated posting, UI, or API surface yet.
+> **Status:** **In progress — core foundation landed 2026-12-30** (chart of accounts, atomic balanced journal posting with immutable journal identities and idempotent source keys, reversals, account activation/listing and parent hierarchy, journal listing, account activity and statements (incl. opening balances), trial balance, signed account balances, and income statement / balance sheet / cash flow queries in `kasirmu-core`; SQLite migrations `20261230_general_ledger.sql` and `20261230_ledger_account_mappings.sql` with Postgres mirrors, RLS deferred until a cloud write path exists; persisted tenant/currency account mappings, sale and refund mapping resolution, atomic mapped-finalize and mapped-refund doors, and mapping list/activate-deactivate management landed in core; a seedable standard 16-account chart (`ledger_seed`), opt-in automated sale posting at finalize/shortfall-retry when an active revenue mapping exists (fail-closed on a missing tender mapping, gross-total revenue credit, no tax/COGS split), and a Settings → General Ledger screen with IPC doors landed 2026-12-31). Automated refund/void/cash-drop posting and any ledger API surface remain.
 
 ### Deliverables
-- [ ] Standardized Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expenses) — foundation landed (tenant-scoped accounts, six classes with normal balances, activation, parent hierarchy); standardized/seeded chart and merchant management UI remain
-- [ ] Automated double-entry journal creation triggered by sales, refunds, voids, and cash drawer drops
+- [x] Standardized Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expenses) — seeded 16-account standard chart and Settings management screen landed 2026-12-31
+- [ ] Automated double-entry journal creation triggered by refunds, voids, and cash drawer drops (sales landed, opt-in by active revenue mapping, 2026-12-31)
 - [ ] Accounts Payable (AP) & vendor invoice tracking with Net 30/60 payment terms
 - [ ] Operational expense recording (rent, utilities, operational overhead)
-- [ ] Automated Financial Statements: Balance Sheet, Income Statement (P&L), and Cash Flow Statement
+- [ ] Automated Financial Statements: Balance Sheet, Income Statement (P&L), and Cash Flow Statement (queries and income/balance IPC landed; no statements screen, cash flow core-only)
 
 ---
 
