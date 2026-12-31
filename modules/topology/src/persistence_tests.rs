@@ -743,3 +743,265 @@ async fn compensate_deletes_only_rows_matching_the_creation_payload() {
         "pre-existing mismatched workspace must survive compensation while the matching created row is deleted"
     );
 }
+
+#[tokio::test]
+async fn compensate_deletes_no_row_differing_in_a_single_creation_field() {
+    // Twin/mutation follow-up to c4e353787: the earlier pin varied
+    // several fields at once, so dropping any single DELETE predicate
+    // still passed. Each row below differs from the creation payload in
+    // exactly one field -- including bound_location_id, which the Apply
+    // CRUD insert never sets (a pre-existing bound workspace matching
+    // every compared field must not be destroyed) -- so every predicate
+    // is load-bearing. Only the exact-match row may be deleted.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-compensate-matrix-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
+    // (id, type_key, location_id, name, description, colour, purpose, status, bound)
+    let rows: [(
+        &str,
+        &str,
+        &str,
+        &str,
+        &str,
+        Option<&str>,
+        &str,
+        &str,
+        Option<&str>,
+    ); 9] = [
+        (
+            "ws-exact",
+            "store-pos",
+            "default",
+            "Till",
+            "",
+            None,
+            "general",
+            "active",
+            None,
+        ),
+        (
+            "ws-bound",
+            "store-pos",
+            "default",
+            "Till",
+            "",
+            None,
+            "general",
+            "active",
+            Some("inv-1"),
+        ),
+        (
+            "ws-type", "admin", "default", "Till", "", None, "general", "active", None,
+        ),
+        (
+            "ws-location",
+            "store-pos",
+            "other",
+            "Till",
+            "",
+            None,
+            "general",
+            "active",
+            None,
+        ),
+        (
+            "ws-name",
+            "store-pos",
+            "default",
+            "Other Till",
+            "",
+            None,
+            "general",
+            "active",
+            None,
+        ),
+        (
+            "ws-desc",
+            "store-pos",
+            "default",
+            "Till",
+            "keep",
+            None,
+            "general",
+            "active",
+            None,
+        ),
+        (
+            "ws-colour",
+            "store-pos",
+            "default",
+            "Till",
+            "",
+            Some("#111111"),
+            "general",
+            "active",
+            None,
+        ),
+        (
+            "ws-purpose",
+            "store-pos",
+            "default",
+            "Till",
+            "",
+            None,
+            "retail",
+            "active",
+            None,
+        ),
+        (
+            "ws-status",
+            "store-pos",
+            "default",
+            "Till",
+            "",
+            None,
+            "general",
+            "archived",
+            None,
+        ),
+    ];
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        db.execute(
+            "INSERT INTO locations (id, name, is_primary) VALUES ('other', 'Other', 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO inventory_locations (id, name) VALUES ('inv-1', 'Store Inventory')",
+            [],
+        )
+        .unwrap();
+        for (id, type_key, location_id, name, description, colour, purpose, status, bound) in rows {
+            db.execute(
+                "INSERT INTO workspace_instances \
+                 (id, type_key, location_id, name, description, colour, purpose_key, status, bound_location_id, last_accessed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+                         strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                rusqlite::params![
+                    id, type_key, location_id, name, description, colour, purpose, status, bound
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let creations: Vec<CreateInstanceRequest> = rows
+        .iter()
+        .map(|(id, ..)| CreateInstanceRequest {
+            id: (*id).into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            // Padded: the insert trims, so the stored exact row is "Till".
+            name: "  Till  ".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        })
+        .collect();
+    compensate_workspace_diff(&manager, "default", &creations, &[])
+        .await
+        .unwrap();
+    let survivors: Vec<String> = {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        let mut stmt = db
+            .prepare("SELECT id FROM workspace_instances WHERE id LIKE 'ws-%' ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        survivors,
+        vec![
+            "ws-bound",
+            "ws-colour",
+            "ws-desc",
+            "ws-location",
+            "ws-name",
+            "ws-purpose",
+            "ws-status",
+            "ws-type"
+        ],
+        "only the exact creation-matching row may be deleted"
+    );
+}
+
+#[tokio::test]
+async fn compensate_snapshot_restore_preserves_fields_apply_never_writes() {
+    // Apply CRUD writes name + purpose on update and status on archive;
+    // it never writes description or colour (update passes None/None).
+    // Snapshot compensation rewriting those two columns can only clobber
+    // an edit made after the snapshot (e.g. between crash and recovery),
+    // never undo an Apply write.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-compensate-snapshot-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        db.execute(
+            "INSERT INTO workspace_instances \
+             (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
+             VALUES ('ws-snap', 'store-pos', 'default', 'Applied Name', 'edited later', '#abcdef', 'retail', 'archived', \
+                     strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            [],
+        )
+        .unwrap();
+    }
+    let snapshots = vec![WorkspaceApplySnapshot {
+        id: "ws-snap".into(),
+        name: "Original Name".into(),
+        description: "original".into(),
+        colour: None,
+        purpose_key: "general".into(),
+        status: "active".into(),
+    }];
+    compensate_workspace_diff(&manager, "default", &[], &snapshots)
+        .await
+        .unwrap();
+    let row: (String, String, Option<String>, String, String) = {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT name, description, colour, purpose_key, status \
+             FROM workspace_instances WHERE id = 'ws-snap'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        row,
+        (
+            "Original Name".to_string(),
+            "edited later".to_string(),
+            Some("#abcdef".to_string()),
+            "general".to_string(),
+            "active".to_string()
+        ),
+        "name/purpose/status restore; description/colour are outside the Apply footprint"
+    );
+}
