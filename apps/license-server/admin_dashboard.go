@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -561,8 +562,53 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 
 		var req tierOverrideRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		raw, readErr := io.ReadAll(e.Request.Body)
+		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+			// Oversized/unreadable/empty body must not silently
+			// apply (or half-apply) a tier change.
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		// tier_key is required and reason is the optional audit
+		// trail, so {"tier_key":"premium"} and an explicit empty
+		// reason are legitimate. A body carrying an instruction
+		// the struct cannot see must refuse instead of applying
+		// the tier change anyway: a misspelled or null reason
+		// used to drop the audit trail silently, an unknown
+		// field (e.g. months) was ignored while the operator
+		// believed the override constrained, a whitespace-only
+		// reason recorded an audit entry that says nothing, and
+		// a null tier_key decoded to the empty string. Presence
+		// is checked on the raw object because null and absent
+		// decode identically into the struct. Mirrors the admin
+		// renew / enterprise-code field refusals.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		names := make([]string, 0, len(fields))
+		for name := range fields {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			switch name {
+			case "tier_key", "reason":
+			default:
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "unknown field " + name + " in tier-override body (use tier_key or reason)",
+				})
+			}
+			if string(fields[name]) == "null" {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+			}
+		}
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		}
+		if req.Reason != "" && strings.TrimSpace(req.Reason) == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must not be blank"})
 		}
 		if req.TierKey == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "tier_key is required"})
