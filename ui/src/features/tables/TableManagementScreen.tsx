@@ -182,6 +182,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [reserveModal, setReserveModal] = useState<TableReservationModalState | null>(null);
   const [reservingTable, setReservingTable] = useState(false);
   const reservingTableRef = useRef(false);
+  /** In-flight section renames, keyed by the section's current name. The
+   *  rename Save button has no busy/disabled state and the edit stays open
+   *  until the writes settle, so a double tap re-ran the rename: every table
+   *  in the section was written a second time from the pre-rename row spread
+   *  (a whole-row update, so the replay can revert a status/position change
+   *  that landed between the taps) and the section list persisted twice.
+   *  Keyed so a deliberate rename of another section mid-flight is not
+   *  swallowed; released in `finally` so a refused rename can be retried. */
+  const renamingSectionRef = useRef<Set<string>>(new Set());
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -1771,6 +1780,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // one path that creates the duplicate. Read the live mirror, not the
       // closure, for the same reason the replacement array below does.
       if (sectionsRef.current.includes(trimmed)) return;
+      // Re-entry guard, taken AFTER every refusal above so an ordinary tap
+      // still reaches it; see renamingSectionRef.
+      if (renamingSectionRef.current.has(oldName)) return;
+      renamingSectionRef.current.add(oldName);
       try {
         const tablesInSection = tables.filter((t) => (t.section || 'Main') === oldName);
         if (tablesInSection.length > 0) {
@@ -1813,6 +1826,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
         });
+      } finally {
+        renamingSectionRef.current.delete(oldName);
       }
     },
     // `sections` is deliberately ABSENT: both handlers now read the live array
