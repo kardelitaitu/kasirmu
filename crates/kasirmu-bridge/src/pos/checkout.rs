@@ -23,6 +23,7 @@ use kasirmu_core::events::{SaleCompleted, SaleCompletedLine};
 use kasirmu_core::{CartId, Currency, Money, PaymentSplitArg};
 
 use crate::ctx::BridgeCtx;
+pub(super) use crate::ctx::lock_store_db;
 use crate::error::BridgeError;
 
 use super::cart::catalog_unit_price;
@@ -164,18 +165,6 @@ pub struct CompleteSaleResult {
 // re-exported here so `pos::stamp_attempt_split_keys` and the sibling
 // tests' `super::checkout::stamp_tender_states` paths are unchanged.
 pub use modules_sales::pos_helpers::{stamp_attempt_split_keys, stamp_tender_states};
-
-/// Lock the store connection, naming a poisoned lock as the Internal
-/// fault it is. Every checkout lock site spells this the same way; one
-/// helper keeps the message — and the refusal — identical on all of
-/// them, including the locks a door reaches only after an earlier lock
-/// already answered.
-pub(super) fn lock_store_db(
-    conn: &std::sync::Mutex<rusqlite::Connection>,
-) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
-}
 
 /// Resolve routed stock-target instances to their primary locations,
 /// in route order, naming each location once: two warehouse instances

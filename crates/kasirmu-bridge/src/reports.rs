@@ -34,7 +34,7 @@ use kasirmu_core::db::reports::{
 use kasirmu_core::export::{CustomReportRequest, CustomReportResponse};
 use kasirmu_core::permissions;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db};
 use crate::error::BridgeError;
 
 /// Upper bound accepted by the top-products limit argument.
@@ -160,9 +160,7 @@ pub async fn get_menu_engineering_scoped(
     end_date: &str,
 ) -> Result<kasirmu_reporting::menu_engineering::MenuEngineeringResult, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(kasirmu_reporting::menu_engineering::query_menu_engineering(
         &db, start_date, end_date,
     )?)
@@ -178,9 +176,7 @@ pub async fn get_sale_line_margins_scoped(
     sale_id: &str,
 ) -> Result<Vec<kasirmu_reporting::margin::SaleLineMargin>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(kasirmu_reporting::margin::query_sale_lines_with_margin(
         &db, sale_id,
     )?)
@@ -207,9 +203,7 @@ pub async fn get_daily_revenue_scoped(
     end_date: &str,
 ) -> Result<Vec<DailyRevenueRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).daily_revenue(start_date, end_date)?)
 }
 
@@ -234,9 +228,7 @@ pub async fn get_weekly_revenue_scoped(
     end_date: &str,
 ) -> Result<Vec<WeeklyRevenueRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).weekly_revenue(start_date, end_date)?)
 }
 
@@ -261,9 +253,7 @@ pub async fn get_monthly_revenue_scoped(
     end_date: &str,
 ) -> Result<Vec<MonthlyRevenueRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).monthly_revenue(start_date, end_date)?)
 }
 
@@ -295,9 +285,7 @@ pub async fn get_top_products_scoped(
     validate_top_product_limit(limit)?;
     validate_top_product_order(order_by)?;
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).top_products(start_date, end_date, limit, order_by)?)
 }
 
@@ -311,9 +299,7 @@ pub async fn get_category_popularity_scoped(
 ) -> Result<Vec<CategoryPopularityRow>, BridgeError> {
     validate_category_top(top_per_category)?;
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).category_popularity(top_per_category)?)
 }
 
@@ -331,9 +317,7 @@ pub async fn get_category_popularity_trend_scoped(
 ) -> Result<Vec<CategoryTrendPoint>, BridgeError> {
     validate_trend_args(granularity, top_categories)?;
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).category_popularity_trend(
         start_date,
         end_date,
@@ -354,9 +338,7 @@ pub async fn get_category_forecast_scoped(
 ) -> Result<Vec<CategoryForecastRow>, BridgeError> {
     validate_trend_args(granularity, top_categories)?;
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).category_forecast(start_date, end_date, granularity, top_categories)?)
 }
 
@@ -381,9 +363,7 @@ pub async fn get_hourly_heatmap_scoped(
     end_date: &str,
 ) -> Result<Vec<HourlyHeatmapRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).hourly_heatmap(start_date, end_date)?)
 }
 
@@ -411,9 +391,7 @@ pub async fn get_low_stock_alerts_scoped(
     threshold: i64,
 ) -> Result<Vec<LowStockAlert>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).low_stock_alerts_at_location(
         kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
         threshold,
@@ -441,9 +419,7 @@ pub async fn get_category_breakdown_scoped(
     end_date: &str,
 ) -> Result<Vec<CategoryBreakdownRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).category_breakdown(start_date, end_date)?)
 }
 
@@ -455,9 +431,7 @@ pub async fn get_payment_method_breakdown_scoped(
     end_date: &str,
 ) -> Result<Vec<PaymentMethodRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).payment_method_breakdown(start_date, end_date)?)
 }
 
@@ -475,9 +449,7 @@ pub async fn get_piutang_collections_scoped(
     end_date: &str,
 ) -> Result<Vec<PiutangCollectionRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).piutang_collections(start_date, end_date)?)
 }
 /// Get voided-sale totals for the session's store.
@@ -488,9 +460,7 @@ pub async fn get_voided_sales_summary_scoped(
     end_date: &str,
 ) -> Result<Vec<VoidedSummaryRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).voided_sales_summary(start_date, end_date)?)
 }
 
@@ -503,9 +473,7 @@ pub async fn get_voided_items_scoped(
     limit: i64,
 ) -> Result<Vec<VoidedItemRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).voided_items(start_date, end_date, limit)?)
 }
 
@@ -517,9 +485,7 @@ pub async fn get_basket_size_scoped(
     end_date: &str,
 ) -> Result<BasketSizeRow, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).avg_basket_size(start_date, end_date)?)
 }
 
@@ -531,9 +497,7 @@ pub async fn get_basket_size_trend_scoped(
     end_date: &str,
 ) -> Result<Vec<BasketTrendRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).basket_size_trend(start_date, end_date)?)
 }
 
@@ -545,9 +509,7 @@ pub async fn get_customer_split_scoped(
     end_date: &str,
 ) -> Result<CustomerSplitRow, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).customer_split(start_date, end_date)?)
 }
 
@@ -559,9 +521,7 @@ pub async fn get_discounts_summary_scoped(
     end_date: &str,
 ) -> Result<DiscountsSummaryRow, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).discounts_summary(start_date, end_date)?)
 }
 
@@ -579,9 +539,7 @@ pub async fn get_inventory_turnover_scoped(
     location_id: &str,
 ) -> Result<InventoryTurnoverRow, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).inventory_turnover(start_date, end_date, location_id)?)
 }
 
@@ -593,9 +551,7 @@ pub async fn get_inventory_trend_scoped(
     end_date: &str,
 ) -> Result<Vec<InventoryTrendRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).inventory_trend(start_date, end_date)?)
 }
 
@@ -607,9 +563,7 @@ pub async fn get_table_turnover_scoped(
     end_date: &str,
 ) -> Result<Vec<TableTurnoverRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).table_turnover(start_date, end_date)?)
 }
 
@@ -621,9 +575,7 @@ pub async fn get_hourly_occupancy_scoped(
     end_date: &str,
 ) -> Result<Vec<HourlyOccupancyRow>, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_VIEW).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).hourly_table_activity(start_date, end_date)?)
 }
 
@@ -637,9 +589,7 @@ pub async fn build_custom_report_scoped(
     request: CustomReportRequest,
 ) -> Result<CustomReportResponse, BridgeError> {
     let conn = resolve_report_scope(ctx, session_token, permissions::REPORTS_EXPORT).await?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).build_custom_report(request)?)
 }
 

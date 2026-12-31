@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use kasirmu_core::CartId;
 use kasirmu_core::db::Store;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db};
 use crate::error::BridgeError;
 
 use super::checkout::{lua_calc_line_overrides, resolve_plugin_discount, validate_plugin_order};
@@ -64,21 +64,6 @@ pub struct PreviewPromotedTotalResult {
     pub total_minor: i64,
     /// Per-promotion discounts in application order.
     pub discounts: Vec<PreviewPromotionDiscount>,
-}
-
-/// Lock the preview's store connection, naming a poisoned lock Internal.
-///
-/// One helper for all three preview lock sites: the cart door locks twice
-/// (peek, then tax/promotions) with the plugin gates in between, so its
-/// second lock can only fault if another thread poisons the mutex while
-/// those gates run. Sharing the fault arm means the poisoned-lock pins on
-/// the first lock and on the lines door fault the same body the second
-/// lock rides on, instead of leaving a race-only arm unpinned.
-fn lock_store_db(
-    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
-) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
 }
 
 /// Apply the plugin's order validation and cart discount to a cart the way

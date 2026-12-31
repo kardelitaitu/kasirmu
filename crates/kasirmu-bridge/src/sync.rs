@@ -26,34 +26,8 @@ use kasirmu_core::permissions;
 use kasirmu_core::settings::Settings;
 use kasirmu_core::sync_client::{self, PullResult, SyncAttemptResult, SyncConfig};
 
-use crate::ctx::{BridgeCtx, SyncConflictCredentials};
+use crate::ctx::{BridgeCtx, SyncConflictCredentials, lock_store_db, open_store_conn};
 use crate::error::BridgeError;
-
-/// Open the session store's connection, naming a failed open as the
-/// Internal fault it is. Every sync door and every mid-cycle phase
-/// spells this the same way; one helper keeps the message — and the
-/// refusal — identical on all of them, including the phases a cycle
-/// reaches only after an earlier phase already answered (the loop's
-/// next pending read, the post-refresh config re-read, the pull's
-/// apply), whose own copies no fault injection could reach without
-/// racing the cycle between phases.
-fn open_store_conn(
-    ctx: &BridgeCtx<'_>,
-    store_id: &str,
-) -> Result<std::sync::Arc<std::sync::Mutex<Connection>>, BridgeError> {
-    ctx.db_manager
-        .open_store(store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
-}
-
-/// Lock the store connection, naming a poisoned lock as the Internal
-/// fault it is — the [`open_store_conn`] twin, for the same reason.
-fn lock_store_db(
-    conn: &std::sync::Mutex<Connection>,
-) -> Result<std::sync::MutexGuard<'_, Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
-}
 
 /// Re-read the sync config after a token refresh persisted a fresh
 /// key, so the retry runs under the new credential. One body behind

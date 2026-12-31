@@ -32,7 +32,7 @@ use kasirmu_core::{
     },
 };
 
-use crate::ctx::{BridgeCtx, map_gate_error};
+use crate::ctx::{BridgeCtx, lock_store_db, map_gate_error, open_store_conn};
 use crate::error::BridgeError;
 
 /// Check a permission against the GLOBAL identity DB (ADR #4/#7).
@@ -57,32 +57,6 @@ async fn require_inventory_permission(
     store
         .require_permission(user_id, permission)
         .map_err(map_gate_error)
-}
-
-/// Open the session store's connection, naming a failed open as the
-/// Internal fault it is. One spelling for every inventory door —
-/// including `update_inventory_location`'s quota re-open, whose fault
-/// arms a sweep can only reach by racing the promotion check's open
-/// of the same store, so the duplicated copy was unreachable.
-fn open_store_conn(
-    ctx: &BridgeCtx<'_>,
-    store_id: &str,
-) -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, BridgeError> {
-    ctx.db_manager
-        .open_store(store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
-}
-
-/// Lock an opened store connection, naming a poisoned lock as the
-/// Internal fault it is — the lock twin of [`open_store_conn`], for
-/// the same reason: the quota re-lock in `update_inventory_location`
-/// cannot fault unless the promotion check's lock of the same mutex
-/// already did.
-fn lock_store_db(
-    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
-) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
 }
 
 /// Create a new inventory location.

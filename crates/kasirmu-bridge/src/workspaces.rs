@@ -21,7 +21,7 @@ use kasirmu_core::db::{Store, assignments::Assignment};
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db, open_store_conn};
 use crate::error::BridgeError;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -357,14 +357,9 @@ pub async fn list_workspaces(
     };
 
     // 3. List instances in the requested store using the REAL role + user.
-    let conn = ctx
-        .db_manager
-        .open_store(&store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &store_id)?;
     let (mut rows, has_empty) = {
-        let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         let rows = store.list_workspaces_with_entitlement(
             &real_role_id,
@@ -464,13 +459,8 @@ pub async fn list_workspace_screens(
         require_store_access(&db, &user.id, &store_id)?;
     }
 
-    let conn = ctx
-        .db_manager
-        .open_store(&store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &store_id)?;
+    let db = lock_store_db(&conn)?;
     let rows = Store::new(&db).list_workspace_type_screens(&type_key)?;
     Ok(rows.into_iter().map(Into::into).collect())
 }
@@ -501,13 +491,8 @@ pub async fn list_workspaces_scoped(
         let role_id = live_role_id(&Store::new(&global_db), &session.user_id)?;
         (sub, assignment, role_id)
     };
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let rows = store.list_workspaces_with_entitlement(
         &role_id,
@@ -537,13 +522,8 @@ pub async fn get_workspace_instance_scoped(
     // is windowed/fail-open, so a dead account must refuse here directly.
     live_role_id(&Store::new(&global), &session.user_id)?;
     drop(global); // skipcq: RS-E1011 -- release before opening the store db
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let dto = Store::new(&db).get_workspace_instance(&instance_id, Some(&session.user_id))?;
     if dto.store_id != session.store_id
         || !sub.allows_workspace_type_for_connection(&db, &dto.type_key)
@@ -597,13 +577,8 @@ pub async fn create_workspace_instance_scoped(
     };
     require_write_scope(&assignment, &req.store_id, &req.type_key)?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     // The signed payload's allowed_types_json is the workspace-type
     // entitlement source (C3.2: Plus + restaurant_starter lists kds); the
@@ -648,13 +623,8 @@ pub async fn update_workspace_instance_scoped(
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
     let assignment = caller_assignment(ctx, &session.user_id).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     require_instance_row_scope(&db, &assignment, &session.store_id, &instance_id)?;
     let store = Store::new(&db);
     store.update_workspace_instance(
@@ -680,13 +650,8 @@ pub async fn archive_workspace_instance_scoped(
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
     let assignment = caller_assignment(ctx, &session.user_id).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     require_instance_row_scope(&db, &assignment, &session.store_id, &instance_id)?;
     let store = Store::new(&db);
     store.archive_instance(&instance_id)?;
@@ -788,13 +753,8 @@ pub async fn recover_workspace_instances_scoped(
     // Load subscription from the GLOBAL database.
     let sub = load_subscription(&*ctx.lock_global().await, true)?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&target)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &target)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     // Ledger time (store DB): rollback must not restore paid-tier
     // instances, nor spare surplus ones from suspension.
@@ -836,13 +796,8 @@ pub async fn suspend_surplus_workspace_instances_scoped(
     // Load subscription from the GLOBAL database.
     let sub = load_subscription(&*ctx.lock_global().await, true)?;
 
-    let conn = ctx
-        .db_manager
-        .open_store(&target)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &target)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     // Ledger time (store DB): rollback must not restore paid-tier
     // instances, nor spare surplus ones from suspension.
@@ -868,9 +823,7 @@ pub async fn list_workspace_screens_scoped(
     let session = ctx.resolve_session(session_token)?;
     live_role_id(&Store::new(&*ctx.lock_global().await), &session.user_id)?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let rows = Store::new(&db).list_workspace_type_screens(&type_key)?;
     Ok(rows.into_iter().map(Into::into).collect())
 }
@@ -922,10 +875,7 @@ pub async fn set_user_workspace_instances_scoped(
             "default workspace instance {default_id} is not in the assigned set"
         )));
     }
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
     // The assignment rows live in the STORE db (the picker reads them
     // there), but `user_workspace_instances.user_id` references `users`,
     // and the store db's `users` table is empty by design — identity
@@ -936,9 +886,7 @@ pub async fn set_user_workspace_instances_scoped(
     // await while either is held.
     let global = ctx.lock_global().await;
     let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let db = lock_store_db(&conn)?;
     let replicated = platform_core::database::identity_sync::ensure_session_user_in_store(
         &global, &db, &user_id,
     )
@@ -972,13 +920,8 @@ pub async fn get_user_workspace_instances_scoped(
     ctx.require_session_permission(&session, permissions::STAFF_READ)
         .await?;
     authorize_workspace_target_user(ctx, &session, &user_id).await?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     Ok(Store::new(&db).get_user_workspace_instance_ids(&user_id)?)
 }
 
@@ -1033,16 +976,11 @@ pub async fn list_workspaces_for_store_scoped(
         )?;
         (assignment, sub, global_rows, role_id)
     };
-    let conn = ctx
-        .db_manager
-        .open_store(&store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let conn = open_store_conn(ctx, &store_id)?;
     // Scoped so the store guard releases before the read-repair below
     // re-locks the same connection.
     let mut rows = {
-        let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         Store::new(&db).list_workspaces_with_entitlement(
             &role_id,
             Some(&session.user_id),
@@ -1088,13 +1026,8 @@ pub async fn list_all_workspaces_scoped(
         .await?;
     // Live-account check: STAFF_READ checks is_active only.
     live_role_id(&Store::new(&*ctx.lock_global().await), &session.user_id)?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let rows = Store::new(&db).list_all_workspace_types()?;
     Ok(rows
         .into_iter()
@@ -1243,13 +1176,8 @@ pub async fn resolve_boot_store(
             );
         } else {
             let instance_exists = {
-                let db_arc = ctx
-                    .db_manager
-                    .open_store(&bound_store_id)
-                    .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-                let db = db_arc
-                    .lock()
-                    .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+                let db_arc = open_store_conn(ctx, &bound_store_id)?;
+                let db = lock_store_db(&db_arc)?;
                 let store = Store::new(&db);
                 // `QueryReturnedNoRows`, or a row belonging to another
                 // store (foreign row in this file, as the get door

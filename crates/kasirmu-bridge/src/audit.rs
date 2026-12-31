@@ -26,7 +26,7 @@ use kasirmu_core::entitlements::build_entitlements;
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::SubscriptionTier;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db};
 use crate::error::BridgeError;
 
 /// Audit wire DTOs/args and the CSV row builder live in
@@ -64,7 +64,7 @@ pub async fn list_audit_log_scoped(
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
     validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())
         .map_err(BridgeError::from)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let (items, total, has_more) = store.list_audit_entries_filtered(
         args.outcome.as_deref(),
@@ -130,17 +130,6 @@ pub async fn list_security_events_scoped(
         args.limit,
     )?;
     Ok(AuditLogPageDto::from_entries(items, total, has_more))
-}
-
-/// Lock the session store's connection, mapping a poisoned lock to the
-/// one Internal message every audit door reports. A poisoned lock means a
-/// previous holder panicked mid-write; faulting is the only honest answer
-/// — proceeding on a possibly torn connection is not.
-fn lock_store(
-    conn: &std::sync::Mutex<rusqlite::Connection>,
-) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
 }
 
 /// Users and roles are global authentication records (ADR #4 / ADR #7);
@@ -213,7 +202,7 @@ pub async fn get_audit_review_status_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let checkpoint = store.latest_review_checkpoint()?;
     let (after_created_at, after_id) = review_cursor(checkpoint.as_ref());
@@ -238,7 +227,7 @@ pub async fn mark_audit_reviewed_scoped(
     // exactly as the normalize step always ran ahead of it.
     let cp = build_review_checkpoint(&args, &session.store_id, &session.user_id)
         .map_err(BridgeError::from)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     store.save_review_checkpoint(&cp)?;
     Ok(ReviewCheckpointDto::from(cp))
@@ -265,7 +254,7 @@ pub async fn export_audit_log_scoped(
     // every other scoped audit mutation, e.g. mark_audit_reviewed_scoped), so
     // the export action is visible in the store-scoped audit log. The guard
     // never crosses an await, keeping the command future Send.
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let entries =
         store.list_audit_entries_export(args.outcome.as_deref(), args.query.as_deref())?;
@@ -353,7 +342,7 @@ pub async fn export_security_events_scoped(
     let details =
         security_export_details(&args.actor, &args.date_from, &args.date_to, entries.len());
     {
-        let db = lock_store(&conn)?;
+        let db = lock_store_db(&conn)?;
         Store::new(&db).log_audit(&system_export_entry(session.user_id.clone(), details))?;
     }
 
