@@ -752,8 +752,8 @@ The Android parser only auto-confirms a settled incoming payment from an exactly
 Three layers of one receipt format: the terminal override, the workspace layout record, and the primary legal entity's statutory content.
 
 - **`get_receipt_format_scoped`** [D+T] — Read the effective receipt format for the session's terminal (or the store default when none is bound). Requires `settings:read`, plus the ADR #47 location-resource gate on each location the caller names — a non-blank workspace layer and/or the bound location of a named terminal — so a sibling location's format does not read on `settings:read` alone.
-- **`set_receipt_content_scoped`** [D+T] — Replace the primary legal entity's statutory content record and return the freshly effective format.
-- **`set_receipt_layout_scoped`** [D+T] — Replace the workspace-layer layout record for the session's store db.
+- **`set_receipt_content_scoped`** [D+T] — Replace the primary legal entity's statutory content record and return the freshly effective format. Requires `settings:edit` plus the ADR #47 location-resource gate on the primary location the entity is resolved through, on both shells; no primary location or no linked legal entity fails closed `Invalid`.
+- **`set_receipt_layout_scoped`** [D+T] — Replace the workspace-layer layout record for the session's store db. Requires `settings:edit` plus the ADR #47 location-resource gate on the named workspace layer, on both shells — a sibling location's layout does not write on `settings:edit` alone.
 
 ### `commands::regional` (3)
 
