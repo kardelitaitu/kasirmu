@@ -121,9 +121,12 @@ fn non_owner_table_release_is_not_announced_as_released() {
 fn release_keyed_by_held_cart_clears_the_tracked_lease() {
     // The tablet release door carries only the cart/tab id, while a claim
     // is keyed by the table id and names the cart in `held_cart_id`. A
-    // holder release in that shape must still clear the replica (and be
-    // announced with its original payload, which is what the UI keys on);
-    // a foreign release in the same shape must not.
+    // holder release in that shape must still clear the replica; a
+    // foreign release in the same shape must not. The announcement must
+    // name the table that actually freed, not the cart key the frame
+    // carried: the UI keys its table-to-lease mapping by table_id, so
+    // announcing "cart-1" left that mapping stale while the tracker
+    // freed "table-lease-1" (mirrors the desktop uplink arm).
     let mut tracker = TableLeaseTracker::new();
     assert!(matches!(
         apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
@@ -145,7 +148,7 @@ fn release_keyed_by_held_cart_clears_the_tracked_lease() {
         NOW_MS + 2_000,
     ) {
         Some(TableLeaseAnnouncement::Released(rel)) => {
-            assert_eq!(rel.table_id, "cart-1");
+            assert_eq!(rel.table_id, "table-lease-1");
             assert_eq!(rel.terminal_id, "terminal-a");
         }
         other => panic!("expected the holder release to be announced, got {other:?}"),
