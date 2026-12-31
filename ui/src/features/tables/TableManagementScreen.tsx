@@ -1643,6 +1643,44 @@ interface FloorTableButtonProps {
   handlePointerUpResize: (e: React.PointerEvent, t: Table) => Promise<void>;
 }
 
+
+/** Floor-plan table button classes from its status/SLA/arrange state. */
+function floorTableClassName(
+  t: Table,
+  shape: string,
+  bill: HeldCartRow | undefined,
+  isSlaWarn: boolean,
+  isSlaCritical: boolean,
+  arrangeMode: boolean,
+  isDragging: boolean,
+  isArrangeSelected: boolean,
+): string {
+  return [
+    'tables-table',
+    `tables-table--${t.status}`,
+    `tables-table--${shape}`,
+    bill ? 'tables-table--has-bill' : '',
+    isSlaCritical ? 'tables-table--sla-critical' : isSlaWarn ? 'tables-table--sla-warn' : '',
+    arrangeMode ? 'tables-table--arranging' : '',
+    isDragging ? 'tables-table--dragging' : '',
+    isArrangeSelected ? 'tables-table--selected-arrange' : '',
+  ].filter(Boolean).join(' ');
+}
+
+/**
+ * Accessible name for a floor table. Capacity is folded in: the visible
+ * badge is abbreviated ("12p") and aria-hidden, so without this
+ * assistive tech never hears the seat count.
+ */
+function floorTableAriaLabel(
+  t: Table,
+  l10n: L10n,
+  statusLabel: (status: string) => string,
+): string {
+  const base = l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) });
+  return t.capacity > 0 ? `${base}, ${t.capacity} seats` : base;
+}
+
 function FloorTableButton(props: FloorTableButtonProps) {
   const { t, bill, reservation, joinedTable, arrangeMode, draggingTableId, arrangeSelectedTableId, pendingId, l10n, statusLabel, setArrangeSelectedTableId, openDetail, handlePointerDownTable, handlePointerMoveTable, handlePointerUpTable, handlePointerDownResize, handlePointerMoveResize, handlePointerUpResize } = props;
   const shape = t.shape || 'circle';
@@ -1667,7 +1705,7 @@ function FloorTableButton(props: FloorTableButtonProps) {
   <Button
     variant="ghost"
     size="sm"
-    className={`tables-table tables-table--${t.status} tables-table--${shape}${bill ? ' tables-table--has-bill' : ''}${isSlaCritical ? ' tables-table--sla-critical' : isSlaWarn ? ' tables-table--sla-warn' : ''}${arrangeMode ? ' tables-table--arranging' : ''}${draggingTableId === t.id ? ' tables-table--dragging' : ''}${isArrangeSelected ? ' tables-table--selected-arrange' : ''}`}
+    className={floorTableClassName(t, shape, bill, isSlaWarn, isSlaCritical, arrangeMode, draggingTableId === t.id, isArrangeSelected)}
     onClick={() => {
       if (arrangeMode) {
         setArrangeSelectedTableId(t.id);
@@ -1693,16 +1731,7 @@ function FloorTableButton(props: FloorTableButtonProps) {
       left: `${t.pos_x}%`, top: `${t.pos_y}%`,
       width: `${w}%`, height: `${h}%`,
     }}
-    aria-label={
-      t.capacity > 0
-        // Capacity is folded into the button's name: the visible badge is
-        // abbreviated ("12p") and the span carrying it is aria-hidden, so
-        // without this assistive tech never hears the seat count at all.
-        // It used to ride a native `title` on that span, which the browser
-        // renders unlocalized and on top of the app's own tooltip.
-        ? l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) }) + ', ' + t.capacity + ' seats'
-        : l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) })
-    }
+    aria-label={floorTableAriaLabel(t, l10n, statusLabel)}
   >
     <FloorTableButtonContent t={t} bill={bill} reservation={reservation} joinedTable={joinedTable} elapsedMinutes={elapsedMinutes} isSlaWarn={isSlaWarn} isSlaCritical={isSlaCritical} isArrangeSelected={isArrangeSelected} l10n={l10n} statusLabel={statusLabel} handlePointerDownResize={handlePointerDownResize} handlePointerMoveResize={handlePointerMoveResize} handlePointerUpResize={handlePointerUpResize} />
   </Button>
