@@ -42,6 +42,8 @@
 
 Reprinting a sale that is not completed (voided above all) stamps the copy `REPRINT — VOIDED` (localized status) and prints no tender row: the recorded tender survives a void, so an unstamped copy would read as proof of a reversed payment. The tenders-unavailable line is not printed — the tenders are not merely unrecorded.
 
+A refund does not change the sale status, so a refunded sale gets its own stamp: reprinting a sale with any refunded quantity stamps the copy `REPRINT — Refunded` (localized). When every unit has been refunded, no tender row (and no tenders-unavailable line) prints; a partial refund keeps the recorded tender row, since part of the sale still stands.
+
 ## Product Lookup
 
 - Tap the **search bar** to search by name, SKU, or barcode
