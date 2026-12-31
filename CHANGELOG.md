@@ -66,7 +66,15 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Promotion preview refuses a control-bearing SKU**: the lines-based preview answers `Invalid` (`sku must not contain control characters`) instead of panicking; a padded real SKU previews under its trimmed identity.
 
-- **Settings mirror refuses case variants of typed keys**: `CREDIT.MAX_LIMIT` and its kin refuse `Validation` naming the canonical spelling on both mirror doors, instead of landing as a distinct row that silently never takes effect.
+- **Settings typed keys refuse case variants at the canonical gate**: `CREDIT.MAX_LIMIT` and its kin refuse `Validation` naming the canonical spelling in `validated_value` itself, so the tracked funnel, sync receiving, kasirpkg import, bridge generic write and settings mirror (both doors) can none of them store a distinct row that silently never takes effect.
+
+- **Over-ceiling stored product prices refuse on projection doors**: a stored price above 1,000,000,000,000 minor units refuses `Validation` instead of being laundered to the wire; the boundary itself stays legitimate.
+
+- **Sales mirror refuses KDS-unreadable `modifiers_json`**: a present non-empty line modifiers blob that does not decode as the KDS fanout's type refuses before any row is written, so a paid sale cannot persist a blob whose kitchen ticket cannot be created.
+
+- **Settings mirror write refuses manager-owned keys**: `local_api.*`, `lan_server.*` and the audit-sweep marker refuse on the mirror write door, as on the generic doors; reads are unchanged.
+
+- **CRM mirror canonicalises or refuses stored currency**: a lowercase/padded stored code reads back canonical, and a blank or garbage stored code refuses `Validation` instead of projecting beside the balance.
 
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
