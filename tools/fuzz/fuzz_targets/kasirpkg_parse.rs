@@ -49,7 +49,15 @@
 //!   entry tree (names and bytes, no extras, no symlinks), and
 //!   `extract_scripts_and_migrations` must materialise exactly
 //!   the flattened script/migration winners the lookup doors
-//!   answer with. Entry-name rules therefore also refuse what no
+//!   answer with. Both extraction doors are then re-run against
+//!   destinations pre-planted with symlinks (a symlinked target
+//!   file, a symlinked parent component, and symlinked flattened
+//!   `scripts/`/`migrations/` subdirectories, all pointing at a
+//!   sentinel outside the destination): extraction must refuse
+//!   and the sentinel must survive byte-exact, so a destination
+//!   an attacker prepared cannot redirect extracted script or
+//!   migration bytes outside it. Entry-name rules therefore also
+//!   refuse what no
 //!   extraction filesystem can create: a component over 255
 //!   bytes, and the Windows superscript-digit device spellings
 //!   (`COM\u{b9}`, `LPT\u{b2}`, ...).
@@ -707,6 +715,86 @@ fuzz_target!(|data: &[u8]| {
         expected_flat,
         "extract_scripts_and_migrations tree fidelity"
     );
+
+    // Planted-symlink destinations: the fresh-tree checks above
+    // cannot see a destination an attacker prepared first. A
+    // symlinked target file, parent component, or flattened
+    // subdir pointing outside the destination must refuse, and
+    // the outside sentinel must survive byte-exact — extraction
+    // creates regular files, it never follows links out of the
+    // destination (PLG-01). Other entries may land inside the
+    // destination before the refusal (iteration order is not
+    // pinned); nothing may land outside it.
+    #[cfg(unix)]
+    {
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).expect("create outside dir");
+        let sentinel = outside.join("sentinel");
+        std::fs::write(&sentinel, b"sentinel").expect("write sentinel");
+        let assert_sentinel = |what: &str| {
+            assert_eq!(
+                std::fs::read(&sentinel).expect("read sentinel"),
+                b"sentinel",
+                "{what}: extraction must not write through a planted symlink"
+            );
+            let outside_files = walk(&outside);
+            assert_eq!(
+                outside_files.len(),
+                1,
+                "{what}: no extracted file may land outside the destination: {outside_files:?}"
+            );
+        };
+
+        if let Some(first) = expected.entries.first() {
+            // Symlink at the exact target path of one entry.
+            let dest = root.join("planted-file");
+            let target = dest.join(&first.name);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).expect("create planted parent");
+            }
+            std::os::unix::fs::symlink(&sentinel, &target).expect("plant target symlink");
+            assert!(
+                archive.extract_to(&dest).is_err(),
+                "extract_to must refuse a symlinked target file: {:?}",
+                first.name
+            );
+            assert_sentinel("extract_to symlinked target");
+
+            // Symlink as a parent component of a nested entry.
+            if let Some((head, _)) = first.name.split_once('/') {
+                let dest = root.join("planted-parent");
+                std::fs::create_dir_all(&dest).expect("create planted-parent dest");
+                std::os::unix::fs::symlink(&outside, dest.join(head))
+                    .expect("plant parent symlink");
+                assert!(
+                    archive.extract_to(&dest).is_err(),
+                    "extract_to must refuse a symlinked parent component: {:?}",
+                    first.name
+                );
+                assert_sentinel("extract_to symlinked parent");
+            }
+        }
+
+        // Symlinked flattened subdirectories: the classic
+        // pre-planted `scripts/` redirect for plugin installs.
+        if expected
+            .entries
+            .iter()
+            .any(|e| matches!(e.kind, RefKind::Script | RefKind::Migration))
+        {
+            let dest = root.join("planted-flat");
+            std::fs::create_dir_all(&dest).expect("create planted-flat dest");
+            for subdir in ["scripts", "migrations"] {
+                std::os::unix::fs::symlink(&outside, dest.join(subdir))
+                    .expect("plant flattened subdir symlink");
+            }
+            assert!(
+                archive.extract_scripts_and_migrations(&dest).is_err(),
+                "extract_scripts_and_migrations must refuse symlinked subdirectories"
+            );
+            assert_sentinel("extract_scripts_and_migrations symlinked subdir");
+        }
+    }
 });
 
 #[cfg(not(feature = "kasirmu-plugin-fuzz"))]
