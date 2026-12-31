@@ -783,8 +783,8 @@ Three layers of one receipt format: the terminal override, the workspace layout 
 Regional slice 2/3 — the per-location regional configuration, read and write — and slice 7, the
 compiled cold-boot market profile.
 
-- **`get_regional_config_scoped`** [D+T] — Read the effective regional configuration for one location of the session's store.
-- **`set_regional_config_scoped`** [D+T] — Write the regional configuration for one location of the session's store.
+- **`get_regional_config_scoped`** [D+T] — Read the effective regional configuration for one location of the session's store. Requires `settings:read` on both shells.
+- **`set_regional_config_scoped`** [D+T] — Write the regional configuration for one location of the session's store. Requires `settings:edit` plus the ADR #47 location-resource gate on the named `location_id`, on both shells (shared `kasirmu_bridge::regional::set_scoped` body) — a caller whose assignment covers a different location is refused `PermissionDenied` and nothing is written; `settings:edit` alone does not authorise the write.
 - **`get_active_market_profile_scoped`** [D+T] — Read the compiled, locked market profile for one location of the session's store. Gate `settings:read` in `kasirmu_bridge::regional`; loaded once on cold boot and cached in application state, so **zero database reads happen during the sale lifecycle**. Registered in both shells (`apps/desktop-tauri/src/app_builder.rs:566`, `apps/mobile-tauri/src/app_builder.rs:396`).
 
 ### `commands::reports` (25)
