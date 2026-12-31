@@ -315,17 +315,26 @@ async fn a_viewer_reads_and_every_write_door_refuses() {
     .clone();
     tier.name = "Viewer Edit".into();
 
-    // The retained adapter is the gate's own door over the global identity db;
-    // the shims no longer name it, so only a test can keep it honest.
-    require_loyalty_permission(&state, "user-loyalty-owner", permissions::LOYALTY_VIEW)
-        .await
-        .expect("the owner holds every loyalty grant");
-    let adapter_refusal =
-        require_loyalty_permission(&state, "user-loyalty-viewer", permissions::LOYALTY_MANAGE)
-            .await;
+    // The bridge gate is its own door over the global identity db; the
+    // shims no longer name it, so only a test can keep it honest.
+    kasirmu_bridge::loyalty::require_loyalty_permission(
+        &state.bridge_ctx(),
+        "user-loyalty-owner",
+        permissions::LOYALTY_VIEW,
+    )
+    .await
+    .map_err(AppError::from)
+    .expect("the owner holds every loyalty grant");
+    let adapter_refusal = kasirmu_bridge::loyalty::require_loyalty_permission(
+        &state.bridge_ctx(),
+        "user-loyalty-viewer",
+        permissions::LOYALTY_MANAGE,
+    )
+    .await
+    .map_err(AppError::from);
     assert!(
         matches!(adapter_refusal, Err(AppError::PermissionDenied(_))),
-        "the retained adapter must still gate: {adapter_refusal:?}"
+        "the bridge gate must still refuse: {adapter_refusal:?}"
     );
 
     let refused = [
