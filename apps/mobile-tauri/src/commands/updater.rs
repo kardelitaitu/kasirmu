@@ -330,9 +330,28 @@ pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
 /// Filename prefix the APK downloader gives every file it writes.
 const APK_FILE_PREFIX: &str = "kasirmu-";
 
+/// Whether a name stem (an APK's version/ABI stem, a snapshot's
+/// version) is one a writer here could have produced: non-empty, bounded by
+/// alphanumerics, with no empty dot/dash/underscore segment. An empty version
+/// (`kasirmu--universal.apk`, `pre_update__<stamp>.db`) names no release:
+/// every such download would share one `.part` resume file across releases,
+/// and a snapshot with no version is not one this module wrote, so neither
+/// pruner may retire it nor count it against retention.
+fn owned_name_stem(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    matches!(chars.next(), Some(c) if c.is_alphanumeric())
+        && segment.chars().last().is_some_and(|c| c.is_alphanumeric())
+        && !segment.split(['.', '-', '_']).any(|part| part.is_empty())
+}
+
 /// Whether `name` is an APK download this module wrote, finished or partial.
 fn is_downloaded_apk(name: &str) -> bool {
-    name.starts_with(APK_FILE_PREFIX) && (name.ends_with(".apk") || name.ends_with(".apk.part"))
+    name.strip_prefix(APK_FILE_PREFIX)
+        .and_then(|stem| {
+            stem.strip_suffix(".apk.part")
+                .or_else(|| stem.strip_suffix(".apk"))
+        })
+        .is_some_and(owned_name_stem)
 }
 
 /// Resolve a renderer-supplied download file name to a name this module owns.
@@ -387,7 +406,7 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
         && real_path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|name| name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk"))
+            .is_some_and(|name| name.ends_with(".apk") && is_downloaded_apk(name))
 }
 
 /// Every entry directly inside `dir`, or none when it cannot be read: both
@@ -1409,6 +1428,11 @@ fn parse_pre_update_snapshot(name: &str) -> Option<PreUpdateSnapshot> {
     let mut tail = stem.rsplitn(3, '_');
     let time = tail.next()?;
     let date = tail.next()?;
+    // The version is everything before the stamp; absent or empty means the
+    // writer did not produce this name, however parseable the stamp is.
+    if !tail.next().is_some_and(owned_name_stem) {
+        return None;
+    }
     let written_at =
         chrono::NaiveDateTime::parse_from_str(&format!("{date}_{time}"), "%Y%m%d_%H%M%S").ok()?;
     Some(PreUpdateSnapshot {

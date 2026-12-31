@@ -237,6 +237,10 @@ async fn a_new_download_retires_the_previous_apks_and_nothing_else() {
     // Not written by this module: an operator file and a foreign download.
     std::fs::write(dir.path().join("notes.txt"), b"keep me").expect("seed a note");
     std::fs::write(dir.path().join("other-app.apk"), b"keep me too").expect("seed a foreign apk");
+    // Empty identity segment: not a download this module wrote (the renderer
+    // always names a version), so the pruner may not retire it either.
+    std::fs::write(dir.path().join("kasirmu-.apk"), b"keep me as well").expect("seed empty apk");
+    std::fs::write(dir.path().join("kasirmu-.apk.part"), b"and me").expect("seed empty part");
 
     prune_other_apks(dir.path(), &current, &dir.path().join("unused.part")).await;
 
@@ -244,6 +248,8 @@ async fn a_new_download_retires_the_previous_apks_and_nothing_else() {
     assert_eq!(
         names,
         vec![
+            "kasirmu-.apk".to_string(),
+            "kasirmu-.apk.part".to_string(),
             "kasirmu-0.0.42-android-arm64-v8a.apk".to_string(),
             "notes.txt".to_string(),
             "other-app.apk".to_string(),
@@ -590,6 +596,35 @@ async fn an_unparseable_stamp_is_never_deleted() {
     assert!(
         snapshot_names(dir.path()).contains(&unparseable.to_string()),
         "a name this module cannot parse may not be deleted by it"
+    );
+}
+
+/// The writer always stamps its own version into the snapshot name, so an
+/// empty or missing version segment is a file this module did not write.
+/// Counting it as a snapshot both lets the pruner delete a foreign file and
+/// lets it consume a retention slot, retiring a genuine recovery point early.
+#[tokio::test]
+async fn an_empty_version_snapshot_is_never_pruned_nor_counted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for name in [
+        "pre_update__20260101_115958.db",
+        "pre_update_20260101_115959.db",
+        "pre_update_0.0.41_20260101_120000.db",
+        "pre_update_0.0.41_20260101_120001.db",
+    ] {
+        std::fs::write(dir.path().join(name), b"snapshot").expect("seed a snapshot");
+    }
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    assert_eq!(
+        snapshot_names(dir.path()),
+        vec![
+            "pre_update_0.0.41_20260101_120001.db".to_string(),
+            "pre_update_20260101_115959.db".to_string(),
+            "pre_update__20260101_115958.db".to_string(),
+        ],
+        "only the genuine snapshots are bounded; empty-version names are not owned"
     );
 }
 
@@ -1357,6 +1392,10 @@ fn a_renderer_supplied_apk_name_must_be_a_clean_download_name() {
         "sub/kasirmu-0.0.42.apk",
         "other-app.apk",
         "kasirmu-0.0.42.apk.part",
+        // Empty identity: every release would share one `.part` resume file.
+        "kasirmu-.apk",
+        "kasirmu--universal.apk",
+        "kasirmu-...apk",
         nul_name.as_str(),
     ] {
         let error = safe_apk_file_name(rejected)
