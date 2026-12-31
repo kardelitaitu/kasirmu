@@ -1889,21 +1889,38 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // still reaches it; see renamingSectionRef.
       if (renamingSectionRef.current.has(oldName)) return;
       renamingSectionRef.current.add(oldName);
-      // Only a refused SETTING write earns the rollback in the catch below:
-      // once it lands the rename is persisted, and a later `loadTables`
-      // failure must not resurrect the old name locally. `writeSeq` stays
-      // null until the optimistic list replacement, so a refused table-row
-      // update (list untouched, edit still open) rolls nothing back.
+      // Only a refusal BEFORE the setting write lands earns the rollback in
+      // the catch below: once it lands the rename is persisted, and a later
+      // `loadTables` failure must not resurrect the old name locally.
+      // `writeSeq` stays null until the optimistic list replacement, so a
+      // refused table-row update rolls back no list (it was never touched,
+      // edit still open) — but the rows that DID move before the refusal
+      // are tracked in `movedTables` and moved back, whichever write was
+      // refused. Without that, a refused rename split the section: rows in
+      // the new name, persisted list still naming the old one, so on reload
+      // the old section came back empty and its tables sat under no chip
+      // unless the operator happened to retry the same rename.
       let persisted = false;
       let writeSeq: number | null = null;
+      const movedTables: Table[] = [];
       try {
         const tablesInSection = tables.filter((t) => (t.section || 'Main') === oldName);
         if (tablesInSection.length > 0) {
-          await Promise.all(
+          // allSettled, not all: `all` rejects on the first refusal while
+          // sibling writes are still landing, so which rows moved would be
+          // unknowable in the catch and the rollback could miss one.
+          const results = await Promise.allSettled(
             tablesInSection.map((t) =>
               updateTableScoped(sessionToken, { ...t, section: trimmed }),
             ),
           );
+          for (const result of results) {
+            if (result.status === 'fulfilled') movedTables.push(result.value);
+          }
+          const refused = results.find(
+            (r): r is PromiseRejectedResult => r.status === 'rejected',
+          );
+          if (refused) throw refused.reason;
         }
         // ⚠️ READ FROM THE LIVE MIRROR, not from the render closure. The awaits
         // above (`updateTableScoped` per table) keep the screen live, and
@@ -1936,6 +1953,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           type: 'success',
         });
       } catch (err) {
+        if (!persisted && movedTables.length > 0) {
+          // MOVE THE ROWS BACK. They were written to the new name before
+          // whichever write was refused (a sibling row, or the section
+          // list), so rolling back only the list would strand them in a
+          // section the persisted list does not name. Best-effort behind
+          // the reported refusal, like the corrective list write below:
+          // a row whose move-back is also refused stays in the new name,
+          // and the still-open edit's retry re-moves it either way.
+          await Promise.allSettled(
+            movedTables.map((t) =>
+              updateTableScoped(sessionToken, { ...t, section: oldName }),
+            ),
+          );
+        }
         if (writeSeq !== null && !persisted) {
           // PUT THE OLD NAME BACK. The list was replaced optimistically
           // above, so a refused write left the new name on screen with

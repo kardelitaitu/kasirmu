@@ -14,6 +14,11 @@
 //! new name on screen with nothing persisted — and the edit row vanished
 //! with the old name, so the only retry on offer was renaming the phantom
 //! section to itself, which closes the edit without ever persisting. The
+//! The table ROWS move before the list write, so a refusal after they
+//! landed (a sibling row, or the list itself) must move them back too:
+//! rolling back only the list split the section across two names, and on
+//! reload the old section came back empty with its tables under no chip.
+//!
 //! add/delete handlers already roll back (and re-persist a corrected list
 //! when a later snapshot queued behind the refusal still names the
 //! rolled-back section); rename was the one path that did neither.
@@ -269,5 +274,95 @@ describe('TableManagementScreen section rename', () => {
     expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull();
     expect(screen.getByTestId('tables-manage-section-Terrace')).toBeInTheDocument();
     expect(screen.getByTestId('tables-manage-section-Teras')).toBeInTheDocument();
+  });
+
+  it('moves table rows back when the section-list write is refused after the rows moved', async () => {
+    mockSetSetting.mockRejectedValueOnce(new Error('setting refused'));
+    await renderAndOpenManageSections();
+
+    await renameSection('Terrace', 'Patio');
+    const item = await screen.findByTestId('tables-manage-section-Terrace');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // The rows were written to the new name BEFORE the refused list write.
+    // Rolling back only the list leaves them in a section that does not
+    // exist in the persisted list: on reload Terrace comes back empty and
+    // its tables sit under no chip. The refusal must move them back.
+    const moves = () =>
+      mockUpdateTable.mock.calls.map(
+        (c) => `${(c[0] as Table).id}:${(c[0] as Table).section}`,
+      );
+    expect(
+      moves(),
+      'a refused rename left its table rows in the refused section name',
+    ).toEqual(['t-1:Patio', 't-1:Terrace']);
+
+    // And the retry still converges: rows move again, list persists.
+    const save = Array.from(item.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save',
+    )!;
+    await userEvent.click(save);
+    expect(await screen.findByTestId('tables-manage-section-Patio')).toBeInTheDocument();
+    expect(moves()).toEqual(['t-1:Patio', 't-1:Terrace', 't-1:Patio']);
+    const lists = persistedSectionLists();
+    expect(lists[lists.length - 1]).toBe('["Main","Patio"]');
+  });
+
+  it('moves already-moved rows back when one row update is refused mid-rename', async () => {
+    mockListTables.mockResolvedValue([
+      makeTable(),
+      makeTable({ id: 't-2', name: 'Table 2', sort_order: 2 }),
+    ]);
+    let failT2 = true;
+    mockUpdateTable.mockImplementation((table: Table) => {
+      if (table.id === 't-2' && table.section === 'Patio' && failT2) {
+        failT2 = false;
+        return Promise.reject(new Error('row refused'));
+      }
+      return Promise.resolve(table);
+    });
+    await renderAndOpenManageSections();
+
+    await renameSection('Terrace', 'Patio');
+    const item = await screen.findByTestId('tables-manage-section-Terrace');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // t-1 landed in Patio before t-2 was refused. Without a compensating
+    // move the section is split across two names while the persisted list
+    // still says Terrace, and abandoning the edit strands t-1.
+    const moves = () =>
+      mockUpdateTable.mock.calls.map(
+        (c) => `${(c[0] as Table).id}:${(c[0] as Table).section}`,
+      );
+    expect(
+      moves(),
+      'a mid-rename row refusal left already-moved rows in the new section',
+    ).toEqual(['t-1:Patio', 't-2:Patio', 't-1:Terrace']);
+    expect(
+      persistedSectionLists(),
+      'a rename whose rows did not all move persisted the section list anyway',
+    ).toEqual([]);
+    const input = item.querySelector('input');
+    expect(input, 'the rename edit closed on a refused row write').not.toBeNull();
+    expect((input as HTMLInputElement).value).toBe('Patio');
+
+    const save = Array.from(item.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === 'Save',
+    )!;
+    await userEvent.click(save);
+    expect(await screen.findByTestId('tables-manage-section-Patio')).toBeInTheDocument();
+    expect(moves()).toEqual([
+      't-1:Patio',
+      't-2:Patio',
+      't-1:Terrace',
+      't-1:Patio',
+      't-2:Patio',
+    ]);
+    const lists = persistedSectionLists();
+    expect(lists[lists.length - 1]).toBe('["Main","Patio"]');
   });
 });
