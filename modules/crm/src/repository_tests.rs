@@ -858,3 +858,63 @@ fn create_refuses_stamps_canonicalising_outside_canonical_space() {
         assert_eq!(loaded.updated_at, stamp);
     }
 }
+
+/// An erased customer is retired, not readable: core list/search hide the
+/// tombstone, update refuses to edit it back into a person, and the loyalty
+/// projection refuses to write it. The CRM by-id read must agree — returning
+/// the scrubbed row (id, lifetime spend, stamps) lets a caller re-attach
+/// activity to an identity the owner erased, and the id stays retired: a
+/// create reusing it refuses and leaves the tombstone untouched rather than
+/// resurrecting the customer over the ledger references that keep the row.
+#[test]
+fn get_customer_never_returns_an_erased_customer() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut erased = make_customer("cust-erased", "Erased Person");
+    erased.email = Some(Email::new("erased@example.com").unwrap());
+    erased.loyalty_points = 900;
+    erased.total_spent_minor = 50_000;
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &erased).unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-live", "Live Person"))
+        .unwrap();
+    // A live customer may legitimately carry the scrub placeholder as a
+    // name; only the tombstone stamp retires a row, never the name text.
+    repo.create_customer_tx(&tx, &make_customer("cust-named", "Erased customer"))
+        .unwrap();
+    tx.commit().unwrap();
+
+    // The core erasure scrub: person gone, money stays, tombstone stamped.
+    conn.execute(
+        "UPDATE customers SET name = 'Erased customer', email = NULL, phone = NULL,
+                notes = '', loyalty_points = 0, erased_at = '2026-01-01T00:00:00.000Z'
+         WHERE id = 'cust-erased'",
+        [],
+    )
+    .unwrap();
+
+    assert!(repo.get_customer("cust-live").unwrap().is_some());
+    assert!(repo.get_customer("cust-named").unwrap().is_some());
+    assert!(
+        repo.get_customer("cust-erased").unwrap().is_none(),
+        "an erased customer must read as absent, not as a scrubbed row"
+    );
+
+    let tx = conn.unchecked_transaction().unwrap();
+    assert!(
+        repo.create_customer_tx(&tx, &make_customer("cust-erased", "Resurrected"))
+            .is_err(),
+        "the erased id stays retired and cannot be recreated over the tombstone"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-erased").unwrap().is_none());
+    let (name, erased_at): (String, Option<String>) = conn
+        .query_row(
+            "SELECT name, erased_at FROM customers WHERE id = 'cust-erased'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(name, "Erased customer");
+    assert_eq!(erased_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+}

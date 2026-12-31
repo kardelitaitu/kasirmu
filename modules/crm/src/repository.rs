@@ -44,10 +44,16 @@ impl<'a> CrmRepository<'a> {
     }
 
     /// Retrieve a customer by ID.
+    ///
+    /// An erased customer reads as absent: erasure keeps the row only so
+    /// ledger references stay intact, and every other customer-facing door
+    /// (list, search, update, loyalty projection) already treats the
+    /// tombstone as retired. Returning the scrubbed row here would let a
+    /// caller re-attach activity to an identity that was erased.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
         let rows = self.ns.own().query(
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
-             FROM customers WHERE id = ?1",
+             FROM customers WHERE id = ?1 AND erased_at IS NULL",
             rusqlite::params![id],
             |row| {
                 let email_str: Option<String> = row.get(2)?;
