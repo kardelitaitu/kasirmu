@@ -1644,29 +1644,6 @@ interface FloorTableButtonProps {
 }
 
 
-/** Floor-plan table button classes from its status/SLA/arrange state. */
-function floorTableClassName(
-  t: Table,
-  shape: string,
-  bill: HeldCartRow | undefined,
-  isSlaWarn: boolean,
-  isSlaCritical: boolean,
-  arrangeMode: boolean,
-  isDragging: boolean,
-  isArrangeSelected: boolean,
-): string {
-  return [
-    'tables-table',
-    `tables-table--${t.status}`,
-    `tables-table--${shape}`,
-    bill ? 'tables-table--has-bill' : '',
-    isSlaCritical ? 'tables-table--sla-critical' : isSlaWarn ? 'tables-table--sla-warn' : '',
-    arrangeMode ? 'tables-table--arranging' : '',
-    isDragging ? 'tables-table--dragging' : '',
-    isArrangeSelected ? 'tables-table--selected-arrange' : '',
-  ].filter(Boolean).join(' ');
-}
-
 /**
  * Accessible name for a floor table. Capacity is folded in: the visible
  * badge is abbreviated ("12p") and aria-hidden, so without this
@@ -1705,7 +1682,7 @@ function FloorTableButton(props: FloorTableButtonProps) {
   <Button
     variant="ghost"
     size="sm"
-    className={floorTableClassName(t, shape, bill, isSlaWarn, isSlaCritical, arrangeMode, draggingTableId === t.id, isArrangeSelected)}
+    className={`tables-table tables-table--${t.status} tables-table--${shape}${bill ? ' tables-table--has-bill' : ''}${isSlaCritical ? ' tables-table--sla-critical' : isSlaWarn ? ' tables-table--sla-warn' : ''}${arrangeMode ? ' tables-table--arranging' : ''}${draggingTableId === t.id ? ' tables-table--dragging' : ''}${isArrangeSelected ? ' tables-table--selected-arrange' : ''}`}
     onClick={() => {
       if (arrangeMode) {
         setArrangeSelectedTableId(t.id);
