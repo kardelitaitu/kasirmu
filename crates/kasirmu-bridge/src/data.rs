@@ -1380,6 +1380,44 @@ fn import_settings(
     Ok((settings_imported, settings_refused))
 }
 
+/// Post-import residue warnings: counts and role names only, never a
+/// settings key or value.
+fn warn_import_residue(
+    settings_refused: usize,
+    sales_without_customer: usize,
+    lines_without_tax_rate: usize,
+    roles_substituted: &[(String, String)],
+) {
+    if settings_refused > 0 {
+        // Summary only: counts, never a key and never a value.
+        tracing::warn!(
+            refused = settings_refused,
+            policy = IngestPolicy::PortablePackage.label(),
+            "import_data skipped settings rows refused by the portable-package policy"
+        );
+    }
+
+    if sales_without_customer > 0 {
+        tracing::warn!(
+            count = sales_without_customer,
+            "sale(s) imported WITHOUT their customer: the package referenced a customer row this store does not carry; the sale's money is intact, relink the customer in the history view if it matters"
+        );
+    }
+    if lines_without_tax_rate > 0 {
+        tracing::warn!(
+            count = lines_without_tax_rate,
+            "sale line(s) imported WITHOUT their tax_rate_id: the package referenced a tax rate this store does not carry; the line's tax amount is still recorded"
+        );
+    }
+    for (original, fallback) in roles_substituted {
+        tracing::warn!(
+            package_role = %original,
+            fallback_role = %fallback,
+            "importing a user whose role this install does not have; assigned to the zero-grant fallback role"
+        );
+    }
+}
+
 /// Import data.
 pub async fn import_data(
     ctx: &BridgeCtx<'_>,
@@ -1457,37 +1495,14 @@ pub async fn import_data(
     let (users_imported, roles_substituted) =
         import_users(&tx, payload.users, &session.user_id, &now)?;
     let (settings_imported, settings_refused) = import_settings(&tx, payload.settings.as_ref())?;
-    if settings_refused > 0 {
-        // Summary only: counts, never a key and never a value.
-        tracing::warn!(
-            refused = settings_refused,
-            policy = IngestPolicy::PortablePackage.label(),
-            "import_data skipped settings rows refused by the portable-package policy"
-        );
-    }
-
     tx.commit()
         .map_err(|e| BridgeError::Internal(format!("committing import: {e}")))?;
-
-    if sales_without_customer > 0 {
-        tracing::warn!(
-            count = sales_without_customer,
-            "sale(s) imported WITHOUT their customer: the package referenced a customer row this store does not carry; the sale's money is intact, relink the customer in the history view if it matters"
-        );
-    }
-    if lines_without_tax_rate > 0 {
-        tracing::warn!(
-            count = lines_without_tax_rate,
-            "sale line(s) imported WITHOUT their tax_rate_id: the package referenced a tax rate this store does not carry; the line's tax amount is still recorded"
-        );
-    }
-    for (original, fallback) in &roles_substituted {
-        tracing::warn!(
-            package_role = %original,
-            fallback_role = %fallback,
-            "importing a user whose role this install does not have; assigned to the zero-grant fallback role"
-        );
-    }
+    warn_import_residue(
+        settings_refused,
+        sales_without_customer,
+        lines_without_tax_rate,
+        &roles_substituted,
+    );
 
     Ok(ImportDataResult {
         products_imported,
