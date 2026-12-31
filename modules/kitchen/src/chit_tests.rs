@@ -168,3 +168,70 @@ async fn model_58_printer_gets_narrow_chit() {
     let text = String::from_utf8_lossy(&raw);
     assert!(text.contains(&"─".repeat(48)), "standard separator");
 }
+
+#[tokio::test]
+async fn batch_prints_every_order_and_continues_after_a_failure() {
+    // Mutation pins: stopping the batch after the first order, or
+    // aborting it on the first printer failure, survived — batches
+    // were only exercised empty or with a single order.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    kitchen.set_next_error(kasirmu_hal::HalError::Disconnected);
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    let printed: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, target: Option<&str>| {
+        printed
+            .lock()
+            .unwrap()
+            .push((order.id.clone(), target.map(str::to_owned)));
+    };
+    try_auto_print_kds_chits(
+        &[order("order-1"), order("order-2"), order("order-3")],
+        &registry,
+        Some(&callback),
+    )
+    .await;
+    assert_eq!(
+        kitchen.printed_raw.lock().unwrap().len(),
+        2,
+        "the two orders after the failure still print"
+    );
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec![("order-2".into(), None), ("order-3".into(), None)],
+        "callbacks fire only for chits that reached the printer, in order"
+    );
+}
+
+#[tokio::test]
+async fn ghost_job_is_skipped_and_duplicate_jobs_print_as_given() {
+    // Mutation pins: aborting the job list on a ghost job (continue
+    // mutated to break/return) and deduplicating at print time
+    // survived — jobs were only built, never printed, as a list.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let grill = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry
+        .register_printer("printer-grill", grill.clone())
+        .await;
+    let job = |order_id: &str| KdsChitJob {
+        order_id: order_id.into(),
+        kds_instance_id: "kds-main".into(),
+        hardware_instance_id: "printer-grill".into(),
+    };
+    let printed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, _target: Option<&str>| {
+        printed.lock().unwrap().push(order.id.clone());
+    };
+    print_kds_chit_jobs(
+        &[job("order-ghost"), job("order-1"), job("order-1")],
+        &[order("order-1")],
+        &registry,
+        Some(&callback),
+    )
+    .await;
+    assert_eq!(grill.printed_raw.lock().unwrap().len(), 2);
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec!["order-1".to_string(), "order-1".to_string()]
+    );
+}

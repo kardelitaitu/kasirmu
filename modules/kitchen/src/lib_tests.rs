@@ -247,3 +247,82 @@ fn error_displays_are_exact() {
             .starts_with("database error: ")
     );
 }
+
+#[test]
+fn core_error_conversion_is_transparent_and_validation_takes_owned_text() {
+    // Mutation pins: the Core arm had no conversion test — wrapping it
+    // in Internal, or prefixing its display, survived. The bridge
+    // rebuilds its error arms from this variant, so the inner error
+    // must arrive untouched.
+    let inner = kasirmu_core::CoreError::NotFound {
+        entity: "kds_order",
+        id: "order-42".into(),
+    };
+    let inner_display = inner.to_string();
+    let err = KitchenError::from(inner);
+    assert!(
+        matches!(
+            err,
+            KitchenError::Core(kasirmu_core::CoreError::NotFound {
+                entity: "kds_order",
+                ..
+            })
+        ),
+        "core failures stay typed: {err:?}"
+    );
+    assert_eq!(err.to_string(), inner_display, "transparent display");
+    // Transparent delegation: source() is the inner error's source.
+    let err = KitchenError::from(kasirmu_core::CoreError::from(
+        rusqlite::Error::QueryReturnedNoRows,
+    ));
+    assert!(matches!(err, KitchenError::Core(_)));
+    assert!(std::error::Error::source(&err).is_some());
+
+    match KitchenError::validation("station_id", String::from("unknown station")) {
+        KitchenError::Validation { field, message } => {
+            assert_eq!(field, "station_id");
+            assert_eq!(message, "unknown station");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+    match KitchenError::validation("station_id", std::borrow::Cow::Borrowed("borrowed")) {
+        KitchenError::Validation { message, .. } => assert_eq!(message, "borrowed"),
+        other => panic!("expected Validation, got {other:?}"),
+    }
+}
+
+#[test]
+fn manifest_permissions_and_capabilities_are_exact() {
+    // The manifest is the module's declared contract; a permission or
+    // capability silently added/dropped in the JSON survived because
+    // only id/dependencies were compared.
+    let manifest = include_str!("../manifest.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(manifest).expect("manifest.json must be valid JSON");
+    let strings = |key: &str| -> Vec<&str> {
+        parsed[key]
+            .as_array()
+            .expect("manifest field must be an array")
+            .iter()
+            .map(|v| v.as_str().expect("manifest entry must be a string"))
+            .collect()
+    };
+    assert_eq!(
+        strings("permissions"),
+        vec![
+            "kitchen:view",
+            "kitchen:bump",
+            "kitchen:route",
+            "kitchen:manage"
+        ]
+    );
+    assert_eq!(
+        strings("capabilities"),
+        vec![
+            "read:kitchen",
+            "read:sales",
+            "read:terminal",
+            "write:kitchen"
+        ]
+    );
+}

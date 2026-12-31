@@ -1029,3 +1029,187 @@ fn card_for_redemption_door_order_and_balance_boundary() {
     assert!(models::validate_redeem_amount(1).is_ok());
     assert!(models::validate_redeem_amount(i64::MAX).is_ok());
 }
+
+#[test]
+fn issue_input_door_order_created_by_and_expiry() {
+    // Mutation pins: reordering the issue doors, or dropping the
+    // created_by / expiry checks, survived — only amount, card
+    // number and currency were exercised, one fault at a time. Door
+    // order matters: the first refusal is the one the operator sees,
+    // and an unparseable expiry stored verbatim would read as
+    // expired at redemption, minting value that can never be spent.
+    let base = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let with = |mutate: &dyn Fn(&mut IssueGiftCardInput)| {
+        let mut input = base.clone();
+        mutate(&mut input);
+        models::validate_issue_input(&input)
+    };
+
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.initial_amount_minor = 0;
+            i.card_number = "  ".into();
+        })),
+        "initial_amount_minor",
+        "amount is reported before card number"
+    );
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.card_number = String::new();
+            i.currency = "ID".into();
+        })),
+        "card_number",
+        "card number is reported before currency"
+    );
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.currency = "ID".into();
+            i.created_by = "  ".into();
+        })),
+        "currency",
+        "currency is reported before created_by"
+    );
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.created_by = String::new();
+            i.expiry_date = Some("not-a-date".into());
+        })),
+        "created_by",
+        "created_by is reported before expiry"
+    );
+    for expiry in [
+        "2999-01-01",
+        " 2999-01-01T00:00:00Z",
+        "2020-01-01T00:00:00Z",
+    ] {
+        assert_eq!(
+            refusal_field(with(&|i| i.expiry_date = Some(expiry.into()))),
+            "expiry_date",
+            "expiry {expiry:?} refuses (date-only/padded unparseable, past expired)"
+        );
+    }
+    assert_eq!(
+        with(&|i| i.expiry_date = Some("2999-01-01T00:00:00Z".into())).unwrap(),
+        "IDR",
+        "a future RFC 3339 expiry issues cleanly"
+    );
+}
+
+#[test]
+fn list_query_subset_placeholder_numbering_and_params() {
+    // Mutation pins: placeholder numbering for filter subsets survived
+    // — only the full set and the lone balance floor were pinned, so
+    // a builder that always numbers from the full-set positions (or
+    // drops a lone filter) would bind the wrong values at runtime.
+    let status_only = models::gift_card_list_query(&GiftCardFilter {
+        status: Some("frozen".into()),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        status_only.sql.contains("g.status = ?1"),
+        "{}",
+        status_only.sql
+    );
+    assert_eq!(
+        status_only.params,
+        vec![models::GiftCardListParam::Text("frozen".into())]
+    );
+
+    let issued_only = models::gift_card_list_query(&GiftCardFilter {
+        issued_to: Some("a_b".into()),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        issued_only.sql.contains("g.issued_to LIKE ?1"),
+        "{}",
+        issued_only.sql
+    );
+    assert_eq!(
+        issued_only.params,
+        vec![models::GiftCardListParam::Text("%a\\_b%".into())],
+        "issued-to substring escapes LIKE wildcards"
+    );
+
+    let search_and_floor = models::gift_card_list_query(&GiftCardFilter {
+        search: Some("GC".into()),
+        min_balance: Some(-5),
+        ..GiftCardFilter::default()
+    });
+    assert!(
+        search_and_floor.sql.contains("g.card_number LIKE ?1"),
+        "{}",
+        search_and_floor.sql
+    );
+    assert!(
+        search_and_floor
+            .sql
+            .contains("g.current_balance_minor >= ?2"),
+        "{}",
+        search_and_floor.sql
+    );
+    assert_eq!(
+        search_and_floor.params,
+        vec![
+            models::GiftCardListParam::Text("%GC%".into()),
+            models::GiftCardListParam::MinBalance(-5),
+        ],
+        "params stay in placeholder order, floor verbatim"
+    );
+    assert!(
+        search_and_floor.sql.contains("ORDER BY g.updated_at DESC"),
+        "{}",
+        search_and_floor.sql
+    );
+}
+
+#[test]
+fn validation_takes_owned_text_and_manifest_contract_is_exact() {
+    // Mutation pins: validation() with an owned String message (the
+    // shape callers formatting a refusal actually pass) and the
+    // manifest permission/capability contract survived — only a
+    // &'static str message and id/dependencies were compared.
+    match GiftCardsError::validation("balance_minor", String::from("must not be negative")) {
+        GiftCardsError::Validation { field, message } => {
+            assert_eq!(field, "balance_minor");
+            assert_eq!(message, "must not be negative");
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
+    match GiftCardsError::validation("balance_minor", std::borrow::Cow::Borrowed("borrowed")) {
+        GiftCardsError::Validation { message, .. } => assert_eq!(message, "borrowed"),
+        other => panic!("expected Validation, got {other:?}"),
+    }
+
+    let manifest = include_str!("../manifest.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(manifest).expect("manifest.json must be valid JSON");
+    let strings = |key: &str| -> Vec<&str> {
+        parsed[key]
+            .as_array()
+            .expect("manifest field must be an array")
+            .iter()
+            .map(|v| v.as_str().expect("manifest entry must be a string"))
+            .collect()
+    };
+    assert_eq!(
+        strings("permissions"),
+        vec![
+            "giftcards:view",
+            "giftcards:issue",
+            "giftcards:redeem",
+            "giftcards:manage"
+        ]
+    );
+    assert_eq!(
+        strings("capabilities"),
+        vec!["read:giftcards", "read:sales", "write:giftcards"]
+    );
+    assert_eq!(models::LOCAL_TENANT_ID, "default");
+}
