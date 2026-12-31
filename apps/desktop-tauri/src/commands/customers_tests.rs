@@ -1,5 +1,6 @@
 use super::*;
 use foundation::{Email, Phone};
+use kasirmu_core::db::Store;
 use kasirmu_core::session::SessionContext;
 use kasirmu_test_support::tempdir;
 use platform_core::StoreDatabaseManager;

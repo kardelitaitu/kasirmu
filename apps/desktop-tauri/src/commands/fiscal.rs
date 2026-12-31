@@ -9,13 +9,6 @@ use crate::state::AppState;
 
 use kasirmu_core::db::fiscal::{DocumentNumberSequence, FiscalScheme};
 
-// Retained for the sibling test module, which reaches these through
-// `use super::*`; the command bodies themselves no longer name them.
-#[allow(unused_imports)]
-use kasirmu_core::db::Store;
-#[allow(unused_imports)]
-use kasirmu_core::db::fiscal::ResetPeriod;
-
 pub use kasirmu_bridge::fiscal::UpsertDocumentNumberSequenceArgs;
 
 /// Read the statutory number series for one legal entity and document kind,

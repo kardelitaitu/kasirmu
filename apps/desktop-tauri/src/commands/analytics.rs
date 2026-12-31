@@ -7,9 +7,6 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
-#[allow(unused_imports)] // sibling analytics_tests.rs depends on it
-use kasirmu_core::db::Store;
-
 pub use kasirmu_bridge::analytics::{StaffAnalyticsDailyDto, StaffAnalyticsDto};
 
 /// Per-staff shift + sales summary for the session's store over `[from, to]`.
