@@ -122,6 +122,8 @@ describe('GeneralLedgerScreen — reads', () => {
     expect(api.listAccounts).not.toHaveBeenCalled();
     expect(api.listMappings).not.toHaveBeenCalled();
     expect(api.trialBalance).not.toHaveBeenCalled();
+    expect(api.incomeStatement).not.toHaveBeenCalled();
+    expect(api.balanceSheet).not.toHaveBeenCalled();
   });
 
   it('renders chart, mappings and a balanced trial balance; posting is ON', async () => {
