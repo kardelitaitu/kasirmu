@@ -267,7 +267,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `pg-schema-drift` — PG schema drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (pg schema drift; pg schema drift self-test) |
 | `clippy-allow-budget` — clippy allow budget | `static-gates` (dev-ci.yml) | Required | `check.sh` (clippy allow budget self-test) |
 | `rls-cutover-acceptance` — RLS cutover acceptance | `rls-cutover-acceptance` (dev-ci.yml) | Required | — |
-| `migration-column-types` — Migration column types | `static-gates` (dev-ci.yml) | Required | `check.sh` (migration column types) |
+| `migration-column-types` — Migration column types | `static-gates` (dev-ci.yml) | Required | `check.sh` (migration column types; migration column types self-test). `verify-migration-column-types.py` accepts exactly no argument (whole-tree), `--staged-only` alone, or `--self-test` alone; any companion argument — a bogus flag, a positional, the other flag, or a repeat — refuses with exit 2 naming the offender before any scan or ladder runs |
 | `bundle-parity` — i18n bundle parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (bundle parity) |
 | `ftl-attrs` — ftl attribute requests | `static-gates` (dev-ci.yml) | Required | `check.sh` (ftl attribute requests; ftl attribute requests self-test) |
 | `runner-labels` — Runner label integrity | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (runner labels) |
