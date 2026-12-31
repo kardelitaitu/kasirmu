@@ -345,7 +345,7 @@ impl QrisBuilder {
             });
         }
         if let Some(ref g) = self.guid
-            && g.is_empty()
+            && g.trim().is_empty()
         {
             return Err(QrisError::InvalidTagValue {
                 tag: primary_slot_tag,
@@ -359,10 +359,10 @@ impl QrisBuilder {
         // absent. Refuse where the caller can fix the input.
         fn refuse_empty(value: &Option<String>, tag: u8) -> Result<(), QrisError> {
             match value {
-                Some(v) if v.is_empty() => Err(QrisError::InvalidTagValue {
+                Some(v) if v.trim().is_empty() => Err(QrisError::InvalidTagValue {
                     tag,
                     value: v.clone(),
-                    reason: "optional field must not be empty when set",
+                    reason: "optional field must not be empty or whitespace-only when set",
                 }),
                 _ => Ok(()),
             }
@@ -471,7 +471,7 @@ impl QrisBuilder {
                 });
             }
             extra_tags.push(account.tag);
-            if account.guid.is_empty() {
+            if account.guid.trim().is_empty() {
                 return Err(QrisError::InvalidTagValue {
                     tag: account.tag,
                     value: account.guid.clone(),

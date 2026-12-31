@@ -41,10 +41,18 @@ pub(crate) fn is_valid_merchant_city(s: &str) -> bool {
 /// Postal Code (tag 61) EMVCo cap, in characters (not bytes).
 pub(crate) const POSTAL_CODE_MAX_CHARS: usize = 10;
 
-/// Postal code wire format: non-empty and within the EMVCo cap.
-/// Readers disagree on truncating overlong values, so refuse.
+/// Postal code wire format: visible text within the EMVCo cap.
+/// Readers disagree on truncating overlong values, so refuse. The
+/// whitespace-only refusal is the known-field rule applied at every
+/// door (parse, validation, builder): a value of only blanks is a
+/// missing value wearing a present tag, like the empty string --
+/// it identifies no merchant, account or transaction, and readers
+/// that trim read it as absent while a literal reader keeps the
+/// blanks. Unknown (extra) values stay opaque, never blank-checked.
 pub(crate) fn is_valid_postal_code(s: &str) -> bool {
-    !s.is_empty() && s.chars().count() <= POSTAL_CODE_MAX_CHARS && !contains_display_control(s)
+    !s.trim().is_empty()
+        && s.chars().count() <= POSTAL_CODE_MAX_CHARS
+        && !contains_display_control(s)
 }
 
 /// Display-control characters have no legitimate place in a QRIS
@@ -227,15 +235,15 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         }
         seen_slot_tags.push(slot.tag);
         for optional in [&slot.merchant_pan, &slot.criteria] {
-            if optional.as_deref() == Some("") {
+            if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: slot.tag,
                     value: String::new(),
-                    reason: "optional field must not be empty when set",
+                    reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
         }
-        if slot.guid.is_empty() {
+        if slot.guid.trim().is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: slot.tag,
                 value: String::new(),
@@ -335,11 +343,11 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             &ad.terminal_label,
             &ad.purpose,
         ] {
-            if field.as_deref() == Some("") {
+            if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: TAG_ADDITIONAL_DATA,
                     value: String::new(),
-                    reason: "optional field must not be empty when set",
+                    reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
         }

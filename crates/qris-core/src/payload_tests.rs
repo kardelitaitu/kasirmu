@@ -943,3 +943,72 @@ fn empty_additional_data_container_refuses_at_parse_like_empty_sub_tags() {
     assert!(rebuilt.additional_data.is_none());
     assert_eq!(rebuilt.to_qris_string().unwrap(), s);
 }
+
+#[test]
+fn whitespace_only_known_fields_refuse_at_parse_like_empty_ones() {
+    // Twin of the empty known-field rule: a whitespace-only value is
+    // a missing value wearing a present tag -- a blank provider GUID
+    // attributes the slot to no acquirer, a blank PAN/criteria/postal
+    // code/label identifies nothing, and a payer app reading the
+    // field as absent disagrees with this parser blessing it.
+    // Merchant name/city already refuse whitespace-only; the other
+    // known fields must too. Unknown tags stay opaque pass-through.
+    let slot = |fields: &[(u8, &str)]| {
+        let slot = tlv::encode_nested(26, fields).unwrap();
+        crc::append_crc(format!(
+            "000201010211{slot}5204581253033605802ID5913Test Merchant6007Jakarta"
+        ))
+    };
+    for forged in [
+        slot(&[(SUB_TAG_GUID, " "), (SUB_TAG_NMID, "ID1020001234567")]),
+        slot(&[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (0x01, "   "),
+            (SUB_TAG_NMID, "ID1020001234567"),
+        ]),
+        slot(&[
+            (SUB_TAG_GUID, "ID.CO.QRIS.WWW"),
+            (SUB_TAG_NMID, "ID1020001234567"),
+            (0x03, " "),
+        ]),
+    ] {
+        let err = QrisPayload::parse(&forged).expect_err("whitespace-only slot field must refuse");
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: 26, .. }),
+            "got {err:?}"
+        );
+    }
+
+    let s = minimal_payload();
+    let without_crc = &s[..s.len() - 8];
+    let forged = crc::append_crc(format!("{without_crc}6103   "));
+    let err = QrisPayload::parse(&forged).expect_err("whitespace-only postal code must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    let forged = crc::append_crc(format!("{without_crc}62070103   "));
+    let err = QrisPayload::parse(&forged).expect_err("whitespace-only bill number must refuse");
+    assert!(
+        matches!(
+            err,
+            QrisError::InvalidTagValue {
+                tag: TAG_ADDITIONAL_DATA,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+
+    // An unknown tag's value is opaque: whitespace there round-trips.
+    let with_unknown = crc::append_crc(format!("{without_crc}9903   "));
+    let parsed = QrisPayload::parse(&with_unknown).unwrap();
+    assert_eq!(parsed.to_qris_string().unwrap(), with_unknown);
+}

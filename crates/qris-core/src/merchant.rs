@@ -58,11 +58,11 @@ impl MerchantAccountInfo {
             // a zero-length PAN/criteria sub-tag is a missing value
             // wearing a present tag, indistinguishable from absent
             // for other readers.
-            if matches!(t.tag, 0x01 | 0x03) && t.value.is_empty() {
+            if matches!(t.tag, 0x01 | 0x03) && t.value.trim().is_empty() {
                 return Err(QrisError::InvalidTagValue {
                     tag,
                     value: String::new(),
-                    reason: "optional field must not be empty when set",
+                    reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
             match t.tag {
@@ -78,7 +78,7 @@ impl MerchantAccountInfo {
         // identifier — mandatory in EMVCo merchant account templates and
         // present in every real QRIS slot. Without it the slot cannot be
         // attributed to an acquirer.
-        if guid.is_empty() {
+        if guid.trim().is_empty() {
             return Err(QrisError::InvalidTagValue {
                 tag,
                 value: guid,
@@ -219,11 +219,11 @@ impl AdditionalData {
                 // terminal/...) identifies no transaction and
                 // re-serialises as a TLV other readers may refuse
                 // or read as absent.
-                if t.value.is_empty() {
+                if t.value.trim().is_empty() {
                     return Err(QrisError::InvalidTagValue {
                         tag: TAG_ADDITIONAL_DATA,
                         value: String::new(),
-                        reason: "optional field must not be empty when set",
+                        reason: "optional field must not be empty or whitespace-only when set",
                     });
                 }
             }
