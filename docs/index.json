@@ -21331,7 +21331,7 @@
     "Deployment order",
     "Out of scope (later)"
    ],
-   "keywords": "cascade dashboard date delete device email grant jeda key langganan lanjutkan pause renew resume revoke revoked server shipped status subscription tier v1",
+   "keywords": "cascade dashboard date delete email expires grant jeda key langganan lanjutkan pause renew resume revoke revoked server shipped status subscription tier v1",
    "audited": "2026-10-11"
   },
   {
