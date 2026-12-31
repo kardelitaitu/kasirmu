@@ -389,6 +389,31 @@ impl<'a> SalesRepository<'a> {
                 )));
             }
         }
+        // Modifier blob: a present, non-empty `modifiers_json` must
+        // decode as the modifier list the KDS fanout reads
+        // (`Vec<KdsModifier>`). That consumer refuses an unreadable
+        // blob outright -- a plain ticket would silently drop the
+        // customer's choices -- but it runs after the sale is
+        // persisted, so storing the blob verbatim here turns a
+        // completed, paid sale into a kitchen ticket that can never
+        // be created. The consumer's own decode is the standard, so
+        // the two cannot drift on what readable means; `None` and
+        // the empty string stay the legacy no-modifiers shapes the
+        // consumer also accepts.
+        for line in &sale.lines {
+            let Some(modifiers) = &line.modifiers_json else {
+                continue;
+            };
+            if modifiers.is_empty() {
+                continue;
+            }
+            serde_json::from_str::<Vec<kasirmu_core::KdsModifier>>(modifiers).map_err(|e| {
+                SalesError::validation(
+                    "modifiers_json",
+                    format!("line {} modifiers_json is unreadable: {e}", line.id),
+                )
+            })?;
+        }
         let line_tax = sale
             .lines
             .iter()

@@ -1665,3 +1665,81 @@ fn create_sale_tx_refuses_tax_breakdown_that_does_not_allocate_line_tax() {
         assert_eq!(fetched.lines[0].tax_breakdown_json.as_deref(), breakdown);
     }
 }
+
+/// Modifier-blob invariant: a present, non-empty `modifiers_json`
+/// must decode as the modifier list the KDS fanout reads
+/// (`Vec<KdsModifier>`). That consumer refuses an unreadable blob
+/// outright -- a plain ticket would silently drop the customer's
+/// choices -- but it runs after the sale is persisted, so a blob
+/// this door stores verbatim turns a completed, paid sale into a
+/// kitchen ticket that can never be created. Refuse at write time,
+/// with the consumer's own decode as the standard: `None` and the
+/// empty string stay the legacy no-modifiers shapes.
+#[test]
+fn create_sale_tx_refuses_modifiers_json_the_kds_fanout_cannot_read() {
+    for (label, modifiers) in [
+        ("malformed", "not json"),
+        ("whitespace only", "   "),
+        ("non-array", "{\"name\":\"Temp\",\"choice\":\"Hot\"}"),
+        ("missing choice", "[{\"name\":\"Temp\"}]"),
+        ("missing name", "[{\"choice\":\"Hot\"}]"),
+        ("non-string name", "[{\"name\":7,\"choice\":\"Hot\"}]"),
+        (
+            "fractional price_minor",
+            "[{\"name\":\"Add-ons\",\"choice\":\"Extra Cheese\",\"price_minor\":1.5}]",
+        ),
+        (
+            "string price_minor",
+            "[{\"name\":\"Add-ons\",\"choice\":\"Extra Cheese\",\"price_minor\":\"100\"}]",
+        ),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].modifiers_json = Some(modifiers.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("modifiers the KDS fanout cannot read must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "modifiers_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `modifiers_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: the legacy no-modifiers shapes and readable modifier
+    // lists (price_minor present or defaulted) persist verbatim.
+    for modifiers in [
+        None,
+        Some(""),
+        Some("[]"),
+        Some("[{\"name\":\"Temp\",\"choice\":\"Hot\"}]"),
+        Some("[{\"name\":\"Add-ons\",\"choice\":\"Extra Cheese\",\"price_minor\":250}]"),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].modifiers_json = modifiers.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("modifiers {modifiers:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fetched.lines[0].modifiers_json.as_deref(),
+            modifiers,
+            "modifiers must roundtrip verbatim"
+        );
+    }
+}
