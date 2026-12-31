@@ -315,4 +315,87 @@ describe('LanPeersSection', () => {
     });
   });
 
+  it('does not let a slow failure-refresh resurrect a peer settled after it started', async () => {
+    // A failed approve fire-and-forgets refresh(), and finally releases the
+    // action latch before that re-read settles. The operator can therefore
+    // settle another peer while the re-read is still in flight; if the
+    // re-read's older snapshot lands last it resurrects the settled peer
+    // into setPeers, and the operator is invited to decide it twice.
+    const other = { ...peer, key: '11'.repeat(32), addr: '192.168.1.45:9180' };
+    let releaseRefresh: ((v: PendingLanPeerDto[]) => void) | undefined;
+    const heldRefresh = new Promise<PendingLanPeerDto[]>((resolve) => {
+      releaseRefresh = resolve;
+    });
+    lanMocks.listPendingLanPeersScoped
+      .mockResolvedValueOnce([peer, other])
+      .mockImplementationOnce(() => heldRefresh);
+    lanMocks.approveLanPeerScoped
+      .mockRejectedValueOnce(new Error('lan down'))
+      .mockResolvedValueOnce([peer]);
+    renderSection();
+
+    const approveButtons = await screen.findAllByText('Approve');
+    fireEvent.click(approveButtons[0]!);
+    // Failure re-read is now in flight and held; the latch has released.
+    await waitFor(() => {
+      expect(lanMocks.listPendingLanPeersScoped).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText('Approve')).toHaveLength(2);
+    });
+
+    fireEvent.click(screen.getAllByText('Approve')[1]!);
+    await waitFor(() => {
+      expect(screen.queryByText(/192\.168\.1\.45/)).toBeNull();
+    });
+
+    // The stale snapshot (both peers, read before the second approve
+    // settled) lands last and must not overwrite the newer list.
+    await act(async () => {
+      releaseRefresh?.([peer, other]);
+    });
+    expect(screen.queryByText(/192\.168\.1\.45/)).toBeNull();
+    expect(screen.getByText(/192\.168\.1\.44/)).toBeTruthy();
+  });
+
+  it('does not toast a stale failure-refresh failure over a newer success', async () => {
+    // Same sequencing hole on the error arm: the held re-read fails after a
+    // later approve already succeeded, and its load-failed toast tells the
+    // operator the list on screen cannot be trusted when it is in fact the
+    // newest answer.
+    const other = { ...peer, key: '11'.repeat(32), addr: '192.168.1.45:9180' };
+    let failRefresh: ((e: Error) => void) | undefined;
+    const heldRefresh = new Promise<PendingLanPeerDto[]>((_resolve, reject) => {
+      failRefresh = reject;
+    });
+    lanMocks.listPendingLanPeersScoped
+      .mockResolvedValueOnce([peer, other])
+      .mockImplementationOnce(() => heldRefresh);
+    lanMocks.approveLanPeerScoped
+      .mockRejectedValueOnce(new Error('lan down'))
+      .mockResolvedValueOnce([peer]);
+    renderSection();
+
+    const approveButtons = await screen.findAllByText('Approve');
+    fireEvent.click(approveButtons[0]!);
+    await waitFor(() => {
+      expect(lanMocks.listPendingLanPeersScoped).toHaveBeenCalledTimes(2);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText('Approve')).toHaveLength(2);
+    });
+
+    fireEvent.click(screen.getAllByText('Approve')[1]!);
+    await waitFor(() => {
+      expect(screen.queryByText(/192\.168\.1\.45/)).toBeNull();
+    });
+    addToast.mockClear();
+
+    await act(async () => {
+      failRefresh?.(new Error('stale read failed'));
+    });
+    expect(addToast).not.toHaveBeenCalledWith(
+      { message: 'Could not load pending terminals.', type: 'error' });
+    expect(screen.getByText(/192\.168\.1\.44/)).toBeTruthy();
+  });
 });

@@ -52,16 +52,33 @@ export default function LanPeersSection() {
   // serialises peer decisions instead of keying per peer; released in
   // finally so a failed action can be retried deliberately.
   const actionPendingRef = useRef(false);
+  // Sequencing token for every write into peers, same shape as the
+  // Currency/Brand refreshSeq guards. The action latch serialises
+  // decisions, but it does not cover refresh(): a failed action
+  // fire-and-forgets its re-read and finally releases the latch before
+  // that read settles, so the operator can settle another peer while the
+  // older snapshot is still in flight. Without sequencing the slow read
+  // lands last and resurrects the settled peer (or its failure toasts
+  // over the newer success). A refresh captures the next token and drops
+  // its answer if a newer writer has claimed one since; a completed
+  // decision claims a fresh token, invalidating any read started before
+  // it settled. A refresh started after the decision still wins, as it
+  // reads the newer truth.
+  const peersSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
     if (!sessionToken) return;
     if (isTabletShell()) {
       return;
     } else {
+      const seq = ++peersSeqRef.current;
+      const stale = () => peersSeqRef.current !== seq;
       try {
         const list = await listPendingLanPeersScoped(sessionToken);
+        if (stale()) return;
         if (Array.isArray(list)) setPeers(list);
       } catch {
+        if (stale()) return;
         addToast({ message: l10n.getString('settings-lan-peers-load-failed'), type: 'error' });
       }
     }
@@ -86,7 +103,9 @@ export default function LanPeersSection() {
       actionPendingRef.current = true;
       setBusyKey(key);
       try {
-        setPeers(await approveLanPeerScoped(sessionToken, key));
+        const list = await approveLanPeerScoped(sessionToken, key);
+        peersSeqRef.current += 1;
+        setPeers(list);
         addToast({ message: l10n.getString('settings-lan-peers-approved'), type: 'success' });
       } catch {
         addToast({ message: l10n.getString('settings-lan-peers-action-failed'), type: 'error' });
@@ -110,7 +129,9 @@ export default function LanPeersSection() {
       actionPendingRef.current = true;
       setBusyKey(key);
       try {
-        setPeers(await rejectLanPeerScoped(sessionToken, key));
+        const list = await rejectLanPeerScoped(sessionToken, key);
+        peersSeqRef.current += 1;
+        setPeers(list);
         addToast({ message: l10n.getString('settings-lan-peers-rejected'), type: 'success' });
       } catch {
         addToast({ message: l10n.getString('settings-lan-peers-action-failed'), type: 'error' });
