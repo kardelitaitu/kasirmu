@@ -49,6 +49,29 @@
 //! formatting/scaling key on the raw exponent. The exact Money
 //! serialisation shape and the `InvalidCurrencyCode` message are
 //! pinned too, not just round-tripped.
+//!
+//! Fifth strengthening (2026-12-31): only the bare doors were
+//! checked — a `Money`/`Currency` nested where it actually rides
+//! (`Option`, sequence element, map/struct-field value, already
+//! parsed `serde_json::Value`, currency as a JSON map KEY) was
+//! never exercised, so nesting coercion (an invalid amount
+//! collapsing to `None`, a float minor units accepted from a
+//! `Value`) would have passed. Nested doors must now accept
+//! exactly what the bare door accepts, with the exact value.
+//! The map-key door is a measured hazard, pinned as-is:
+//! `{"usd":100,"USD":200}` deserialises to a single `USD` entry
+//! (the 100 silently overwritten), and serialising a map holding
+//! both minted `usd` and canonical `USD` keys emits duplicate
+//! `"USD"` keys that collapse the same way on reparse — no
+//! production `HashMap<Currency, _>` exists today, so this is a
+//! latent money-loss door, not a live one. Minted-currency
+//! `checked_mul`/`checked_div`/`checked_negate`/`checked_abs`
+//! preservation and `Money` Eq/Hash twin distinctness (a
+//! canonicalising `PartialEq` would merge exponent-2 and
+//! exponent-0 amounts in a set) were likewise unpinned, as were
+//! the format-agnostic `Currency` presentations (str/bytes accept
+//! exactly three letters; numeric/bool/sequence never coerce a
+//! numeric code like 840 into a currency).
 
 #![no_main]
 
@@ -56,6 +79,7 @@ use foundation::money::{
     Currency, MAX_MINOR_UNITS, Money, format_minor, minor_within_ceiling, refund_line_claim_ceiling,
 };
 use libfuzzer_sys::fuzz_target;
+use serde::Deserialize as _;
 
 /// The exact `i64` value of an `i128` reference result, or `None` when it
 /// does not fit — the contract every `checked_*` Money op must meet.
@@ -392,6 +416,114 @@ fuzz_target!(|data: &[u8]| {
                 "seq-form money must refuse: {s:?}"
             );
         }
+
+        // ── Nested doors: nesting must not coerce ────────────────
+        // The same valid-JSON text re-wrapped where money actually
+        // rides — `Option` (only `null` means absent; an invalid
+        // amount must refuse, never collapse to `None`), sequence
+        // element, and map/struct-field value — must accept exactly
+        // what the bare door accepts, with the exact value. The
+        // already-parsed `Value` door (IPC payloads parsed before
+        // the amount is read) is checked the same way: an accepted
+        // value carries exactly the named fields, a clean object
+        // must accept, and a non-object or an object whose known
+        // fields are missing/invalid in the `Value` must refuse —
+        // a float or overflowing `minor_units` must not become
+        // acceptable by arriving pre-parsed.
+        if let Some(value) = &value {
+            let bare_money = serde_json::from_str::<Money>(s).ok();
+            assert_eq!(
+                serde_json::from_str::<Option<Money>>(s).ok(),
+                if value.is_null() {
+                    Some(None)
+                } else {
+                    bare_money.map(Some)
+                },
+                "Option<Money> door must mirror the bare door: {s:?}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Vec<Money>>(&format!("[{s}]")).ok(),
+                bare_money.map(|m| vec![m]),
+                "sequence-element Money door must mirror the bare door: {s:?}"
+            );
+            assert_eq!(
+                serde_json::from_str::<std::collections::BTreeMap<String, Money>>(&format!(
+                    "{{\"p\":{s}}}"
+                ))
+                .ok()
+                .and_then(|m| m.get("p").copied()),
+                bare_money,
+                "field-value Money door must mirror the bare door: {s:?}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Option<Currency>>(s).ok(),
+                if value.is_null() {
+                    Some(None)
+                } else {
+                    json_currency.map(Some)
+                },
+                "Option<Currency> door must mirror the bare door: {s:?}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Vec<Currency>>(&format!("[{s}]")).ok(),
+                json_currency.map(|c| vec![c]),
+                "sequence-element Currency door must mirror the bare door: {s:?}"
+            );
+            assert_eq!(
+                serde_json::from_value::<Currency>(value.clone()).ok(),
+                json_currency,
+                "Value-door currency must mirror the bare door: {s:?}"
+            );
+            match serde_json::from_value::<Money>(value.clone()) {
+                Ok(money) => {
+                    let object = value
+                        .as_object()
+                        .expect("accepted Value-door money must be an object");
+                    assert_eq!(
+                        Some(money.minor_units),
+                        object
+                            .get("minor_units")
+                            .and_then(serde_json::Value::as_i64),
+                        "Value-door money must carry the named minor_units: {s:?}"
+                    );
+                    assert_eq!(
+                        Some(money.currency),
+                        match object.get("currency") {
+                            Some(serde_json::Value::String(text))
+                                if text.len() == 3
+                                    && text.bytes().all(|b| b.is_ascii_alphabetic()) =>
+                            {
+                                text.parse::<Currency>().ok()
+                            }
+                            _ => None,
+                        },
+                        "Value-door money must carry the named currency: {s:?}"
+                    );
+                }
+                Err(_) => {
+                    assert!(
+                        !(clean_object && field_minor.is_some() && field_currency.is_some()),
+                        "Value door rejected a clean money object: {s:?}"
+                    );
+                    if let Some(object) = value.as_object() {
+                        let known_valid = object
+                            .get("minor_units")
+                            .and_then(serde_json::Value::as_i64)
+                            .is_some()
+                            && matches!(
+                                object.get("currency"),
+                                Some(serde_json::Value::String(text))
+                                    if text.len() == 3
+                                        && text.bytes().all(|b| b.is_ascii_alphabetic())
+                            );
+                        assert!(
+                            !known_valid || !clean_object,
+                            "Value door refused valid known fields: {s:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // ── Raw i64 arithmetic against an exact i128 reference ────
@@ -495,6 +627,123 @@ fuzz_target!(|data: &[u8]| {
             serde_json::to_string(&ma).expect("money serialises"),
             format!("{{\"minor_units\":{a},\"currency\":\"USD\"}}"),
             "money serialisation shape must stay exact"
+        );
+
+        // Exact `Value` shape and the pre-parsed door, fixed probes:
+        // a float/string/overflowing/seq `minor_units` arriving as a
+        // `Value` refuses exactly as it does as text, and a lowercase
+        // currency canonicalises to the same amount.
+        assert_eq!(
+            serde_json::to_value(ma).expect("money to_value"),
+            serde_json::json!({"minor_units": a, "currency": "USD"}),
+            "money to_value shape must stay exact"
+        );
+        assert_eq!(
+            serde_json::from_value::<Money>(
+                serde_json::json!({"minor_units": a, "currency": "usd"})
+            )
+            .ok(),
+            Some(ma),
+            "Value-door lowercase currency must canonicalise exactly"
+        );
+        for bad in [
+            serde_json::json!({"minor_units": 5.0, "currency": "USD"}),
+            serde_json::json!({"minor_units": "5", "currency": "USD"}),
+            serde_json::json!({"minor_units": u64::MAX, "currency": "USD"}),
+            serde_json::json!({"currency": "USD"}),
+            serde_json::json!({"minor_units": 5}),
+            serde_json::json!([5, "USD"]),
+            serde_json::json!(5),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<Money>(bad.clone()).is_err(),
+                "Value-door money must refuse {bad}"
+            );
+        }
+
+        // Currency as a JSON map KEY. A single key round-trips
+        // exactly (escapes decoded, lowercase canonicalised, digit
+        // codes refused), a minted key serialises canonically or
+        // refuses, and `Money` itself can never be a key. The
+        // hazard, pinned as measured: two spellings of one code in
+        // a single object collapse to one entry with the later
+        // amount silently overwriting the earlier, and serialising
+        // a map holding both minted and canonical keys emits
+        // duplicate `"USD"` keys that collapse identically on
+        // reparse (and in `to_value`). No production
+        // `HashMap<Currency, _>` exists today; if one appears, the
+        // collapse — not this pin — is the bug to fix first.
+        assert_eq!(
+            serde_json::from_str::<std::collections::HashMap<Currency, i64>>(&format!(
+                "{{\"USD\":{a}}}"
+            ))
+            .ok(),
+            Some(std::collections::HashMap::from([(usd, a)])),
+            "map-key currency must read exactly"
+        );
+        assert_eq!(
+            serde_json::from_str::<std::collections::HashMap<Currency, i64>>("{\"\\u0055SD\":5}")
+                .ok(),
+            Some(std::collections::HashMap::from([(usd, 5)])),
+            "escaped map-key currency must decode exactly"
+        );
+        assert!(
+            serde_json::from_str::<std::collections::HashMap<Currency, i64>>("{\"U1D\":5}")
+                .is_err(),
+            "digit-bearing map-key currency must refuse"
+        );
+        assert_eq!(
+            serde_json::from_str::<std::collections::HashMap<Currency, i64>>(
+                "{\"usd\":100,\"USD\":200}"
+            )
+            .ok(),
+            Some(std::collections::HashMap::from([(usd, 200)])),
+            "map-key spelling collapse: later amount overwrites earlier"
+        );
+        assert_eq!(
+            serde_json::to_string(&std::collections::HashMap::from([(
+                Currency(*b"usd"),
+                1i64
+            )]))
+            .expect("minted key serialises canonically"),
+            "{\"USD\":1}",
+            "minted map key must serialise as the canonical code"
+        );
+        assert!(
+            serde_json::to_string(&std::collections::HashMap::from([(
+                Currency(*b"U1D"),
+                1i64
+            )]))
+            .is_err(),
+            "digit-bearing map key must refuse to serialise"
+        );
+        let twin_keys = std::collections::HashMap::from([
+            (Currency(*b"usd"), 100i64),
+            (Currency(*b"USD"), 200i64),
+        ]);
+        let twin_json = serde_json::to_string(&twin_keys).expect("twin keys serialise");
+        assert_eq!(
+            twin_json.matches("\"USD\"").count(),
+            2,
+            "twin map keys must emit duplicate canonical keys: {twin_json}"
+        );
+        let reparsed: std::collections::HashMap<Currency, i64> =
+            serde_json::from_str(&twin_json).expect("duplicate keys reparse");
+        assert_eq!(reparsed.len(), 1, "twin keys collapse on reparse");
+        assert!(
+            matches!(reparsed.get(&usd), Some(100) | Some(200)),
+            "collapsed twin amount is one of the two, the other lost"
+        );
+        let twin_value = serde_json::to_value(&twin_keys).expect("twin keys to_value");
+        assert_eq!(
+            twin_value.as_object().map(serde_json::Map::len),
+            Some(1),
+            "twin keys collapse in to_value too"
+        );
+        assert!(
+            serde_json::to_string(&std::collections::HashMap::from([(ma, 1i64)])).is_err(),
+            "Money must never serialise as a map key"
         );
 
         // Ingest ceiling: accepted iff |a| <= MAX_MINOR_UNITS, MIN included.
@@ -696,6 +945,122 @@ fuzz_target!(|data: &[u8]| {
             expected_format(a, expected_exp),
             "format_minor must render at the raw exponent for {raw:?}"
         );
+        // Scalar ops preserve the minted code exactly, like add/sub:
+        // a canonicalising `checked_mul` would rescale the result
+        // against the canonical exponent on every later render.
+        for scalar in [0i64, 1, 2, 100, -1, b] {
+            assert_exact(
+                minted_a.checked_mul(scalar),
+                a128 * i128::from(scalar),
+                minted,
+                "minted checked_mul",
+            );
+        }
+        for divisor in [0i64, 1, -1, 2, -3, b] {
+            let reference = if divisor == 0 {
+                None
+            } else {
+                exact(a128 / i128::from(divisor))
+            };
+            assert_eq!(
+                minted_a.checked_div(divisor),
+                reference.map(|minor_units| Money {
+                    minor_units,
+                    currency: minted,
+                }),
+                "minted checked_div by {divisor} must preserve the minted code"
+            );
+        }
+        assert_exact(
+            minted_a.checked_negate(),
+            -a128,
+            minted,
+            "minted checked_negate",
+        );
+        assert_exact(
+            minted_a.checked_abs(),
+            a128.abs(),
+            minted,
+            "minted checked_abs",
+        );
+        assert_eq!(minted_a.is_zero(), a == 0, "minted is_zero");
+        assert_eq!(
+            minted_a.within_ceiling(),
+            minor_within_ceiling(a),
+            "minted within_ceiling"
+        );
+        if a != i64::MIN {
+            assert_eq!(
+                minted_a.negate().currency,
+                minted,
+                "minted negate preserves the code"
+            );
+            assert_eq!(
+                minted_a.abs().currency,
+                minted,
+                "minted abs preserves the code"
+            );
+        }
+
+        // Format-agnostic presentations: a deserializer presenting
+        // the code as str or bytes (TOML/binary-style doors) accepts
+        // exactly the three-letter codes, canonicalised; numeric,
+        // bool, and sequence presentations never coerce — the
+        // numeric ISO code 840 is not USD money.
+        assert_eq!(
+            Currency::deserialize(
+                serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(&raw[..])
+            )
+            .ok(),
+            canonical,
+            "bytes-door currency must mirror the text door for {raw:?}"
+        );
+        if let Ok(text) = std::str::from_utf8(&raw) {
+            assert_eq!(
+                Currency::deserialize(
+                    serde::de::value::StrDeserializer::<serde::de::value::Error>::new(text)
+                )
+                .ok(),
+                canonical,
+                "str-door currency must mirror the text door for {raw:?}"
+            );
+        }
+        assert!(
+            Currency::deserialize(
+                serde::de::value::U64Deserializer::<serde::de::value::Error>::new(840)
+            )
+            .is_err(),
+            "numeric currency code must never coerce"
+        );
+        assert!(
+            Currency::deserialize(
+                serde::de::value::I64Deserializer::<serde::de::value::Error>::new(840)
+            )
+            .is_err(),
+            "signed numeric currency code must never coerce"
+        );
+        assert!(
+            Currency::deserialize(
+                serde::de::value::F64Deserializer::<serde::de::value::Error>::new(840.0)
+            )
+            .is_err(),
+            "float currency code must never coerce"
+        );
+        assert!(
+            Currency::deserialize(
+                serde::de::value::BoolDeserializer::<serde::de::value::Error>::new(true)
+            )
+            .is_err(),
+            "bool currency must never coerce"
+        );
+        assert!(
+            Currency::deserialize(serde::de::value::SeqDeserializer::<
+                _,
+                serde::de::value::Error,
+            >::new([85u8, 83, 68].into_iter()))
+            .is_err(),
+            "byte-sequence currency must never coerce"
+        );
         if let Some(canonical) = canonical {
             if canonical != minted {
                 let twin = Money {
@@ -719,6 +1084,31 @@ fuzz_target!(|data: &[u8]| {
                 );
                 seen.insert(canonical);
                 assert_eq!(seen.len(), 2, "both twins coexist as distinct keys");
+                // The same distinctness at the Money level: equal
+                // minor units under minted vs canonical codes are
+                // different amounts (different exponents), so Eq
+                // must refuse and a set must keep both — a
+                // canonicalising PartialEq/Hash would silently
+                // dedupe one amount away.
+                let twin_same = Money {
+                    minor_units: a,
+                    currency: canonical,
+                };
+                assert_ne!(
+                    minted_a, twin_same,
+                    "minted and canonical amounts must not be equal"
+                );
+                let mut amounts = std::collections::HashSet::new();
+                amounts.insert(minted_a);
+                amounts.insert(twin_same);
+                assert_eq!(amounts.len(), 2, "both twin amounts coexist in a set");
+                assert!(amounts.contains(&minted_a), "set finds the minted amount");
+                assert!(
+                    amounts.contains(&twin_same),
+                    "set finds the canonical amount"
+                );
+                amounts.insert(minted_a);
+                assert_eq!(amounts.len(), 2, "identical minted amount dedupes");
             }
         }
     }
