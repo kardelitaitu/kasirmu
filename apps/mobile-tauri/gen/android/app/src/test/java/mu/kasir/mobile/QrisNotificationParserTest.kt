@@ -1098,6 +1098,52 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun debtRepaymentNeverParsesAsPayment() {
+        // Debt repayment is the same money-out family as the
+        // cicilan/angsuran and kartu kredit forms already refused
+        // above, but the plain loan/debt nouns were missing from
+        // the pembayaran list: "Pembayaran pinjaman Rp 50.000
+        // berhasil" from the owner's own bank app matched only the
+        // pembayaran/berhasil payment keywords, named no ke
+        // destination, and read as money arriving, so repaying a
+        // loan could auto-confirm a pending sale of that amount
+        // that nobody paid.
+        for ((pkg, text) in listOf(
+            "com.bca" to "Pembayaran pinjaman Rp 50.000 berhasil",
+            "id.co.bri.brimo" to
+                "Pembayaran pinjaman sebesar Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran kredit Rp 50.000 berhasil",
+            "id.dana" to "Pembayaran utang Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran hutang Rp 50.000 berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Settled incoming phrasing still parses with the exact
+        // amount.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI",
+            "com.bca" to
+                "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, settled!!.amountMinor)
+        }
+    }
+
+    @Test
     fun separatorGroupedAmountNeverTruncatesToFirstGroup() {
         // Thousands grouped with a dash, slash, underscore or
         // apostrophe ("Rp 50-000" is 50.000), and exponent forms

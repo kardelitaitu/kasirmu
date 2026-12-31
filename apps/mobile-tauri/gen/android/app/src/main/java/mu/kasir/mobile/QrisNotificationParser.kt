@@ -326,7 +326,10 @@ object QrisNotificationParser {
     // listens to. "Pembayaran PLN Rp 50.000 berhasil", "Belanja
     // QRIS Rp 50.000 berhasil", "Isi ulang e-money Rp 50.000
     // berhasil" (a top-up by another name), "Withdraw Rp 50.000
-    // berhasil" and "Pembayaran cicilan Rp 50.000 berhasil" carry
+    // berhasil", "Pembayaran cicilan Rp 50.000 berhasil" and
+    // debt repayment ("Pembayaran pinjaman/kredit/utang/hutang
+    // Rp 50.000 berhasil", the plain nouns beside the cicilan/
+    // angsuran and kartu kredit forms) carry
     // the pembayaran/berhasil/qris payment keywords, name no
     // destination for OUTGOING_DIRECTION_REGEX, and match no
     // reject phrase, so money that just left read as money
@@ -346,7 +349,7 @@ object QrisNotificationParser {
             """isi\s+ulang\b|cicilan\b|angsuran\b)""" +
             """|\bpembayaran\s+(?:pln|listrik|bpjs|pdam|telkom|""" +
             """indihome|internet|telepon|pascabayar|pajak|""" +
-            """kartu\s+kredit)\b"""
+            """kartu\s+kredit|pinjaman|kredit|utang|hutang)\b"""
     )
 
     // Outgoing subject with an auxiliary the reject phrases do not
