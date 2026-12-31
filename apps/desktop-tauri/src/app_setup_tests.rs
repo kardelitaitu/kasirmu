@@ -301,3 +301,87 @@ fn a_request_another_boot_holds_is_left_alone() {
         "holding the lock must not touch the live database"
     );
 }
+
+/// Boot rehearsal: the restore request must be consumed BEFORE the database is
+/// opened, because the live connection is cloned into daemons that hold no
+/// registry — the swap is only safe at that single moment.
+///
+/// This composes the real stages in the real order (prepare path, consume the
+/// pending restore, open + migrate, then read): it is the sequence, not any one
+/// stage, that the boot owes.
+#[test]
+fn the_boot_rehearsal_applies_a_pending_restore_before_opening_the_database() {
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-boot-rehearsal-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch boot dir");
+    let db_path = dir.join("kasir.db");
+
+    // 1. An existing install, prepared the way the boot prepares it.
+    {
+        let conn = crate::state::open_prepared_db(&db_path).expect("first boot prepares the db");
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('rehearsal.marker', 'live')",
+            [],
+        )
+        .expect("plant the live marker");
+    }
+
+    // 2. A restore candidate that carries a different marker.
+    let candidate = dir.join("restore-candidate.db");
+    {
+        let conn =
+            crate::state::open_prepared_db(&candidate).expect("the candidate is a real database");
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('rehearsal.marker', 'restored')",
+            [],
+        )
+        .expect("plant the restored marker");
+    }
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "candidate_sha256": kasirmu_core::db::candidate_sha256(&candidate)
+            .expect("hash the candidate"),
+    });
+    std::fs::write(
+        dir.join("kasir.db.restore-request.json"),
+        request.to_string(),
+    )
+    .expect("write the pending request");
+
+    // 3. The boot order: the request is consumed BEFORE anything opens the db.
+    crate::app_setup::consume_pending_restore_logged(&db_path);
+    assert!(
+        !dir.join("kasir.db.restore-request.json").exists(),
+        "a consumed request must not be left in place"
+    );
+
+    // 4. Opening now yields the restored database, not the live one.
+    let conn = crate::state::open_prepared_db(&db_path).expect("boot opens the database");
+    let marker: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'rehearsal.marker'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the marker survives the swap");
+    assert_eq!(
+        marker, "restored",
+        "the restore must land before the open, not after"
+    );
+
+    // 5. A second boot finds nothing pending and keeps the restored data.
+    crate::app_setup::consume_pending_restore_logged(&db_path);
+    let conn = crate::state::open_prepared_db(&db_path).expect("second boot opens");
+    let marker: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'rehearsal.marker'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the marker survives a second boot");
+    assert_eq!(marker, "restored");
+}

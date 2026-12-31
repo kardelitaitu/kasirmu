@@ -20733,3 +20733,21 @@ round 36.
 60 s under instrumentation and failed the first coverage attempt; the plain
 suite passes (1328/1328) and the retry with `--no-fail-fast` passed. Watch it:
 it is the tablet twin of the desktop boot-lock test and it is timing-sensitive.
+
+## Round 447 — a boot rehearsal for the restore seam (2026-12-31)
+
+Owner said "you decide" between an in-process boot rehearsal and a process-level headless boot smoke. Decided: **the in-process rehearsal**, because it needs no new binary, no second CI job and no credential, and it exercises the real production functions — and it will be paired with a process-level smoke later only if the rehearsal stops being able to fail.
+
+**What was added.** One test in `apps/desktop-tauri/src/app_setup_tests.rs`, `the_boot_rehearsal_applies_a_pending_restore_before_opening_the_database`, composing the real boot stages in the real order:
+
+1. `state::open_prepared_db(&kasir.db)` prepares a first install and plants a `settings` marker `live`;
+2. a second database is prepared the same way and carries the marker `restored`, then a `<kasir.db>.restore-request.json` is written naming it with its `candidate_sha256`;
+3. `app_setup::consume_pending_restore_logged(&db_path)` runs **before** anything opens the live database, and the request file must be gone afterwards;
+4. `open_prepared_db` then yields `restored`, not `live` — the assertion that the swap happened at the only moment it is safe;
+5. a second `consume_pending_restore_logged` finds nothing pending and the restored marker survives.
+
+**Why this is worth more than its line count.** The invariant is the ORDER, not any single stage: the live connection is cloned into daemons that hold no registry, so a restore that lands after the open is silently wrong instead of loud. A unit test on either function alone cannot see that.
+
+**Measured (same-filter pair, `-- 'app_setup'`, both runs from `cargo llvm-cov clean --profraw-only`):** `app_setup.rs` 42/162 = 25.93% → 45/162 = 27.78% (+3). The remaining dark there is `configure<R: Runtime>` body and its log arms — the concrete-field wall.
+
+**Traps banked.** (a) `consume_pending_restore` refuses a request with **no** `candidate_sha256` ("written by an older build") — the pin is mandatory, not optional, and the hash comes from `kasirmu_core::db::candidate_sha256(&path)`. (b) `recovery.rs` and `state.rs` numbers from this filtered run are NOT comparable to the full sweep (103/169 and 76/614 filtered vs 160/167 and 478/614 full), which is the standing rule: only same-filter pairs are evidence.
