@@ -246,3 +246,43 @@ fn writes_to_a_poisoned_registry_are_noops_not_panics() {
     assert_eq!(r.state("b"), DaemonState::Unknown);
     assert!(r.snapshot().is_empty());
 }
+
+#[test]
+fn the_dead_set_is_exactly_the_three_fatal_kind_state_pairs() {
+    // Exhaustive kind x state matrix: death is a daemon that panicked or
+    // returned, or a one-shot that panicked — nothing else. In particular
+    // a daemon recorded Completed is not dead (Completed is the one-shot
+    // success state; the watchdog never writes it for a daemon, and if a
+    // future caller does, it must not read as a death), and neither
+    // Running nor Unknown condemns either kind.
+    let states = [
+        DaemonState::Running,
+        DaemonState::Panicked,
+        DaemonState::ExitedUnexpectedly,
+        DaemonState::Completed,
+        DaemonState::Unknown,
+    ];
+    for kind in [DaemonKind::Daemon, DaemonKind::OneShot] {
+        for state in states {
+            let r = DaemonRegistry::new();
+            r.register_named("task", kind);
+            r.record("task", state);
+            let fatal = matches!(
+                (kind, state),
+                (DaemonKind::Daemon, DaemonState::Panicked)
+                    | (DaemonKind::Daemon, DaemonState::ExitedUnexpectedly)
+                    | (DaemonKind::OneShot, DaemonState::Panicked)
+            );
+            assert_eq!(
+                r.dead(),
+                if fatal {
+                    vec!["task".to_string()]
+                } else {
+                    Vec::new()
+                },
+                "{kind:?} in {state:?}"
+            );
+            assert_eq!(r.has_dead_daemon(), fatal, "{kind:?} in {state:?}");
+        }
+    }
+}
