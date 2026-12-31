@@ -320,7 +320,18 @@ mod debt;
 /// 497 -> 522; debt rows unchanged), because 522 - 497 exceeds
 /// REGISTERED_SLACK. Raising this floor records that they landed; it
 /// does not approve them.
-const REGISTERED_FLOOR: usize = 522;
+/// The 522 -> 525 step, 2026-12-31 (journal inspection/reversal doors,
+/// `ae5de1a1c`, carried in by the PR #191 main merge): three doors arrived
+/// ALREADY GATED in `kasirmu_bridge::ledger` and moved no debt row --
+/// `ledger::list_ledger_journals_scoped` and
+/// `ledger::get_ledger_journal_scoped` on SETTINGS_READ, and
+/// `ledger::reverse_ledger_journal_scoped` on SETTINGS_EDIT. The branch
+/// registered them without raising this floor (514 there; 522 on main after
+/// the eight-door step above), so the merged tree measures 525 and neither
+/// parent pin described it. The generated ledger was regenerated in the
+/// same pass (REGISTERED_TOTAL 522 -> 525; debt rows unchanged). Raising
+/// this floor records that they landed; it does not approve them.
+const REGISTERED_FLOOR: usize = 525;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

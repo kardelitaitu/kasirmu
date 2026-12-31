@@ -337,7 +337,19 @@ mod debt;
 /// the same pass (REGISTERED_TOTAL 428 -> 436, debt rows unchanged) because
 /// this floor must equal the ledger total. Raising this records what landed;
 /// it does not approve it.
-const REGISTERED_FLOOR: usize = 436;
+/// The 436 -> 439 step, 2026-12-31 (journal inspection/reversal doors,
+/// `ae5de1a1c`, carried in by the PR #191 main merge): the same three
+/// already-gated ledger doors the desktop floor absorbed --
+/// `ledger::list_ledger_journals_scoped` and
+/// `ledger::get_ledger_journal_scoped` on SETTINGS_READ, and
+/// `ledger::reverse_ledger_journal_scoped` on SETTINGS_EDIT, all gated in
+/// `kasirmu_bridge::ledger` behind generated shims -- were registered on
+/// the tablet too, without raising this floor on the branch. They move no
+/// debt row; the generated ledger was regenerated in the same pass
+/// (REGISTERED_TOTAL 436 -> 439, debt rows unchanged) because this floor
+/// must equal the ledger total. Raising this records what landed; it does
+/// not approve it.
+const REGISTERED_FLOOR: usize = 439;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.

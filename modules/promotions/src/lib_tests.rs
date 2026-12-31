@@ -252,5 +252,10 @@ fn error_display_formats_are_exact() {
 #[test]
 fn promotions_module_claims_no_namespace_grants() {
     assert!(PromotionsModule::new().namespace_grants().is_empty());
-    assert!(PromotionsModule::default().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<PromotionsModule>();
+    assert!(PromotionsModule.namespace_grants().is_empty());
 }

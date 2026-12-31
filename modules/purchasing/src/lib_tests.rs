@@ -611,11 +611,15 @@ fn error_display_puts_each_field_in_its_own_slot() {
 
 /// `Default` is part of the public construction surface (the derive on
 /// the unit struct); removing it compiled clean because every in-crate
-/// caller uses `new()`. Pin that a default-constructed module is the
-/// same module: same id, same dependency edge, hooks Ok.
+/// caller uses `new()`. Pin the derive with a bound assertion and
+/// construct via the unit struct itself
+/// (clippy::default_constructed_unit_structs): same id, same dependency
+/// edge, hooks Ok.
 #[test]
 fn default_construction_matches_new() {
-    let mut module = PurchasingModule::default();
+    fn assert_default<T: Default>() {}
+    assert_default::<PurchasingModule>();
+    let mut module = PurchasingModule;
     assert_eq!(module.id(), PurchasingModule::new().id());
     assert_eq!(module.dependencies(), &["inventory"]);
     assert!(module.on_load().is_ok());
