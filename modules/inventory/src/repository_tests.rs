@@ -692,3 +692,49 @@ fn get_product_refuses_a_non_positive_stored_version() {
         .expect("version 1 must still read back");
     assert_eq!(p.version, 1);
 }
+
+/// A stored negative `price_minor` must refuse, not read back as a
+/// negative shelf price. The column carries `CHECK (price_minor
+/// >= 0)`, but so do the boolean flags this mapper already guards
+/// (`track_serial` / `is_active` `IN (0, 1)`), and a restored or
+/// imported database whose `products` table was rebuilt without
+/// the CHECK can still carry the row. Every twin already refuses
+/// this shape: the DTO mapper in this crate refuses a negative
+/// price by field name, and this mapper refuses a negative
+/// `cost_minor` the same way. Forwarding it hands the caller a
+/// sellable product priced below zero. Zero (free item) stays
+/// legitimate.
+#[test]
+fn get_product_refuses_a_negative_stored_price() {
+    let conn = fresh();
+    seed_product(&conn, "p-neg-price", "NEG-PRICE-1", "Widget", 1500, "USD");
+    // Forging the corrupt row is the point: the CHECK would refuse
+    // it at write time, which is not the read path under test.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE products SET price_minor = -1 WHERE id = 'p-neg-price'",
+        [],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+
+    let err = repo
+        .get_product("p-neg-price")
+        .expect_err("a negative stored price must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "price_minor"),
+        "the refusal must be a typed Validation naming price_minor, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET price_minor = 0 WHERE id = 'p-neg-price'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-neg-price")
+        .unwrap()
+        .expect("zero price must still read back");
+    assert_eq!(p.price.minor_units, 0);
+}
