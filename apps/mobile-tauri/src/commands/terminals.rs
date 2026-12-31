@@ -15,7 +15,7 @@ use foundation::identity::{
 };
 use foundation::validate_not_empty;
 
-use crate::commands::authz::{require_permission_for_session, require_permission_for_user};
+use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
 use crate::state::AppState;
 use kasirmu_bridge::memo::DEFAULT_TENANT_ID;
@@ -254,6 +254,19 @@ pub async fn clear_device_binding_scoped(
 /// ADR #7 variant: the session token binds the caller instead of a
 /// client-supplied `user_id`. The binding row still lives in the GLOBAL
 /// identity DB where the tablet's `resolve_boot_store` reads it.
+///
+/// Gate parity with the bridge door the desktop shell delegates to
+/// (`kasirmu_bridge::terminals::set_device_binding_scoped`): identities
+/// are validated first, then the scope-aware `TERMINALS_EDIT` gate runs
+/// on BOTH the session store and the caller-supplied bound store — the
+/// signed binding steers boot into that store, so the session-store
+/// gate alone cannot answer for another store — and only then is the
+/// named terminal read. This door used to read the terminal first and
+/// gate with the plain non-scope-aware helper afterwards, so a scoped
+/// editor could bind the device into a store outside their assignment
+/// and any session holder could probe terminal existence ahead of the
+/// gate. Global assignments and legacy users without an assignment
+/// stay unrestricted, as in the bridge.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -262,10 +275,30 @@ pub async fn set_device_binding_scoped(
     args: SetDeviceBindingArgs,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    validate_identity("terminal_id", &args.terminal_id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("bound_store_id", &args.bound_store_id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("bound_instance_id", &args.bound_instance_id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+
     let session = state.resolve_session(&session_token)?;
-    // Read the store-registered terminal the UI named BEFORE taking the global
-    // lock (lock order), so its `device_id` can key the global row the boot
-    // resolver reads.
+    require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;
+    {
+        let db_guard = state.db.lock().await;
+        let store = Store::new(&db_guard);
+        require_permission_for_user_scoped(
+            &store,
+            &session.user_id,
+            permissions::TERMINALS_EDIT,
+            Some(&args.bound_store_id),
+            Some(&session.type_key),
+        )?;
+    }
+
+    // Read the store-registered terminal the UI named only after the
+    // gate (and before taking the global lock, for lock order), so its
+    // `device_id` can key the global row the boot resolver reads.
     let source = store_registered_terminal(&state, &session.store_id, &args.terminal_id)?;
     {
         let db_guard: tokio::sync::MutexGuard<'_, rusqlite::Connection> = state.db.lock().await;
@@ -273,12 +306,6 @@ pub async fn set_device_binding_scoped(
         // point holds it — Tauri requires command futures to be Send.
         let keyring = kasirmu_security::default_keyring()
             .map_err(|e| AppError::Internal(format!("keyring unavailable: {e}")))?;
-        let store = Store::new(&db_guard);
-        require_permission_for_user(
-            &store,
-            &session.user_id,
-            kasirmu_core::permissions::TERMINALS_EDIT,
-        )?;
         run_set_device_binding(&db_guard, keyring.as_ref(), &source, &args)?;
     }
 

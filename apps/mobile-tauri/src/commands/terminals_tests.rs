@@ -1464,4 +1464,102 @@ mod doors {
         .await;
         assert!(blank.is_err(), "a blank store id must refuse");
     }
+
+    #[tokio::test]
+    async fn set_device_binding_refuses_out_of_scope_editor_before_terminal_read() {
+        // The tablet door gated with the plain (non-scope-aware)
+        // `require_permission_for_user` AFTER reading the named terminal
+        // from the session store, while the bridge door the desktop
+        // delegates to gates scope-aware on BOTH the session store and
+        // the caller-supplied bound store (the signed binding steers
+        // boot into that store) before any terminal read. So a scoped
+        // editor could bind this device into a store outside their
+        // assignment, and any session holder could probe terminal
+        // existence ahead of the gate. A ghost terminal id is named on
+        // purpose: the gate must answer `PermissionDenied` before the
+        // terminal read can answer NotFound, and no keyring is reached.
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        {
+            let db = state.db.lock().await;
+            db.execute_batch(
+                "INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+                    ('role-term-editor', 'Terminal Editor', '[\"terminals:edit\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+                 INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                    ('user-term-editor-a', 'term-editor-a', 'hash', 'Editor A', 'role-term-editor', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                    ('user-term-editor-b', 'term-editor-b', 'hash', 'Editor B', 'role-term-editor', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+            let store = Store::new(&db);
+            // Editor A is in scope for the session store only; editor B
+            // is scoped to a different branch entirely. Both genuinely
+            // hold terminals:edit, so only scope can refuse them.
+            for (user, branch) in [
+                ("user-term-editor-a", STORE),
+                ("user-term-editor-b", "store-elsewhere"),
+            ] {
+                store
+                    .set_assignment(
+                        user,
+                        "role-term-editor",
+                        &kasirmu_core::db::assignments::AssignmentSpec {
+                            scope_mode: kasirmu_core::db::assignments::ScopeMode::Scoped,
+                            branches_all: false,
+                            branches: vec![branch.into()],
+                            workspaces_all: true,
+                            workspaces: vec![],
+                            scope_type: kasirmu_core::db::assignments::ScopeType::Organization,
+                            scope_id: None,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        {
+            let mut sessions = state.session_store.write().unwrap();
+            for (token, user) in [
+                ("tok-term-editor-a", "user-term-editor-a"),
+                ("tok-term-editor-b", "user-term-editor-b"),
+            ] {
+                sessions.insert(
+                    token.to_string(),
+                    SessionContext::new(
+                        user.to_string(),
+                        "role-term-editor".to_string(),
+                        "term-1".to_string(),
+                        STORE.to_string(),
+                        "inst-1".to_string(),
+                        "store-pos".to_string(),
+                        None,
+                        0,
+                    ),
+                );
+            }
+        }
+
+        // Bound store outside the assignment (editor A), session store
+        // outside the assignment (editor B), and no edit permission at
+        // all (viewer): every arm is refused at the gate, before the
+        // ghost terminal read.
+        for (token, bound_store_id) in [
+            ("tok-term-editor-a", "store-b"),
+            ("tok-term-editor-b", STORE),
+            (VIEWER, STORE),
+        ] {
+            let result = set_device_binding_scoped(
+                token.to_string(),
+                SetDeviceBindingArgs {
+                    terminal_id: "ghost-term".into(),
+                    bound_store_id: bound_store_id.into(),
+                    bound_instance_id: "inst-1".into(),
+                },
+                state.clone(),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(AppError::PermissionDenied(_))),
+                "{token} binding into {bound_store_id} must be refused at the gate, got {result:?}"
+            );
+        }
+    }
 }
