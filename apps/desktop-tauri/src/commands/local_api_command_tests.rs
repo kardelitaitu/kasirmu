@@ -131,7 +131,7 @@ fn lifecycle_state() -> (
     let tmp = scratch.path().to_path_buf();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let conn = kasirmu_core::migrations::fresh_db();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
     let mut state = AppState::for_test_with_conn(conn);
@@ -222,7 +222,7 @@ async fn enable_with_taken_port_errors_and_stays_off() {
         !s.running && !s.enabled,
         "failed enable must not persist on"
     );
-    drop(squatter);
+    drop(squatter); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     // `_scratch` drops here and removes the whole tree; the failed enable left no server running.
 }
 
@@ -234,7 +234,7 @@ async fn set_port_restarts_running_server_on_new_port() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let s = run_set_port(&state, image_dir.clone(), new_port)
         .await
@@ -279,7 +279,7 @@ async fn set_port_to_serving_port_aligns_persisted_without_restart() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let diverged = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(diverged, port);
     {
         let db = state.db.lock().await;
@@ -322,7 +322,7 @@ async fn set_port_to_persisted_but_not_serving_port_restarts_onto_it() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(new_port, old_port);
     {
         let db = state.db.lock().await;
@@ -412,7 +412,7 @@ async fn set_port_to_taken_port_rolls_back_to_running_server() {
         kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
         Some(old_port.to_string())
     );
-    drop(squatter);
+    drop(squatter); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 #[tokio::test]
@@ -489,7 +489,7 @@ async fn set_port_refuses_configured_lan_port_even_while_lan_disabled() {
     let lan_port = loop {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let candidate = probe.local_addr().unwrap().port();
-        drop(probe);
+        drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         if candidate != old_port
             && candidate != local_api::DEFAULT_LAN_PORT
             && candidate != crate::setup_local_api::TERMINAL_CHANNEL_PORT
@@ -1108,7 +1108,7 @@ async fn set_port_with_unopenable_served_store_keeps_server_and_old_port() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(new_port, old_port);
 
     // Make the served store ("default") unopenable for a fresh
@@ -1482,7 +1482,7 @@ async fn set_port_rollback_restore_failure_restarts_on_old_port() {
         .unwrap();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     assert_ne!(new_port, old_port);
     refuse_second_setting_persist(&state, local_api::SETTINGS_PORT).await;
     arm_fail_next_start(new_port);
@@ -1621,7 +1621,7 @@ async fn local_api_app() -> tauri::App<tauri::test::MockRuntime> {
             ),
         );
     }
-    drop(guard);
+    drop(guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     tauri::test::mock_builder()
         .manage(state)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -2281,7 +2281,7 @@ async fn key_app() -> tauri::App<tauri::test::MockRuntime> {
             ),
         );
     }
-    drop(guard);
+    drop(guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     app
 }
 
@@ -2789,7 +2789,7 @@ async fn toggle_app() -> (
     let tmp = scratch.path().to_path_buf();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let conn = kasirmu_core::migrations::fresh_db();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
@@ -2988,8 +2988,8 @@ async fn lan_running_state() -> Option<(
     let lan_port = lan_probe.local_addr().ok()?.port();
     let loopback_probe = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
     let loopback_port = loopback_probe.local_addr().ok()?.port();
-    drop(lan_probe);
-    drop(loopback_probe);
+    drop(lan_probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(loopback_probe); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-lan-hook");
     let global_path = scratch.path().join("global.db");

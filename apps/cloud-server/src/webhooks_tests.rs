@@ -1338,21 +1338,13 @@ async fn customer_mapping_never_regresses_to_an_older_tenant_event() {
             "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
         })
     };
-    let (status, _) = post_stripe_subscription_at(
-        &state,
-        "customer.subscription.created",
-        3000,
-        grant("tenant-b"),
-    )
-    .await;
+    let grant_b = grant("tenant-b");
+    let (status, _) =
+        post_stripe_subscription_at(&state, "customer.subscription.created", 3000, grant_b).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = post_stripe_subscription_at(
-        &state,
-        "customer.subscription.created",
-        1000,
-        grant("tenant-a"),
-    )
-    .await;
+    let grant_a = grant("tenant-a");
+    let (status, _) =
+        post_stripe_subscription_at(&state, "customer.subscription.created", 1000, grant_a).await;
     assert_eq!(status, StatusCode::OK);
     // An unchanged-plan event for tenant A newer than its own
     // watermark but older than tenant B's mapping claim must not

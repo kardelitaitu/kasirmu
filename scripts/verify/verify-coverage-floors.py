@@ -192,6 +192,13 @@ CRATE_PREFIXES = {
     # landed without this prefix, so the aggregator refused it as
     # never measured; the mapping is the missing half of that slice.
     "modules-kitchen": "modules/kitchen/",
+    # Purchasing/giftcards floors added 2026-12-31 at promotion from
+    # kasirmu-bridge (see _measured_purchasing_giftcards_2026_12_31 in
+    # scripts/coverage-floors.json: purchasing 219/222 = 98.65% per-crate,
+    # floor 96.6; giftcards 91/91 = 100%, floor 98.0; the canonical
+    # workspace report grades both through the bridge door suites too).
+    "modules-purchasing": "modules/purchasing/",
+    "modules-giftcards": "modules/giftcards/",
     # License floor added 2026-12-26 (see _ratchet_license_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "kasirmu-license": "crates/kasirmu-license/",

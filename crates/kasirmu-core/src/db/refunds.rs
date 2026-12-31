@@ -634,7 +634,7 @@ impl Store<'_> {
                         &LedgerMappingKey::Returns,
                     )
                     .map_err(|error| CoreError::Validation {
-                        field: "ledger".into(),
+                        field: "ledger",
                         message: error.to_string(),
                     })?;
                     let mut tender_accounts = BTreeMap::new();
@@ -646,7 +646,7 @@ impl Store<'_> {
                             &LedgerMappingKey::Tender(tender.method.clone()),
                         )
                         .map_err(|error| CoreError::Validation {
-                            field: "ledger".into(),
+                            field: "ledger",
                             message: error.to_string(),
                         })?;
                         tender_accounts

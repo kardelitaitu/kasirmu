@@ -2228,6 +2228,19 @@ const SCREENS: ScreenEntry[] = [
     css: ['settings/screens/screens-placeholder.css'],
   },
   {
+    // General Ledger (ledger foundation): a real screen in the scaffold
+    // shell, with its own sheet beside the placeholder sheet. The btn
+    // family it writes is defined by the global theme sheet, cited as a
+    // parent rather than muted.
+    name: 'GeneralLedgerScreen',
+    tsx: 'settings/screens/GeneralLedgerScreen.tsx',
+    css: [
+      'settings/screens/screens-placeholder.css',
+      'settings/screens/GeneralLedgerScreen.css',
+    ],
+    parentCss: ['../theme/components.css'],
+  },
+  {
     // MIGRATED from the scaffold set (2026-09-29): the screen now composes the
     // real EdcTerminalsCard as its body, the same way SystemDiagnosticsScreen
     // composes DiagnosticsSection. It keeps the scaffold shell — heading, the

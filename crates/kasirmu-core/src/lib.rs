@@ -359,13 +359,19 @@ pub mod sale_deduction;
 /// auth+sync deployment URL (ADR #55).
 pub use kasirmu_license::server_origin;
 
-pub use kasirmu_license::service_health;
 /// Active user session state.
-pub mod session;
+///
+/// Lives in `foundation` since 2026-12-31 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::session::…` call sites are unchanged.
+pub use foundation::session;
+pub use kasirmu_license::service_health;
 /// Persistent key-value settings store.
 pub mod settings;
 /// Cashier shift open/close and float management.
-pub mod shift;
+///
+/// Lives in `foundation` since 2026-12-31 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::shift::…` call sites are unchanged.
+pub use foundation::shift;
 /// Stock-keeping unit identifier.
 pub mod sku;
 /// Stock-count and inventory adjustment.

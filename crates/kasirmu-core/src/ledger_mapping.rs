@@ -244,7 +244,7 @@ pub fn set_ledger_account_mapping_active(
         "UPDATE ledger_account_mappings
          SET active = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE tenant_id = ?2 AND currency = ?3 AND purpose = ?4 AND method = ?5",
-        params![active as i64, tenant_id, currency, purpose, method],
+        params![i64::from(active), tenant_id, currency, purpose, method],
     )?;
     tx.commit()?;
     Ok(changed == 1)

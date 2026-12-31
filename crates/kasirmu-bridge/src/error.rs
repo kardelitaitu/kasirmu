@@ -235,6 +235,24 @@ impl From<modules_kitchen::KitchenError> for BridgeError {
     }
 }
 
+impl From<modules_purchasing::PurchasingError> for BridgeError {
+    fn from(e: modules_purchasing::PurchasingError) -> Self {
+        // Arm-for-arm: core failures keep their typed discriminator
+        // and message, raw SQLite faults keep the Core/Db `sqlite: `
+        // shape, and the validators' refusals stay Invalid with
+        // their exact text — the wire shape the purchasing bodies
+        // produced before they moved to modules-purchasing.
+        use modules_purchasing::PurchasingError as E;
+        match e {
+            E::Core(core) => core.into(),
+            E::Db(db) => db.into(),
+            E::Invalid(message) => Self::Invalid(message),
+            E::NotFound { .. } | E::Validation { .. } => Self::Invalid(e.to_string()),
+            _ => Self::Internal(e.to_string()),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for BridgeError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Core {

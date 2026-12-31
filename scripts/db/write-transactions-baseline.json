@@ -433,12 +433,12 @@
     },
     "crates/kasirmu-core/src/db/suppliers.rs:123:.execute": {
       "fn": "fn create_supplier",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/purchasing.rs:588), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (modules/purchasing/src/commands.rs:403, run_create_supplier over a locked connection; repointed 2026-12-31 when the purchasing command bodies moved out of the bridge, same door and same single-statement shape), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO suppliers (id, code, name, contact_person, phone, email, a"
     },
     "crates/kasirmu-core/src/db/suppliers.rs:225:.execute": {
       "fn": "fn update_supplier",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/purchasing.rs:634), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (modules/purchasing/src/commands.rs:434, run_update_supplier over a locked connection; repointed 2026-12-31 when the purchasing command bodies moved out of the bridge, same door and same single-statement shape), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE suppliers SET code=?1, name=?2, contact_person=?3, phone=?4, em"
     },
     "crates/kasirmu-core/src/db/suppliers.rs:263:.execute": {

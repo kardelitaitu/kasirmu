@@ -107,7 +107,7 @@ async fn webhook_tick_skips_without_endpoints_then_drains_registered_stores() {
         chrono::Utc::now(),
     )
     .unwrap();
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     {
         let (store_conn, _path) =
             crate::local_api::open_store_connection(&db_manager, "store-1").unwrap();
@@ -170,7 +170,7 @@ async fn webhook_tick_dedupes_the_caller_supplied_own_ports() {
         chrono::Utc::now(),
     )
     .unwrap();
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // DEFAULT_LAN_PORT is already in the configured set (the false arm of
     // the contains check) and 45999 is new (the true arm).
@@ -222,7 +222,7 @@ async fn webhook_tick_refuses_the_terminal_channel_port() {
         chrono::Utc::now(),
     )
     .unwrap();
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     {
         let (store_conn, _path) =
             crate::local_api::open_store_connection(&db_manager, "store-1").unwrap();
@@ -288,7 +288,7 @@ async fn webhook_tick_skips_an_unopenable_store_and_drains_the_rest() {
         )
         .unwrap();
     }
-    drop(global);
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // A DIRECTORY where store-99's database file belongs makes every open
     // attempt fail with CANTOPEN (a store DB is data_dir/store-<id>.sqlite).
@@ -688,7 +688,7 @@ async fn a_loopback_start_that_cannot_bind_is_logged_and_leaves_no_handle() {
         state.local_api.lock().await.is_none(),
         "a start that cannot bind must leave no handle"
     );
-    drop(occupied);
+    drop(occupied); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }
 
 #[test]

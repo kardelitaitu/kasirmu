@@ -3579,8 +3579,10 @@ dependencies = [
  "kasirmu-test-support",
  "lettre",
  "modules-currency",
+ "modules-giftcards",
  "modules-inventory",
  "modules-kitchen",
+ "modules-purchasing",
  "modules-sales",
  "modules-staff",
  "modules-tax",
@@ -4516,9 +4518,12 @@ version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
+ "kasirmu-core",
  "platform-kernel",
  "rusqlite",
+ "serde",
  "serde_json",
+ "specta",
  "thiserror 2.0.24",
  "tracing",
 ]
@@ -4591,9 +4596,12 @@ version = "0.0.44"
 dependencies = [
  "anyhow",
  "foundation",
+ "kasirmu-core",
  "platform-kernel",
  "rusqlite",
+ "serde",
  "serde_json",
+ "specta",
  "thiserror 2.0.24",
  "tracing",
 ]

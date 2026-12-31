@@ -454,7 +454,7 @@ fn the_boot_rehearsal_refuses_a_poisoned_restore_request_and_keeps_the_install()
         marker, "live",
         "a refused restore must not touch the install"
     );
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // A request that is not even JSON takes the same road.
     std::fs::write(&request_path, b"{ not json").expect("write the garbage request");

@@ -64,12 +64,12 @@ the shape of the workspace rather than its third-party surface.
 |---|---|---|---|---|
 | `modules/crm` | `modules-crm` | kasir.mu CRM Module: customer management, loyalty tracking, purchase history. | `foundation`, `kasirmu-core` | yes |
 | `modules/currency` | `modules-currency` | kasir.mu Currency/Exchange Module: ISO-4217 currencies, exchange rates, multi-currency support. | `foundation`, `platform-core` | yes |
-| `modules/giftcards` | `modules-giftcards` | kasir.mu Gift Cards Module (stub): issuance, balance tracking, redemption, and transaction history. | `foundation` | yes |
+| `modules/giftcards` | `modules-giftcards` | kasir.mu Gift Cards Module: issuance, balance tracking, redemption, transaction history, and the command bodies behind them. | `foundation`, `kasirmu-core` | yes |
 | `modules/inventory` | `modules-inventory` | kasir.mu Inventory Module: product catalog, stock management, variants, categories. | `foundation`, `kasirmu-core` | yes |
 | `modules/kitchen` | `modules-kitchen` | kasir.mu Kitchen Module: KDS runtime-plan routing, chit printing, order/device/routing service layer. | `foundation`, `kasirmu-core`, `kasirmu-hal` | yes |
 | `modules/loyalty` | `modules-loyalty` | kasir.mu Loyalty Module: customer loyalty program, tier-based earning multipliers, point redemption. | `foundation`, `kasirmu-core` | yes |
 | `modules/promotions` | `modules-promotions` | kasir.mu Promotions Module (stub): buy-X-get-Y, percentage and fixed discounts, time-limited campaigns. | `foundation` | yes |
-| `modules/purchasing` | `modules-purchasing` | kasir.mu Purchasing Module (stub): supplier records, purchase orders, goods receipt, and cost updates. | `foundation` | yes |
+| `modules/purchasing` | `modules-purchasing` | kasir.mu Purchasing Module: supplier records, purchase orders, goods receipt, and the command DTOs/bodies behind them. | `foundation`, `kasirmu-core` | yes |
 | `modules/reporting` | `modules-reporting` | kasir.mu Reporting Module: the reporting vertical's module shell (domain surface retired in Phase 3 P3.1). | `foundation` | yes |
 | `modules/sales` | `modules-sales` | kasir.mu Sales Module: POS pipeline, cart management, sales history, refunds. | `foundation`, `kasirmu-core` | yes |
 | `modules/settings` | `modules-settings` | kasir.mu Settings Module: store configuration, feature flags, receipt formatting, sync setup. | `foundation`, `kasirmu-core` | yes |
@@ -83,7 +83,7 @@ the shape of the workspace rather than its third-party surface.
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `crates/kasirmu-api` | `kasirmu-api` | kasir.mu OpenAPI REST server — axum-based HTTP API with JWT auth. | `foundation`, `kasirmu-core`, `kasirmu-test-support`, `modules-currency` | yes |
-| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-license`, `kasirmu-lua`, `kasirmu-media`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `modules-inventory`, `modules-kitchen`, `modules-sales`, `modules-staff`, `modules-tax`, `modules-topology`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
+| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-license`, `kasirmu-lua`, `kasirmu-media`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `modules-giftcards`, `modules-inventory`, `modules-kitchen`, `modules-purchasing`, `modules-sales`, `modules-staff`, `modules-tax`, `modules-topology`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
 | `crates/kasirmu-cli` | `kasirmu-cli` | Command-line tools for kasir.mu — migrations, backup, export, maintenance. | `foundation`, `kasirmu-core`, `kasirmu-security`, `modules-currency` | yes |
 | `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-export`, `kasirmu-license`, `platform-core` | yes |
 | `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |

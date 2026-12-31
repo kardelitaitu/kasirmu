@@ -23,8 +23,10 @@ hmac = { workspace = true }
 # through AsyncTransport. Spec + features live in the root workspace table.
 lettre = { workspace = true }
 modules-currency = { workspace = true }
+modules-giftcards = { workspace = true }
 modules-inventory = { workspace = true }
 modules-kitchen = { workspace = true }
+modules-purchasing = { workspace = true }
 modules-sales = { workspace = true }
 modules-staff = { workspace = true }
 modules-tax = { workspace = true }

@@ -445,12 +445,6 @@ impl QrisBuilder {
                 None => Ok(()),
             }
         }
-        fn refuse_nested_overflow(outer_tag: u8, fields: &[(u8, &str)]) -> Result<(), QrisError> {
-            match crate::validate::nested_overflow_error(outer_tag, fields) {
-                Some(e) => Err(e),
-                None => Ok(()),
-            }
-        }
         let primary_slot_tag = self.primary_slot_tag.unwrap_or(TAG_MERCHANT_INFO_START);
         refuse_empty(&self.merchant_pan, primary_slot_tag)?;
         refuse_empty(&self.criteria, primary_slot_tag)?;

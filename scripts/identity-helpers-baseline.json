@@ -27,12 +27,6 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (attempt-id separator rule beside trim/blank)"
     },
     {
-      "path": "crates/kasirmu-bridge/src/purchasing.rs",
-      "fn": "status_for_update",
-      "params": "requested,existing",
-      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank requested status keeps the existing one)"
-    },
-    {
       "path": "crates/kasirmu-cli/src/seed_demo.rs",
       "fn": "store_db_directory",
       "params": "db_path",

@@ -325,6 +325,8 @@ impl LedgerBalanceSheetDto {
 fn day_start(date: &str) -> Result<chrono::DateTime<Utc>, BridgeError> {
     let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
         .map_err(|_| BridgeError::Invalid(format!("invalid date {date:?}: expected YYYY-MM-DD")))?;
+    // INVARIANT: 00:00:00 is a valid time on every NaiveDate, so
+    // and_hms_opt(0, 0, 0) cannot return None for a parsed date.
     Ok(Utc.from_utc_datetime(&parsed.and_hms_opt(0, 0, 0).expect("midnight is valid")))
 }
 

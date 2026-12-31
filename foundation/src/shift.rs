@@ -1,10 +1,13 @@
 //! Shift domain type — cashier shift with cash reconciliation.
 //!
+//! Moved here from `kasirmu-core` 2026-12-31 (core-ceiling extraction);
+//! core re-exports it as `kasirmu_core::shift` so call sites are unchanged.
+//!
 //! A [`Shift`] tracks the open/close lifecycle of a cashier session:
 //! opening and closing cash balances, expected cash from sales, and
 //! aggregated sales breakdowns by payment method.
 
-use foundation::identity::classify_identity;
+use crate::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 
 /// A cashier shift with opening/closing balance and sales aggregation.
@@ -64,7 +67,7 @@ impl Shift {
     ///
     /// `user_id` and `terminal_id` are foreign-key identities stored and
     /// matched verbatim, so both take the strict classification
-    /// (`foundation::identity::classify_identity`): a padded, blank or
+    /// (`crate::identity::classify_identity`): a padded, blank or
     /// garbled spelling is refused, never trimmed into the user or
     /// terminal it almost names.
     ///

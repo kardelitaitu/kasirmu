@@ -4,7 +4,7 @@
 //! account belongs to the tenant and currency, then inserts the journal header
 //! and lines in one transaction. The source key makes retries idempotent.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
@@ -12,7 +12,7 @@ use crate::ledger::{
     Account, EntryDirection, Journal, JournalLine, LedgerError, RefundJournalParams,
     SaleJournalParams, SaleTender, refund_journal, sale_journal, validate_account,
 };
-use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
+use crate::ledger_mapping::{LedgerMappingError, LedgerMappingKey, resolve_ledger_account_mapping};
 
 pub use crate::ledger_history::*;
 pub use crate::ledger_reports::*;

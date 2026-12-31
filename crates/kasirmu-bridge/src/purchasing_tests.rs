@@ -1,5 +1,6 @@
 use super::*;
 use kasirmu_core::{PurchaseOrder, PurchaseOrderLine, PurchaseOrderWithLines, Supplier};
+use modules_purchasing::commands::status_for_update;
 
 fn make_supplier() -> Supplier {
     Supplier {

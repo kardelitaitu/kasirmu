@@ -8,8 +8,8 @@
 //! inside their parent command file (e.g. `apps/mobile-tauri/src/commands/audit.rs:219-221`), each inheriting
 //! `use super::*`. There is no crate-level test-support module to put shared
 //! helpers in, and `kasirmu_bridge::testing` — where the bridge's copy of this
-//! vocabulary lives — is a **private** `mod testing;`
-//! (`crates/kasirmu-bridge/src/lib.rs:179`), so it cannot be reached from here.
+//! vocabulary lives — is a **crate-private** `pub(crate) mod testing;`
+//! (`crates/kasirmu-bridge/src/lib.rs:181`), so it cannot be reached from here.
 //! Promoting it to `kasirmu-core` would add a new public surface to a
 //! production crate for the benefit of tests.
 //!
