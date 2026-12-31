@@ -84,11 +84,33 @@ fn partial_dependencies_are_rejected() {
 
 #[test]
 fn duplicate_registration_fails() {
-    let mut kernel = Kernel::new();
+    use platform_kernel::{KernelError, ModuleStatus};
+
+    let mut kernel = kernel_with_deps();
     kernel
         .register(Box::new(KitchenModule::new()))
         .expect("first registration");
-    assert!(kernel.register(Box::new(KitchenModule::new())).is_err());
+    let err = kernel
+        .register(Box::new(KitchenModule::new()))
+        .expect_err("duplicate registration must refuse");
+    assert!(
+        matches!(err, KernelError::DuplicateModule(id) if id == "kitchen"),
+        "expected DuplicateModule naming kitchen, got {err:?}"
+    );
+    // The refusal must not replace or wedge the original registration:
+    // the first module still loads, starts, and stops under its id.
+    assert_eq!(kernel.module_count(), 3);
+    assert!(kernel.is_registered("kitchen"));
+    kernel.load_all().expect("load_all after refused duplicate");
+    kernel
+        .start_all()
+        .expect("start_all after refused duplicate");
+    assert_eq!(
+        kernel.module_status("kitchen"),
+        Some(ModuleStatus::Started),
+        "the original registration must survive a refused duplicate"
+    );
+    kernel.stop_all().expect("stop_all after refused duplicate");
 }
 
 #[test]
@@ -325,4 +347,68 @@ fn manifest_permissions_and_capabilities_are_exact() {
             "write:kitchen"
         ]
     );
+}
+
+/// The manifest pins above parse generic JSON, so they cannot see the
+/// kernel schema, mirroring the reporting and promotions stubs:
+/// `ModuleManifest` denies unknown fields and `validate` refuses an
+/// empty name and a non-semver version, so a manifest drifting past
+/// those rules is one tooling rejects while this crate stays green.
+/// Parse the shipped file through the kernel type itself and pin every
+/// typed field exactly. In particular this module owns no stores of
+/// its own — ticket tables and the pure router stay in kasirmu-core
+/// below the service layer — so it must claim no
+/// `database_namespace` table prefix: a `sales_` or `terminal_`
+/// prefix would pass generic-JSON pins and kernel format validation
+/// alike while silently claiming a dependency namespace its tickets
+/// originate from. Description and author are pinned exactly, not by
+/// substring or omission, so the promoted-service-layer claim tooling
+/// reads can only change deliberately.
+#[test]
+fn manifest_passes_kernel_validation_with_exact_typed_fields() {
+    use platform_kernel::ModuleManifest;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+    manifest
+        .validate()
+        .expect("manifest.json must pass kernel validation");
+
+    assert_eq!(manifest.id, KitchenModule::new().id());
+    assert_eq!(manifest.name, "Kitchen");
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(
+        manifest.description,
+        "Restaurant kitchen operations: order firing, KDS ticket \
+         queue and bump, course/table routing, and prep SLA tracking. \
+         KDS service layer: runtime-plan routing, chit printing, \
+         order/device/routing bodies below the bridge doors."
+    );
+    assert_eq!(manifest.author, "kasir.mu contributors");
+    assert_eq!(manifest.dependencies, KitchenModule::new().dependencies());
+    assert_eq!(
+        manifest.permissions,
+        [
+            "kitchen:view",
+            "kitchen:bump",
+            "kitchen:route",
+            "kitchen:manage"
+        ]
+    );
+    assert_eq!(
+        manifest.capabilities,
+        [
+            "read:kitchen",
+            "read:sales",
+            "read:terminal",
+            "write:kitchen"
+        ]
+    );
+    assert!(manifest.database_namespace.is_empty());
+    // No repository here reads a foreign namespace through kernel
+    // grants — the service layer reaches core tables through the core
+    // Store — so the declared grant set stays empty until a
+    // repository migration widens it deliberately.
+    assert!(KitchenModule::new().namespace_grants().is_empty());
+    assert!(KitchenModule::default().namespace_grants().is_empty());
 }
