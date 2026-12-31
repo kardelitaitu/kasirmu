@@ -1582,3 +1582,5 @@ settings-ledger-balanced = Debits equal credits.
 settings-ledger-unbalanced = Debits and credits differ — inspect the journals.
 settings-ledger-purpose-expense = Payout expense
 settings-ledger-purpose-cash = Payout cash account
+settings-ledger-purpose-receivable = Receivable control account
+settings-ledger-purpose-payable = Payable control account

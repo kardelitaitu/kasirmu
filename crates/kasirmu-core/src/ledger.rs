@@ -351,6 +351,90 @@ pub fn refund_journal(
     Ok(journal)
 }
 
+/// Build the journal for one receivable (customer debt) settlement.
+///
+/// The tender account the money arrived in is debited and the receivable
+/// control account is credited. Collecting debt is not revenue, so no revenue
+/// account is touched here.
+pub fn receivable_payment_journal(
+    tenant_id: &str,
+    payment_id: &str,
+    receivable_id: &str,
+    currency: &str,
+    amount_minor: i64,
+    tender_account_id: &str,
+    receivable_account_id: &str,
+) -> Result<Journal, LedgerError> {
+    if amount_minor <= 0 {
+        return Err(LedgerError::NonPositiveAmount { index: 0 });
+    }
+    let journal = Journal {
+        id: format!("receivable_payment:{payment_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "receivable_payment".into(),
+        source_id: payment_id.to_owned(),
+        description: format!("Receivable collection {payment_id} for {receivable_id}"),
+        lines: vec![
+            JournalLine {
+                account_id: tender_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor,
+                direction: EntryDirection::Debit,
+            },
+            JournalLine {
+                account_id: receivable_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor,
+                direction: EntryDirection::Credit,
+            },
+        ],
+    };
+    journal.validate()?;
+    Ok(journal)
+}
+
+/// Build the journal for one payable (vendor bill) settlement.
+///
+/// The payable control account is debited and the tender account the money left
+/// from is credited. Settling a bill reduces what the store owes; it is not an
+/// expense at this point, because the expense belongs to the original purchase.
+pub fn payable_payment_journal(
+    tenant_id: &str,
+    payment_id: &str,
+    payable_id: &str,
+    currency: &str,
+    amount_minor: i64,
+    payable_account_id: &str,
+    tender_account_id: &str,
+) -> Result<Journal, LedgerError> {
+    if amount_minor <= 0 {
+        return Err(LedgerError::NonPositiveAmount { index: 0 });
+    }
+    let journal = Journal {
+        id: format!("payable_payment:{payment_id}"),
+        tenant_id: tenant_id.to_owned(),
+        source_type: "payable_payment".into(),
+        source_id: payment_id.to_owned(),
+        description: format!("Payable settlement {payment_id} for {payable_id}"),
+        lines: vec![
+            JournalLine {
+                account_id: payable_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor,
+                direction: EntryDirection::Debit,
+            },
+            JournalLine {
+                account_id: tender_account_id.to_owned(),
+                currency: currency.to_owned(),
+                amount_minor,
+                direction: EntryDirection::Credit,
+            },
+        ],
+    };
+    journal.validate()?;
+    Ok(journal)
+}
+
 /// Build the balanced journal for one cash payout (safe drop).
 ///
 /// Cash leaving the drawer debits the configured expense account and credits

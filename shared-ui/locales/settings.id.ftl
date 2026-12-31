@@ -1526,3 +1526,5 @@ settings-ledger-balanced = Debit sama dengan kredit.
 settings-ledger-unbalanced = Debit dan kredit berbeda — periksa jurnal.
 settings-ledger-purpose-expense = Beban pengeluaran kas
 settings-ledger-purpose-cash = Akun kas pengeluaran
+settings-ledger-purpose-receivable = Akun kontrol piutang
+settings-ledger-purpose-payable = Akun kontrol utang

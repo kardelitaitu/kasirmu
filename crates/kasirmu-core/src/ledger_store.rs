@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    payout_journal, refund_journal, sale_journal, validate_account, Account, EntryDirection, Journal,
-    JournalLine, LedgerError, SaleTender,
+    payable_payment_journal, payout_journal, receivable_payment_journal, refund_journal,
+    sale_journal, validate_account, Account, EntryDirection, Journal, JournalLine, LedgerError,
+    SaleTender,
 };
 use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
 
@@ -682,6 +683,145 @@ pub fn post_sale_journal_if_configured_in_tx(
         return Ok(None);
     }
     post_sale_journal_from_mappings_in_tx(tx, sale_id).map(Some)
+}
+
+/// One settlement row read from either payment table.
+struct SettlementRow {
+    tenant_id: String,
+    currency: String,
+    method: String,
+    parent_id: String,
+    amount_minor: i64,
+}
+
+fn read_settlement_row(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    parent_column: &str,
+    payment_id: &str,
+) -> Result<Option<SettlementRow>, LedgerStoreError> {
+    let sql = format!(
+        "SELECT tenant_id, currency, method, {parent_column}, amount_minor
+         FROM {table} WHERE id = ?1"
+    );
+    let row = tx
+        .query_row(&sql, [payment_id], |row| {
+            Ok(SettlementRow {
+                tenant_id: row.get(0)?,
+                currency: row.get(1)?,
+                method: row.get(2)?,
+                parent_id: row.get(3)?,
+                amount_minor: row.get(4)?,
+            })
+        })
+        .optional()?;
+    Ok(row)
+}
+
+/// Resolve the tender account for a settlement method, failing closed.
+fn settlement_tender_account(
+    tx: &rusqlite::Transaction<'_>,
+    row: &SettlementRow,
+) -> Result<String, LedgerStoreError> {
+    resolve_ledger_account_mapping(
+        tx,
+        &row.tenant_id,
+        &row.currency,
+        &LedgerMappingKey::Tender(row.method.clone()),
+    )
+    .map_err(LedgerStoreError::Mapping)
+}
+
+/// Post the journal for one receivable collection when the store is configured.
+///
+/// The enable switch is the receivable control mapping: a store without one has
+/// not opted into settlement accounting and this returns Ok(None). Once that
+/// mapping exists the posting is fail-closed — a settlement whose method has no
+/// tender mapping rolls the collection back instead of recording debt relief
+/// with no cash side.
+///
+/// # Errors
+///
+/// A mapping error when the tender mapping is missing or inactive, an invalid
+/// journal, or a persistence error.
+pub fn post_receivable_payment_journal_if_configured_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    payment_id: &str,
+) -> Result<Option<PostStatus>, LedgerStoreError> {
+    let Some(row) = read_settlement_row(tx, "receivable_payments", "receivable_id", payment_id)?
+    else {
+        return Ok(None);
+    };
+    if row.amount_minor <= 0 {
+        return Ok(None);
+    }
+    let receivable_account_id = match resolve_ledger_account_mapping(
+        tx,
+        &row.tenant_id,
+        &row.currency,
+        &LedgerMappingKey::ReceivableAccount,
+    ) {
+        Ok(account_id) => account_id,
+        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(LedgerStoreError::Mapping(error)),
+    };
+    let tender_account_id = settlement_tender_account(tx, &row)?;
+    let journal = receivable_payment_journal(
+        &row.tenant_id,
+        payment_id,
+        &row.parent_id,
+        &row.currency,
+        row.amount_minor,
+        &tender_account_id,
+        &receivable_account_id,
+    )?;
+    post_journal_in_tx(tx, &journal).map(Some)
+}
+
+/// Post the journal for one payable settlement when the store is configured.
+///
+/// The enable switch is the payable control mapping, and the tender mapping is
+/// fail-closed once that exists, exactly as on the receivable side.
+///
+/// # Errors
+///
+/// A mapping error when the tender mapping is missing or inactive, an invalid
+/// journal, or a persistence error.
+pub fn post_payable_payment_journal_if_configured_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    payment_id: &str,
+) -> Result<Option<PostStatus>, LedgerStoreError> {
+    let Some(row) = read_settlement_row(tx, "payable_payments", "payable_id", payment_id)? else {
+        return Ok(None);
+    };
+    if row.amount_minor <= 0 {
+        return Ok(None);
+    }
+    let payable_account_id = match resolve_ledger_account_mapping(
+        tx,
+        &row.tenant_id,
+        &row.currency,
+        &LedgerMappingKey::PayableAccount,
+    ) {
+        Ok(account_id) => account_id,
+        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(LedgerStoreError::Mapping(error)),
+    };
+    let tender_account_id = settlement_tender_account(tx, &row)?;
+    let journal = payable_payment_journal(
+        &row.tenant_id,
+        payment_id,
+        &row.parent_id,
+        &row.currency,
+        row.amount_minor,
+        &payable_account_id,
+        &tender_account_id,
+    )?;
+    post_journal_in_tx(tx, &journal).map(Some)
 }
 
 /// Post the two-line journal for one cash payout when the store is configured.

@@ -750,3 +750,101 @@ fn payable_payment_fold_refuses_overflow() {
         "overflow fold must be a field-named Validation, got {err:?}"
     );
 }
+
+/// Configure the standard chart plus settlement mappings for tenant `default`.
+fn configure_settlement_ledger(conn: &Connection, control_code: &str, purpose: crate::ledger_mapping::LedgerMappingKey) {
+    crate::Settings::set_default_currency(conn, "IDR").unwrap();
+    crate::ledger_seed::seed_chart_of_accounts(conn, "default", "IDR").unwrap();
+    let account = |code: &str| -> String {
+        conn.query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = 'default' AND code = ?1",
+            [code],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    crate::ledger_mapping::upsert_ledger_account_mapping(
+        conn,
+        &crate::ledger_mapping::LedgerAccountMapping {
+            id: format!("map-default-IDR-{control_code}"),
+            tenant_id: "default".into(),
+            currency: "IDR".into(),
+            key: purpose.clone(),
+            account_id: account(control_code),
+            active: true,
+        },
+    )
+    .unwrap();
+    crate::ledger_mapping::upsert_ledger_account_mapping(
+        conn,
+        &crate::ledger_mapping::LedgerAccountMapping {
+            id: "map-default-IDR-tender-cash".into(),
+            tenant_id: "default".into(),
+            currency: "IDR".into(),
+            key: crate::ledger_mapping::LedgerMappingKey::Tender("cash".into()),
+            account_id: account("1000"),
+            active: true,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn payable_settlement_posts_balanced_journal_when_configured() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    configure_settlement_ledger(
+        &conn,
+        "2000",
+        crate::ledger_mapping::LedgerMappingKey::PayableAccount,
+    );
+    let s = store(&conn);
+    let p = s
+        .create_payable(&np("sup-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+
+    let (_updated, payment) = s
+        .record_payable_payment("default", &p.id, money("IDR", 60_000), "cash", None, "")
+        .unwrap();
+
+    let (source_type, journal_id): (String, String) = conn
+        .query_row(
+            "SELECT source_type, id FROM ledger_journals WHERE source_id = ?1",
+            [payment.id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(source_type, "payable_payment");
+    let (debits, credits): (i64, i64) = conn
+        .query_row(
+            "SELECT COALESCE(SUM(CASE WHEN direction = 'debit' THEN amount_minor END), 0),
+                    COALESCE(SUM(CASE WHEN direction = 'credit' THEN amount_minor END), 0)
+             FROM ledger_lines WHERE journal_id = ?1",
+            [journal_id.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((debits, credits), (60_000, 60_000));
+}
+
+#[test]
+fn payable_settlement_posts_nothing_when_unconfigured() {
+    let conn = fresh();
+    seed_supplier(&conn, "sup-1");
+    let s = store(&conn);
+    let p = s
+        .create_payable(&np("sup-1", 100_000, Some("2026-12-31")))
+        .unwrap();
+
+    let (_updated, payment) = s
+        .record_payable_payment("default", &p.id, money("IDR", 60_000), "cash", None, "")
+        .unwrap();
+    let journals: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE source_id = ?1",
+            [payment.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(journals, 0);
+}
