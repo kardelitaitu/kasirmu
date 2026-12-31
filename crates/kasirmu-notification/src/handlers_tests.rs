@@ -1826,3 +1826,72 @@ async fn rate_limit_then_api_error_stops_retrying_and_surfaces_api_error() {
     );
     assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
+
+#[test]
+fn accepted_send_refreshes_dedupe_window_from_acceptance() {
+    // The dedupe timestamp is taken at claim time, before the send
+    // queues behind the semaphore and backs off on rate limits. A
+    // send accepted after the window has elapsed since the claim
+    // must still suppress redelivery for a window from acceptance:
+    // otherwise the first redelivery after a slow-but-accepted send
+    // duplicates a message the provider already took. The stale
+    // release path is already token-scoped for sends that outlive
+    // their claim; acceptance is its twin.
+    let dedupe = Arc::new(EventDedupe::default());
+    let t0 = Instant::now();
+    let claim = dedupe.claim_at("key", t0).expect("first claim");
+    let mut guard = ClaimGuard::new(Arc::clone(&dedupe), "key".to_string(), claim);
+    let accepted_at = t0 + DEDUPE_WINDOW + Duration::from_secs(60);
+    guard.disarm_at(accepted_at);
+    assert!(
+        dedupe.claim_at("key", accepted_at).is_none(),
+        "redelivery right after a slow accepted send must stay suppressed"
+    );
+    assert!(
+        dedupe
+            .claim_at("key", accepted_at + DEDUPE_WINDOW - Duration::from_secs(1))
+            .is_none(),
+        "suppression runs a full window from acceptance, not from claim"
+    );
+    assert!(
+        dedupe
+            .claim_at("key", accepted_at + DEDUPE_WINDOW + Duration::from_secs(1))
+            .is_some(),
+        "the refreshed claim still expires a window after acceptance"
+    );
+}
+
+#[test]
+fn stale_acceptance_must_not_refresh_or_resurrect_a_claim() {
+    // Token-scoped like release: a send that outlived its claim
+    // (window expiry, then a redelivery re-claimed the key) must
+    // not extend the newer claim when it is finally accepted, and
+    // acceptance must never resurrect a claim that is already gone
+    // (released or evicted) back into the bounded set.
+    let dedupe = Arc::new(EventDedupe::default());
+    let t0 = Instant::now();
+    let stale = dedupe.claim_at("key", t0).expect("first claim");
+    let newer_at = t0 + DEDUPE_WINDOW;
+    let newer = dedupe
+        .claim_at("key", newer_at)
+        .expect("re-claim after expiry");
+    assert_ne!(stale, newer);
+    let mut stale_guard = ClaimGuard::new(Arc::clone(&dedupe), "key".to_string(), stale);
+    stale_guard.disarm_at(newer_at + Duration::from_secs(60));
+    assert!(
+        dedupe
+            .claim_at("key", newer_at + DEDUPE_WINDOW + Duration::from_secs(1))
+            .is_some(),
+        "stale acceptance extended the newer claim past its own window"
+    );
+
+    let dedupe = Arc::new(EventDedupe::default());
+    let claim = dedupe.claim("gone").expect("claim");
+    dedupe.release("gone", claim);
+    let mut guard = ClaimGuard::new(Arc::clone(&dedupe), "gone".to_string(), claim);
+    guard.disarm_at(Instant::now());
+    assert!(
+        dedupe.claim("gone").is_some(),
+        "acceptance resurrected a released claim"
+    );
+}
