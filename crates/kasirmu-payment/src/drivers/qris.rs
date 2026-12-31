@@ -863,7 +863,14 @@ impl QrisPaymentProcessor {
                 }
                 match tx.transaction_status.as_str() {
                     "settlement" | "capture" => return Ok(tx),
-                    "deny" | "cancel" => {
+                    // `failure` is terminal too (every twin surface --
+                    // charge verify, duplicate resolve, refund, receipt --
+                    // already treats it as Declined): without it here a
+                    // failed transaction polled the full budget and
+                    // surfaced as Transient Timeout, inviting a keyed
+                    // fallback/retry against a second gateway for a
+                    // payment that definitively did not move.
+                    "deny" | "cancel" | "failure" => {
                         let msg = tx.status_message.clone();
                         return Err(PaymentError::Declined(if msg.is_empty() {
                             format!("QRIS payment {}", tx.transaction_status)
