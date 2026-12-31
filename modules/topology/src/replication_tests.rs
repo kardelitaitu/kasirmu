@@ -1823,3 +1823,81 @@ fn replicated_apply_replaces_the_runtime_plan_with_the_new_diagram() {
     assert_eq!(routes[0]["source_instance_id"], "pos-1");
     assert_eq!(routes[0]["target_instance_id"], "kds-1");
 }
+
+// A revision pinned on the server is a known-good graph the retention
+// sweep must never deflate (ADR #46 section 4). The pull payload carries
+// `pinned`, but the apply insert hardcoded `pinned = 0`, so the local
+// sweep could null the diagram of a remotely pinned revision and the
+// known-good snapshot stopped being restorable on this terminal.
+#[test]
+fn remotely_pinned_revision_survives_local_retention_sweep() {
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let mut rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    rev1.pinned = true;
+
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("valid pinned revision apply must succeed");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "remote pin must be stored on apply");
+
+    // Even a zero keep-budget sweep must leave a pinned diagram intact.
+    let deflated = crate::revisions::cleanup_old_topology_revisions(&conn, 0).unwrap();
+    assert_eq!(deflated, 0, "pinned revision must not deflate");
+    let diagram: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(diagram.is_some(), "pinned diagram must stay restorable");
+
+    // The converse: an unpinned replicated revision still lands
+    // unpinned and deflates under the same zero-budget sweep, so
+    // honouring the remote pin cannot degenerate into pinning all.
+    let rev2 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        2,
+        Some(1),
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(!rev2.pinned);
+    let outcome = apply_single_replicated_revision(&mut conn, &rev2, &config)
+        .expect("valid unpinned revision apply must succeed");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 2 });
+    let deflated = crate::revisions::cleanup_old_topology_revisions(&conn, 0).unwrap();
+    assert_eq!(deflated, 1, "only the unpinned revision deflates");
+    let (pinned_diagram, unpinned_diagram): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT (SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1),
+                    (SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 2)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        pinned_diagram.is_some(),
+        "pinned diagram survives both sweeps"
+    );
+    assert!(unpinned_diagram.is_none(), "unpinned diagram deflated");
+}

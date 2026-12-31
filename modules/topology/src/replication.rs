@@ -630,9 +630,11 @@ pub fn verify_remote_topology_revision<'a>(
 ///   stays unsigned until the canonical payload grows to cover
 ///   it on both the signing and verifying sides. Fields the
 ///   terminal recomputes or ignores on apply (`id`,
-///   `published_at`, `pinned`, node/wire counts, contract
-///   version) are not compared -- a legitimate replay differs
-///   there by construction.
+///   `published_at`, node/wire counts, contract version) are
+///   not compared -- a legitimate replay differs there by
+///   construction. `pinned` is honoured on apply but likewise
+///   not compared: a pin set on the server after this terminal
+///   applied the revision makes a replay differ legitimately.
 ///
 /// No stored row or an absent incoming diagram prove nothing
 /// and keep the idempotent skip: the shortcut changes no state
@@ -858,6 +860,22 @@ pub fn apply_single_replicated_revision(
         &graph,
         &rev_ctx,
     )?;
+
+    // The shared insert always lands unpinned (local Apply pinning is a
+    // later UI action), but a revision pinned on the server is a
+    // known-good graph the retention sweep must never deflate
+    // (ADR #46 section 4). Honour the remote pin in the same
+    // transaction, or the local sweep can null this diagram and the
+    // pinned snapshot stops being restorable on this terminal. The
+    // flag is unsigned outer metadata, yet honouring it only ever
+    // preserves a snapshot -- the fail-safe direction.
+    if item.pinned {
+        tx.execute(
+            "UPDATE topology_revisions SET pinned = 1
+             WHERE branch_id = ?1 AND revision = ?2",
+            params![item.branch_id, incoming_rev as i64],
+        )?;
+    }
 
     // 6. Commit atomic transaction
     tx.commit()?;
