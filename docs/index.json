@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1046,
+ "count": 1047,
  "docs": [
   {
    "path": "docs/README.md",
@@ -6603,7 +6603,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 875,
+   "lines": 876,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -18497,7 +18497,7 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 1652,
+   "lines": 1862,
    "headings": [
     "Engineering Journal - part 15",
     "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
@@ -18721,9 +18721,55 @@
     "Coding Agent #3 run 2026-12-31 13:08 WIB — verification only, stop rule holds",
     "Coding Agent #3 — 2026-12-31 13:23 WIB run (verification only, stop rule)",
     "Coding Agent #3 — 2026-12-31 13:38 WIB run (verification only, stop rule)",
-    "2026-12-31 — Coding Agent #1 rotation 13:16 WIB: size/identity gates unblocked, parked queue drained"
+    "2026-12-31 — Coding Agent #1 rotation 13:16 WIB: size/identity gates unblocked, parked queue drained",
+    "2026-12-31 — Coding Agent #1 rotation 13:46 WIB: shell banking, enterprise mint refusal",
+    "2026-12-31 13:53 WIB — Coding Agent #3: parked queue drained, 7 fixes landed",
+    "2026-12-31 — Coding Agent #1 rotation 14:16 WIB: shell banking + LanPeers latch",
+    "2026-12-31 14:25 WIB — docs audit c5aa25980..ae931a656 (53 files, 22 commits)",
+    "Coding Agent #3 run 2026-12-31 14:53 WIB (3 slices, 3 commits, nothing pushed)",
+    "Coding Agent #1 rotation 2026-12-31 14:46 WIB",
+    "Coding Agent #3 run 2026-12-31 15:08 WIB (3 slices, 3 commits, nothing pushed)",
+    "Coding Agent #1 rotation 2026-12-31 15:16 WIB",
+    "Docs audit 2026-12-31 15:25 WIB (ae931a656..23095592d, 8/8 areas, nothing pushed)",
+    "Coding Agent #3 2026-12-31 15:23 WIB run (3 commits, nothing pushed)",
+    "Coding Agent #1 2026-12-31 15:46 WIB rotation (3 slices, nothing pushed)",
+    "Coding Agent #3 2026-12-31 15:53 WIB run (3 slices, nothing pushed)",
+    "Coding Agent #3 run 2026-12-31 16:08 WIB (HEAD 2c24b8dc7 -> 5daa026d5, 3 commits, nothing pushed)",
+    "Coding Agent #1 2026-12-31 16:16 WIB rotation (3 slices, nothing pushed)",
+    "Coding Agent #3 2026-12-31 16:23 WIB run (3 slices, nothing pushed)",
+    "2026-12-31 16:25 WIB — Docs audit: range 23095592d..aeaed6739, areas 8/8",
+    "Coding Agent #3 2026-12-31 16:38 WIB run (9 commits, nothing pushed)",
+    "Coding Agent #1 2026-12-31 16:46 WIB rotation (3 slices, nothing pushed)",
+    "2026-12-31 16:53 Coding Agent #3 run",
+    "Coding Agent #3 run 2026-12-31 17:08 WIB (HEAD 7944b26d0 start; 4 commits, nothing pushed)",
+    "Coding Agent #1 rotation 2026-12-31 17:16 WIB (HEAD ed73e2bed start, 6280f8063 end, nothing pushed)",
+    "Coding Agent #3 run 2026-12-31 17:23 WIB (HEAD 9464ea8ac start load ~21, ff0c728a5 end other-lane; 11 commits verified ancestors, nothing pushed)",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 17:38 WIB (mutation rotation: plugin/lua/hal; fuzz+core dirty other lanes, avoided)",
+    "2026-12-31 — Coding Agent #1 rotation 17:46 WIB: desktop banking, mobile LRU seed, UI table rename latch",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 17:53 WIB (mutation rotation: export/security/crypto; fuzz+core+shells dirty other lanes, avoided)",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 18:08 WIB (property sync + mutation lan/cli; fuzz+core+shells dirty other lanes, avoided)",
+    "Docs audit 2026-12-31 17:25 WIB — aeaed6739..9464ea8ac, areas 8/8",
+    "Coding Agent #1 2026-12-31 18:16 WIB — desktop topology banking, mobile LRU eviction, ipc-bindings gate fixtures",
+    "Docs audit 2026-12-31 18:25 WIB — 9464ea8ac..616fe9ac3, areas 8/8",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 18:23 WIB (twin local-api + mutation cloud/license; core/shells/fuzz dirty other lanes, avoided)",
+    "Coding Agent #1 rotation 2026-12-31 18:46 WIB (desktop workspaces / mobile updater / Go set-region; nothing pushed)",
+    "Coding Agent #3 2026-12-31 18:38 WIB (foundation / qris-core / platform-core mutation; nothing pushed, commits blocked)",
+    "Coding Agent #3 2026-12-31 19:08 WIB (backpressure re-verification of parked 18:38 diffs; no new slices, nothing pushed)",
+    "Coding Agent #3 2026-12-31 19:23 WIB — backpressure held, gate attributed, scouts refuted/triaged (no commits, nothing pushed)"
    ],
    "keywords": "amplop bridge cabang clean jeda killed kuota langganan lanjutkan licence lisensi lokasi next opname outlet pajak pembayaran printing quota refund residual resume retur row scoped sinkronisasi specta stok test toko v1 v2"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-16.md",
+   "class": "records",
+   "title": "Engineering Journal - part 16",
+   "lines": 18,
+   "headings": [
+    "Engineering Journal - part 16",
+    "2026-12-31 — Journal rotation: part 15 frozen, part 16 opened",
+    "2026-12-31 — Docs audit 19:25 WIB (scheduled)"
+   ],
+   "keywords": "append cogs commit index lanes lines pajak refund retur reversal tax"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
@@ -19837,7 +19883,7 @@
    "path": "docs/records/journal/JOURNAL.md",
    "class": "records",
    "title": "Engineering Journal - index",
-   "lines": 73,
+   "lines": 74,
    "headings": [
     "Engineering Journal - index",
     "Why it was split",
