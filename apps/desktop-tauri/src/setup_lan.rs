@@ -6,7 +6,7 @@
 //! starts the forwarders once state exists.
 
 use crate::state::AppState;
-use foundation::identity::crdt_batch_belongs_to_store;
+use foundation::identity::{crdt_batch_belongs_to_store, validate_optional_identity_exact};
 use tauri::{Emitter, Manager};
 
 /// The lease provider handed to the LAN forwarder: current time, then the
@@ -916,12 +916,16 @@ fn apply_uplink_table_lease(
             // mints a non-RFC-3339 stamp, so refusing whole loses
             // no legitimate claim; a garbled renewal likewise
             // leaves the live lease and its parseable epoch intact.
-            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none() {
+            // Likewise a present held_cart_id, matched verbatim
+            // downstream, must name a tab: blank/padded/control
+            // refuses whole instead of squatting uncheckably.
+            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none()
+                || validate_optional_identity_exact("cart", lock.held_cart_id.as_deref()).is_err()
+            {
                 tracing::warn!(
                     table_id = %lock.table_id,
-                    terminal = %lock.terminal_id,
                     acquired_at = %lock.acquired_at,
-                    "refusing a replicated table acquire with an unparseable stamp"
+                    "refusing a replicated table acquire with a garbled stamp or held cart id"
                 );
                 return None;
             }

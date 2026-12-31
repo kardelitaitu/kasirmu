@@ -1523,6 +1523,66 @@ fn garbled_acquire_stamp_is_refused_whole_and_installs_nothing() {
 }
 
 #[test]
+fn garbled_held_cart_id_acquire_is_refused_whole_and_installs_nothing() {
+    // held_cart_id is matched verbatim downstream: the UI keys the
+    // conflict warning by it (wireLeaseKey prefers it over the table
+    // id) and a cart-keyed release resolves against it exactly. Both
+    // claim doors validate tab_id as an identity, so no producer
+    // mints a blank, padded, or control-bearing spelling -- yet
+    // the receive arm installed such a lease whole: it blocked
+    // the table in the tracker and was announced and
+    // re-broadcast, while the warning sat under a key no tab ever
+    // checks and a cart-keyed holder release could never match it,
+    // so the phantom lingered to TTL. Refuse the frame whole, like
+    // the garbled-stamp gates; an absent cart id (the legacy shape)
+    // and a producer-shaped one still acquire.
+    let now_ms = 1_800_000_000_000;
+    for cart in ["", "   ", " cart-9", "cart-9 ", "cart\u{7}9"] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.held_cart_id = Some(cart.to_string());
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms),
+            None,
+            "an acquire with garbled held_cart_id {cart:?} must not be announced"
+        );
+        assert!(
+            tracker.read().unwrap().active_leases(now_ms).is_empty(),
+            "an acquire with garbled held_cart_id {cart:?} must install nothing"
+        );
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    // A garbled-cart renewal from the holder leaves the live lease
+    // and its real cart key untouched.
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("table-lease-1", "cart-9", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut event = cart_claim_event("table-lease-1", " cart-10", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+        lock.acquired_at = "2026-12-29T07:01:00Z".to_string();
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+        None,
+        "a holder renewal with a garbled held_cart_id must not be announced"
+    );
+    let leases = tracker.read().unwrap().active_leases(now_ms + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+}
+
+#[test]
 fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
     // The uplink handler used to re-broadcast the raw frame to every
     // other peer BEFORE judging it, so a refused acquire (another
