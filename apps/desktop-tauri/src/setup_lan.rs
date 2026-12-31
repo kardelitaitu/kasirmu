@@ -890,7 +890,19 @@ fn apply_uplink_table_lease(
             let mut lock = lock.clone();
             lock.terminal_label = clean_terminal_label(lock.terminal_label);
             match trk.try_acquire(lock.clone(), now_ms) {
-                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock)),
+                Ok(granted) => {
+                    // Announce the grant the tracker actually holds,
+                    // not the wire ttl: zero defaults and an
+                    // over-long ttl clamps in try_acquire, and the
+                    // UI counts the announced lease_ttl_ms from
+                    // receipt -- announcing the raw value disagreed
+                    // with the installed lease in both directions.
+                    // The mobile live arm already announces the
+                    // granted ttl; this arm must match it.
+                    let mut lock = lock;
+                    lock.lease_ttl_ms = granted.lease_ttl_ms;
+                    Some(TableLeaseAnnouncement::Acquired(lock))
+                }
                 Err(holder) => {
                     tracing::warn!(
                         table_id = %lock.table_id,

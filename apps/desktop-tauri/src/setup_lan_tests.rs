@@ -2295,3 +2295,37 @@ fn create_sealed_setting_refuses_to_overwrite_a_corrupt_winner() {
         Some("not-a-sealed-blob")
     );
 }
+
+#[test]
+fn announced_lease_ttl_matches_the_granted_lease() {
+    // The announcement is what the UI counts the conflict warning
+    // from, so it must carry the ttl the tracker actually granted,
+    // not the wire value: a zero ttl states no duration and the
+    // tracker defaults it, and an over-long ttl clamps to the
+    // remote ceiling. Announcing the raw wire value disagreed with
+    // the installed lease in both directions -- zero announced a
+    // lease already lapsed while the replica still refused rivals,
+    // and a huge ttl announced a phantom holder long after the
+    // replica lease lapses. The mobile live arm already announces
+    // the granted ttl; the desktop uplink arm must match it.
+    let now_ms = 1_800_000_000_000;
+    for (wire_ttl_ms, granted_ttl_ms) in [(0, 300_000), (u64::MAX, 600_000)] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.lease_ttl_ms = wire_ttl_ms;
+        }
+        let announced = apply_uplink_table_lease(&tracker, &event, now_ms);
+        let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+            panic!("a normalised ttl must not refuse the lease");
+        };
+        assert_eq!(
+            lock.lease_ttl_ms, granted_ttl_ms,
+            "announced ttl must be the granted ttl for wire ttl {wire_ttl_ms}"
+        );
+        let held = tracker.read().unwrap().active_leases(now_ms);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].lease_ttl_ms, granted_ttl_ms);
+        assert_eq!(held[0].expires_at_epoch_ms, now_ms + granted_ttl_ms);
+    }
+}
