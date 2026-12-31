@@ -11,61 +11,21 @@
 //! stay context-free (they take no `State` at all, exactly as before); the
 //! scoped variants borrow a `BridgeCtx` for the F-017 `security:manage`
 //! gate and map `BridgeError` back to `AppError` variant-for-variant. The
-//! `AppError`-typed pipeline helpers below are retained for the sibling
-//! test module, which drives the thread-isolated path with an in-memory
-//! keyring through the same generic the bridge owns.
+//! `AppError`-typed pipeline helpers are retained for the sibling test
+//! module, which drives the thread-isolated path with an in-memory
+//! keyring through the same generic the bridge owns. They are
+//! cfg(test)-only: no production caller reaches them, so they stay out
+//! of the production shell count instead of shipping as dead code.
 
-use kasirmu_security::{Keyring, RotationInfo};
+#[cfg(test)]
+use kasirmu_security::Keyring;
+use kasirmu_security::RotationInfo;
 use tauri::State;
 
 use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::security::{ENCRYPTION_KEY_NAME, KeyRotationStatus};
-
-// ── Keyring pipeline adapters (test-compat) ────────────────────────────
-
-/// Run a keyring operation outside the Tokio runtime context.
-///
-/// Thin adapter over `kasirmu_bridge::security::with_keyring`: the name, generic
-/// shape and `Result<_, AppError>` semantics are unchanged so the sibling
-/// test module keeps exercising the thread-isolated pipeline; the thread
-/// isolation itself now lives in the bridge.
-#[allow(dead_code)] // retained by the Wave-B B3 extraction contract for sibling tests
-async fn with_keyring<T, C, F>(create: C, operation: F) -> Result<T, AppError>
-where
-    T: Send + 'static,
-    C: FnOnce() -> Result<Box<dyn Keyring>, AppError> + Send + 'static,
-    F: FnOnce(&dyn Keyring) -> Result<T, AppError> + Send + 'static,
-{
-    kasirmu_bridge::security::with_keyring(create, operation).await
-}
-
-/// Build the key-rotation status from a caller-supplied keyring factory.
-///
-/// Thin adapter over the bridge pipeline: unchanged name and shape for the
-/// sibling test module; the status logic itself lives in
-/// `kasirmu_bridge::security::key_rotation_status`.
-#[allow(dead_code)] // retained by the Wave-B B3 extraction contract for sibling tests
-async fn key_rotation_info_with<C>(create: C) -> Result<KeyRotationStatus, AppError>
-where
-    C: FnOnce() -> Result<Box<dyn Keyring>, AppError> + Send + 'static,
-{
-    with_keyring(create, |keyring| {
-        kasirmu_bridge::security::key_rotation_status(keyring).map_err(AppError::from)
-    })
-    .await
-}
-
-/// Read the key-rotation status off an open keyring.
-///
-/// Thin adapter over `kasirmu_bridge::security::key_rotation_status`: unchanged
-/// name, parameter list and `Result<_, AppError>` type for the sibling test
-/// module.
-#[allow(dead_code)] // retained by the Wave-B B3 extraction contract for sibling tests
-fn key_rotation_status(keyring: &dyn Keyring) -> Result<KeyRotationStatus, AppError> {
-    kasirmu_bridge::security::key_rotation_status(keyring).map_err(AppError::from)
-}
 
 // ── Commands ───────────────────────────────────────────────────────────
 
@@ -103,6 +63,58 @@ pub async fn rotate_encryption_key_scoped(
         .await
         .map_err(Into::into)
 }
+
+// Test-only AppError adapters over the moved bridge pipeline: the
+// sibling security_tests.rs is their only caller, so they live in a
+// cfg(test) module instead of the production shell count.
+#[cfg(test)]
+mod test_adapters {
+    use super::*;
+
+    /// Run a keyring operation outside the Tokio runtime context.
+    ///
+    /// Thin adapter over `kasirmu_bridge::security::with_keyring`: the name, generic
+    /// shape and `Result<_, AppError>` semantics are unchanged so the sibling
+    /// test module keeps exercising the thread-isolated pipeline; the thread
+    /// isolation itself now lives in the bridge.
+    pub(super) async fn with_keyring<T, C, F>(create: C, operation: F) -> Result<T, AppError>
+    where
+        T: Send + 'static,
+        C: FnOnce() -> Result<Box<dyn Keyring>, AppError> + Send + 'static,
+        F: FnOnce(&dyn Keyring) -> Result<T, AppError> + Send + 'static,
+    {
+        kasirmu_bridge::security::with_keyring(create, operation).await
+    }
+
+    /// Build the key-rotation status from a caller-supplied keyring factory.
+    ///
+    /// Thin adapter over the bridge pipeline: unchanged name and shape for the
+    /// sibling test module; the status logic itself lives in
+    /// `kasirmu_bridge::security::key_rotation_status`.
+    pub(super) async fn key_rotation_info_with<C>(create: C) -> Result<KeyRotationStatus, AppError>
+    where
+        C: FnOnce() -> Result<Box<dyn Keyring>, AppError> + Send + 'static,
+    {
+        with_keyring(create, |keyring| {
+            kasirmu_bridge::security::key_rotation_status(keyring).map_err(AppError::from)
+        })
+        .await
+    }
+
+    /// Read the key-rotation status off an open keyring.
+    ///
+    /// Thin adapter over `kasirmu_bridge::security::key_rotation_status`: unchanged
+    /// name, parameter list and `Result<_, AppError>` type for the sibling test
+    /// module.
+    pub(super) fn key_rotation_status(
+        keyring: &dyn Keyring,
+    ) -> Result<KeyRotationStatus, AppError> {
+        kasirmu_bridge::security::key_rotation_status(keyring).map_err(AppError::from)
+    }
+}
+
+#[cfg(test)]
+use test_adapters::{key_rotation_info_with, key_rotation_status, with_keyring};
 
 #[cfg(test)]
 #[path = "security_tests.rs"]
