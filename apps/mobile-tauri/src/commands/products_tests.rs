@@ -1011,65 +1011,41 @@ async fn the_stock_adjustment_door_writes_its_attribution_and_refuses_bad_input(
     );
 }
 
-#[allow(deprecated)]
-#[tokio::test]
-async fn the_deprecated_unscoped_doors_still_answer_off_the_global_store() {
-    use tauri::Manager as _;
-    let conn = fresh_conn();
-    conn.execute_batch(PRODUCTS_SEED).unwrap();
-    // The fallback path is the one under test: drop the per-location summary so
-    // the deprecated door has to read the legacy inventory row.
-    conn.execute("DELETE FROM stock_summary WHERE item_id = 'p-latte'", [])
-        .unwrap();
-    conn.execute(
-        "INSERT INTO inventory (product_id, qty) VALUES ('p-latte', 3)",
-        [],
-    )
-    .unwrap();
-    let app = tauri::test::mock_builder()
-        .manage(AppState::for_test_with_conn(conn))
-        .build(tauri::test::mock_context(tauri::test::noop_assets()))
-        .unwrap();
-
-    let rows = list_products(app.state()).await.expect("unscoped catalog");
-    assert!(rows.iter().any(|p| p.sku == "LATTE"));
-
-    let qty = adjust_stock(
-        AdjustStockArgs {
-            sku: "LATTE".into(),
-            delta: 5,
-            reason: "restock".into(),
-        },
-        app.state(),
-    )
-    .await
-    .expect("unscoped adjustment");
-    assert_eq!(qty, 8, "seeded 3 + 5");
-
-    assert!(matches!(
-        adjust_stock(
-            AdjustStockArgs {
-                sku: String::new(),
-                delta: 1,
-                reason: "restock".into(),
-            },
-            app.state(),
-        )
-        .await,
-        Err(AppError::Invalid(_))
-    ));
-    assert!(matches!(
-        adjust_stock(
-            AdjustStockArgs {
-                sku: "LATTE".into(),
-                delta: 0,
-                reason: "restock".into(),
-            },
-            app.state(),
-        )
-        .await,
-        Err(AppError::Invalid(_))
-    ));
+#[test]
+fn every_product_command_defined_here_is_registered() {
+    // A `#[command]` body that is never registered is dead code today and
+    // an ungated door tomorrow: the registration-gate sweep only judges
+    // registered names, so an unregistered body escapes its ledger
+    // entirely, and one `generate_handler!` line would expose it with
+    // whatever gate (or none) the body happens to carry. The unscoped
+    // `adjust_stock` / `list_products` pair lived here in exactly that
+    // state -- no session, no permission, global-DB -- while their
+    // scoped twins are the registered, gated doors and the desktop
+    // shell defines no unscoped twin at all. Every command defined in
+    // this module must be registered, or deleted.
+    let source = include_str!("products.rs");
+    let registration = include_str!("../app_builder.rs");
+    let mut defined = Vec::new();
+    for line in source.lines() {
+        if let Some(rest) = line.strip_prefix("pub async fn ") {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            defined.push(name);
+        }
+    }
+    assert!(
+        defined.len() >= 14,
+        "parser found only {} product commands; it has stopped matching",
+        defined.len()
+    );
+    for name in &defined {
+        assert!(
+            registration.contains(&format!("commands::products::{name},")),
+            "product command {name} is defined but not registered; register it gated or delete it"
+        );
+    }
 }
 
 #[tokio::test]
