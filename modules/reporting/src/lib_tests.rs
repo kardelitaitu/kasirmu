@@ -167,7 +167,9 @@ fn reporting_module_lifecycle() {
 
 #[test]
 fn reporting_module_duplicate_registration_fails() {
-    let mut kernel = Kernel::new();
+    use platform_kernel::ModuleStatus;
+
+    let mut kernel = kernel_with_deps();
     kernel.register(Box::new(ReportingModule::new())).unwrap();
     let err = kernel
         .register(Box::new(ReportingModule::new()))
@@ -176,6 +178,18 @@ fn reporting_module_duplicate_registration_fails() {
         matches!(err, KernelError::DuplicateModule(id) if id == "reporting"),
         "expected DuplicateModule naming reporting, got {err:?}"
     );
+    // The refusal must not replace or wedge the original registration:
+    // the first shell still loads, starts, and stops under its id.
+    assert_eq!(kernel.module_count(), 3);
+    assert!(kernel.is_registered("reporting"));
+    kernel.load_all().unwrap();
+    kernel.start_all().unwrap();
+    assert_eq!(
+        kernel.module_status("reporting"),
+        Some(ModuleStatus::Started),
+        "the original registration must survive a refused duplicate"
+    );
+    kernel.stop_all().unwrap();
 }
 
 #[test]
@@ -293,9 +307,13 @@ fn reporting_manifest_passes_kernel_validation() {
     // `validate` refuses an empty name and a non-semver version. A
     // manifest that drifts past those rules is one tooling rejects
     // while this crate stays green, so parse the shipped file through
-    // the kernel type itself and pin the typed fields to the shell's
-    // declaration. The shell owns no stores, so it must also claim no
-    // database namespace.
+    // the kernel type itself and pin every typed field exactly. The
+    // shell owns no stores, so it must also claim no database
+    // namespace. Description and author are pinned exactly, not by
+    // substring or omission: joint manifest+README drift appending a
+    // write claim to the description, or adding an author, survived
+    // every other pin in this crate (mutation-proven), and the
+    // description is the shell-truth statement tooling reads.
     let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
         .expect("manifest.json must parse as a kernel ModuleManifest");
     manifest
@@ -304,6 +322,14 @@ fn reporting_manifest_passes_kernel_validation() {
     assert_eq!(manifest.id, ReportingModule::new().id());
     assert_eq!(manifest.name, "Reporting");
     assert_eq!(manifest.version, "1.0.0");
+    assert_eq!(
+        manifest.description,
+        "Reporting module shell: registered vertical with no event \
+         handlers; sales, inventory, and financial aggregates are \
+         computed directly from the live tables by \
+         kasirmu_core::db::reports."
+    );
+    assert!(manifest.author.is_empty());
     assert_eq!(manifest.dependencies, ReportingModule::new().dependencies());
     assert_eq!(manifest.permissions, ["reports:view", "reports:export"]);
     assert_eq!(manifest.capabilities, ["read:inventory", "read:sales"]);
