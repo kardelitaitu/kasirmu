@@ -502,7 +502,7 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 - **`list_pending_lan_peers_scoped`** [D] — List LAN peers pending pin approval, expired entries pruned (settings:edit).
 - **`reject_lan_peer_scoped`** [D] — Reject one pending LAN peer, dropping its enrolment entry (settings:edit).
 
-### `commands::ledger` (8)
+### `commands::ledger` (11)
 
 General ledger for the session store, both shells. Reads require
 `settings:read`, edits `settings:edit`; the store is resolved from the
@@ -524,6 +524,9 @@ then fail-closed, rolling the settlement back).
 - **`get_ledger_trial_balance_scoped`** [D+T] — Debit and credit totals per account, all posted journals, minor units. Requires `settings:read`.
 - **`get_ledger_income_statement_scoped`** [D+T] — Income statement for an inclusive `YYYY-MM-DD` period, interpreted as UTC days; an end before the start refuses `Invalid`. Requires `settings:read`.
 - **`get_ledger_balance_sheet_scoped`** [D+T] — Balance sheet as of the end of an inclusive `YYYY-MM-DD` date (UTC). Requires `settings:read`.
+- **`list_ledger_journals_scoped`** [D+T] — List committed journals for the store currency, newest first; `limit` defaults to 50 and is clamped to 1–200, `offset` skips rows. Requires `settings:read`.
+- **`get_ledger_journal_scoped`** [D+T] — Load one committed journal with its account codes for display; returns `null` when no such journal exists. Requires `settings:read`.
+- **`reverse_ledger_journal_scoped`** [D+T] — Post the reversal journal for one journal, with an optional operator `reason`; returns `false` when the reversal was already posted, so a retried click is idempotent. Requires `settings:edit`.
 
 ### `commands::legal_entities` (4)
 

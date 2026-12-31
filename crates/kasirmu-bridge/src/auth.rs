@@ -1422,8 +1422,8 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
         // `crates/kasirmu-core/src/subscription.rs:601-608`, "the guard would then compare the OS clock
         // against itself and pass"), and every core caller fails CLOSED on that
         // error — `is_within_grace_period_for_connection` -> `false`,
-        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:1033`;
-        // grace at `:733`).
+        // `effective_tier_for_connection` -> `Free` (`crates/kasirmu-core/src/subscription.rs:1048`;
+        // grace at `:736`).
         // The `.unwrap_or_else(|_| Utc::now())` here undid that at the outermost
         // caller, where a tenant with a rolled-back OS clock would never enter the
         // window and the re-auth verdict would never reach the device.
