@@ -88,6 +88,49 @@ fn issue_validation_order_and_canonical_currency() {
 }
 
 #[test]
+fn issue_validation_refuses_unredeemable_expiry_and_blank_creator() {
+    // AGENT3-1638-GIFTCARD-ISSUE-EXPIRY-01: a garbage expiry minted an
+    // active card the redeem door treats as expired (unparseable stored
+    // expiry falls back to the epoch), locking the stored value. The
+    // issue door must refuse anything the redeem door cannot parse —
+    // including a date-only or whitespace-padded value, which core
+    // would store verbatim.
+    for bad in ["garbage", "", "  ", "2099-01-01", " 2099-01-01T00:00:00Z "] {
+        let mut input = issue(100, "GC-1", "IDR");
+        input.expiry_date = Some(bad.into());
+        let (field, message) = validation(validate_issue_input(&input).unwrap_err());
+        assert_eq!(field, "expiry_date", "{bad:?}");
+        assert!(message.contains("RFC 3339"), "{bad:?}: {message}");
+    }
+    // A parseable but already-past expiry is the same locked value:
+    // refused with the redeem door's own expiry refusal.
+    let mut past = issue(100, "GC-1", "IDR");
+    past.expiry_date = Some("2020-01-01T00:00:00.000Z".into());
+    assert_eq!(
+        validation(validate_issue_input(&past).unwrap_err()),
+        ("expiry_date", "gift card has expired".into())
+    );
+    // Blank creator: the card would mint with no accountable issuer.
+    for blank in ["", "   "] {
+        let mut input = issue(100, "GC-1", "IDR");
+        input.created_by = blank.into();
+        assert_eq!(
+            validation(validate_issue_input(&input).unwrap_err()).0,
+            "created_by",
+            "{blank:?}"
+        );
+    }
+    // Legitimate shapes still pass: no expiry, a future RFC 3339
+    // expiry (Z or numeric offset, both parse at the redeem door).
+    assert!(validate_issue_input(&issue(100, "GC-1", "IDR")).is_ok());
+    for good in ["2099-01-01T00:00:00.000Z", "2099-01-01T00:00:00+07:00"] {
+        let mut input = issue(100, "GC-1", "IDR");
+        input.expiry_date = Some(good.into());
+        assert_eq!(validate_issue_input(&input).unwrap(), "IDR", "{good}");
+    }
+}
+
+#[test]
 fn amount_validation_messages() {
     assert_eq!(
         validation(validate_redeem_amount(0).unwrap_err()).1,

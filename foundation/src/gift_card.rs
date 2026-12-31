@@ -129,7 +129,12 @@ pub fn refuse_expired_card(expiry_date: Option<&str>) -> Result<(), GiftCardRefu
 /// denomination is fixed at issue and every later money door
 /// string-compares against the stored code, so a garbled code is
 /// refused rather than minted, and a lower-case code is canonicalised
-/// before it is stored.
+/// before it is stored. Creator present and a redeemable expiry
+/// follow: a blank `created_by` mints stored value with no accountable
+/// issuer, and an expiry the redeem door cannot parse (or that has
+/// already passed) mints an active card whose value can never be
+/// released, because [`refuse_expired_card`] treats an unparseable
+/// stored expiry as expired.
 pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCardRefusal> {
     if input.initial_amount_minor <= 0 {
         return Err(GiftCardRefusal::validation(
@@ -154,7 +159,7 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
             "card number is required",
         ));
     }
-    input
+    let currency = input
         .currency
         .trim()
         .parse::<Currency>()
@@ -167,7 +172,29 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
                     input.currency.trim()
                 ),
             )
-        })
+        })?;
+    if input.created_by.trim().is_empty() {
+        return Err(GiftCardRefusal::validation(
+            "created_by",
+            "created_by is required",
+        ));
+    }
+    if let Some(expiry) = input.expiry_date.as_deref() {
+        // Exact-string parse, no trim: core stores the value verbatim
+        // and the redeem door parses it verbatim, so a padded or
+        // date-only expiry accepted here would be stored unparseable
+        // and read as expired at redemption.
+        if chrono::DateTime::parse_from_rfc3339(expiry).is_err() {
+            return Err(GiftCardRefusal::validation(
+                "expiry_date",
+                "expiry date must be an RFC 3339 timestamp",
+            ));
+        }
+        // Same instant comparison (and inclusive boundary) as the
+        // redeem/top-up doors, against the same clock they use.
+        refuse_expired_card(Some(expiry))?;
+    }
+    Ok(currency)
 }
 
 /// Validate a redemption amount: stored value only ever leaves by a
