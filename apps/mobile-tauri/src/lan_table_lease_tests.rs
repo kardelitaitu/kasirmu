@@ -380,3 +380,59 @@ fn discovery_snapshot_refuses_garbled_stamp_or_held_cart_leases() {
         Some(TableLeaseAnnouncement::Acquired(_))
     ));
 }
+
+#[test]
+fn garbled_terminal_label_drops_to_none_but_lease_still_holds() {
+    // `terminal_label` is display-only: the UI names the holder from
+    // it (`terminal_label || terminal_id`), and no tracker verdict
+    // keys on it. A whitespace-only label is truthy in the UI, so
+    // the conflict warning named an invisible holder staff cannot
+    // find to ask or take over from; a control/newline label can
+    // forge extra warning text. Refusing the lease whole over a
+    // display field would be worse -- the table would read free
+    // while the holder edits, inviting the duplicate edit the lease
+    // exists to prevent. So a present-but-blank/padded/control
+    // label drops to absent (the UI falls back to `terminal_id`),
+    // the lease still installs and refuses rivals, and a
+    // legitimate interior-whitespace label survives verbatim.
+    let mut tracker = TableLeaseTracker::new();
+    let mut blank = lock_event("terminal-a");
+    if let TableSyncEvent::LockAcquired(lock) = &mut blank {
+        lock.terminal_label = Some("   ".to_string());
+    }
+    let announced = apply_table_lease_event(&mut tracker, &blank, NOW_MS);
+    let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+        panic!("a garbled label must not refuse the lease");
+    };
+    assert_eq!(lock.terminal_label, None, "blank label drops to absent");
+    assert_eq!(tracker.active_leases(NOW_MS)[0].terminal_label, None);
+    assert_eq!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 1_000),
+        None,
+        "the cleaned lease still refuses a rival"
+    );
+
+    // Same rule on the discovery snapshot, and a real label is kept.
+    let mut control = discovered_lease("terminal-c", NOW_MS + 60_000);
+    control.terminal_label = Some("Counter\n1 is free".to_string());
+    let mut legitimate = discovered_lease("terminal-d", NOW_MS + 60_000);
+    legitimate.table_id = "table-lease-2".to_string();
+    legitimate.terminal_label = Some("Waiter Tablet 1".to_string());
+    let mut snapshot_tracker = TableLeaseTracker::new();
+    let announced =
+        reconcile_discovered_leases(&mut snapshot_tracker, &[control, legitimate], NOW_MS);
+    assert_eq!(announced.len(), 2, "both snapshot leases still hold");
+    assert_eq!(announced[0].terminal_label, None, "control label drops");
+    assert_eq!(
+        announced[1].terminal_label.as_deref(),
+        Some("Waiter Tablet 1"),
+        "a legitimate label survives verbatim"
+    );
+    let held = snapshot_tracker.active_leases(NOW_MS);
+    assert_eq!(held.len(), 2);
+    assert!(
+        held.iter()
+            .all(|lease| lease.terminal_label.as_deref() != Some("Counter\n1 is free")),
+        "the tracker replica never stores the garbled label"
+    );
+}

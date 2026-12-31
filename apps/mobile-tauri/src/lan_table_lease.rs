@@ -25,6 +25,29 @@ pub(crate) enum TableLeaseAnnouncement {
     Released(TableLockReleased),
 }
 
+/// The holder label a lease may carry into the replica and the UI
+/// announcement, or `None` when the wire label is garbled.
+///
+/// `terminal_label` is display-only -- no tracker verdict keys on
+/// it, and the UI falls back to `terminal_id` when it is absent --
+/// so unlike a garbled stamp or held cart it must not refuse the
+/// lease whole: the table would read free while the holder edits.
+/// But a present-but-blank/padded/control label is not a name: a
+/// whitespace-only label is truthy in the UI, so the conflict
+/// warning named an invisible holder staff cannot find, and a
+/// control/newline label can forge extra warning text. Drop such
+/// labels to absent; interior whitespace ("Waiter Tablet 1") is a
+/// legitimate label and survives verbatim.
+fn clean_terminal_label(label: Option<String>) -> Option<String> {
+    label.filter(|label| {
+        foundation::identity::validate_optional_identity_exact(
+            "terminal_label",
+            Some(label.as_str()),
+        )
+        .is_ok()
+    })
+}
+
 /// Apply one replicated table-lease event to the lease tracker replica.
 ///
 /// Only a transition the tracker ACCEPTED is returned for announcement; a
@@ -36,18 +59,22 @@ pub(crate) fn apply_table_lease_event(
     now_ms: u64,
 ) -> Option<TableLeaseAnnouncement> {
     match event {
-        TableSyncEvent::LockAcquired(lock) => match tracker.try_acquire(lock.clone(), now_ms) {
-            Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
-            Err(holder) => {
-                tracing::warn!(
-                    table_id = %lock.table_id,
-                    holder = %holder.terminal_id,
-                    requester = %lock.terminal_id,
-                    "refusing a replicated table lock held by another terminal"
-                );
-                None
+        TableSyncEvent::LockAcquired(lock) => {
+            let mut lock = lock.clone();
+            lock.terminal_label = clean_terminal_label(lock.terminal_label);
+            match tracker.try_acquire(lock.clone(), now_ms) {
+                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock)),
+                Err(holder) => {
+                    tracing::warn!(
+                        table_id = %lock.table_id,
+                        holder = %holder.terminal_id,
+                        requester = %lock.terminal_id,
+                        "refusing a replicated table lock held by another terminal"
+                    );
+                    None
+                }
             }
-        },
+        }
         TableSyncEvent::LockReleased(rel) => {
             if release_tracked_lease(tracker, rel, now_ms) {
                 Some(TableLeaseAnnouncement::Released(rel.clone()))
@@ -177,13 +204,14 @@ pub(crate) fn reconcile_discovered_leases(
         let lock = TableLockAcquired {
             table_id: lease.table_id.clone(),
             terminal_id: lease.terminal_id.clone(),
-            terminal_label: lease.terminal_label.clone(),
+            terminal_label: clean_terminal_label(lease.terminal_label.clone()),
             held_cart_id: lease.held_cart_id.clone(),
             lease_ttl_ms: granted_ttl_ms,
             acquired_at: lease.acquired_at.clone(),
         };
         if tracker.try_acquire(lock, now_ms).is_ok() {
             let mut announced_lease = lease.clone();
+            announced_lease.terminal_label = clean_terminal_label(announced_lease.terminal_label);
             announced_lease.lease_ttl_ms = granted_ttl_ms;
             announced_lease.expires_at_epoch_ms = now_ms.saturating_add(granted_ttl_ms);
             announced.push(announced_lease);
