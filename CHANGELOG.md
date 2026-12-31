@@ -52,6 +52,10 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Merged corrupted crypto envelopes refuse like the window form**: a stored value whose brand/version separator was corrupted away, leaving a `v` tail of at most four characters (digits or not) behind the stem, classifies `Malformed` and fails closed instead of passing through as legacy plaintext or being sealed over by a rotation sweep; past that bar the shape stays a legacy lookalike.
+- **In-memory keyring never prints secrets, and blank legacy entries stay unconfigured**: `InMemoryKeyring` `Debug` renders `<redacted>`; rotation no longer archives a blank legacy key over a real `-prev` slot, and a blank `-created-at` companion reads as absent.
+- **WhatsApp template parameters refuse whitespace-only text**: text parameters and currency fallback text that are whitespace-only refuse locally before any network call.
+- **Whitespace WhatsApp message id is no acceptance signal**: a 2xx body with a missing or whitespace-only message id is an error, not a sent message.
 - **Tablet image download surfaces failed store reads**: a failed sync-config or referenced-images read warns and sits the cycle out for retry instead of reading as sync-disabled or an empty catalog, which silently downloaded nothing forever; only a genuinely absent config is the quiet no-op.
 - **Tablet image LRU seed retries partial scans**: a mid-scan entry error, or a hash-named cache file whose metadata/mtime cannot be read, now applies nothing and retries next cycle instead of seeding the readable subset as the whole cache, which left unscanned files uncounted and unevictable for the life of the process.
 - **Tablet image eviction keeps failed deletes tracked**: a failed eviction delete (seed-time or cycle-end, other than NotFound) restores the victim at its LRU rank with a warning, so its bytes stay counted and the next eviction retries it first instead of leaking outside the cache budget.
