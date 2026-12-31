@@ -678,3 +678,59 @@ fn centre_crop_window_side_rounds_to_nearest_not_up() {
     assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 61);
     assert_eq!(cropped.to_rgb8().get_pixel(76, 0).0[0], 137);
 }
+
+#[test]
+fn trim_borders_semi_transparent_pixels_are_content_not_background() {
+    use image::{Rgba, RgbaImage};
+
+    // Mutation survivors: relaxing either side of the fully-transparent
+    // background rule to alpha < 255 passed, because no fixture paired
+    // a semi-transparent pixel with a transparent one. Only alpha 0 is
+    // invisible; a semi-transparent ring is visible content in both
+    // directions.
+    //
+    // Transparent corner, semi-transparent ring: the ring must stay.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([0, 0, 0, 0]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([255, 255, 255, 128]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 128]);
+
+    // Semi-transparent corner, fully transparent ring: the ring is
+    // not the corner colour and the corner is not invisible, so only
+    // the exact semi-transparent border trims.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 128]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([255, 255, 255, 0]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 0]);
+    assert_eq!(cropped.to_rgba8().get_pixel(40, 40).0, [255, 0, 0, 255]);
+}
