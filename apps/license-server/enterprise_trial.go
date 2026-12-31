@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -61,7 +60,7 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 
 		// Parse request body
 		var req EnterpriseTrialRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "approval_code", "email") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 

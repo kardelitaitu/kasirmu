@@ -2513,7 +2513,6 @@ func TestActivateHandler_MissingSubscriptionsCollection(t *testing.T) {
 		"key": "OZ-MISCFG-KEY03",
 		"tenant_id": "miscfgtenan0003",
 		"machine_id": "miscfgmachin003",
-		"contact_name": "Test",
 		"email": "test@example.com"
 	}`)
 	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)

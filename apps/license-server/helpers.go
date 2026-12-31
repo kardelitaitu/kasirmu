@@ -34,11 +34,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -61,6 +63,47 @@ const bearerPrefix = "Bearer "
 // jsonMarshal is a thin wrapper around json.Marshal for readability.
 func jsonMarshal(v any) ([]byte, error) {
 	return json.Marshal(v)
+}
+
+// decodeStrictJSONBody decodes one JSON object body into dst, refusing
+// anything the struct cannot see exactly once: duplicate keys (Go's
+// decoder resolves them last-wins, so {"pause_months":1,
+// "pause_months":3} froze three months on a body whose first
+// instruction said one), unknown or case-variant fields (an
+// instruction the caller believes constrained the mutation, silently
+// ignored), and trailing data after the object (a second instruction
+// nobody reads). Presence and spelling are checked on the raw object
+// because the struct decode cannot see any of those, and
+// unmarshalling the whole body also refuses trailing data. Mirrors
+// the admin strict-field refusals (feature_grants.go); callers keep
+// their existing generic 400 vocabulary. allowed lists every field
+// the endpoint legitimately accepts, including known-ignored ones
+// (web pause's body tenant_id). The caller caps the body size
+// (MaxBytesReader) before calling.
+func decodeStrictJSONBody(body io.Reader, dst any, allowed ...string) bool {
+	raw, err := io.ReadAll(body)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return false
+	}
+	known := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		known[name] = true
+	}
+	for name := range fields {
+		if !known[name] {
+			return false
+		}
+	}
+	if duplicateJSONKey(raw) != "" {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(dst) == nil
 }
 
 // generateAPIKey returns a 32-byte hex-encoded random string used as the

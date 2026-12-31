@@ -278,7 +278,7 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 			Period  string `json:"period"`
 			Bundle  string `json:"bundle"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(http.MaxBytesReader(e.Response, e.Request.Body, 16*1024), &req, "tier_key", "period", "bundle") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "malformed JSON"})
 		}
 		tier := strings.ToLower(strings.TrimSpace(req.TierKey))

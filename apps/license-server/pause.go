@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,6 +13,11 @@ import (
 // PauseRequest is the JSON body for POST /api/v1/license/pause.
 type PauseRequest struct {
 	PauseMonths int `json:"pause_months"` // 1, 2, or 3
+	// TenantID is never honored: web pause derives the tenant from
+	// the session. It is a known-ignored field there so a body
+	// tenant id cannot redirect the pause; the API-key pause does
+	// not accept it at all.
+	TenantID string `json:"tenant_id,omitempty"`
 }
 
 // handlePause returns an HTTP handler that pauses a subscription.
@@ -36,7 +40,7 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 
 		// Parse request body
 		var req PauseRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "pause_months") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
@@ -205,7 +209,10 @@ func handleWebPauseSubscription(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 		var req PauseRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil || req.PauseMonths < 1 || req.PauseMonths > 3 {
+		// tenant_id stays a known-ignored field: the session names
+		// the tenant and a body tenant id must never redirect the
+		// pause, but any other unseen instruction refuses.
+		if !decodeStrictJSONBody(e.Request.Body, &req, "pause_months", "tenant_id") || req.PauseMonths < 1 || req.PauseMonths > 3 {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid_pause_months"})
 		}
 		unlock := tenantLocks.lock(tenant.Id)
