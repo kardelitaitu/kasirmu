@@ -559,7 +559,7 @@ handler's terminal-identity check is its gate).
   `1..=500`), and an opaque `after` cursor freezing `(timestamp, id)`;
   sales also take a `status` comma-list of raw stored values (refunds
   have no status — passing `status` there is a 400, not an ignored
-  filter). The envelope is `{sales|refunds, has_more, next_after}`,
+  filter). Bounds are judged at the exact instant named: stored stamps carry millisecond precision, so a sub-millisecond bound rounds **up** to the next stored millisecond for both `since` and `until` (`.123456` → `.124` — a row stored at `.123` is before that `since` and inside that `until`); an exact-millisecond bound is unchanged, a `since` after `until` inside one stored millisecond is still a 400 inverted window, and a bound whose rounded form needs a five-digit year refuses 400 out of range. The envelope is `{sales|refunds, has_more, next_after}`,
   sale status is the raw stored string, and delivery is at-least-once:
   restart each poll slightly **before** your watermark (overlap
   re-read) and upsert by `id`. Sales and refunds are separate feeds
