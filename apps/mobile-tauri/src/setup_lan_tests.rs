@@ -462,3 +462,69 @@ fn a_stale_stamped_renewal_announces_nothing_and_extends_nothing() {
         NOW_MS + 120_000 + 300_000
     );
 }
+
+/// A stale- or garbled-stamped CART-keyed release announces
+/// nothing and frees nothing; a current-stamp one frees the
+/// lease and announces the resolved table. The tablet release
+/// door carries only the cart id, so the frame resolves through
+/// `held_cart_id` before the tracker judges it -- that
+/// resolution must not launder the stamp: a queued release from
+/// a prior epoch (the uplink queue survives reconnects, so it
+/// can land after the holder re-claimed the same cart) would
+/// otherwise evict the live lease mid-edit and clear the
+/// conflict warning, and a garbled stamp fails open in the
+/// tracker ordering guard. The offset spelling sorts after the
+/// live stamp as text but names the earlier instant, so
+/// ordering must be by instant, not lexically. Mirrors the
+/// stale-renewal pin above for the release door.
+#[test]
+fn a_stale_or_garbled_cart_keyed_release_frees_and_announces_nothing() {
+    const NOW_MS: u64 = 1_800_000_000_000;
+    let acquire = kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+        table_id: "tbl-7".to_string(),
+        terminal_id: "term-b".to_string(),
+        terminal_label: None,
+        held_cart_id: Some("cart-9".to_string()),
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-30T03:01:00.000Z".to_string(),
+    });
+    let cart_release = |released_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
+            table_id: "cart-9".to_string(),
+            terminal_id: "term-b".to_string(),
+            released_at: released_at.to_string(),
+        })
+    };
+    let mut tracker = kasirmu_lan::TableLeaseTracker::new();
+    assert!(matches!(
+        apply_judged_table_lease_event(&mut tracker, &acquire, NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    // 10:00+07:00 is 03:00Z, a minute before the live claim:
+    // a prior-epoch release replayed against the re-claimed cart.
+    for stamp in ["2026-12-30T10:00:00.000+07:00", "not-a-timestamp"] {
+        assert_eq!(
+            apply_judged_table_lease_event(&mut tracker, &cart_release(stamp), NOW_MS + 60_000),
+            None,
+            "a {stamp} cart-keyed release must announce nothing"
+        );
+        let leases = tracker.active_leases(NOW_MS + 60_000);
+        assert_eq!(leases.len(), 1, "a {stamp} release must free nothing");
+        assert_eq!(leases[0].table_id, "tbl-7");
+        assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+    }
+    // A current-stamp cart-keyed release still frees the lease
+    // and announces the resolved table, not the cart key.
+    match apply_judged_table_lease_event(
+        &mut tracker,
+        &cart_release("2026-12-30T03:02:00.000Z"),
+        NOW_MS + 120_000,
+    ) {
+        Some(TableLeaseAnnouncement::Released(rel)) => {
+            assert_eq!(rel.table_id, "tbl-7");
+            assert_eq!(rel.terminal_id, "term-b");
+        }
+        other => panic!("expected the holder release to be announced, got {other:?}"),
+    }
+    assert!(tracker.active_leases(NOW_MS + 120_000).is_empty());
+}
