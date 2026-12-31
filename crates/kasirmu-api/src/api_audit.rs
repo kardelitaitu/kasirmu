@@ -204,28 +204,56 @@ const AUDIT_BODY_LIMIT: usize = 64 * 1024;
 /// and only a JSON body can name it, so both are checked before the body is
 /// buffered at all — a large or non-JSON response is passed through untouched
 /// rather than dropped by a failed `to_bytes`.
+///
+/// The size gate judges the body's own exact size hint, not the
+/// `Content-Length` header: axum sets no such header for `Json`
+/// (hyper frames it later from the hint), so a header-only gate read
+/// every large creation as "size unknown, buffer it", hit
+/// [`AUDIT_BODY_LIMIT`] mid-consume, and handed the client an empty
+/// 2xx body for a write that had already committed. A body whose
+/// exact size is unknown (streaming/chunked) is likewise never
+/// consumed to look for an id — the audit hook must not mutate the
+/// response it observes, and a consumed body cannot be handed back.
+/// Only the id capture is skipped; the event is still recorded.
 async fn with_created_id(response: Response) -> (Response, Option<String>) {
+    use axum::body::HttpBody as _;
+
     let content_type = response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let small_enough = response
-        .headers()
-        .get(axum::http::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<usize>().ok())
-        .is_none_or(|n| n <= AUDIT_BODY_LIMIT);
-    if !content_type.contains("json") || !small_enough {
+    let exact_len = response.body().size_hint().exact();
+    let bufferable = matches!(exact_len, Some(n) if n <= AUDIT_BODY_LIMIT as u64);
+    if !content_type.contains("json") || !bufferable {
         return (response, None);
     }
-    let (parts, body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, AUDIT_BODY_LIMIT).await else {
+        // A known-size body that errors or outgrows its hint while
+        // being read cannot be handed back — the bytes are consumed.
+        // Answer with a clean empty body rather than the original
+        // framing headers: a stale `Content-Length` over an empty
+        // body hangs or misframes the client on top of the loss.
+        parts.headers.remove(axum::http::header::CONTENT_LENGTH);
         return (Response::from_parts(parts, axum::body::Body::empty()), None);
     };
     let id = serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
         .and_then(|v| v.get("id").and_then(|i| i.as_str()).map(str::to_string));
+    // The body is being reconstructed from the buffered bytes; a
+    // declared length that disagreed with them would misframe the
+    // response hyper writes, so a present header is corrected to
+    // the length actually handed back.
+    if parts
+        .headers
+        .contains_key(axum::http::header::CONTENT_LENGTH)
+        && let Ok(len) = axum::http::HeaderValue::from_str(&bytes.len().to_string())
+    {
+        parts
+            .headers
+            .insert(axum::http::header::CONTENT_LENGTH, len);
+    }
     let response = Response::from_parts(parts, axum::body::Body::from(bytes));
     (response, id)
 }
