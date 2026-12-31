@@ -1315,6 +1315,181 @@ async fn stale_subscription_event_must_not_rewrite_the_customer_mapping() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn customer_mapping_never_regresses_to_an_older_tenant_event() {
+    // The plan watermark is per tenant, so it cannot order events for
+    // DIFFERENT tenants naming the same Stripe customer: tenant B's
+    // subscription (t=3000) records cus_shared -> tenant-b, then a
+    // late-delivered tenant-A event created at t=1000 -- the first
+    // plan event tenant A has ever had, so its own watermark admits
+    // it -- must not remap the customer back to tenant A. Without a
+    // per-customer ordering claim the unconditional mapping upsert
+    // lands last and every later customer-only event grants or
+    // downgrades the wrong tenant. The same holds when the two
+    // deliveries race concurrently: the settled mapping is the
+    // newest event's tenant whichever handler runs first.
+    let state = test_state_with_stripe("whsec_sub_test");
+    let grant = |tenant: &str| {
+        serde_json::json!({
+            "id": "sub_shared",
+            "customer": "cus_shared",
+            "status": "active",
+            "metadata": { "tenant_id": tenant },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        })
+    };
+    let (status, _) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.created",
+        3000,
+        grant("tenant-b"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.created",
+        1000,
+        grant("tenant-a"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // An unchanged-plan event for tenant A newer than its own
+    // watermark but older than tenant B's mapping claim must not
+    // remap either.
+    let (status, _) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.updated",
+        1500,
+        serde_json::json!({
+            "id": "sub_shared",
+            "customer": "cus_shared",
+            "status": "incomplete",
+            "metadata": { "tenant_id": "tenant-a" },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    {
+        let conn = state.db.try_lock().unwrap();
+        assert_eq!(
+            kasirmu_core::Store::new(&conn)
+                .get_tenant_for_stripe_customer("cus_shared")
+                .unwrap()
+                .as_deref(),
+            Some("tenant-b"),
+            "an older event for another tenant must not remap the customer"
+        );
+    }
+
+    // Concurrent form: many customers, each raced by an older
+    // tenant-A grant and a newer tenant-B grant released together.
+    let mut joins = Vec::new();
+    for i in 0..16 {
+        let customer = format!("cus_shared_race_{i}");
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        for (tenant, created) in [("tenant-race-a", 1000), ("tenant-race-b", 3000)] {
+            let race_state = state.clone();
+            let race_barrier = Arc::clone(&barrier);
+            let race_customer = customer.clone();
+            joins.push(tokio::spawn(async move {
+                race_barrier.wait().await;
+                post_stripe_subscription_at(
+                    &race_state,
+                    "customer.subscription.created",
+                    created,
+                    serde_json::json!({
+                        "id": "sub_shared_race",
+                        "customer": race_customer,
+                        "status": "active",
+                        "metadata": { "tenant_id": tenant },
+                        "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+                    }),
+                )
+                .await
+            }));
+        }
+    }
+    for join in joins {
+        let (status, _) = join.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+    }
+    let conn = state.db.lock().await;
+    let store = kasirmu_core::Store::new(&conn);
+    for i in 0..16 {
+        assert_eq!(
+            store
+                .get_tenant_for_stripe_customer(&format!("cus_shared_race_{i}"))
+                .unwrap()
+                .as_deref(),
+            Some("tenant-race-b"),
+            "cus_shared_race_{i}: the newest event naming the customer must own the mapping"
+        );
+    }
+}
+
+#[tokio::test]
+async fn customer_mapping_claim_is_atomic_and_fail_closed() {
+    // The claim matrix behind the cross-tenant mapping guarantee,
+    // pinned deterministically at the seam: a claim wins only over
+    // an older stamp or its own identical stamp (the retry path); a
+    // same-second claim naming a different tenant loses to the
+    // first claim; a corrupt stamp refuses with a 500, never a
+    // silent overwrite.
+    let state = test_state_with_stripe("whsec_sub_test");
+    assert!(
+        claim_customer_mapping_watermark(&state, "cus_claim", "tenant-b", 3000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !claim_customer_mapping_watermark(&state, "cus_claim", "tenant-a", 1000)
+            .await
+            .unwrap(),
+        "an older event must not claim the mapping"
+    );
+    assert!(
+        !claim_customer_mapping_watermark(&state, "cus_claim", "tenant-a", 3000)
+            .await
+            .unwrap(),
+        "a same-second event naming another tenant loses to the first claim"
+    );
+    assert!(
+        claim_customer_mapping_watermark(&state, "cus_claim", "tenant-b", 3000)
+            .await
+            .unwrap(),
+        "an identical re-claim is the post-claim-failure retry path"
+    );
+    assert!(
+        claim_customer_mapping_watermark(&state, "cus_claim", "tenant-c", 4000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        read_customer_mapping_watermark(&state, "cus_claim")
+            .await
+            .unwrap(),
+        Some((4000, "tenant-c".to_owned()))
+    );
+
+    for corrupt in ["banana", "3000:", ":tenant-a", "-5:tenant-a"] {
+        {
+            let conn = state.db.try_lock().unwrap();
+            conn.execute(
+                "INSERT INTO processed_webhooks (event_id, provider, event_type) \
+                 VALUES (?1, 'stripe', ?2) \
+                 ON CONFLICT(event_id) DO UPDATE SET event_type = excluded.event_type",
+                rusqlite::params![customer_mapping_watermark_key("cus_corrupt"), corrupt],
+            )
+            .unwrap();
+        }
+        let err = claim_customer_mapping_watermark(&state, "cus_corrupt", "tenant-a", 5000)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR, "{corrupt}");
+    }
+}
+
 #[tokio::test]
 async fn same_second_grant_does_not_override_a_cancellation() {
     // `created` is second-granular: an active update and a deletion can
@@ -2046,7 +2221,40 @@ async fn pg_integration_subscription_watermark_claim_never_regresses() {
         read_subscription_watermark(&state, &tenant).await.unwrap(),
         Some((3000, Pro))
     );
+    // The per-customer mapping claim arm: an older event naming a
+    // different tenant must not remap the customer on Postgres
+    // either (the production multi-instance path).
+    let customer = format!("cus_pg_mapping_{}", uuid::Uuid::now_v7());
+    record_customer_mapping_ordered(&state, &customer, "tenant-b", 3000)
+        .await
+        .unwrap();
+    record_customer_mapping_ordered(&state, &customer, "tenant-a", 1000)
+        .await
+        .unwrap();
     let client = pool.get().await.unwrap();
+    let mapped: String = client
+        .query_one(
+            "SELECT tenant_id FROM stripe_customers WHERE stripe_customer_id = $1",
+            &[&customer],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(mapped, "tenant-b");
+    client
+        .execute(
+            "DELETE FROM stripe_customers WHERE stripe_customer_id = $1",
+            &[&customer],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "DELETE FROM processed_webhooks WHERE event_id = $1",
+            &[&customer_mapping_watermark_key(&customer)],
+        )
+        .await
+        .unwrap();
     client
         .execute(
             "DELETE FROM processed_webhooks WHERE event_id = $1",
