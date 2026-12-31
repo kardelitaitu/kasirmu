@@ -1274,14 +1274,22 @@ fn cart_keyed_release_clears_the_table_lease_it_names() {
         ),
         Some(TableLeaseAnnouncement::Acquired(_))
     ));
-    assert!(matches!(
-        apply_uplink_table_lease(
-            &tracker,
-            &cart_release_event("cart-9", "terminal-a"),
-            now_ms + 1_000
-        ),
-        Some(TableLeaseAnnouncement::Released(_))
-    ));
+    // The announcement must name the table that actually freed,
+    // not the cart key the frame carried: the UI keys its
+    // table-to-lease mapping by table_id, so announcing "cart-9"
+    // left that mapping stale while the tracker freed "Table 1".
+    let announcement = apply_uplink_table_lease(
+        &tracker,
+        &cart_release_event("cart-9", "terminal-a"),
+        now_ms + 1_000,
+    );
+    match announcement {
+        Some(TableLeaseAnnouncement::Released(rel)) => {
+            assert_eq!(rel.table_id, "Table 1");
+            assert_eq!(rel.terminal_id, "terminal-a");
+        }
+        other => panic!("cart-keyed holder release must announce, got {other:?}"),
+    }
     assert!(
         tracker
             .read()

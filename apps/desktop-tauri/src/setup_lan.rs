@@ -915,8 +915,8 @@ fn apply_uplink_table_lease(
             }
         }
         crate::lan_server::TableSyncEvent::LockReleased(rel) => {
-            if release_tracked_lease(&mut trk, rel, now_ms) {
-                Some(TableLeaseAnnouncement::Released(rel.clone()))
+            if let Some(released) = release_tracked_lease(&mut trk, rel, now_ms) {
+                Some(TableLeaseAnnouncement::Released(released))
             } else {
                 tracing::warn!(
                     table_id = %rel.table_id,
@@ -964,11 +964,15 @@ fn apply_uplink_table_lease(
 /// producer mints a non-RFC-3339 stamp and the frame cannot prove
 /// which lease epoch it belongs to. Refusing whole leaves the
 /// lease to TTL, the same safe side as the cases above.
+/// Returns the release to announce -- naming the table that
+/// actually freed, which for a cart-keyed frame is the resolved
+/// table, not the cart key the frame carried -- or `None` when
+/// the frame was refused whole.
 fn release_tracked_lease(
     tracker: &mut crate::lan_server::TableLeaseTracker,
     rel: &crate::lan_server::TableLockReleased,
     now_ms: u64,
-) -> bool {
+) -> Option<crate::lan_server::TableLockReleased> {
     if foundation::timestamp::parse_stamp(&rel.released_at).is_none() {
         tracing::warn!(
             table_id = %rel.table_id,
@@ -976,10 +980,10 @@ fn release_tracked_lease(
             released_at = %rel.released_at,
             "refusing a replicated table release with an unparseable stamp"
         );
-        return false;
+        return None;
     }
     if tracker.release(rel) {
-        return true;
+        return Some(rel.clone());
     }
     let active = tracker.active_leases(now_ms);
     if active.iter().any(|lease| lease.table_id == rel.table_id) {
@@ -987,14 +991,14 @@ fn release_tracked_lease(
         // refused (foreign holder, or a stale-stamped replay):
         // that judgement stands, never reinterpret the frame as
         // a cart id.
-        return false;
+        return None;
     }
     let mut matches = active.into_iter().filter(|lease| {
         lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
             && lease.terminal_id == rel.terminal_id
     });
     let Some(held) = matches.next() else {
-        return false;
+        return None;
     };
     if matches.next().is_some() {
         tracing::warn!(
@@ -1002,13 +1006,14 @@ fn release_tracked_lease(
             terminal = %rel.terminal_id,
             "refusing an ambiguous cart-keyed table release matching multiple leases"
         );
-        return false;
+        return None;
     }
-    tracker.release(&crate::lan_server::TableLockReleased {
+    let resolved = crate::lan_server::TableLockReleased {
         table_id: held.table_id,
         terminal_id: rel.terminal_id.clone(),
         released_at: rel.released_at.clone(),
-    })
+    };
+    tracker.release(&resolved).then_some(resolved)
 }
 
 /// The open stores holding the identity a KDS frame names: the
