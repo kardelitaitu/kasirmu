@@ -777,7 +777,7 @@ pub(crate) fn earn_points_with_conn(
 /// `&Connection`, so it has no `Store` and no `is_autocommit()` to branch on,
 /// and it writes THREE rows that must move together — the ledger row, the
 /// account balance, and the `customers.loyalty_points` projection. Both
-/// callers already supply a transaction (`refunds.rs:427` passes its refund
+/// callers already supply a transaction (`refunds.rs:807` passes its refund
 /// `tx`; the sync lane's `reverse_loyalty_for_refund_in_tx` passes its own), so
 /// the invariant is already held one level up and wrapping here would require
 /// an owned transaction the signature cannot express. The gap that WOULD be a

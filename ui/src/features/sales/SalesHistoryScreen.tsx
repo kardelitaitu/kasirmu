@@ -2159,7 +2159,7 @@ export default function SalesHistoryScreen({ onBack, hideTitle }: SalesHistorySc
   // could not ask'. Those are not the same claim, and the difference is money:
   // the Refund button is offered off the back of this list, and
   // `create_refund` bounds a refund by the CUMULATIVE total already refunded
-  // (crates/kasirmu-core/src/db/refunds.rs:119-143), so a cashier acting on a
+  // (crates/kasirmu-core/src/db/refunds.rs:366-385), so a cashier acting on a
   // failed read tries a refund the database will refuse for a reason the screen
   // has hidden. `refundsUnknown` keeps the three states apart.
   const [refundsUnknown, setRefundsUnknown] = useState(false);

@@ -84,7 +84,7 @@ test.describe('Critical Path: POS -> KDS', () => {
     await page.locator('.restaurant-grid-item').first().click();
 
     // PORTRAIT vs LANDSCAPE. The restaurant POS puts the cart in a bottom sheet on a
-    // portrait tablet and in a side `CartPanel` otherwise: `PosScreen.tsx:1802` renders
+    // portrait tablet and in a side `CartPanel` otherwise: `PosScreen.tsx:3578` renders
     // `.pos-cart-panel` only when `!isPortraitRestaurant`, and the tablet project is
     // 1024x1366. Without this the landscape-only locator below waits forever.
     const floatingTrigger = page.locator('.restaurant-floating-cart-trigger');

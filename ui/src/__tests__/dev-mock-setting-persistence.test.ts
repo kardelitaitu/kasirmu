@@ -24,9 +24,9 @@
 // write was dropped.
 //
 // This is not a cosmetic gap. The key/value setting store backs, among others:
-//   - 'restaurant.auto_print_kitchen'  (PosScreen.tsx:1775)
-//   - 'restaurant.course_firing'       (PosScreen.tsx:1642)
-//   - 'restaurant.order_type_prompt'   (PosScreen.tsx:1732)
+//   - 'restaurant.auto_print_kitchen'  (PosScreen.tsx:1771)
+//   - 'restaurant.course_firing'       (PosScreen.tsx:1638)
+//   - 'restaurant.order_type_prompt'   (PosScreen.tsx:1728)
 //   - the unavailable-items list       (RestaurantMenu.tsx:489/323)
 //   - RATE_SYNC_ENABLED_KEY            (ExchangeRateScreen.tsx:191/210)
 // so a switch the cashier flips refused to stay flipped, and the menu's

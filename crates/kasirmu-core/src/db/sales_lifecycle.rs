@@ -142,7 +142,7 @@ fn completion_earn_total(
     // earn basis (base currency) proportionally when the two differ — the same
     // conversion the sale itself used. Half-up, floored at zero.
     // FINALIZE-REFUNDS-READ-FAULT-ACCRUES-GROSS-01: this used `.unwrap_or(0)`,
-    // the shape `crates/kasirmu-core/src/db/refunds.rs:231` records as fixed
+    // the shape `crates/kasirmu-core/src/db/refunds.rs:367` records as fixed
     // ("never be mistaken for 'no refunds yet' via unwrap_or(0)"). Here the
     // mistake is bigger than the over-refund guard's: an unreadable refunds
     // table reads as "nothing was refunded", so the award below credits points

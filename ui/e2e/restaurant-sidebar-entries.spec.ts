@@ -78,7 +78,7 @@ test('every sidebar row renders and is enabled for an owner', async ({ page }) =
   }
 
   // KITCHEN DISPLAY IS ABSENT HERE, CORRECTLY. Round 128 gated this row on
-  // `FEATURES.KITCHEN_DISPLAY` (`PosScreen.tsx:1748`), because `isPageAccessible` alone
+  // `FEATURES.KITCHEN_DISPLAY` (`PosScreen.tsx:3449`), because `isPageAccessible` alone
   // could not hide it — the `kds` page carries only a feature flag. Round 129 measured the
   // dev-mock's answer: `['sales','inventory','reporting','staff','settings']`
   // (`handlers/system.ts`), which omits `kitchen-display`. So the row is hidden BY DESIGN

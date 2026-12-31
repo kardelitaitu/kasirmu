@@ -177,7 +177,7 @@ describe('CartTaxWatcher', () => {
     mountOne.unmount();
 
     // The retry affordance is a fresh mount with identical props
-    // (PosScreen.tsx:3797-3798, `key={taxRetryNonce}`). Nothing about the props changed, so the only thing
+    // (PosScreen.tsx:3845-3846, `key={taxRetryNonce}`). Nothing about the props changed, so the only thing
     // a remount can be relied on to do is re-run the effect and re-publish.
     useCartTaxMock.mockReturnValue(OK_STATE);
     const second = vi.fn();
@@ -202,7 +202,7 @@ describe('CartTaxWatcher', () => {
 // RetailPosScreen.tsx:2016. One object in module scope means the two live
 // screens held the SAME reference as their initial state. No field was being
 // written: every setTaxState call is a wholesale replace through onState
-// (PosScreen.tsx:3802, RetailPosScreen.tsx:1449) and no `=== IDLE_TAX_STATE`
+// (PosScreen.tsx:3850, RetailPosScreen.tsx:1449) and no `=== IDLE_TAX_STATE`
 // identity check exists anywhere. But CartTaxCacheState is NOT readonly
 // (useCartTax.ts:71), so nothing stopped a non-copying updater —
 // `setTaxState(s => { s.taxMinor = x; return s; })` — and once da4d1c395

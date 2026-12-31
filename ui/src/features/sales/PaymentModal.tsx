@@ -650,7 +650,7 @@ function buildOpenBillCartData({
     // re-arms `tipPercent`/`serviceChargeEnabled`/`serviceChargePercent`, and
     // recomputes the amounts from them. Writing the amounts here would have
     // looked right and replayed nothing. Same three keys, same conditional
-    // shape, as PosScreen's own hold payload (PosScreen.tsx:1531-1536).
+    // shape, as PosScreen's own hold payload (PosScreen.tsx:2667-2671).
     ...(tipPercent > 0 ? { tipPercent } : {}),
     serviceChargeEnabled,
     ...(serviceChargePercent > 0 ? { serviceChargePercent } : {}),
