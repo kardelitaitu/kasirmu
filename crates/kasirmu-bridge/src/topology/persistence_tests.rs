@@ -448,13 +448,18 @@ fn topo15_recovery(
     }
 }
 
+// Seeds the row exactly as a topo15_creation Apply insert would store it
+// (absent description empty, absent colour NULL, absent purpose 'general',
+// status 'active'; callers pass the creation name): compensation only
+// deletes a row still matching its creation payload, so a seed that
+// differs in any compared field would survive compensation by design.
 fn topo15_seed_store_workspace(tb: &crate::testing::TestBridge, id: &str, name: &str) {
     let conn = tb.db_manager().open_store("default").unwrap();
     let db = conn.lock().unwrap();
     db.execute(
         "INSERT INTO workspace_instances \
          (id, type_key, location_id, name, description, colour, purpose_key, status, last_accessed_at) \
-         VALUES (?1, 'store-pos', 'default', ?2, 'desc', '#123456', 'retail', 'active', \
+         VALUES (?1, 'store-pos', 'default', ?2, '', NULL, 'general', 'active', \
                  strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
         rusqlite::params![id, name],
     )
@@ -579,7 +584,7 @@ async fn topo15_recover_desired_already_present_only_clears_journal() {
     // Apply, so recovery only finalises the journal.
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
-    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
     {
         let db = ctx.db.lock().await;
         kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "desired-json").unwrap();
@@ -601,7 +606,7 @@ async fn topo15_recover_desired_already_present_only_clears_journal() {
 
     assert_eq!(
         topo15_store_workspace_field(&tb, "ws-created", "name").as_deref(),
-        Some("Created"),
+        Some("Created ws-created"),
         "a committed Apply's creations must survive recovery"
     );
     let db = ctx.db.lock().await;
@@ -623,7 +628,7 @@ async fn topo15_recover_compensates_creations_snapshots_and_previous() {
     // restored from snapshots, previous diagram restored, journal cleared.
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
-    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
     // The Apply renamed/repurposed/archived the seeded KDS before crashing.
     {
         let conn = tb.db_manager().open_store("default").unwrap();
@@ -756,7 +761,7 @@ async fn topo15_recover_invalid_journal_is_internal_and_retained() {
 async fn topo15_recover_at_startup_compensates_pending_apply() {
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
-    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
     {
         let db = ctx.db.lock().await;
         persist_topology_recovery(
@@ -847,7 +852,7 @@ async fn topo15_snapshot_unknown_workspace_is_internal() {
 async fn topo15_compensate_deletes_creations_and_restores_snapshots() {
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
-    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
     let snapshot = WorkspaceApplySnapshot {
         id: "default-admin".into(),
         name: "Admin Restored".into(),
@@ -1499,7 +1504,7 @@ async fn s29c_recover_clear_fault_after_commit_retains_journal_and_creations() {
     // never compensate the committed Apply on the retry either.
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
-    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
     {
         let db = ctx.db.lock().await;
         kasirmu_core::Settings::set(&db, TOPOLOGY_SETTING_KEY, "desired-json").unwrap();
@@ -1540,7 +1545,7 @@ async fn s29c_recover_clear_fault_after_commit_retains_journal_and_creations() {
     }
     assert_eq!(
         topo15_store_workspace_field(&tb, "ws-created", "name").as_deref(),
-        Some("Created"),
+        Some("Created ws-created"),
         "the committed Apply's creations are never compensated"
     );
     // Retry once the fault clears: only the journal is finalised.
@@ -1561,7 +1566,7 @@ async fn s29c_recover_compensation_fault_retains_journal_and_diagram() {
     // so the whole compensation can be retried as one unit.
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
-    topo15_seed_store_workspace(&tb, "ws-created", "Created");
+    topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
     {
         let conn = tb.db_manager().open_store("default").unwrap();
         let db = conn.lock().unwrap();
@@ -1609,7 +1614,7 @@ async fn s29c_recover_compensation_fault_retains_journal_and_diagram() {
     }
     assert_eq!(
         topo15_store_workspace_field(&tb, "ws-created", "name").as_deref(),
-        Some("Created")
+        Some("Created ws-created")
     );
 
     // Fault cleared: the retry compensates and restores as one unit.
