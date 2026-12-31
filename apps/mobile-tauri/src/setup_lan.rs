@@ -261,8 +261,12 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                         KdsEventOutcome::from_apply_attempt(true)
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
-                                        crate::kds_ticket::apply_line_bumped(&db, bump);
-                                        KdsEventOutcome::from_apply_attempt(true)
+                                        // The verdict, not the attempt: a
+                                        // replayed bump the forward-only
+                                        // machine absorbs changed nothing.
+                                        KdsEventOutcome::from_apply_verdict(
+                                            crate::kds_ticket::apply_line_bumped(&db, bump),
+                                        )
                                     }
                                     kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
                                         let result = store.try_apply_remote_kds_status(
@@ -283,8 +287,12 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                         KdsEventOutcome::from_ready_result(&result)
                                     }
                                     kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
-                                        crate::kds_ticket::apply_recalled(&db, recalled);
-                                        KdsEventOutcome::from_apply_attempt(true)
+                                        // The verdict, not the attempt: a
+                                        // refused line-scoped recall and a
+                                        // stale recall changed nothing.
+                                        KdsEventOutcome::from_apply_verdict(
+                                            crate::kds_ticket::apply_recalled(&db, recalled),
+                                        )
                                     }
                                 }
                             };

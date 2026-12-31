@@ -339,6 +339,54 @@ fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
 }
 
 #[test]
+fn bump_and_recall_report_whether_the_board_actually_changed() {
+    // The announce decision in `setup_lan` needs a verdict, not an
+    // attempt: a replayed bump the forward-only machine absorbs, a
+    // bump naming another ticket, a line-scoped recall refused whole,
+    // and a stale recall the core discards all changed nothing, yet
+    // the arm announced `kds:orders-changed` for each -- a refetch of
+    // an unchanged board on the normal reconnect/replay shape. The
+    // desktop arm already judges Applied vs NotApplied this way.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    assert!(
+        apply_line_bumped(&db, &bumped("kds-a", "line-a")),
+        "a bump that moved the line reports applied"
+    );
+    assert!(
+        !apply_line_bumped(&db, &bumped("kds-a", "line-a")),
+        "a replayed bump absorbed by the forward-only machine reports not applied"
+    );
+    assert!(
+        !apply_line_bumped(&db, &bumped("kds-ghost", "line-a")),
+        "a bump naming an unknown ticket reports not applied"
+    );
+
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    assert!(
+        !apply_recalled(&db, &recalled(Some("kds-line-recall-line"))),
+        "a refused line-scoped recall reports not applied"
+    );
+    let mut stale = recalled(None);
+    stale.occurred_at = "2026-12-28T09:20:00Z".into();
+    assert!(
+        !apply_recalled(&db, &stale),
+        "a stale recall discarded by the core reports not applied"
+    );
+    assert_eq!(ticket_status(&db), "served");
+    assert!(
+        apply_recalled(&db, &recalled(None)),
+        "a whole-ticket recall that moved the header reports applied"
+    );
+    assert_eq!(ticket_status(&db), "preparing");
+    assert!(
+        !apply_recalled(&db, &recalled(None)),
+        "a same-status recall that moved nothing reports not applied"
+    );
+}
+
+#[test]
 fn placed_ticket_with_a_line_naming_another_ticket_is_refused() {
     // Ingest upserts lines by id and rewrites kds_order_id from the
     // payload, so a placed ticket carrying a line that names another
