@@ -70,6 +70,18 @@ pub enum LedgerStoreError {
         /// Existing account identifier.
         existing_id: String,
     },
+    /// An account code is already used in another currency for the same tenant.
+    #[error(
+        "ledger account code {code} already belongs to currency {existing_currency} for tenant {tenant_id}; a tenant chart uses one code set"
+    )]
+    ConflictingAccountCurrency {
+        /// Tenant that owns the code.
+        tenant_id: String,
+        /// Duplicate account code.
+        code: String,
+        /// Currency already used by that code.
+        existing_currency: String,
+    },
     /// A source key was already used by a different journal identifier.
     #[error("ledger source {source_type}/{source_id} already belongs to journal {existing_id}")]
     ConflictingSource {

@@ -298,6 +298,8 @@ pub mod ledger_history;
 pub mod ledger_mapping;
 /// Financial statements derived from posted journals.
 pub mod ledger_reports;
+/// Standard chart-of-accounts seeding for a tenant and currency.
+pub mod ledger_seed;
 /// Atomic persistence for validated general-ledger journals.
 pub mod ledger_store;
 /// SQL migration definitions embedded at compile time.
