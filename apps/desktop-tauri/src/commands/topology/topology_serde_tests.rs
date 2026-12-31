@@ -7,6 +7,7 @@
 //! flat namespace; `use super::topology_tests::*` shares the module's test
 //! helpers (fresh_conn).
 
+use super::persistence::test_adapters::save_topology_data;
 use super::topology_tests::*;
 use super::*;
 
