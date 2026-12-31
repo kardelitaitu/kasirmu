@@ -105,6 +105,8 @@ impl FlakyMockProcessor {
             PaymentError::Network(msg) => Err(PaymentError::Network(msg.clone())),
             PaymentError::Timeout(ms) => Err(PaymentError::Timeout(*ms)),
             PaymentError::Declined(msg) => Err(PaymentError::Declined(msg.clone())),
+            PaymentError::Expired(msg) => Err(PaymentError::Expired(msg.clone())),
+            PaymentError::InvalidAmount(msg) => Err(PaymentError::InvalidAmount(msg.clone())),
             other => Err(PaymentError::Unsupported(other.to_string())),
         }
     }
@@ -135,6 +137,8 @@ impl PaymentProcessor for FlakyMockProcessor {
                 PaymentError::Network(msg) => Err(PaymentError::Network(msg.clone())),
                 PaymentError::Timeout(ms) => Err(PaymentError::Timeout(*ms)),
                 PaymentError::Declined(msg) => Err(PaymentError::Declined(msg.clone())),
+                PaymentError::Expired(msg) => Err(PaymentError::Expired(msg.clone())),
+                PaymentError::InvalidAmount(msg) => Err(PaymentError::InvalidAmount(msg.clone())),
                 other => Err(PaymentError::Unsupported(other.to_string())),
             }
         } else {
@@ -1762,4 +1766,74 @@ async fn receipt_read_is_retried_on_transient_failure() {
         3,
         "two transient failures, one retry success"
     );
+}
+
+/// Only `Transient` failures spend the retry budget — even when the
+/// operation carries a key that would make a retry safe to repeat.
+///
+/// The pre-existing terminal test
+/// (`resilient_processor_does_not_retry_terminal_error`) sends a
+/// KEYLESS request, so its single driver call is already forced by
+/// the single-shot rule and it cannot see the class check at all:
+/// deleting `is_transient &&` from the retry condition left the
+/// whole suite green (mutation hunt 2027-01-01). With a key present
+/// the budget is real, and a decline, an expired QR, or an invalid
+/// amount re-presented to the gateway is at best futile and at
+/// worst a second live intent — so each must reach the driver
+/// exactly once.
+#[tokio::test]
+async fn keyed_terminal_and_deferred_errors_are_not_retried() {
+    for (label, error) in [
+        ("declined", PaymentError::Declined("card stolen".into())),
+        ("expired", PaymentError::Expired("qr expired".into())),
+        (
+            "invalid amount",
+            PaymentError::InvalidAmount("amount too large".into()),
+        ),
+    ] {
+        let flaky = Arc::new(FlakyMockProcessor::new(5, error));
+        let resilient = ResilientProcessor::with_config(flaky.clone(), retry_config());
+        let res = resilient.authorize(&keyed_request()).await;
+        let err = res.expect_err("the scripted failure must surface");
+        assert_ne!(
+            err.classify(),
+            ErrorClass::Transient,
+            "{label}: the scripted error must be a non-transient class"
+        );
+        assert_eq!(
+            flaky.calls(),
+            1,
+            "{label}: a keyed non-transient failure must reach the driver exactly once"
+        );
+    }
+}
+
+/// `allow_request` itself admits the probe at exactly the cooldown.
+///
+/// `elapse_cooldown` asserts the boundary through `state()` first,
+/// and `state()` performs the same `Open` -> `HalfOpen` transition,
+/// so a `>`-for-`>=` slip inside `allow_request` was invisible: by
+/// the time admission was asked, the state had already moved
+/// (mutation hunt 2027-01-01). This test never calls `state()`
+/// before the boundary admission, so the admission path's own
+/// comparison is the one under test.
+#[tokio::test(start_paused = true)]
+async fn allow_request_admits_the_probe_at_exactly_the_cooldown() {
+    let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
+    settle_failure(&breaker, true).await;
+    tokio::time::advance(Duration::from_millis(19)).await;
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "1 ms before the cooldown elapses callers must still fail fast"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let probe = breaker
+        .allow_request()
+        .await
+        .expect("at exactly the cooldown the probe must be admitted");
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "the admitted probe holds the only HalfOpen slot"
+    );
+    drop(probe);
 }

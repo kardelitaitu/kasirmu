@@ -150,7 +150,7 @@ impl PaymentProcessorRegistry {
     /// | `Terminal` | any | **Stop.** Never re-present a declined card or an invalid request to a second acquirer. |
     /// | `Transient` | `Some(non-blank)` | **Advance.** The key makes the second attempt a replay of the first, not a second charge. |
     /// | `Transient` | `None` / blank | **Stop.** A timeout may mean gateway #1 already committed; without a key gateway #2 would mint a fresh one and charge again. |
-    /// | `Deferred` | any | **Advance.** Nothing was committed. |
+    /// | `Deferred` | any | **Stop.** A deferred outcome is an active payment intent (e.g. a QR awaiting scan); advancing would issue a second intent on another gateway. |
     ///
     /// Without that key gate a keyless `Timeout` after gateway #1 committed
     /// would re-send the money-moving call to gateway #2, and the two share
