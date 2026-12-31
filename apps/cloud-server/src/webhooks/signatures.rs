@@ -36,7 +36,19 @@ pub(super) fn verify_stripe_signature(
     for part in signature_header.split(',') {
         if let Some((key, value)) = part.split_once('=') {
             match key.trim() {
-                "t" => timestamp = Some(value.trim()),
+                // Exactly one `t`: Stripe duplicates `v1` during secret
+                // rotation, never `t`, and the timestamp is both the
+                // freshness input and part of the signed preimage. A
+                // second `t=` is an ambiguous header -- last-wins would
+                // silently pick which timestamp freshness and the HMAC
+                // are judged against, a parser differential against any
+                // other reader of the header. Refuse it outright.
+                "t" => {
+                    if timestamp.is_some() {
+                        return false;
+                    }
+                    timestamp = Some(value.trim());
+                }
                 "v1" => signatures.push(value.trim()),
                 _ => {}
             }

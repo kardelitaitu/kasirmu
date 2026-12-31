@@ -252,6 +252,55 @@ fn verify_stripe_signature_malformed_header() {
 }
 
 #[test]
+fn verify_stripe_signature_refuses_duplicate_timestamp_keys() {
+    // Stripe duplicates `v1` during secret rotation, never `t`: the
+    // header carries exactly one timestamp, and it is both the
+    // freshness input and part of the signed preimage. A second `t=`
+    // makes the header ambiguous -- which timestamp did the signer
+    // mean, and which one would another verifier (or a log/replay
+    // check) read? Last-wins silently picks one, so a header whose
+    // LAST `t` is fresh and correctly signed verifies even though it
+    // also carries a stale first `t`. Refuse the ambiguity outright,
+    // in either order and even when both copies agree; the genuine
+    // single-`t` header (with rotation `v1` siblings) still verifies.
+    let secret = "whsec_dup_t";
+    let payload = b"{\"id\":\"evt_dup_t\"}";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let sign = |ts: i64| {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(payload);
+        hex::encode(mac.finalize().into_bytes())
+    };
+    let fresh_sig = sign(now);
+    // Control: the same signature under a single fresh `t` verifies.
+    assert!(verify_stripe_signature(
+        payload,
+        &format!("t={now},v1={fresh_sig}"),
+        secret
+    ));
+    for header in [
+        // Stale first, fresh (signed) last: last-wins accepted this.
+        format!("t={},t={now},v1={fresh_sig}", now - 3600),
+        // Fresh (signed) first, stale last.
+        format!("t={now},t={},v1={fresh_sig}", now - 3600),
+        // Both copies identical and correctly signed: still ambiguous
+        // as a shape Stripe never sends.
+        format!("t={now},t={now},v1={fresh_sig}"),
+        // A later unparseable `t` must not be ignored either.
+        format!("t={now},v1={fresh_sig},t=oops"),
+    ] {
+        assert!(
+            !verify_stripe_signature(payload, &header, secret),
+            "duplicate t must refuse: {header}"
+        );
+    }
+}
+
+#[test]
 fn verify_stripe_signature_extreme_timestamps_refuse_without_panicking() {
     // The `t=` value is attacker-controlled and parsed before the HMAC
     // check, so an extreme timestamp must be an ordinary freshness
@@ -264,6 +313,52 @@ fn verify_stripe_signature_extreme_timestamps_refuse_without_panicking() {
         assert!(
             !verify_stripe_signature(b"{}", &header, secret),
             "extreme timestamp {ts} must refuse, not panic or verify"
+        );
+    }
+}
+
+#[test]
+fn stripe_freshness_window_is_five_minutes_not_an_hour() {
+    // The signed stale/future pin in the refusal matrix sits at
+    // ±3600 s, so widening the window from 300 s to anything under an
+    // hour would survive it (the Square twin already pins ±600). A
+    // correctly signed delivery ten minutes out in either direction
+    // must refuse; four minutes still verifies. Malformed timestamp
+    // spellings refuse too: a digit string too large for i64 and a
+    // decimal `t` are not timestamps Stripe sent, whatever `v1` says.
+    let secret = "whsec_window";
+    let payload = b"{\"id\":\"evt_window\"}";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let signed_header = |ts: i64| {
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("{ts}.").as_bytes());
+        mac.update(payload);
+        format!("t={ts},v1={}", hex::encode(mac.finalize().into_bytes()))
+    };
+    for offset_secs in [-600i64, 600] {
+        assert!(
+            !verify_stripe_signature(payload, &signed_header(now + offset_secs), secret),
+            "signed offset {offset_secs}s must refuse"
+        );
+    }
+    for offset_secs in [-240i64, 240] {
+        assert!(
+            verify_stripe_signature(payload, &signed_header(now + offset_secs), secret),
+            "signed offset {offset_secs}s must verify"
+        );
+    }
+    let good_v1 = signed_header(now).split("v1=").nth(1).unwrap().to_owned();
+    for header in [
+        format!("t={},v1={good_v1}", "9".repeat(40)),
+        format!("t={now}.5,v1={good_v1}"),
+        format!("t={now}e3,v1={good_v1}"),
+    ] {
+        assert!(
+            !verify_stripe_signature(payload, &header, secret),
+            "malformed timestamp must refuse: {header}"
         );
     }
 }
