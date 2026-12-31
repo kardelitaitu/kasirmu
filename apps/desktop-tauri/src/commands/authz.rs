@@ -190,7 +190,6 @@ use kasirmu_bridge::error::BridgeError;
 impl crate::state::AppState {
     /// Borrow a headless bridge context for command shims. Cheap: refs + one PathBuf clone.
     /// Must NOT lock anything (no blocking_lock — called inside async shims); borrows fields only.
-    #[allow(dead_code)] // consumed by Wave A command shims
     pub(crate) fn bridge_ctx(&self) -> BridgeCtx<'_> {
         // The media root is a shell concern: `AppHandle` / `Manager` never
         // enter kasirmu-bridge, so startup resolves `app_cache_dir()` once and

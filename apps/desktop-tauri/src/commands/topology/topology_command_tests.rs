@@ -5,6 +5,7 @@
 //! resolves the root's flat namespace; `use super::topology_tests::*`
 //! shares the module's test helpers (fresh_conn, semantic_node, ...).
 
+use super::commands::test_seams::authorize_topology_write;
 use super::persistence::test_adapters::{
     load_topology_data, recover_pending_topology_apply, save_topology_data,
 };

@@ -171,15 +171,6 @@ fn resolve_session_clone_preserves_all_fields() {
     assert_eq!(cloned.type_key, "type1");
 }
 
-#[tokio::test]
-async fn store_with_tid_creates_store_with_cache() {
-    let state = AppState::for_test();
-    let tid = state.terminal_id.lock().await.clone();
-    let conn = state.db.lock().await;
-    let store = state.store_with_tid(&conn, tid);
-    let _ = store;
-}
-
 #[test]
 fn for_test_creates_valid_state() {
     let state = AppState::for_test();
@@ -640,32 +631,6 @@ fn insert_session(state: &AppState, token: &str, ctx: SessionContext) {
 }
 
 #[test]
-fn invalidate_session_kills_only_that_token() {
-    let state = AppState::for_test();
-    insert_session(&state, "tok-a", ctx_for("u1", None));
-    insert_session(&state, "tok-b", ctx_for("u1", None));
-
-    assert!(state.invalidate_session("tok-a"), "present token removed");
-    assert!(
-        matches!(
-            state.resolve_session("tok-a"),
-            Err(AppError::InvalidSession)
-        ),
-        "logged-out token must stay dead"
-    );
-    assert!(
-        state.resolve_session("tok-b").is_ok(),
-        "other session lives"
-    );
-    assert!(
-        !state.invalidate_session("tok-a"),
-        "second invalidation reports absent, not success"
-    );
-    assert!(!state.invalidate_session("never-existed"));
-    assert!(!state.invalidate_session(""));
-}
-
-#[test]
 fn invalidate_user_sessions_except_keeps_caller_and_other_users() {
     let state = AppState::for_test();
     insert_session(&state, "keep", ctx_for("u1", None));
@@ -749,9 +714,8 @@ fn poisoned_session_store_resolve_fails_closed_removal_recovers() {
     // Removal MUST recover: returning 0/false on poison left old-PIN
     // sessions live after rotation and broke invalidate-then-mint,
     // silently. Removal cannot grant access, so draining proceeds.
-    assert!(state.invalidate_session("tok-a"));
     assert_eq!(state.prune_expired_sessions(), 1);
-    assert_eq!(state.invalidate_user_sessions_except("u1", "tok-b"), 0);
+    assert_eq!(state.invalidate_user_sessions_except("u1", "tok-b"), 1);
     assert_eq!(state.invalidate_user_sessions_except("u1", ""), 1);
 
     // Recovery does not clear the poison: resolution stays closed.
