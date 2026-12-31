@@ -20637,3 +20637,39 @@ probe over `local_api::tests` (`/Volumes/External/kasirmu-tmp/la185c.json`):
 from both call sites: `revoke_key_door` passes `(Some(&key), None)` and
 `revoke_all_keys_door` passes `(None, Some(count))`. It is a shape guard for a
 caller that does not exist; it should not be counted as headroom.
+
+## Round 445 — the floor frozen, and the probe’s own limits written down (2026-12-31)
+
+### Decision recorded in the manifest
+
+Two blocks were added to `scripts/coverage-floors.json` (`05f6094cb`), not as new
+floors but as policy the instrument now carries:
+
+- `_probe_nondeterminism_2026_12_31` names the two lines that move between
+  otherwise identical sweeps — the server-origin attestation coroutine in
+  `setup_cloud.rs` and the audit-chain daemon tick at `setup_daemons.rs:481`.
+  Both are the final statement of a SPAWNED task that races the sweep’s own
+  shutdown. The block states the rule (pairs, matching denominators, the lower
+  run, ~14-line spread is noise, never lower a floor because of it) and the
+  witness rule (the test count, because cargo can reuse a stale binary and a
+  filtered run matching nothing still exits 0).
+- `_app_floor_freeze_2026_12_31` records the owner decision: the remaining
+  ~900 dark lines in `kasirmu-app` are boot orchestration reachable only by
+  changing boot order, so the floor stays where it is and the money moves to
+  behavioural boot coverage. The generic-runtime route is documented as CLOSED
+  with its reason (`AppState` stores `Option<AppHandle<Wry>>`, state.rs:572).
+
+### Why this is an instrument change, not a doc change
+
+A future sweep reading "app 91.4 %, floor 89.3" now finds the reasoning in the
+same file that enforces the number, next to the rung it belongs to — instead of
+needing a campaign document (the weakest place for an invariant) to explain why
+the number stopped moving.
+
+### In flight
+
+`kasirmu-mobile` baseline: the lib suite is green (1328 passed, 1 ignored) but
+takes 593 s, and its first coverage attempt died on a flake —
+`recovery::tests::a_candidate_swapped_after_prepare_is_refused_at_boot` ran past
+60 s under instrumentation and failed the run. The retry is with
+`--no-fail-fast`. The baseline number lands in the next round.
