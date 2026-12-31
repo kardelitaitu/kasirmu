@@ -101,13 +101,18 @@ pub(crate) fn decide_lan_dial(
 /// log-once state moves.
 pub(crate) struct ServerAddrRead {
     /// The trimmed address to dial, or `None` to sit this pass out:
-    /// genuinely unconfigured, blank, or unreadable.
+    /// genuinely unconfigured, blank, unreadable, or malformed.
     pub(crate) server_addr: Option<String>,
     /// Log the unreadable read on this pass. True only on the first
     /// failed read of a streak.
     pub(crate) log_unreadable: bool,
-    /// The log-once flag to carry into the next pass.
+    /// The unreadable log-once flag to carry into the next pass.
     pub(crate) unreadable_logged: bool,
+    /// Log the malformed stored address on this pass. True only on
+    /// the first malformed read of a streak.
+    pub(crate) log_malformed: bool,
+    /// The malformed log-once flag to carry into the next pass.
+    pub(crate) malformed_logged: bool,
 }
 
 /// Classify one `lan_client.server_addr` read.
@@ -120,21 +125,84 @@ pub(crate) struct ServerAddrRead {
 /// a configuration that cannot be read is not fail-open's opposite
 /// worth having -- but the error is now loud once per streak, and
 /// a successful read (configured or not) ends the streak.
+///
+/// A read that succeeds can still name no dialable peer: a missing
+/// or zero port, a URL pasted where a `host:port` belongs, interior
+/// whitespace, bracket misuse. That value used to count as
+/// configured, so the client retried it forever at debug level,
+/// the Noise identity was minted for a peer that can never answer,
+/// and the uplink handle pointed at the dead client -- LAN sync
+/// silently dead behind a pairing that looked set. A malformed
+/// address sits the pass out (and ends a live session on recheck)
+/// and is loud once per streak, on its own flag: it is a different
+/// incident from an unreadable settings table, and neither may
+/// spend the other's one log line.
 pub(crate) fn server_addr_from_read<E>(
     read: Result<Option<String>, E>,
     unreadable_logged: bool,
+    malformed_logged: bool,
 ) -> ServerAddrRead {
     match read {
-        Ok(value) => ServerAddrRead {
-            server_addr: trimmed_identity(value),
-            log_unreadable: false,
-            unreadable_logged: false,
+        Ok(value) => match trimmed_identity(value) {
+            Some(addr) if !dialable_server_addr(&addr) => ServerAddrRead {
+                server_addr: None,
+                log_unreadable: false,
+                unreadable_logged: false,
+                log_malformed: !malformed_logged,
+                malformed_logged: true,
+            },
+            server_addr => ServerAddrRead {
+                server_addr,
+                log_unreadable: false,
+                unreadable_logged: false,
+                log_malformed: false,
+                malformed_logged: false,
+            },
         },
         Err(_) => ServerAddrRead {
             server_addr: None,
             log_unreadable: !unreadable_logged,
             unreadable_logged: true,
+            log_malformed: false,
+            malformed_logged,
         },
+    }
+}
+
+/// Whether a trimmed stored address can ever dial: a `host:port`
+/// (IPv4, hostname, or bracketed IPv6) with a real port and nothing
+/// else. Only never-dialable grammar is refused -- a hostname that
+/// merely does not resolve today may resolve tomorrow, so it
+/// dials; a value with no port, a zero/overflow port, a scheme or
+/// path, userinfo, interior whitespace/control, or unbracketed
+/// IPv6 (which `TcpStream::connect` splits at the last colon and
+/// resolves as a hostname) can never connect, however long the
+/// client retries it.
+fn dialable_server_addr(addr: &str) -> bool {
+    fn dialable_port(port: &str) -> bool {
+        !port.is_empty()
+            && port.bytes().all(|b| b.is_ascii_digit())
+            && port.parse::<u16>().is_ok_and(|port| port != 0)
+    }
+    if addr.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if let Some(rest) = addr.strip_prefix('[') {
+        return match rest.split_once(']') {
+            Some((host, suffix)) => {
+                host.parse::<std::net::Ipv6Addr>().is_ok()
+                    && suffix.strip_prefix(':').is_some_and(dialable_port)
+            }
+            None => false,
+        };
+    }
+    match addr.split_once(':') {
+        Some((host, port)) => {
+            !host.is_empty()
+                && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
+                && dialable_port(port)
+        }
+        None => false,
     }
 }
 
