@@ -130,6 +130,27 @@ fn three_phase_commit_no_leftover_tmp_or_bak() {
     assert!(!path.with_extension("tmp").exists());
     assert!(!path.with_extension("bak").exists());
     assert!(path.exists());
+
+    // The overwrite path is the one that creates a .bak (phase 2 renames
+    // the existing profile aside); phase 4 must remove it, so a second
+    // save leaves no stale backup beside the live profile.
+    let updated = TerminalProfile {
+        printer_connection: "usb".into(),
+        ..Default::default()
+    };
+    updated.save(&path).unwrap();
+    assert!(!path.with_extension("tmp").exists());
+    assert!(
+        !path.with_extension("bak").exists(),
+        "overwrite save must clean up its .bak"
+    );
+    assert_eq!(
+        TerminalProfile::load(&path)
+            .unwrap()
+            .unwrap()
+            .printer_connection,
+        "usb"
+    );
 }
 
 #[test]
