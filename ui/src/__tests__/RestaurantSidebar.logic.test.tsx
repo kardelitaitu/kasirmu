@@ -153,7 +153,7 @@ describe('RestaurantSidebar — manager rows follow settings:edit (F8)', () => {
 
   it('PRODUCTION SHAPE: the role-based prop must not bypass the permission gate', () => {
     // ⚠️ The four F8 cases above never pass `isManager`, so they exercise the
-    // PERMISSION branch. But `PosScreen.tsx:3545` always supplies
+    // PERMISSION branch. But `PosScreen.tsx:3572` always supplies
     // `isManager={isManager}` from `useAuth()`, and that prop WINS:
     //
     //     const canEditSettings = isManagerProp ?? (session?.permissions !== undefined ? ... )

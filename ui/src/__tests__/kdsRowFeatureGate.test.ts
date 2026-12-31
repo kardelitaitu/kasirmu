@@ -1,6 +1,6 @@
 // ── The Kitchen Display row must respect the feature flag (round 128) ──
 //
-// `PosScreen.tsx:3448` computes `showKitchenDisplay` with `isPageAccessible(getPage('kds'),
+// `PosScreen.tsx:3475` computes `showKitchenDisplay` with `isPageAccessible(getPage('kds'),
 // ...)`. The comment above it (F7/D4) says that is deliberate: the row should be visible
 // exactly when the shell's `handleNavigate` would succeed, so the two cannot disagree.
 //

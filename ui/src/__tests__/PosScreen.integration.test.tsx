@@ -674,8 +674,8 @@ describe('PosScreen — Sub-screens navigation', () => {
   // Un-skipped. The comment here previously said the header "exposes no
   // control resolving to that name" and that this "needs a product decision"
   // — that was wrong, and the entry point has been in place the whole time:
-  // PosScreen.tsx:3432 `onOpenHistory: () => setShowSalesHistory(true)` with
-  // aria-label from `retail-fn-history`, and :3027 renders
+  // PosScreen.tsx:3459 `onOpenHistory: () => setShowSalesHistory(true)` with
+  // aria-label from `retail-fn-history`, and :3054 renders
   // <SalesHistoryScreen/> whose <h1 className="sales-history-title">
   // Sales History</h1> is at SalesHistoryScreen.tsx:886. The bug was only that the button's
   // accessible name is "History" (sales.ftl:713; "Riwayat" in

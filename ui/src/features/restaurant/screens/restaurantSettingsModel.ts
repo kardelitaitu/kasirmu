@@ -46,7 +46,7 @@ export interface RestaurantSettingsValues {
  */
 export const DEFAULT_RESTAURANT_SETTINGS: RestaurantSettingsValues = {
   customerName: true,
-  // TRUE, matching the runtime, and it used to be false. `PosScreen.tsx:3338` maps an
+  // TRUE, matching the runtime, and it used to be false. `PosScreen.tsx:3365` maps an
   // unset key with `guestCountEnabled ?? true`, and `CartPanel.tsx:759` shows the pax
   // field unless the gate is exactly `false` — so an unset `restaurant.guest_count`
   // SHOWS the field. The screen rendered this toggle OFF for that same state, i.e. it

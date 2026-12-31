@@ -314,7 +314,7 @@ vi.mock('@/hooks/useFeatures', () => ({
  * jsdom answers `matchMedia(...).matches` with `false` for everything, and
  * `PosScreen` derives `isPortraitRestaurant` from it (PosScreen.tsx:519), so
  * every case that renders `restaurant-pos` takes the PORTRAIT branch and skips
- * `<CartPanel>` entirely (PosScreen.tsx:3578). The course-bar case below then
+ * `<CartPanel>` entirely (PosScreen.tsx:3605). The course-bar case below then
  * asserts on an element that branch makes unreachable — which is exactly how it
  * passed alone and failed in a full run, where another file's stub leaked in.
  * Measured 2026-10-19; see docs/records/audits/course-bar-render-gates.md gate 1.
@@ -1079,16 +1079,16 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
   // ── A double Send-to-Kitchen must not dispatch twice ─────────────────────
   //
-  // `handleSendToKitchen` (PosScreen.tsx:1350) has no re-entry guard: its early
+  // `handleSendToKitchen` (PosScreen.tsx:1353) has no re-entry guard: its early
   // returns cover session, lines and the undispatched delta, but nothing about
-  // in-flight state. `sendingToKitchen` is set at :1382 and read ONLY to disable
+  // in-flight state. `sendingToKitchen` is set at :1385 and read ONLY to disable
   // the button (CartActionBar.tsx:220) — the exact shape rounds 124 and 126 found
   // and fixed on the auto-QR and open-bill paths, and a DOM `disabled` cannot help
   // because React does not re-render between two clicks inside one await.
   //
   // Two entry points reach it unguarded: the button itself, and the `send-kitchen`
-  // hotkey (PosScreen.tsx:2019), which bypasses the DOM gate entirely. Its comment at
-  // :1988 calls these handlers 'self-guarding'; on the in-flight axis this one is not.
+  // hotkey (PosScreen.tsx:2022), which bypasses the DOM gate entirely. Its comment at
+  // :1991 calls these handlers 'self-guarding'; on the in-flight axis this one is not.
   //
   // A double dispatch sends the KITCHEN two tickets for one order — the food is
   // cooked twice and the delta bookkeeping (`dispatchedQty`) is advanced against a
@@ -1133,13 +1133,13 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     let release: ((v: unknown) => void) | undefined;
     const held = new Promise<unknown>((resolve) => { release = resolve; });
     // The dispatch command is `printSalesReceipt` (a kitchen/bar chit per the
-    // food/beverage split, PosScreen.tsx:1306), not the KDS order create — that one
+    // food/beverage split, PosScreen.tsx:1309), not the KDS order create — that one
     // belongs to PaymentModal's settle path.
     vi.mocked(salesApi.printSalesReceipt).mockImplementation(async () => held as never);
 
-    // The HOTKEY path, not the button: `send-kitchen` (PosScreen.tsx:2019) calls
+    // The HOTKEY path, not the button: `send-kitchen` (PosScreen.tsx:2022) calls
     // `handleSendToKitchen()` directly and never touches the DOM, so the button's
-    // `disabled` cannot reach it. Its own comment at :1988 calls these handlers
+    // `disabled` cannot reach it. Its own comment at :1991 calls these handlers
     // 'self-guarding'; on the in-flight axis this one is not, which is why the
     // button path above can be green while this one is not.
     // Reachability first: the button must be mounted and ENABLED before the chord, or
@@ -1166,7 +1166,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
     // The guard that makes it one, so the case states it rather than just passing:
     // the SECOND chord arrives while the first dispatch is still in flight, and
     // `handleSendToKitchen` recomputes its delta from `lines` on every entry
-    // (PosScreen.tsx:1356). So the protection is the empty-delta early return,
+    // (PosScreen.tsx:1359). So the protection is the empty-delta early return,
     // not the button's `disabled` (the hotkey never touches the DOM) and not a
     // re-entry ref.
     expect(
@@ -1188,8 +1188,8 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
   // ── THE KITCHEN DISPATCH PATH ────────────────────────────────────────────
   //
-  // handleSendToKitchen (PosScreen.tsx:1350) and the delta dispatcher it calls
-  // (:1267) are the only route by which the kitchen learns an order exists: the
+  // handleSendToKitchen (PosScreen.tsx:1353) and the delta dispatcher it calls
+  // (:1270) are the only route by which the kitchen learns an order exists: the
   // dispatch path creates no KDS order, so a chit that does not print is food
   // nobody cooks. Three arms of that pair had never executed — the off-switch
   // warning, both chit print failures, and the two undefined-sentQty arms in the
@@ -1523,7 +1523,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
   // ── The SAME race on the course-firing flag, which had NO pin ──────────────
   //
-  // `courseFiringSeq` (PosScreen.tsx:1634) guards this read exactly as the receipt
+  // `courseFiringSeq` (PosScreen.tsx:1637) guards this read exactly as the receipt
   // one above does, and its comment names the consequence: "a stale read carrying
   // the PREVIOUS store's setting forward would hide course firing on a store that
   // has it enabled -- a POS capability disappearing across a store switch."
@@ -1724,7 +1724,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
   // ── The THIRD guard of this shape, and the only one still unpinned ─────────
   //
-  // `orderTypePromptSeq` (PosScreen.tsx:1724) guards `restaurant.order_type_prompt`
+  // `orderTypePromptSeq` (PosScreen.tsx:1727) guards `restaurant.order_type_prompt`
   // exactly as the two above guard their keys. Measured 2026-10-13 by removing only
   // its guard: PosScreen.test.tsx + this file + PosScreen.integration.test.tsx stayed
   // at 126 passed, 0 failed.
@@ -4609,7 +4609,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
   // ── Round 159: the two course-sync wrappers and the receipt-settings failure ──
   //
   // PosScreen keeps TWO wrapper closures that write through to the server after the
-  // local reducer has already moved (PosScreen.tsx:3353-3364). They are the only
+  // local reducer has already moved (PosScreen.tsx:3380-3391). They are the only
   // callers of `syncLineCourse` on this screen and both were dark: the reducer's own
   // tests (usePosState) exercise the state machine, never the wrapper.
   //
@@ -4691,7 +4691,7 @@ describe('PosScreen — Core Sale Flow (TDD)', () => {
 
 // ── The restaurant Escape cascade, driven deterministically ─────────────
 //
-// The cascade at PosScreen.tsx:2051-2098 runs LAST on this screen: it stands down
+// The cascade at PosScreen.tsx:2054-2101 runs LAST on this screen: it stands down
 // whenever an ARIA modal is open, whenever the key came from a field, and it is
 // registered on `document` in the bubble phase — so any listener a sub-screen
 // installs for itself answers the same key after it. The sub-screen cases above
@@ -4812,8 +4812,8 @@ describe('PosScreen — the restaurant Escape cascade', () => {
     );
     // Measured, not assumed: the confirmation IS an aria-modal dialog (Modal.tsx:92
     // puts role="dialog" AND the aria-modal attribute on the shell ConfirmDialog
-    // renders through). That makes PosScreen.tsx:2087 — the cascade's showExitConfirm
-    // arm — UNREACHABLE while this dialog is up: the cascade stands down at :2073 and
+    // renders through). That makes PosScreen.tsx:2090 — the cascade's showExitConfirm
+    // arm — UNREACHABLE while this dialog is up: the cascade stands down at :2076 and
     // the dialog's own focus trap owns Escape. Pinned here so nobody "fixes" the arm
     // into acting twice, and so the ceiling is on the record.
     expect(document.querySelector('[aria-modal="true"]')).not.toBeNull();
@@ -4930,7 +4930,7 @@ describe('PosScreen — the profile photo', () => {
 
 // ── Splitting a bill, and printing the check ─────────────────────────────
 //
-// handleConfirmSplitBill (PosScreen.tsx:1115-1257) is the handler with the most money
+// handleConfirmSplitBill (PosScreen.tsx:1118-1260) is the handler with the most money
 // at stake on this screen: it creates the remaining tab FIRST and deletes the old one
 // SECOND, and on failure it reports and returns FALSE so the split stays retryable. Its
 // failure arm is already pinned by the case at :727; what was never driven was the path
@@ -5174,7 +5174,7 @@ describe('PosScreen — splitting a bill and printing the check', () => {
 
 // ── The two guards that decide whether the till may act at all ───────────
 //
-// handleOpenCashDrawer's session guard (PosScreen.tsx:1840-1843) is the last money
+// handleOpenCashDrawer's session guard (PosScreen.tsx:1843-1846) is the last money
 // refusal on this screen nobody had ever seen fire: with no token there is nothing to
 // authorise, and the row stays visible so the refusal has to be spoken, not silent.
 //
@@ -5433,7 +5433,7 @@ describe('PosScreen — a paid tab that refuses to delete', () => {
     }, { timeout: 8000 });
   });
 });
-// tenderPresets (PosScreen.tsx:1793-1805) has three sources, highest first: the Cash
+// tenderPresets (PosScreen.tsx:1796-1808) has three sources, highest first: the Cash
 // rail's own presets parameter, then localStorage['restaurant-tender-presets'], then
 // the currency ladder. The second one is what an external provisioner writes, and its
 // filter is Number.isFinite(n) && n > 0 -- STRICT on type, unlike the rail path:
@@ -5484,7 +5484,7 @@ describe('PosScreen — provisioned tender presets', () => {
   });
 
   it("prefers the Cash rail's own presets over the currency ladder", async () => {
-    // The rail read is the till's HIGHEST-precedence source (PosScreen.tsx:1793-1805)
+    // The rail read is the till's HIGHEST-precedence source (PosScreen.tsx:1796-1808)
     // and no suite had ever configured a cash rail: every quick-tender assertion in
     // this file came from the ladder below it. Seeded through the same write the
     // payments screen uses, so the read path exercised here is the real one.
@@ -5675,7 +5675,7 @@ describe('PosScreen — the restaurant chrome doors', () => {
 // ── Escape owns the sub-screens (round 195) ──────────────────────────
 //
 // WHY THIS DESCRIBE EXISTS. PosScreen registers a document-level Escape cascade
-// (PosScreen.tsx:2051-2098) whose job is to walk the operator back OUT of a sub-screen.
+// (PosScreen.tsx:2054-2101) whose job is to walk the operator back OUT of a sub-screen.
 // Every sub-screen branch is a two-statement arm: close the state, return before the
 // next branch is consulted. The suites open Stock Inquiry and the Menu Editor, so the
 // screens themselves render — but no case ever pressed Escape while one was up, which

@@ -18,7 +18,7 @@
 // in.
 //
 // MEASURED DIVERGENCE, `restaurant.guest_count`:
-//   runtime   PosScreen.tsx:3338  `guestCountEnabled ?? true`  -> an unset key SHOWS pax
+//   runtime   PosScreen.tsx:3365  `guestCountEnabled ?? true`  -> an unset key SHOWS pax
 //   cart      CartPanel.tsx:759   `guestCountEnabled !== false` -> null/undefined SHOWS
 //   settings  DEFAULT_RESTAURANT_SETTINGS.guestCount = false    -> renders the toggle OFF
 //

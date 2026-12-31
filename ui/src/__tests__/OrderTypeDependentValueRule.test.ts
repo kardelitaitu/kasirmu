@@ -99,8 +99,8 @@ const VALUE_HANDLERS: Array<{ rel: string; why: string }> = [
     // `tableNumber` arrives as a PARAMETER and the function makes no order-type decision, so
     // the rule belongs to its callers — both of which gate it.
     //
-    // `PosScreen.tsx:1289` computes `chitTable = orderType === 'dine_in' ? … : ''` and passes
-    // THAT to both call sites (`:1298`, `:1324`), so a takeaway chit already carries no
+    // `PosScreen.tsx:1292` computes `chitTable = orderType === 'dine_in' ? … : ''` and passes
+    // THAT to both call sites (`:1301`, `:1327`), so a takeaway chit already carries no
     // table. Gating inside the formatter would gate nothing and would duplicate a decision
     // the caller owns — the same reason `tableLabel.ts` above is excluded.
     rel: 'features/sales/payment/completedSale.ts',

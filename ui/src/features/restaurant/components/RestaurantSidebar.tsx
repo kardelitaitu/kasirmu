@@ -777,7 +777,7 @@ export function RestaurantSidebar({
   // fix — the prop used to win outright, which made everything above inert in the
   // real app.
   //
-  // `PosScreen.tsx:3545` supplies `isManager={isManager}` from `useAuth()`, whose
+  // `PosScreen.tsx:3572` supplies `isManager={isManager}` from `useAuth()`, whose
   // `isManager` is a pure ROLE check (AuthContext.tsx:176-182, owner/admin/manager,
   // no permission awareness). Because that prop took precedence, production never
   // reached the permission branch at all: a "manager" role whose grant omits

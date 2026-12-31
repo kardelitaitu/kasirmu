@@ -2126,7 +2126,7 @@ export default function RestaurantMenuEditorScreen({
   //
   // This handler owns Escape for the editor, but for a long time it never got the
   // chance to run. `PosScreen` mounts its OWN Escape cascade for the restaurant
-  // workspace (`PosScreen.tsx:2051`, re-measured 2026-12-24; earlier notes said :1996 and :2069), which
+  // workspace (`PosScreen.tsx:2054`, re-measured 2026-12-24; earlier notes said :1996 and :2069), which
   // treats the menu editor as a sub-screen
   // and closes the whole thing. Both listeners were on the same bubble phase, so
   // whichever was registered first on `document` won, and that was PosScreen — this
@@ -2151,7 +2151,7 @@ export default function RestaurantMenuEditorScreen({
       if (categoryModal) {
         // ⚠️ THE CLAIM IS THE STOP, NOT THE `return`. Capture runs first, so this
         // handler sees the key BEFORE PosScreen — but the event then continues to
-        // PosScreen's own Escape cascade (`PosScreen.tsx:2051`, re-measured 2026-12-26;
+        // PosScreen's own Escape cascade (`PosScreen.tsx:2054`, re-measured 2026-12-26;
         // the note previously said `:2027`, and before that `:2000`), which closes the
         // whole editor. Returning without stopping means the layer below acts on a
         // key this layer already used. Measured 2026-10-17: the handler ran with

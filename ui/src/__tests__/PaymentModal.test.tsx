@@ -1101,7 +1101,7 @@ describe('PaymentModal — rendering & fast interaction', () => {
 // rather than exposing a defect.
 //
 // What it was, because the guard is only meaningful with the history:
-// PosScreen.tsx:3681 passes `promotionIds={appliedPromotions.map((p) => p.id)}` --
+// PosScreen.tsx:3708 passes `promotionIds={appliedPromotions.map((p) => p.id)}` --
 // a fresh array on every parent render. Both callbacks read it and, at the time,
 // neither listed it in its deps; eslint reported that at two now-different lines,
 // but only as a *warning*, and `eslint .` exits 0 with warnings, so nothing gated

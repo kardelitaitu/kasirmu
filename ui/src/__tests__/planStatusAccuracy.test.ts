@@ -282,7 +282,7 @@ describe('the plan status header matches the tree (F32)', () => {
       .join('\n');
     expect(
       body,
-      'the plan again says sound_chime needs a POS sound path — PosScreen.tsx:1775 reads the ' +
+      'the plan again says sound_chime needs a POS sound path — PosScreen.tsx:1778 reads the ' +
         'setting and :1044 plays the chime, so this claim is false; re-measure before restoring it',
     ).not.toMatch(/sound_chime`? is the remaining D5 key/i);
 
