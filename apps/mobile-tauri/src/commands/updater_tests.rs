@@ -1376,6 +1376,26 @@ async fn only_a_finished_download_inside_the_updates_dir_is_installable() {
         "a partial download is not installable"
     );
 
+    // A directory wearing a finished download's name is not an APK: the
+    // install step would snapshot the vault, save the rollback markers and
+    // report ready for a handoff the OS installer cannot perform.
+    let directory = updates.join("kasirmu-0.0.43-android-arm64-v8a.apk");
+    std::fs::create_dir_all(&directory).expect("seed a directory with an apk name");
+    assert!(
+        !is_managed_apk_path(&directory, &updates).await,
+        "a directory named like a finished download must be refused"
+    );
+
+    // Nor is a zero-byte file: a finished download is never empty (the
+    // complete-part check requires at least one byte before the rename),
+    // so an empty namesake is a truncated or planted file, not an install.
+    let empty = updates.join("kasirmu-0.0.44-android-arm64-v8a.apk");
+    std::fs::write(&empty, b"").expect("seed an empty apk namesake");
+    assert!(
+        !is_managed_apk_path(&empty, &updates).await,
+        "an empty file named like a finished download must be refused"
+    );
+
     #[cfg(unix)]
     {
         let link = updates.join("kasirmu-0.0.42-linked.apk");
