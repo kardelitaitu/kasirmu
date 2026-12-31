@@ -2,6 +2,7 @@
 
 use super::*;
 
+use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use tauri::Manager as _;
 

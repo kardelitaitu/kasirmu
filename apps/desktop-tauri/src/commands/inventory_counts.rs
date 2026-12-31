@@ -15,8 +15,6 @@
 //! domain), then open the store-scoped connection. Stock-count commands
 //! resolve the store and actor from the opaque session token.
 
-#[allow(unused_imports)] // sibling inventory_counts_tests.rs depends on it
-use kasirmu_core::Store;
 use tauri::State;
 
 use crate::error::AppError;
@@ -27,15 +25,23 @@ pub use kasirmu_bridge::inventory_counts::{
     StockAdjustmentDto, StockCountDto, StockCountLineDto, UpdateCountLineArgs,
 };
 
-/// Validate a physical quantity and reject negative values at the command boundary.
-///
-/// Thin adapter over `kasirmu_bridge::inventory_counts::validate_quantity`: the
-/// name, parameter list and `Result<_, AppError>` type are unchanged so the
-/// sibling test module keeps matching on `AppError::Invalid`.
-#[allow(dead_code)] // retained by the Wave-C C2 extraction contract for sibling tests
-fn validate_quantity(field: &'static str, quantity: i64) -> Result<(), AppError> {
-    kasirmu_bridge::inventory_counts::validate_quantity(field, quantity).map_err(AppError::from)
+// Test-seam adapter: inventory_counts_tests.rs is its only caller, so it
+// lives in a cfg(test) module instead of the production shell count (a
+// lone cfg(test) fn still counts); production doors reach the bridge
+// directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+
+    /// Validate a physical quantity and reject negative values, on the
+    /// `AppError` signature the sibling tests assert.
+    pub(super) fn validate_quantity(field: &'static str, quantity: i64) -> Result<(), AppError> {
+        kasirmu_bridge::inventory_counts::validate_quantity(field, quantity).map_err(AppError::from)
+    }
 }
+
+#[cfg(test)]
+use test_seams::validate_quantity;
 
 /// Create a stock count in the session's store and attribute it to the session user.
 #[tauri::command]

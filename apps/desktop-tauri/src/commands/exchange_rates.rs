@@ -14,30 +14,35 @@ findings: closed C-1 (Epic X-3, see audit doc §11); no remaining findings in th
 //! registered IPC surface and the serialized error shape never move; it
 //! borrows a `BridgeCtx` from `AppState`, calls the bridge, and maps
 //! `BridgeError` back to `AppError` variant-for-variant.
-//! `validate_create_rate_args` stays here as an `AppError`-returning adapter
-//! over the bridge validator, because `exchange_rates_tests.rs` calls it
-//! directly and matches on `AppError::Invalid`.
+//! `validate_create_rate_args` stays here only as a `#[cfg(test)]`
+//! `AppError`-returning adapter over the bridge validator, because
+//! `exchange_rates_tests.rs` calls it directly and matches on
+//! `AppError::Invalid`.
 
 use tauri::State;
-
-// Retained for the sibling test module, which reaches this through
-// `use super::*`; the command bodies no longer name it.
-#[allow(unused_imports)]
-use kasirmu_core::db::Store;
 
 use modules_currency::commands::{CreateExchangeRateArgs, ExchangeRateDto};
 
 use crate::error::AppError;
 use crate::state::AppState;
 
-/// Validation for exchange-rate creation (CUR-05) on the scoped path.
-///
-/// The rules live in `kasirmu_bridge::currency::validate_create_rate_args`; this
-/// adapter exists so both the shell and its tests keep seeing `AppError`.
-#[allow(dead_code)] // retained for exchange_rates_tests.rs, which calls it directly
-fn validate_create_rate_args(args: &CreateExchangeRateArgs) -> Result<(), AppError> {
-    kasirmu_bridge::currency::validate_create_rate_args(args).map_err(AppError::from)
+// Test-seam adapter: exchange_rates_tests.rs is its only caller, so it
+// lives in a cfg(test) module instead of the production shell count (a
+// lone cfg(test) fn still counts); production doors reach the bridge
+// directly.
+#[cfg(test)]
+mod test_seams {
+    use super::*;
+
+    /// Validation for exchange-rate creation (CUR-05) on the scoped path,
+    /// on the `AppError` signature the sibling tests assert.
+    pub(super) fn validate_create_rate_args(args: &CreateExchangeRateArgs) -> Result<(), AppError> {
+        kasirmu_bridge::currency::validate_create_rate_args(args).map_err(AppError::from)
+    }
 }
+
+#[cfg(test)]
+use test_seams::validate_create_rate_args;
 
 // ── Scoped variants (CUR-03) ─────────────────────────────────────────
 //
