@@ -4596,3 +4596,45 @@ fn variadic_doors_budget_numeric_string_coercion_per_call() {
         "one byte over the coerced-bytes cap must refuse at variadic doors"
     );
 }
+
+#[test]
+fn mutation_pin_pack_alignment_and_maxalign_keep_coercion_budget() {
+    // Mutation survivors: dropping the `X` alignment-option skip
+    // or the `!` size-digit skip in the pack budget scan. The
+    // `!` shape is the dangerous one: `!8` left the scanner on
+    // the digit, an invalid option, so scanning stopped and
+    // every following numeric option went uncharged -- a
+    // one-prefix bypass of the coerced-bytes budget. The `X`
+    // shape over-charges: the alignment option consumed (and
+    // charged) the next argument, refusing a legitimate string
+    // option whose bytes are copied, never parsed.
+    let lua = runtime();
+    lua.load_str(
+        "local over_cap = string.rep('0', 65535) .. '65' \
+         local payload = string.rep('x', 200000) \
+         probe_pack_maxalign = #string.pack('!8b', '65') \
+         probe_pack_align = #string.pack('Xi2i2', 65) \
+         probe_pack_align_string = #string.pack('Xbs', payload) \
+         local ok_maxalign_over = pcall(string.pack, '!8b', over_cap) \
+         local ok_maxalign_sb_over = \
+           pcall(string.pack, '!8sb', payload, over_cap) \
+         local ok_align_over = pcall(string.pack, 'Xbb', over_cap) \
+         probe_pack_budget_refusals = tostring(ok_maxalign_over) .. '/' \
+           .. tostring(ok_maxalign_sb_over) .. '/' \
+           .. tostring(ok_align_over)",
+    )
+    .unwrap();
+    let globals = lua.inner().globals();
+    assert_eq!(globals.get::<i64>("probe_pack_maxalign").unwrap(), 1);
+    assert_eq!(globals.get::<i64>("probe_pack_align").unwrap(), 2);
+    assert_eq!(
+        globals.get::<i64>("probe_pack_align_string").unwrap(),
+        200_008,
+        "X alignment option must not consume or charge the string argument"
+    );
+    assert_eq!(
+        globals.get::<String>("probe_pack_budget_refusals").unwrap(),
+        "false/false/false",
+        "numeric options after !size and X alignment must stay budgeted"
+    );
+}
