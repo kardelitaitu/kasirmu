@@ -4112,6 +4112,52 @@ async fn nudge_triggers_a_tick_before_the_interval_elapses() {
     assert!(!daemon.is_running().await);
 }
 
+/// A stale/replayed genuine rejection must not flip a row that already
+/// SYNCED into terminal `failed`: the server holds that item, and a
+/// push-side `failed` row has no requeue path. The lib.rs applier routes
+/// through the compare-and-set `SyncQueue::mark_failed`; this applier
+/// must not diverge by calling the unguarded core mark.
+#[tokio::test]
+async fn apply_push_results_stale_rejection_never_flips_a_synced_row() {
+    let db = setup_db();
+    let pending = {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let item = store
+            .enqueue_offline("complete_sale", r#"{"sale_id":"stale-rejection"}"#)
+            .unwrap();
+        let pending = store.list_pending_offline().unwrap();
+        store.mark_offline_synced(&item.id).unwrap();
+        pending
+    };
+    let id = pending[0].id.clone();
+
+    let error = apply_push_results(
+        &db,
+        pending,
+        vec![PushOutcome::Rejected {
+            reason: "stale rejection replayed after the row synced".to_owned(),
+        }],
+    )
+    .await;
+
+    assert!(error.is_none(), "stale rejection is absorbed: {error:?}");
+    let conn = db.lock().await;
+    let (status, retry_count, last_error): (String, i64, Option<String>) = conn
+        .query_row(
+            "SELECT status, retry_count, last_error FROM offline_queue WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "synced",
+        "a synced row must stay synced under a stale rejection"
+    );
+    assert_eq!(retry_count, 0, "no failure may be recorded");
+    assert!(last_error.is_none());
+}
+
 /// A push-apply write failure must surface as the cycle error, not a
 /// log line behind a clean status: the server accepted the item, the
 /// local row could not be marked synced, and the operator's status
