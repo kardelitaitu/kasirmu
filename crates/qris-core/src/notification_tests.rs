@@ -1327,3 +1327,125 @@ fn test_notification_amount_boundaries_refuse_rather_than_guess() {
         None
     );
 }
+
+#[test]
+fn test_match_engine_boundaries_are_inclusive_where_documented() {
+    let base_time = 1726400000000u64;
+    // The default unique-code ceiling is 99 and inclusive: +99
+    // matches, +100 is a different amount, not a code.
+    let mut engine = QrisMatchEngine::default();
+    let at_ceiling = parse_notification(
+        "com.bca",
+        None,
+        "QRIS Masuk: Rp 50.099 dari BUDI",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &at_ceiling, 600_000, base_time + 1_000),
+        MatchResult::UniqueCode { offset: 99 }
+    );
+    let past_ceiling = parse_notification(
+        "com.bca",
+        None,
+        "QRIS Masuk: Rp 50.100 dari SITI",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &past_ceiling, 600_000, base_time + 1_000),
+        MatchResult::Mismatch
+    );
+    // Exactly at the future-skew tolerance still confirms; one
+    // millisecond past it does not.
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    let at_skew = parse_notification(
+        "com.bca",
+        None,
+        "QRIS Masuk: Rp 50.000 dari BUDI",
+        base_time + 120_000,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &at_skew, 600_000, base_time),
+        MatchResult::Exact
+    );
+    let past_skew = parse_notification(
+        "com.bca",
+        None,
+        "QRIS Masuk: Rp 50.000 dari SITI",
+        base_time + 120_001,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &past_skew, 600_000, base_time),
+        MatchResult::NotYetValid
+    );
+    // Exactly at the TTL still confirms.
+    let at_ttl = parse_notification(
+        "com.bca",
+        None,
+        "QRIS Masuk: Rp 50.000 dari JOKO",
+        base_time,
+    )
+    .unwrap();
+    assert_eq!(
+        engine.matches(50_000, &at_ttl, 600_000, base_time + 600_000),
+        MatchResult::Exact
+    );
+    // A zero sale total never matches, even a zero-amount
+    // notification, and the attempt records nothing.
+    let zero = BankNotification {
+        package_name: "com.bca".to_string(),
+        provider: "BCA".to_string(),
+        amount_minor: 0,
+        amount_formatted: "Rp 0".to_string(),
+        sender_name: None,
+        raw_text: "QRIS masuk Rp 0".to_string(),
+        timestamp_ms: base_time,
+    };
+    assert_eq!(
+        engine.matches(0, &zero, 600_000, base_time + 1_000),
+        MatchResult::Mismatch
+    );
+    assert!(!engine.is_duplicate(&zero));
+}
+
+#[test]
+fn test_match_engine_history_evicts_oldest_and_hash_covers_identity() {
+    let base_time = 1726400000000u64;
+    let make = |sender: &str| {
+        parse_notification(
+            "com.bca",
+            None,
+            &format!("QRIS Masuk: Rp 50.000 dari {sender}"),
+            base_time,
+        )
+        .unwrap()
+    };
+    // Capacity is exact and eviction is oldest-first: after three
+    // records in a history of two, only the first is forgotten.
+    let (first, second, third) = (make("BUDI"), make("SITI"), make("JOKO"));
+    let mut engine = QrisMatchEngine::new(2, Some(99));
+    engine.record(&first);
+    engine.record(&second);
+    engine.record(&third);
+    assert!(!engine.is_duplicate(&first));
+    assert!(engine.is_duplicate(&second));
+    assert!(engine.is_duplicate(&third));
+    // Dedupe identity covers package, amount and timestamp on
+    // their own, not only through the raw text: changing any one
+    // of them is a different payment.
+    let mut engine = QrisMatchEngine::new(50, Some(99));
+    engine.record(&first);
+    assert!(engine.is_duplicate(&first));
+    let mut other_amount = first.clone();
+    other_amount.amount_minor += 1;
+    assert!(!engine.is_duplicate(&other_amount));
+    let mut other_time = first.clone();
+    other_time.timestamp_ms += 1;
+    assert!(!engine.is_duplicate(&other_time));
+    let mut other_package = first.clone();
+    other_package.package_name = "id.dana".to_string();
+    assert!(!engine.is_duplicate(&other_package));
+}
