@@ -552,7 +552,7 @@ pub(super) fn build_base_paths() -> Value {
                 "operationId": "createSale",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [
-                    { "name": "Idempotency-Key", "in": "header", "required": false, "schema": { "type": "string", "maxLength": 200 }, "description": "Opaque retry key, at most 200 characters of [A-Za-z0-9._:-]. Scope is (tenant, key): the same key from two tenants is two separate sales, and no tenant can resolve or block another's key. Send a fresh key per attempt you want distinguished; reuse it only to retry a request whose response you did not get. Omit it (or send blank) for an unguarded create." }
+                    { "name": "Idempotency-Key", "in": "header", "required": false, "schema": { "type": "string", "maxLength": 200 }, "description": "Opaque retry key, at most 200 characters of [A-Za-z0-9._:-]. Scope is (tenant, key): the same key from two tenants is two separate sales, and no tenant can resolve or block another's key. Send a fresh key per attempt you want distinguished; reuse it only to retry a request whose response you did not get. Omit it (or send blank) for an unguarded create. Send it at most once: duplicate fields refuse 400 even when identical or when the first value is blank." }
                 ],
                 "requestBody": {
                     "required": true,
@@ -561,7 +561,7 @@ pub(super) fn build_base_paths() -> Value {
                 "responses": {
                     "201": { "description": "Sale created (status: pending)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SaleDetail" }, "example": { "id": "sale-abc123", "status": "pending", "lines": [{ "sku": "COFFEE-001", "qty": 2, "unit_price": { "minor_units": 350, "currency": "USD" } }], "total": { "minor_units": 1125, "currency": "USD" }, "created_at": "2026-08-12T10:30:00Z" } } } },
                     "200": { "description": "Idempotent replay: the ORIGINAL sale created by an earlier request carrying the same Idempotency-Key. Same schema and same sale id as the 201 — a receipt, not an error, and never a second sale.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SaleDetail" } } } },
-                    "400": { "description": "Idempotency-Key present but unstorable (over 200 bytes or outside the opaque-token charset); the key is rejected rather than silently ignored or replaced", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "400": { "description": "Idempotency-Key sent more than once, or present but unstorable (over 200 bytes or outside the opaque-token charset); the key is rejected rather than silently ignored, narrowed to its first value, or replaced, and no sale or receipt is written", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
                     "422": { "description": "Empty lines array, a non-positive line quantity, a blank line SKU (a padded SKU is trimmed and accepted), or another cart validation failure", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
                 }

@@ -49,7 +49,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | DELETE | `/api/v1/exchange-rates/{id}` | scoped⁵ | Delete rate (`reference:write`) |
 | GET | `/api/v1/tenants/me/plan` | JWT | Get my plan |
 | POST | `/api/v1/users` | JWT + Admin² | Create user |
-| POST | `/api/v1/sales` | JWT | Create sale (scoped: `sales:process` + `sales:override_price`) |
+| POST | `/api/v1/sales` | JWT | Create sale (scoped: `sales:process` + `sales:override_price`); duplicate Idempotency-Key headers refuse 400 before any write |
 | GET | `/api/v1/sales` | JWT | Keyset sale list (`sales:view`, PII-marked) |
 | GET | `/api/v1/sales/{id}` | JWT | Get sale |
 | GET | `/api/v1/refunds` | JWT | Keyset refund list (`sales:view`, PII-marked) |

@@ -122,7 +122,7 @@ owed refunds-row, loyalty, spend, and audit half exactly once without
 re-crediting stock, and redelivery while the sale is still absent stays
 suppressed.
 
-A push conflict whose server item names a different tenant than the local
+Every pull lane — the HTTP daemon, the PostgreSQL daemon, and SyncEngine — refuses a pulled item claiming a tenant other than the one the pull is scoped to (the trimmed license.tenant_id, else the tenant on this install's own queued work; an install with neither compares against nothing). The item never reaches the applier, which resolves products by bare SKU under the local tenant: it dead-letters on the first attempt with the tenant mismatch named and its payload retained, same-tenant siblings in the page still apply, and the pull anchor advances past it. If recording the quarantine itself fails, the anchor is retained so the page re-pulls instead of advancing past an unrecorded refusal. A push conflict whose server item names a different tenant than the local
 item — or a malformed tenant (blank/padded/control) — is never resolved:
 the local item stays pending and the server item dead-letters on first
 failure with its payload retained, the same preserve-and-quarantine shape
