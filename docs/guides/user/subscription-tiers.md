@@ -270,8 +270,9 @@ last-owner protection.
 
 \*\* Sales history cap — **enforced in BOTH clients** through one shared mechanism.
 `list_sales_scoped` in both shells (`apps/desktop-tauri/src/commands/history.rs:37`,
-`apps/mobile-tauri/src/commands/history.rs:49`) names its `SALES_VIEW` gate locally and
-delegates to `kasirmu_bridge::history::list_sales_scoped_bounded`
+`apps/mobile-tauri/src/commands/history.rs:49`): the tablet shell also names its
+`SALES_VIEW` gate locally before delegating, the desktop shell delegates directly
+and the bridge gate applies; both delegate to `kasirmu_bridge::history::list_sales_scoped_bounded`
 (`crates/kasirmu-bridge/src/history.rs:39`), which loads the tenant subscription, verifies
 the signature, resolves the tier **ledger-aware** (effective time is
 `max(wall clock, ledger)`; MSL-36: no clock-rollback path to the paid window), and applies

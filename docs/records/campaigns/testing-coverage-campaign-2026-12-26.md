@@ -20647,7 +20647,7 @@ floors but as policy the instrument now carries:
 
 - `_probe_nondeterminism_2026_12_31` names the two lines that move between
   otherwise identical sweeps — the server-origin attestation coroutine in
-  `setup_cloud.rs` and the audit-chain daemon tick at `setup_daemons.rs:481`.
+  `setup_cloud.rs` and the audit-chain daemon tick at `setup_daemons.rs:482-488`.
   Both are the final statement of a SPAWNED task that races the sweep’s own
   shutdown. The block states the rule (pairs, matching denominators, the lower
   run, ~14-line spread is noise, never lower a floor because of it) and the
@@ -20657,7 +20657,7 @@ floors but as policy the instrument now carries:
   ~900 dark lines in `kasirmu-app` are boot orchestration reachable only by
   changing boot order, so the floor stays where it is and the money moves to
   behavioural boot coverage. The generic-runtime route is documented as CLOSED
-  with its reason (`AppState` stores `Option<AppHandle<Wry>>`, state.rs:572).
+  with its reason (`AppState` stores `Option<AppHandle>`, apps/desktop-tauri/src/state.rs:227).
 
 ### Why this is an instrument change, not a doc change
 
@@ -20678,7 +20678,7 @@ takes 593 s, and its first coverage attempt died on a flake —
 
 First `kasirmu-mobile` lib coverage sweep of the campaign
 (`/Volumes/External/kasirmu-tmp/mob445b.json`): **8051 / 10472 = 76.88 % over 84
-files**, suite 1328 passed / 1 ignored. The 43.5 % figure that justified the
+files**, suite 1328 passed / 1 ignored. The 43.4 % figure that justified the
 "move the campaign" argument was a WORKSPACE-sweep reading and is not comparable
 to a lib-only sweep; any floor change for this crate must still come from a
 workspace pair.
@@ -20709,7 +20709,7 @@ permission, delegate to `kasirmu-bridge`, map errors). The desktop suites for
 `exchange_rates` (74/79), `local_payment` (83/89) and `fiscal` (85/92) can be
 used as the reference, not re-derived.
 
-All ten audited files in this table DO have mounted sibling suites —
+All twelve files in this table DO have mounted sibling suites —
 `bundles`, `fiscal` and `exchange_rates` at 0-13 % are mounted-but-shallow, not
 the round-43 "committed but unmounted" bug. That was checked, because that bug
 has bitten this campaign twice.
@@ -20731,7 +20731,7 @@ round 36.
 
 `recovery::tests::a_candidate_swapped_after_prepare_is_refused_at_boot` ran past
 60 s under instrumentation and failed the first coverage attempt; the plain
-suite passes (1328/1328) and the retry with `--no-fail-fast` passed. Watch it:
+suite passes (1328 passed / 1 ignored) and the retry with `--no-fail-fast` passed. Watch it:
 it is the tablet twin of the desktop boot-lock test and it is timing-sensitive.
 
 ## Round 447 — a boot rehearsal for the restore seam (2026-12-31)
