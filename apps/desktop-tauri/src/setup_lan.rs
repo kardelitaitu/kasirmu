@@ -808,6 +808,27 @@ fn active_table_leases(
     }
 }
 
+/// The holder label a lease may carry into the tracker, the UI
+/// announcement, and the discovery payload served from the tracker,
+/// or `None` when the wire label is garbled.
+///
+/// `terminal_label` is display-only -- no tracker verdict keys on
+/// it, and the UI falls back to `terminal_id` when it is absent --
+/// so unlike a garbled stamp or held cart it must not refuse the
+/// lease whole: the table would read free while the holder edits.
+/// But a present-but-blank/padded/control label is not a name: a
+/// whitespace-only label is truthy in the UI, so the conflict
+/// warning named an invisible holder staff cannot find, and a
+/// control/newline label can forge extra warning text. Drop such
+/// labels to absent; interior whitespace ("Waiter Tablet 1") is a
+/// legitimate label and survives verbatim. The mobile lease door
+/// applies the same rule on its receive and discovery arms.
+fn clean_terminal_label(label: Option<String>) -> Option<String> {
+    label.filter(|label| {
+        validate_optional_identity_exact("terminal_label", Some(label.as_str())).is_ok()
+    })
+}
+
 /// Apply one replicated table-lease event to the lease tracker.
 ///
 /// Extracted from the uplink closure so the receive arms are testable
@@ -866,8 +887,10 @@ fn apply_uplink_table_lease(
                 );
                 return None;
             }
+            let mut lock = lock.clone();
+            lock.terminal_label = clean_terminal_label(lock.terminal_label);
             match trk.try_acquire(lock.clone(), now_ms) {
-                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
+                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock)),
                 Err(holder) => {
                     tracing::warn!(
                         table_id = %lock.table_id,

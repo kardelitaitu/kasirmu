@@ -1583,6 +1583,66 @@ fn garbled_held_cart_id_acquire_is_refused_whole_and_installs_nothing() {
 }
 
 #[test]
+fn garbled_terminal_label_drops_to_none_but_lease_still_holds() {
+    // Desktop twin of the mobile lease door: `terminal_label` is
+    // display-only -- the UI names the holder from it
+    // (`terminal_label || terminal_id`) and no tracker verdict keys
+    // on it -- yet this receive arm stored and announced it
+    // verbatim. A whitespace-only label is truthy in the UI, so
+    // the conflict warning named an invisible holder staff cannot
+    // find to ask or take over from; a control/newline label can
+    // forge extra warning text; and the tracker copy rides the
+    // discovery payload to every reconnecting peer. Refusing the
+    // lease whole over a display field would be worse -- the
+    // table would read free while the holder edits, inviting the
+    // duplicate edit the lease exists to prevent. So a
+    // present-but-blank/padded/control label drops to absent (the
+    // UI falls back to `terminal_id`), the lease still installs
+    // and refuses rivals, and a legitimate interior-whitespace
+    // label survives verbatim in the announcement, the tracker,
+    // and the discovery payload served from it.
+    let now_ms = 1_800_000_000_000;
+    for label in ["", "   ", " Counter 1", "Counter 1 ", "Counter\n1 is free"] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.terminal_label = Some(label.to_string());
+        }
+        let announced = apply_uplink_table_lease(&tracker, &event, now_ms);
+        let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+            panic!("a garbled label {label:?} must not refuse the lease");
+        };
+        assert_eq!(lock.terminal_label, None, "garbled label {label:?} drops");
+        let leases = active_table_leases(&tracker, now_ms);
+        assert_eq!(leases.len(), 1);
+        assert_eq!(leases[0].terminal_label, None);
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+            None,
+            "the cleaned lease still refuses a rival"
+        );
+    }
+
+    let tracker = lease_tracker();
+    let mut event = table_lock_event("terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+        lock.terminal_label = Some("Waiter Tablet 1".to_string());
+    }
+    let announced = apply_uplink_table_lease(&tracker, &event, now_ms);
+    let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+        panic!("a legitimate label must acquire");
+    };
+    assert_eq!(lock.terminal_label.as_deref(), Some("Waiter Tablet 1"));
+    assert_eq!(
+        active_table_leases(&tracker, now_ms)[0]
+            .terminal_label
+            .as_deref(),
+        Some("Waiter Tablet 1"),
+        "a legitimate label survives into the discovery payload"
+    );
+}
+
+#[test]
 fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
     // The uplink handler used to re-broadcast the raw frame to every
     // other peer BEFORE judging it, so a refused acquire (another
