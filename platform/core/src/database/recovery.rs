@@ -410,7 +410,7 @@ fn normalize_trigger_sql(sql: &str) -> String {
             out.push(c);
             if c == '\'' {
                 if chars.peek() == Some(&'\'') {
-                    out.push(chars.next().expect("peeked quote"));
+                    out.push(chars.next().expect("peeked quote")); // INVARIANT: peek() just returned Some('\''), so next() yields that quote
                 } else {
                     in_literal = false;
                 }
