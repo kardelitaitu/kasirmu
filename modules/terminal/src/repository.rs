@@ -8,7 +8,7 @@ next: none | perf: N/A
 
 use crate::error::TerminalError;
 use crate::models::Terminal;
-use foundation::identity::validate_identity_exact;
+use foundation::identity::{is_blank_identity, validate_identity_exact};
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use rusqlite::Connection;
@@ -54,6 +54,19 @@ impl<'a> TerminalRepository<'a> {
     /// included. Interior plain space stays allowed so a stored
     /// legacy id carrying one can still exact-match. Same refusal
     /// shape as the inventory module lookup.
+    ///
+    /// An invisible-only id (zero-width space, BOM, word joiner —
+    /// format characters that are neither whitespace nor control)
+    /// refuses as the blank identity it is: it survives the
+    /// exact-identity seam, yet presenting it presents nothing
+    /// visible, so resolving a row keyed by it would hand the shared
+    /// blank identity — secret included — to whoever sends the
+    /// invisible spelling. The same refusal covers a stored
+    /// invisible-only `name`/`device_id`, and an invisible-only
+    /// stored secret reads absent like a blank one. Any visible
+    /// character makes the spelling a real identity again, matched
+    /// byte-exactly (the foundation `is_blank_identity` seam, as the
+    /// loyalty balance doors already apply).
     ///
     /// A blank stored `terminal_secret` reads as absent (`None`), never
     /// `Some("")`: the core register/update doors land a blank secret
@@ -114,7 +127,7 @@ impl<'a> TerminalRepository<'a> {
     /// register as active, secret included. The query reads at most
     /// two rows, which is all the ambiguity verdict needs.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
-        validate_identity_exact("id", id).map_err(terminal_identity_error)?;
+        validate_terminal_identity("id", id)?;
         let rows: Vec<(Terminal, i64)> = self.ns.own().query(
             "SELECT id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at
              FROM terminals WHERE id = ?1 COLLATE BINARY LIMIT 2",
@@ -127,7 +140,7 @@ impl<'a> TerminalRepository<'a> {
                     device_id: row.get(2)?,
                     terminal_secret: row
                         .get::<_, Option<String>>(3)?
-                        .filter(|secret| !secret.trim().is_empty()),
+                        .filter(|secret| !is_blank_identity(secret)),
                     // Exact projection below, once the row is in hand:
                     // a corrupt flag refuses the lookup, secret included.
                     is_active: false,
@@ -148,9 +161,8 @@ impl<'a> TerminalRepository<'a> {
         let Some((terminal, is_active)) = rows.into_iter().next() else {
             return Ok(None);
         };
-        validate_identity_exact("name", &terminal.name).map_err(terminal_identity_error)?;
-        validate_identity_exact("device_id", &terminal.device_id)
-            .map_err(terminal_identity_error)?;
+        validate_terminal_identity("name", &terminal.name)?;
+        validate_terminal_identity("device_id", &terminal.device_id)?;
         let mut terminal = terminal;
         terminal.is_active = foundation::boolean::exact("is_active", is_active).map_err(|_| {
             TerminalError::validation(
@@ -160,6 +172,23 @@ impl<'a> TerminalRepository<'a> {
         })?;
         Ok(Some(terminal))
     }
+}
+
+/// The exact-identity refusal plus the invisible-only spelling:
+/// format characters survive `validate_identity_exact` (neither
+/// whitespace nor control), so without the blank-identity check an
+/// id/name/device made only of them would resolve as a shared blank
+/// identity. One helper for the id argument and the stored
+/// projections so the doors cannot drift.
+fn validate_terminal_identity(field: &'static str, value: &str) -> Result<(), TerminalError> {
+    validate_identity_exact(field, value).map_err(terminal_identity_error)?;
+    if is_blank_identity(value) {
+        return Err(TerminalError::validation(
+            field,
+            format!("terminal {field} must not be blank, padded, or contain control characters"),
+        ));
+    }
+    Ok(())
 }
 
 /// Map the seam's exact-identity refusal (blank, whitespace-padded,
