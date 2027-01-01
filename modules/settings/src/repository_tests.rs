@@ -1477,3 +1477,88 @@ fn set_overwrite_storage_failure_preserves_the_prior_row() {
         Some("Toko Baru")
     );
 }
+
+/// Failure injection (2027-01-01): a commit that cannot land must
+/// surface as a storage error, never as a successful write. The
+/// source pin above (`set_writes_inside_a_transaction`) only proves
+/// the text `tx.commit()?` is present; nothing exercised a commit
+/// actually failing, so swallowing its error (`let _ = tx.commit()`)
+/// would report `Ok` for a write the rollback then discards — a
+/// silently lost settings edit the caller believes landed. A rival
+/// reader holding a SHARED lock in rollback-journal mode lets the
+/// mirror take RESERVED, scan, and UPSERT, but blocks the EXCLUSIVE
+/// lock COMMIT needs: with a zero busy timeout the commit fails
+/// deterministically, no threads or sleeps. The prior row must
+/// survive whole, and the same write must land once the reader
+/// releases.
+#[test]
+fn set_commit_failure_surfaces_and_preserves_the_prior_row() {
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-settings-mirror-commit-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.sqlite");
+    let _ = std::fs::remove_file(&path);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE; \
+         CREATE TABLE settings ( \
+            key TEXT PRIMARY KEY, \
+            value TEXT NOT NULL, \
+            updated_at TEXT NOT NULL, \
+            origin_created_at TEXT, \
+            origin_terminal_id TEXT \
+         ); \
+         INSERT INTO settings (key, value, updated_at) \
+         VALUES ('store.name', 'Toko', '2027-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+    // Rival reader: an open read transaction holds SHARED until it
+    // ends, which is exactly what COMMIT's EXCLUSIVE upgrade cannot
+    // pass.
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let seen: String = reader
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seen, "Toko", "reader premise: prior row is readable");
+
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .set("store.name", "Toko Baru")
+        .expect_err("a commit blocked by a reader must surface, not report success");
+    assert!(
+        matches!(err, SettingsError::Db(_)),
+        "expected a storage error from the failed commit, got {err:?}"
+    );
+    drop(repo);
+
+    reader.execute_batch("ROLLBACK").unwrap();
+    drop(reader);
+
+    let repo = SettingsRepository::new(&conn);
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko"),
+        "the uncommitted overwrite must not land behind the refusal"
+    );
+
+    // The failed commit must not poison the connection: once the
+    // reader is gone, the same write lands.
+    repo.set("store.name", "Toko Baru").unwrap();
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko Baru")
+    );
+    drop(repo);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
