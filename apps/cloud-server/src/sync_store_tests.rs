@@ -406,6 +406,53 @@ async fn sqlite_push_batch_rejects_invalid_ledger_period_without_row() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_rejects_unbalanced_ledger_journal_without_rows() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-bad', 'tenant-bad', '1000', 'Cash', 'asset', 'IDR'), ('revenue-bad', 'tenant-bad', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-unbalanced", "source_type": "sale", "source_id": "sale-unbalanced",
+            "description": "Broken sale", "currency": "IDR",
+            "lines": [
+                {"id":"debit-bad","account_id":"cash-bad","direction":"debit","amount_minor":100,"currency":"IDR"},
+                {"id":"credit-bad","account_id":"revenue-bad","direction":"credit","amount_minor":99,"currency":"IDR"}
+            ]
+        })
+        .to_string(),
+        ..sample_item("ledger-journal-unbalanced")
+    };
+    assert!(store.push_batch(&[item], "tenant-bad").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE id = 'journal-unbalanced'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE id IN ('debit-bad', 'credit-bad')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
