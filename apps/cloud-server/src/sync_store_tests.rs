@@ -453,6 +453,69 @@ async fn sqlite_push_batch_rejects_unbalanced_ledger_journal_without_rows() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_rejects_cross_tenant_ledger_mapping_account() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-owner', 'tenant-owner', '1000', 'Cash', 'asset', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-cross-tenant", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-owner", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-cross-tenant")
+    };
+    assert!(store.push_batch(&[item], "tenant-other").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-cross-tenant'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_cross_tenant_ledger_period_id() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let first = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-owner", "currency": "IDR", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-owner")
+    };
+    assert!(matches!(
+        store.push_batch(&[first], "tenant-owner").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let second = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-owner", "currency": "IDR", "starts_on": "2027-02-01",
+            "ends_on": "2027-02-28", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-cross-tenant")
+    };
+    assert!(store.push_batch(&[second], "tenant-other").await.is_err());
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
