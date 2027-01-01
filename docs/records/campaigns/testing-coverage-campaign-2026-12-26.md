@@ -21213,3 +21213,7 @@ Added two focused tests in apps/mobile-tauri/src/commands/customers_tests.rs: su
 ## Round 533 — updater prune failure arm
 
 Added pruning_logs_and_keeps_an_owned_apk_directory_it_cannot_remove to apps/mobile-tauri/src/commands/updater_tests.rs. An APK-shaped directory exercises the best-effort remove failure warning while preserving the current download. Same-filter updater.rs pair: 468/750 before and 469/750 after (+1 line). Focused test passed.
+
+## Round 534 — mobile product currency validation
+
+Added create and update tests for invalid currency values. Both refuse before writes and preserve the existing product. Same-filter products.rs pair: 539/581 before and 541/581 after (+2 lines). Focused invalid-currency tests passed.

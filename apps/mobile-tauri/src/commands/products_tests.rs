@@ -670,6 +670,34 @@ fn update_with_ghost_supplier_keeps_old_name_and_price() {
 }
 
 #[test]
+fn create_with_invalid_currency_refuses_before_writing() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let mut args = create_args("BAD-CURRENCY");
+    args.currency = "US".into();
+    assert!(run_create_product(&store, &args).is_err());
+    assert_eq!(product_count(&conn, "BAD-CURRENCY"), 0);
+}
+
+#[test]
+fn update_with_invalid_currency_keeps_the_existing_product() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    run_create_product(&store, &create_args("BAD-UPD-CURRENCY")).unwrap();
+    let mut args = update_args("BAD-UPD-CURRENCY", "Renamed");
+    args.currency = "US".into();
+    assert!(run_update_product(&store, &args).is_err());
+    let name: String = conn
+        .query_row(
+            "SELECT name FROM products WHERE sku = 'BAD-UPD-CURRENCY'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Widget");
+}
+
+#[test]
 fn delete_returns_version_above_the_deleted_row() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
