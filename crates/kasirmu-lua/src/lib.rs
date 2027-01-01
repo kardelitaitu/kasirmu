@@ -91,8 +91,11 @@ next: none — crate stable | perf: N/A
 //!   whose cost scales with a plugin-controlled input size
 //!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
 //!   `byte`/`pack`/`packsize`/`unpack`/`char`,
-//!   `utf8.len`/`codepoint`/`offset`/`char`, `os.date`, and the
-//!   numeric-string coercion doors `tonumber`, `select`, and
+//!   `utf8.len`/`codepoint`/`offset`/`char`, `os.date`/`time`
+//!   (the table form of `os.time` coerces six
+//!   plugin-controlled fields through the C number parser),
+//!   and the numeric-string coercion doors `tonumber`,
+//!   `select`, and
 //!   `math.*`, whose C argument parser scans a plugin-sized
 //!   digit string) is linear in an
 //!   input or output the memory cap bounds, so it needs no work

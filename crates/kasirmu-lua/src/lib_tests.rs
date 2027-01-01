@@ -3726,7 +3726,11 @@ fn sandbox_refuses_metatable_tables_at_table_loop_doors() {
 
 /// Numeric-string coercion is a size-scaled C cost the deadline
 /// doors missed: `tonumber`, `select`, the `math.*` functions,
-/// and `string.char`/`utf8.char` parse a plugin-controlled string
+/// `string.char`/`utf8.char`, and the table fields of `os.time`
+/// (its `year`/`month`/`day`/... fields coerce through the same
+/// C parser, so it is not the scalar-cost door it was documented
+/// as -- one call can parse six plugin-sized digit strings)
+/// parse a plugin-controlled string
 /// argument in C, executing no Lua instructions for the counting
 /// hook to count. Measured past a zero hook budget, a 200-call
 /// loop over a 1 MB digit string ran about 650 ms for `tonumber`
@@ -3755,6 +3759,10 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
         ("math.random", "local n = math.random(1, 6)"),
         ("string.char", "local s = string.char(65)"),
         ("utf8.char", "local s = utf8.char(65)"),
+        (
+            "os.time fields",
+            "local n = os.time({year = '2027', month = '1', day = '1'})",
+        ),
     ] {
         let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
         lua.load_str(&format!(
@@ -3787,6 +3795,9 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
          local r = math.random(1, 6) assert(r >= 1 and r <= 6) \
          assert(string.char(65) == \"A\") \
          assert(utf8.char(65) == \"A\") \
+         assert(type(os.time()) == \"number\") \
+         assert(os.time({year = 2027, month = 1, day = 1, hour = 0}) > 0) \
+         assert(os.time({year = \"2027\", month = \"1\", day = \"1\", hour = \"0\"}) > 0) \
          local ip, fp = math.modf(2.5) assert(ip == 2 and fp == 0.5)",
     );
     assert!(
