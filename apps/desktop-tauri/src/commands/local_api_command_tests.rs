@@ -2086,6 +2086,63 @@ async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
     );
 }
 
+/// The empty reset is gated on the primary it resolves to at gate
+/// time, but the switch re-resolves the primary when it acts: a
+/// primary reassignment landing between the two (the locations
+/// door takes no lifecycle op lock) must not let a branch-scoped
+/// editor point the API at the foreign branch that became primary
+/// after their gate judged their own. The image-dir closure runs
+/// in exactly that gate-to-act gap, so it flips the primary there.
+#[tokio::test]
+async fn set_store_empty_reset_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // Control: primary is store-1, the branch editor's own branch,
+    // so the empty reset is legitimate and persists the reset.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_store_door(&state, "branch-token", "", dir)
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(door_snapshot(&state).await.2.as_deref(), Some(""));
+
+    // Same reset, but the primary moves to store-b after the gate
+    // judged store-1: the switch must refuse whole, leaving the
+    // persisted selection naming the editor's own branch.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = set_store_door(&state, "branch-token", "", flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "empty reset gated on store-1 switched the API to the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.2.as_deref(),
+        Some("store-1"),
+        "a refused reset must not persist the primary-following selection"
+    );
+}
+
 /// Status names the served store and its loopback port/base URL, so
 /// it is a read of THAT store, not just the session store: a
 /// branch-scoped `settings:read` holder assigned to store-1 must not

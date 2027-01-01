@@ -473,14 +473,20 @@ async fn run_set_store(
     store_id: &str,
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
-    run_set_store_locked(state, image_dir, store_id).await
+    run_set_store_locked(state, image_dir, store_id, None).await
 }
 
 /// `run_set_store` body for callers already holding the op lock.
+/// `authorized_target` is the store the door's branch gate judged:
+/// the empty reset re-resolves the primary here, and a primary
+/// reassignment landing between gate and act (the locations door
+/// takes no op lock) must not switch the API onto a branch the
+/// gate never judged, so a moved target refuses whole.
 async fn run_set_store_locked(
     state: &AppState,
     image_dir: PathBuf,
     store_id: &str,
+    authorized_target: Option<&str>,
 ) -> Result<LocalApiStatus, AppError> {
     let store_id = store_id.trim();
     let (target, previous) = {
@@ -500,6 +506,13 @@ async fn run_set_store_locked(
         };
         (target, previous)
     };
+    if let Some(authorized) = authorized_target
+        && authorized != target
+    {
+        return Err(AppError::PermissionDenied(
+            "the store this switch was authorized for is no longer the target".into(),
+        ));
+    }
     // Already serving the requested store: persist (aligning a
     // diverged stored value for the next boot) and report status,
     // without preflight, stop, or restart — a no-change save must
@@ -753,8 +766,9 @@ async fn set_store_door(
     let _op = state.local_api_op.lock().await;
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, true).await?;
-    run_set_store_locked(state, image_dir()?, store_id).await
+    let target =
+        authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, true).await?;
+    run_set_store_locked(state, image_dir()?, store_id, Some(&target)).await
 }
 
 /// Rotate the per-install signing secret.
