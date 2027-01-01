@@ -1019,3 +1019,590 @@ fn materialize_refuses_out_of_bounds_sale_and_refund_stamps() {
         "far-future refund created_at"
     );
 }
+
+// ── Ledger mirror receiver ──────────────────────────────────────────────
+//
+// No terminal producer enqueues ledger actions yet; the cloud receiver
+// is what exists, so these pin its contract directly: parse verdicts,
+// tenant-guarded upserts, balanced-journal materialization with an
+// idempotent replay, and every refusal that keeps a malformed or
+// mismatched journal out of the mirror.
+
+fn ledger_conn() -> rusqlite::Connection {
+    kasirmu_core::migrations::fresh_db()
+}
+
+fn ledger_count(conn: &rusqlite::Connection, table: &str) -> i64 {
+    assert!(
+        matches!(
+            table,
+            "ledger_accounts"
+                | "ledger_account_mappings"
+                | "ledger_periods"
+                | "ledger_journals"
+                | "ledger_lines"
+        ),
+        "ledger_count only counts ledger tables, got {table}"
+    );
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .expect("count ledger rows")
+}
+
+fn ledger_account(id: &str, code: &str, account_type: &str) -> LedgerAccountPayload {
+    LedgerAccountPayload {
+        id: id.into(),
+        code: code.into(),
+        name: format!("Account {code}"),
+        account_type: account_type.into(),
+        // Lowercase on purpose: the SQLite arm stores the canonical
+        // uppercase code, and the journal account check compares
+        // against the journal's canonicalized currency.
+        currency: "idr".into(),
+        parent_id: None,
+        active: true,
+    }
+}
+
+fn ledger_journal() -> LedgerJournalPayload {
+    LedgerJournalPayload {
+        id: "journal-1".into(),
+        source_type: "sale".into(),
+        source_id: "sale-1".into(),
+        description: "Sale sale-1".into(),
+        currency: "idr".into(),
+        lines: vec![
+            LedgerJournalLinePayload {
+                id: "line-1".into(),
+                account_id: "acct-cash".into(),
+                direction: "debit".into(),
+                amount_minor: 121_000,
+                currency: "idr".into(),
+            },
+            LedgerJournalLinePayload {
+                id: "line-2".into(),
+                account_id: "acct-revenue".into(),
+                direction: "credit".into(),
+                amount_minor: 121_000,
+                currency: "IDR".into(),
+            },
+        ],
+    }
+}
+
+fn seed_ledger_accounts(conn: &rusqlite::Connection) {
+    materialize_ledger_account_sqlite(
+        conn,
+        "tenant-1",
+        &ledger_account("acct-cash", "1010", "asset"),
+    )
+    .expect("seed cash account");
+    materialize_ledger_account_sqlite(
+        conn,
+        "tenant-1",
+        &ledger_account("acct-revenue", "4010", "revenue"),
+    )
+    .expect("seed revenue account");
+}
+
+#[test]
+fn ledger_parse_items_dispatch_by_action_and_refuse_malformed_payloads() {
+    let account = parse_ledger_account_item(
+        "ledger.account.upsert",
+        &json!({
+            "id": "acct-cash", "code": "1010", "name": "Cash",
+            "account_type": "asset", "currency": "IDR",
+            "parent_id": null, "active": true
+        })
+        .to_string(),
+    )
+    .expect("account action")
+    .expect("valid account payload");
+    assert_eq!(account.id, "acct-cash");
+    assert_eq!(account.parent_id, None);
+    assert!(account.active);
+
+    let mapping = parse_ledger_mapping_item(
+        "ledger.mapping.upsert",
+        &json!({
+            "id": "map-1", "currency": "IDR", "purpose": "tender",
+            "method": "qris", "account_id": "acct-cash", "active": true
+        })
+        .to_string(),
+    )
+    .expect("mapping action")
+    .expect("valid mapping payload");
+    assert_eq!(mapping.purpose, "tender");
+    assert_eq!(mapping.account_id, "acct-cash");
+
+    let period = parse_ledger_period_item(
+        "ledger.period.upsert",
+        &json!({
+            "id": "period-1", "currency": "IDR",
+            "starts_on": "2026-12-01", "ends_on": "2026-12-31",
+            "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+    )
+    .expect("period action")
+    .expect("valid period payload");
+    assert_eq!(period.starts_on, "2026-12-01");
+    assert_eq!(period.closed_at, None);
+
+    let journal = parse_ledger_journal_item(
+        "ledger.journal.upsert",
+        &serde_json::to_string(&ledger_journal()).expect("serialize journal fixture"),
+    )
+    .expect("journal action")
+    .expect("valid journal payload");
+    assert_eq!(journal, ledger_journal());
+
+    // Other actions are not this contract's business.
+    assert!(parse_ledger_account_item("complete_sale", "{}").is_none());
+    assert!(parse_ledger_mapping_item("complete_sale", "{}").is_none());
+    assert!(parse_ledger_period_item("complete_sale", "{}").is_none());
+    assert!(parse_ledger_journal_item("complete_sale", "{}").is_none());
+
+    // A malformed ledger payload is a per-item verdict naming the
+    // contract, never a defaulted row: missing keys and non-JSON alike.
+    for (parsed, contract) in [
+        (
+            parse_ledger_account_item("ledger.account.upsert", "{}").map(|r| r.map(|_| ())),
+            "ledger account payload rejected",
+        ),
+        (
+            parse_ledger_mapping_item("ledger.mapping.upsert", "{}").map(|r| r.map(|_| ())),
+            "ledger mapping payload rejected",
+        ),
+        (
+            parse_ledger_period_item("ledger.period.upsert", "{}").map(|r| r.map(|_| ())),
+            "ledger period payload rejected",
+        ),
+        (
+            parse_ledger_journal_item("ledger.journal.upsert", "not json").map(|r| r.map(|_| ())),
+            "ledger journal payload rejected",
+        ),
+    ] {
+        let err = parsed
+            .expect("ledger action")
+            .expect_err("malformed payload must be refused");
+        assert!(err.contains(contract), "refusal names {contract}: {err}");
+    }
+}
+
+#[test]
+fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
+    let conn = ledger_conn();
+    seed_ledger_accounts(&conn);
+
+    // Account: canonical currency stored, same-tenant upsert updates.
+    let mut cash = ledger_account("acct-cash", "1010", "asset");
+    cash.name = "Cash drawer".into();
+    cash.active = false;
+    materialize_ledger_account_sqlite(&conn, "tenant-1", &cash).expect("account upsert");
+    let (tenant, name, currency, active): (String, String, String, i64) = conn
+        .query_row(
+            "SELECT tenant_id, name, currency, active FROM ledger_accounts WHERE id = ?1",
+            rusqlite::params!["acct-cash"],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("cash account row");
+    assert_eq!(
+        (tenant.as_str(), name.as_str(), currency.as_str(), active),
+        ("tenant-1", "Cash drawer", "IDR", 0)
+    );
+
+    // The same account id under another tenant must not steal the row.
+    let mut stolen = ledger_account("acct-cash", "9999", "asset");
+    stolen.name = "Stolen".into();
+    materialize_ledger_account_sqlite(&conn, "tenant-2", &stolen)
+        .expect("cross-tenant account upsert is a guarded no-op");
+    let (tenant, name): (String, String) = conn
+        .query_row(
+            "SELECT tenant_id, name FROM ledger_accounts WHERE id = ?1",
+            rusqlite::params!["acct-cash"],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("cash account row after steal attempt");
+    assert_eq!(
+        (tenant.as_str(), name.as_str()),
+        ("tenant-1", "Cash drawer")
+    );
+
+    for blank in ["id", "code", "name", "currency"] {
+        let mut bad = ledger_account("acct-bad", "1999", "asset");
+        match blank {
+            "id" => bad.id = "  ".into(),
+            "code" => bad.code = "  ".into(),
+            "name" => bad.name = "  ".into(),
+            _ => bad.currency = "  ".into(),
+        }
+        let err = materialize_ledger_account_sqlite(&conn, "tenant-1", &bad)
+            .expect_err("blank account field must be refused");
+        assert!(err.to_string().contains("invalid ledger account"), "{err}");
+    }
+    assert_eq!(ledger_count(&conn, "ledger_accounts"), 2);
+
+    // Mapping: keyed by (tenant, currency, purpose, method); a re-upsert
+    // repoints the same slot instead of duplicating it.
+    let mapping = LedgerMappingPayload {
+        id: "map-1".into(),
+        currency: "idr".into(),
+        purpose: "tender".into(),
+        method: "qris".into(),
+        account_id: "acct-cash".into(),
+        active: true,
+    };
+    materialize_ledger_mapping_sqlite(&conn, "tenant-1", &mapping).expect("mapping insert");
+    let mut repointed = mapping.clone();
+    repointed.id = "map-2".into();
+    repointed.account_id = "acct-revenue".into();
+    repointed.active = false;
+    materialize_ledger_mapping_sqlite(&conn, "tenant-1", &repointed).expect("mapping upsert");
+    assert_eq!(ledger_count(&conn, "ledger_account_mappings"), 1);
+    let (id, currency, account_id, active): (String, String, String, i64) = conn
+        .query_row(
+            "SELECT id, currency, account_id, active FROM ledger_account_mappings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("mapping row");
+    assert_eq!(
+        (id.as_str(), currency.as_str(), account_id.as_str(), active),
+        ("map-2", "IDR", "acct-revenue", 0)
+    );
+
+    for blank in ["id", "currency", "purpose", "account_id"] {
+        let mut bad = mapping.clone();
+        match blank {
+            "id" => bad.id = "  ".into(),
+            "currency" => bad.currency = "  ".into(),
+            "purpose" => bad.purpose = "  ".into(),
+            _ => bad.account_id = "  ".into(),
+        }
+        let err = materialize_ledger_mapping_sqlite(&conn, "tenant-1", &bad)
+            .expect_err("blank mapping field must be refused");
+        assert!(err.to_string().contains("invalid ledger mapping"), "{err}");
+    }
+    assert_eq!(ledger_count(&conn, "ledger_account_mappings"), 1);
+
+    // Period: a re-upsert moves only ends_on/closed_at/closed_by; the
+    // window start and currency of the stored row stand.
+    let period = LedgerPeriodPayload {
+        id: "period-1".into(),
+        currency: "idr".into(),
+        starts_on: "2026-12-01".into(),
+        ends_on: "2026-12-31".into(),
+        closed_at: None,
+        closed_by: None,
+    };
+    materialize_ledger_period_sqlite(&conn, "tenant-1", &period).expect("period insert");
+    let mut closed = period.clone();
+    closed.currency = "USD".into();
+    closed.starts_on = "2026-11-01".into();
+    closed.ends_on = "2026-12-30".into();
+    closed.closed_at = Some("2027-01-05T00:00:00.000Z".into());
+    closed.closed_by = Some("user-1".into());
+    materialize_ledger_period_sqlite(&conn, "tenant-1", &closed).expect("period close upsert");
+    let (currency, starts_on, ends_on, closed_by): (String, String, String, Option<String>) = conn
+        .query_row(
+            "SELECT currency, starts_on, ends_on, closed_by FROM ledger_periods WHERE id = ?1",
+            rusqlite::params!["period-1"],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .expect("period row");
+    assert_eq!(currency, "IDR");
+    assert_eq!(starts_on, "2026-12-01");
+    assert_eq!(ends_on, "2026-12-30");
+    assert_eq!(closed_by.as_deref(), Some("user-1"));
+
+    // Another tenant cannot close (or reopen) this tenant's period.
+    let mut foreign = closed.clone();
+    foreign.closed_by = Some("intruder".into());
+    materialize_ledger_period_sqlite(&conn, "tenant-2", &foreign)
+        .expect("cross-tenant period upsert is a guarded no-op");
+    let closed_by: Option<String> = conn
+        .query_row(
+            "SELECT closed_by FROM ledger_periods WHERE id = ?1",
+            rusqlite::params!["period-1"],
+            |r| r.get(0),
+        )
+        .expect("period row after foreign upsert");
+    assert_eq!(closed_by.as_deref(), Some("user-1"));
+
+    for (mut bad, why) in [
+        (period.clone(), "blank id"),
+        (period.clone(), "blank currency"),
+        (period.clone(), "inverted window"),
+    ] {
+        match why {
+            "blank id" => bad.id = "  ".into(),
+            "blank currency" => bad.currency = "  ".into(),
+            _ => {
+                bad.starts_on = "2027-01-01".into();
+                bad.ends_on = "2026-12-31".into();
+            }
+        }
+        let err = materialize_ledger_period_sqlite(&conn, "tenant-1", &bad)
+            .expect_err("invalid period must be refused");
+        assert!(
+            err.to_string().contains("invalid ledger period"),
+            "{why}: {err}"
+        );
+    }
+    assert_eq!(ledger_count(&conn, "ledger_periods"), 1);
+}
+
+#[test]
+fn ledger_journal_sqlite_materializes_balanced_and_replay_is_a_noop() {
+    let conn = ledger_conn();
+    seed_ledger_accounts(&conn);
+    materialize_ledger_account_sqlite(
+        &conn,
+        "tenant-1",
+        &ledger_account("acct-receivable", "1210", "asset"),
+    )
+    .expect("seed receivable account");
+
+    let journal = ledger_journal();
+    materialize_ledger_journal_sqlite(&conn, "tenant-1", &journal).expect("journal insert");
+    let (tenant, currency): (String, String) = conn
+        .query_row(
+            "SELECT tenant_id, currency FROM ledger_journals WHERE id = ?1",
+            rusqlite::params!["journal-1"],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("journal row");
+    assert_eq!((tenant.as_str(), currency.as_str()), ("tenant-1", "IDR"));
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
+    for direction in ["debit", "credit"] {
+        let total: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(amount_minor), 0) FROM ledger_lines \
+                 WHERE journal_id = ?1 AND direction = ?2 AND currency = 'IDR'",
+                rusqlite::params!["journal-1", direction],
+                |r| r.get(0),
+            )
+            .expect("line total");
+        assert_eq!(total, 121_000, "{direction} total");
+    }
+
+    // Identical replay: silent no-op, lines are not duplicated.
+    materialize_ledger_journal_sqlite(&conn, "tenant-1", &journal).expect("journal replay");
+    assert_eq!(ledger_count(&conn, "ledger_journals"), 1);
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
+
+    // Same header, different line ids: still the documented no-op —
+    // the header is the idempotency identity, lines are not compared.
+    let mut relined = journal.clone();
+    relined.lines[0].id = "line-1-retry".into();
+    relined.lines[1].id = "line-2-retry".into();
+    materialize_ledger_journal_sqlite(&conn, "tenant-1", &relined)
+        .expect("replay with fresh line ids");
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
+
+    // Same id, differing header: refused, stored journal untouched.
+    for (mutate, why) in [
+        (
+            (|j: &mut LedgerJournalPayload| j.description = "Edited".into())
+                as fn(&mut LedgerJournalPayload),
+            "description",
+        ),
+        (
+            |j: &mut LedgerJournalPayload| j.source_id = "sale-2".into(),
+            "source_id",
+        ),
+        (
+            |j: &mut LedgerJournalPayload| {
+                j.currency = "USD".into();
+                for line in &mut j.lines {
+                    line.currency = "USD".into();
+                }
+            },
+            "currency",
+        ),
+    ] {
+        let mut mismatched = journal.clone();
+        mutate(&mut mismatched);
+        let err = materialize_ledger_journal_sqlite(&conn, "tenant-1", &mismatched)
+            .expect_err("differing header under a known id must be refused");
+        assert!(
+            err.to_string().contains("ledger journal payload mismatch"),
+            "{why}: {err}"
+        );
+    }
+    let description: String = conn
+        .query_row(
+            "SELECT description FROM ledger_journals WHERE id = ?1",
+            rusqlite::params!["journal-1"],
+            |r| r.get(0),
+        )
+        .expect("journal row after mismatch refusals");
+    assert_eq!(description, "Sale sale-1");
+
+    // A multi-line journal balances across more than one debit.
+    let mut split = ledger_journal();
+    split.id = "journal-2".into();
+    split.source_id = "sale-2".into();
+    split.lines = vec![
+        LedgerJournalLinePayload {
+            id: "line-3".into(),
+            account_id: "acct-cash".into(),
+            direction: "debit".into(),
+            amount_minor: 100_000,
+            currency: "IDR".into(),
+        },
+        LedgerJournalLinePayload {
+            id: "line-4".into(),
+            account_id: "acct-receivable".into(),
+            direction: "debit".into(),
+            amount_minor: 21_000,
+            currency: "IDR".into(),
+        },
+        LedgerJournalLinePayload {
+            id: "line-5".into(),
+            account_id: "acct-revenue".into(),
+            direction: "credit".into(),
+            amount_minor: 121_000,
+            currency: "IDR".into(),
+        },
+    ];
+    materialize_ledger_journal_sqlite(&conn, "tenant-1", &split).expect("split journal insert");
+    assert_eq!(ledger_count(&conn, "ledger_journals"), 2);
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 5);
+}
+
+#[test]
+fn ledger_journal_sqlite_refuses_invalid_journals_without_writing() {
+    let conn = ledger_conn();
+    seed_ledger_accounts(&conn);
+
+    let cases: Vec<(fn(&mut LedgerJournalPayload), &str, &str)> = vec![
+        (
+            |j| j.id = "  ".into(),
+            "blank id",
+            "invalid ledger journal identity",
+        ),
+        (
+            |j| j.source_type = "  ".into(),
+            "blank source_type",
+            "invalid ledger journal identity",
+        ),
+        (
+            |j| j.source_id = "  ".into(),
+            "blank source_id",
+            "invalid ledger journal identity",
+        ),
+        (
+            |j| j.lines.truncate(1),
+            "single line",
+            "invalid ledger journal identity",
+        ),
+        (
+            |j| j.currency = "  ".into(),
+            "blank currency",
+            "ledger journal currency is required",
+        ),
+        (
+            |j| j.lines[0].id = "  ".into(),
+            "blank line id",
+            "invalid ledger line",
+        ),
+        (
+            |j| j.lines[0].account_id = "  ".into(),
+            "blank line account",
+            "invalid ledger line",
+        ),
+        (
+            |j| j.lines[0].amount_minor = 0,
+            "zero amount",
+            "invalid ledger line",
+        ),
+        (
+            |j| j.lines[0].amount_minor = -121_000,
+            "negative amount",
+            "invalid ledger line",
+        ),
+        (
+            |j| j.lines[0].direction = "Debit".into(),
+            "capitalized direction",
+            "invalid ledger line",
+        ),
+        (
+            |j| j.lines[0].currency = "USD".into(),
+            "line currency differs from header",
+            "invalid ledger line",
+        ),
+        (
+            |j| j.lines[1].amount_minor = 120_999,
+            "unbalanced",
+            "unbalanced ledger journal: 121000 != 120999",
+        ),
+        (
+            |j| {
+                j.lines[0].amount_minor = i64::MAX;
+                j.lines[1].amount_minor = i64::MAX;
+                j.lines.push(LedgerJournalLinePayload {
+                    id: "line-3".into(),
+                    account_id: "acct-cash".into(),
+                    direction: "debit".into(),
+                    amount_minor: 1,
+                    currency: "IDR".into(),
+                });
+            },
+            "debit total overflow",
+            "ledger total overflow",
+        ),
+    ];
+    for (mutate, why, expected) in cases {
+        let mut journal = ledger_journal();
+        mutate(&mut journal);
+        let err = materialize_ledger_journal_sqlite(&conn, "tenant-1", &journal)
+            .expect_err("invalid journal must be refused");
+        assert!(
+            err.to_string().contains(expected),
+            "{why}: expected {expected:?} in {err}"
+        );
+    }
+    assert_eq!(ledger_count(&conn, "ledger_journals"), 0);
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 0);
+}
+
+#[test]
+fn ledger_journal_sqlite_refuses_unusable_line_accounts_without_writing() {
+    let conn = ledger_conn();
+    seed_ledger_accounts(&conn);
+
+    // Inactive, other-tenant, and other-currency accounts all exist —
+    // none of them may receive this tenant's IDR journal lines.
+    let mut inactive = ledger_account("acct-inactive", "4020", "revenue");
+    inactive.active = false;
+    materialize_ledger_account_sqlite(&conn, "tenant-1", &inactive).expect("inactive account");
+    materialize_ledger_account_sqlite(
+        &conn,
+        "tenant-2",
+        &ledger_account("acct-foreign", "4030", "revenue"),
+    )
+    .expect("other-tenant account");
+    let mut usd = ledger_account("acct-usd", "4040", "revenue");
+    usd.currency = "usd".into();
+    materialize_ledger_account_sqlite(&conn, "tenant-1", &usd).expect("USD account");
+
+    for (index, account_id) in ["acct-ghost", "acct-inactive", "acct-foreign", "acct-usd"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut journal = ledger_journal();
+        journal.id = format!("journal-refused-{index}");
+        journal.source_id = format!("sale-refused-{index}");
+        journal.lines[1].account_id = account_id.into();
+        let err = materialize_ledger_journal_sqlite(&conn, "tenant-1", &journal)
+            .expect_err("unusable line account must be refused");
+        assert!(
+            err.to_string()
+                .contains("ledger account missing or mismatched"),
+            "{account_id}: {err}"
+        );
+    }
+    assert_eq!(ledger_count(&conn, "ledger_journals"), 0);
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 0);
+}
