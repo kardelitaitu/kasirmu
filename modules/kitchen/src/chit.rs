@@ -129,7 +129,18 @@ pub async fn print_kds_chit_job(
     print_kds_chit_with_printer(order, printer, on_printed, Some(&job.hardware_instance_id)).await
 }
 
+/// Whether a ticket is still being worked. Auto-print fires only
+/// for these: a retried create-from-sale returns the existing
+/// ticket even after it was served, and reprinting its chit would
+/// invite the kitchen to cook food already served (or cancelled).
+/// The manual reprint doors stay ungated.
+fn is_active_ticket(order: &KdsOrder) -> bool {
+    matches!(order.status.as_str(), "pending" | "preparing" | "ready")
+}
+
 /// Print every routed chit for a batch of orders (best effort, no errors).
+/// Terminal (served/cancelled) tickets are skipped — see
+/// [`is_active_ticket`].
 pub async fn try_auto_print_kds_chit_jobs(
     orders: &[KdsOrder],
     kds_instance_ids: &[String],
@@ -137,8 +148,13 @@ pub async fn try_auto_print_kds_chit_jobs(
     registry: &kasirmu_hal::DriverRegistry,
     on_printed: Option<&ChitPrintedCallback<'_>>,
 ) {
-    let jobs = build_kds_chit_jobs(orders, kds_instance_ids, plan);
-    print_kds_chit_jobs(&jobs, orders, registry, on_printed).await;
+    let active: Vec<KdsOrder> = orders
+        .iter()
+        .filter(|order| is_active_ticket(order))
+        .cloned()
+        .collect();
+    let jobs = build_kds_chit_jobs(&active, kds_instance_ids, plan);
+    print_kds_chit_jobs(&jobs, &active, registry, on_printed).await;
 }
 
 /// Print a built job list against the orders it was built from. Split
@@ -163,10 +179,11 @@ pub async fn print_kds_chit_jobs(
     }
 }
 
-/// Try to print kitchen chits for every order in the slice.
+/// Try to print kitchen chits for every active order in the slice.
 ///
 /// Best-effort: logs failures but does not return errors.
-/// Called automatically after KDS order creation.
+/// Called automatically after KDS order creation; terminal
+/// (served/cancelled) tickets are skipped — see [`is_active_ticket`].
 pub async fn try_auto_print_kds_chits(
     orders: &[KdsOrder],
     registry: &kasirmu_hal::DriverRegistry,
@@ -175,7 +192,7 @@ pub async fn try_auto_print_kds_chits(
     if orders.is_empty() {
         return;
     }
-    for order in orders {
+    for order in orders.iter().filter(|order| is_active_ticket(order)) {
         print_kds_chit_for_order(order, registry, on_printed).await;
     }
 }

@@ -235,3 +235,66 @@ async fn ghost_job_is_skipped_and_duplicate_jobs_print_as_given() {
         vec!["order-1".to_string(), "order-1".to_string()]
     );
 }
+
+#[tokio::test]
+async fn auto_print_skips_terminal_tickets_but_manual_reprint_still_works() {
+    // A retried create-from-sale returns the existing ticket even
+    // after it was served, and the caller auto-prints whatever the
+    // create returned: without a status gate the replay reprints a
+    // chit for food already served (or cancelled), inviting the
+    // kitchen to cook it again. Auto-print is for newly fired
+    // tickets only; the manual reprint door stays available.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    let grill = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    registry
+        .register_printer("printer-grill", grill.clone())
+        .await;
+    let mut served = order("order-served");
+    served.status = "served".into();
+    let mut cancelled = order("order-cancelled");
+    cancelled.status = "cancelled".into();
+    let mut ready = order("order-ready");
+    ready.status = "ready".into();
+    let batch = [served.clone(), cancelled, ready];
+    let printed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, _target: Option<&str>| {
+        printed.lock().unwrap().push(order.id.clone());
+    };
+
+    try_auto_print_kds_chits(&batch, &registry, Some(&callback)).await;
+    assert_eq!(
+        kitchen.printed_raw.lock().unwrap().len(),
+        1,
+        "legacy auto-print fires only the active ticket"
+    );
+
+    let plan = serde_json::json!({"routes": [
+        {"source_instance_id":"kds-main","target_instance_id":"printer-grill","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"}
+    ]});
+    try_auto_print_kds_chit_jobs(
+        &batch,
+        &["kds-main".into()],
+        &plan,
+        &registry,
+        Some(&callback),
+    )
+    .await;
+    assert_eq!(
+        grill.printed_raw.lock().unwrap().len(),
+        1,
+        "routed auto-print fires only the active ticket"
+    );
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec!["order-ready".to_string(), "order-ready".to_string()],
+        "no printed callback for terminal tickets"
+    );
+
+    assert!(
+        print_kds_chit_for_order(&served, &registry, None).await,
+        "manual reprint of a served ticket still works"
+    );
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 2);
+}
