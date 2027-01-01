@@ -581,9 +581,14 @@ describe('NodeTopologyEditor — wire bend editing', () => {
     const hitbox = document.querySelector('.wire-hitbox') as Element;
     fireEvent.click(hitbox);
     openRackPanel('edit'); fireEvent.click(screen.getByText('Undo (Ctrl+Z)'));
-    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+    // Undo settles asynchronously: the dirty readout clears and the
+    // selected wire's bend handle re-renders in a later commit, so wait
+    // for both instead of reading the DOM in the same tick.
+    await waitFor(() => {
+      expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+      expect(document.querySelector('.wire-bend-handle')).not.toBeNull();
+    });
     const handle = document.querySelector('.wire-bend-handle') as Element;
-    expect(handle).not.toBeNull();
 
     // Drag the bend away and return the cursor to the exact start: the
     // bend lands back at (200, 200) — a completed no-op drag must pop the
