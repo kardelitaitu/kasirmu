@@ -21044,3 +21044,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/regional.rs rose f
 Added ledger_write_and_statement_doors_reject_an_unknown_session to apps/mobile-tauri/src/commands/ledger_tests.rs. The test drives the seven previously uncalled ledger write and statement wrappers with a ghost token and verifies each returns InvalidSession before store access.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose from 40/169 = 23.67% to 122/169 = 72.19%, with identical denominators and 82 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/ledger478-before.json and /Volumes/External/kasirmu-tmp/ledger478-after.json.
+
+### Round 480 — tablet workspace empty-keyring fallback
+
+Added resolve_boot_store_with_a_valid_binding_but_no_keyring_secret_falls_back_to_primary to apps/mobile-tauri/src/commands/workspaces_tests.rs. The test exercises a valid binding whose keyring has no secret and verifies boot safely resolves to the primary store.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/workspaces.rs rose from 149/162 = 91.98% to 150/162 = 92.59%, with identical denominators and one newly covered line. Reports: /Volumes/External/kasirmu-tmp/work480-before.json and /Volumes/External/kasirmu-tmp/work480-after.json.
