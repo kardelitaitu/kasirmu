@@ -332,3 +332,39 @@ fn ticket_aware_decision_keeps_empty_and_no_app_state_arms() {
     assert!(matches!(no_state, DiscoveredQueueOutcome::NoAppState));
     assert!(!no_state.should_announce());
 }
+
+/// Duplicate verdicts refuse only their carriers, never the whole
+/// snapshot: a clean ticket beside a duplicated pair (or beside two
+/// tickets sharing one line id) still lands, so the snapshot must
+/// announce. A snapshot-wide refusal would leave the kitchen board
+/// stale despite the clean ticket ingesting.
+#[test]
+fn clean_ticket_beside_duplicate_verdicts_is_announced() {
+    let mut clean = snapshot_ticket();
+    clean.order.id = "kds-9".into();
+    clean.order.sale_id = "sale-9".into();
+    clean.line_items[0].id = "line-9".into();
+    clean.line_items[0].kds_order_id = "kds-9".into();
+
+    let duplicated_pair = DiscoveredQueueOutcome::from_snapshot_tickets(
+        true,
+        &[snapshot_ticket(), snapshot_ticket(), clean.clone()],
+    );
+    assert!(
+        matches!(duplicated_pair, DiscoveredQueueOutcome::Attempted),
+        "the clean ticket beside a duplicated pair landed, so the snapshot must announce"
+    );
+    assert!(duplicated_pair.should_announce());
+
+    let mut sharer = snapshot_ticket();
+    sharer.order.id = "kds-2".into();
+    sharer.order.sale_id = "sale-2".into();
+    sharer.line_items[0].kds_order_id = "kds-2".into();
+    let shared_line =
+        DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket(), sharer, clean]);
+    assert!(
+        matches!(shared_line, DiscoveredQueueOutcome::Attempted),
+        "the clean ticket beside shared-line carriers landed, so the snapshot must announce"
+    );
+    assert!(shared_line.should_announce());
+}
