@@ -502,12 +502,12 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 - **`list_pending_lan_peers_scoped`** [D] — List LAN peers pending pin approval, expired entries pruned (settings:edit).
 - **`reject_lan_peer_scoped`** [D] — Reject one pending LAN peer, dropping its enrolment entry (settings:edit).
 
-### `commands::ledger` (11)
+### `commands::ledger` (14)
 
 General ledger for the session store, both shells. Reads require
 `settings:read`, edits `settings:edit`; the store is resolved from the
 session token (ADR #7) and the tenant is the store's `default` tenant for
-accounts, mappings, statements and the journal list; journal detail and
+accounts, mappings, statements, periods and the journal list; journal detail and
 reversal resolve by journal id within the session store.
 Accounts, mappings and statements are in the store's configured default
 currency (IDR when unset; an empty configured currency refuses `Invalid`).
@@ -533,6 +533,9 @@ is credited gross.
 - **`list_ledger_journals_scoped`** [D+T] — List committed journal headers for the store currency, oldest first (`posted_at`, then id); `limit` defaults to 50 and is clamped to 1–200, `offset` defaults to 0. Requires `settings:read`.
 - **`get_ledger_journal_scoped`** [D+T] — Load one committed journal with its lines (account code/name, debit/credit, minor units) in posting order; an unknown id returns `null`. Requires `settings:read`.
 - **`reverse_ledger_journal_scoped`** [D+T] — Post the mirrored reversal journal for one journal (original untouched; optional `reason` trimmed and appended to the reversal description). Returns `false` when already reversed, so a retry is idempotent; reversing a reversal or an unknown id refuses `Invalid`. Requires `settings:edit`.
+- **`list_ledger_periods_scoped`** [D+T] — List accounting-period windows for the store currency, open and closed, newest start first (`id`, inclusive `startsOn`/`endsOn` as `YYYY-MM-DD`, `closedAt`/`closedBy` null while open). Requires `settings:read`.
+- **`close_ledger_period_scoped`** [D+T] — Close the inclusive `startsOn`–`endsOn` accounting period against new postings (posting date is today, UTC; an invalid or reversed range refuses `Invalid`); re-closing the same start updates the window, and the closing operator is recorded. Requires `settings:edit`.
+- **`reopen_ledger_period_scoped`** [D+T] — Reopen the closed period identified by exact `startsOn`; returns `false` when it was already open or absent. Requires `settings:edit`.
 
 ### `commands::legal_entities` (4)
 

@@ -186,6 +186,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Provisioning bootstraps the ledger**: first-run provisioning now seeds the 16-account chart and six active tender mappings (cash/card/qris/bank_transfer/credit/open_bill) inside the provisioning transaction; existing installs are not backfilled and posting stays off until a revenue mapping is activated.
 
+- **Accounting periods over IPC**: both shells expose listing, closing, and reopening accounting-period windows for the session store (`settings:read` to list, `settings:edit` to close/reopen; closing refuses new postings into the inclusive window and records the operator, reopening an already-open period returns `false`). No Settings screen yet — IPC and generated bindings only.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
