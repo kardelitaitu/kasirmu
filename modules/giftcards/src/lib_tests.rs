@@ -1525,3 +1525,136 @@ fn terminal_status_cards_neither_spend_nor_take_top_up() {
     );
     assert!(models::validate_card_for_top_up(&frozen, Some("IDR")).is_ok());
 }
+
+#[test]
+fn list_query_filters_narrow_conjunctively_when_executed() {
+    // Mutation pins, executed rather than substring-matched: the
+    // search clause is `(card_number LIKE ? OR issued_to LIKE ?)`
+    // and must stay parenthesised, or SQL precedence (AND binds
+    // tighter than OR) lets a card-number match bypass the status
+    // and balance-floor filters entirely -- the list would answer
+    // broader than the filter staff set, bearer numbers included.
+    // The LIKEs must also keep their ESCAPE clause, or the escaped
+    // pattern stops matching the literal `%`/`_` a searcher typed.
+    // Dropping the parentheses or any ESCAPE survived every
+    // substring pin in this crate and in foundation.
+    let conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    conn.execute_batch(
+        "CREATE TABLE gift_cards (
+             id TEXT, card_number TEXT, initial_balance_minor INTEGER,
+             current_balance_minor INTEGER, currency TEXT, status TEXT,
+             issued_to TEXT, issue_date TEXT, expiry_date TEXT,
+             created_by TEXT, updated_at TEXT
+         );",
+    )
+    .expect("create gift_cards");
+    // (id, card_number, balance, status, issued_to, updated_at)
+    let rows = [
+        ("a-frozen", "GC-50%-A", 100, "frozen", "alice", "2026-01-04"),
+        ("b-low", "GC-50%-B", 100, "active", "carol", "2026-01-03"),
+        (
+            "c-issued",
+            "GC-2",
+            9_000,
+            "active",
+            "bob 50% club",
+            "2026-01-02",
+        ),
+        ("d-nomatch", "GC-3", 9_000, "active", "dave", "2026-01-01"),
+        (
+            "e-wildcard",
+            "GC-500",
+            9_000,
+            "active",
+            "erin",
+            "2026-01-05",
+        ),
+        (
+            "f-underscore",
+            "GC-5_0",
+            9_000,
+            "active",
+            "frank",
+            "2026-01-06",
+        ),
+    ];
+    for (id, number, balance, status, issued_to, updated_at) in rows {
+        conn.execute(
+            "INSERT INTO gift_cards VALUES (?1, ?2, ?3, ?3, 'IDR', ?4, ?5, \
+             '2026-01-01', NULL, NULL, ?6)",
+            rusqlite::params![id, number, balance, status, issued_to, updated_at],
+        )
+        .expect("insert card");
+    }
+    let list_ids = |filter: &GiftCardFilter| -> Vec<String> {
+        let query = models::gift_card_list_query(filter);
+        let mut stmt = conn.prepare(&query.sql).expect("prepare list query");
+        let values: Vec<Box<dyn rusqlite::types::ToSql>> = query
+            .params
+            .into_iter()
+            .map(|param| match param {
+                models::GiftCardListParam::Text(text) => {
+                    Box::new(text) as Box<dyn rusqlite::types::ToSql>
+                }
+                models::GiftCardListParam::MinBalance(value) => {
+                    Box::new(value) as Box<dyn rusqlite::types::ToSql>
+                }
+            })
+            .collect();
+        let refs: Vec<&dyn rusqlite::types::ToSql> =
+            values.iter().map(std::convert::AsRef::as_ref).collect();
+        stmt.query_map(refs.as_slice(), |row| row.get::<_, String>(0))
+            .expect("run list query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect ids")
+    };
+
+    // Literal "50%" search + active + floor: only the issued-to
+    // match survives. The frozen and low-balance cards match the
+    // search by number and must still be narrowed out, and GC-500
+    // must not match through an unescaped % wildcard.
+    assert_eq!(
+        list_ids(&GiftCardFilter {
+            search: Some("50%".into()),
+            status: Some("active".into()),
+            min_balance: Some(5_000),
+            ..GiftCardFilter::default()
+        }),
+        vec!["c-issued"],
+        "search OR-arm must not bypass status/balance narrowing"
+    );
+    // Literal underscore: GC-5_0 matches, GC-500 does not.
+    assert_eq!(
+        list_ids(&GiftCardFilter {
+            search: Some("5_0".into()),
+            status: Some("active".into()),
+            min_balance: Some(5_000),
+            ..GiftCardFilter::default()
+        }),
+        vec!["f-underscore"],
+        "underscore in search is literal, not a single-char wildcard"
+    );
+    // The issued-to filter is the same literal substring match:
+    // its ESCAPE clause is load-bearing too.
+    assert_eq!(
+        list_ids(&GiftCardFilter {
+            issued_to: Some("50%".into()),
+            ..GiftCardFilter::default()
+        }),
+        vec!["c-issued"],
+        "issued-to filter matches the literal percent"
+    );
+    // Control: no filter lists everything, newest first.
+    assert_eq!(
+        list_ids(&GiftCardFilter::default()),
+        vec![
+            "f-underscore",
+            "e-wildcard",
+            "a-frozen",
+            "b-low",
+            "c-issued",
+            "d-nomatch"
+        ],
+        "unfiltered list is complete and newest-first"
+    );
+}
