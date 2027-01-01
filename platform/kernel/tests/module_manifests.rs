@@ -173,6 +173,20 @@ fn dependency_graph_is_acyclic() {
 }
 
 #[test]
+fn every_manifest_declares_at_least_one_capability() {
+    // Capability declarations are now part of the module boot contract. An
+    // empty list would silently enter the legacy compatibility path and skip
+    // capability enforcement for a production module.
+    for (name, path) in manifest_paths() {
+        let manifest = ModuleManifest::load_from_file(&path).expect("valid manifest");
+        assert!(
+            !manifest.capabilities.is_empty(),
+            "modules/{name}/manifest.json must declare capabilities"
+        );
+    }
+}
+
+#[test]
 fn every_declared_capability_parses() {
     // Phase 2 (P2): a manifest `capabilities` entry is what the kernel turns
     // into a required+granted capability at boot. If one is malformed, boot
