@@ -204,6 +204,15 @@ const HOOK_BUDGET: Duration = Duration::from_millis(250);
 /// more setup work than a per-sale hook).
 const LOAD_BUDGET: Duration = Duration::from_secs(2);
 
+/// Stable chunk name for plugin code at both load doors. The
+/// default mlua chunk name is the Rust caller location, so script
+/// errors embedded this crate's source path and line number --
+/// meaningless to a plugin author and a build-path leak in any
+/// error string a merchant sees. The `=` prefix is Lua's custom
+/// chunk-name form, displayed verbatim as `plugin:<line>`; hooks
+/// defined by a load inherit it in their tracebacks.
+const PLUGIN_CHUNK_NAME: &str = "=plugin";
+
 /// Per-invocation execution budget state shared with the VM hook.
 ///
 /// `depth` makes the guard re-entrant: nested invocations (a load that
@@ -1251,7 +1260,11 @@ impl LuaRuntime {
         let globals = self.lua.globals();
         let sandbox_code = wrap_sandbox(code);
         run_atomic(&globals, || {
-            self.lua.load(&sandbox_code).exec().map_err(script_error)
+            self.lua
+                .load(&sandbox_code)
+                .set_name(PLUGIN_CHUNK_NAME)
+                .exec()
+                .map_err(script_error)
         })
     }
 
@@ -1297,6 +1310,7 @@ impl LuaRuntime {
         run_atomic(env, || {
             self.lua
                 .load(&sandbox_code)
+                .set_name(PLUGIN_CHUNK_NAME)
                 .set_environment(env.clone())
                 .exec()
                 .map_err(script_error)

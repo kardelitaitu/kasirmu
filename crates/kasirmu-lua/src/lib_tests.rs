@@ -4866,3 +4866,46 @@ fn huge_plugin_error_strings_are_bounded_at_load_and_hook_doors() {
     assert!(msg.contains("[truncated]"), "truncation must be marked");
     assert!(!msg.contains('\u{fffd}'), "no lossy replacement chars");
 }
+
+/// Script errors must name a stable chunk, never the host source
+/// file that loaded the script: the default mlua chunk name is the
+/// Rust caller location, so syntax errors, load-time runtime
+/// errors, and hook tracebacks all embedded the crate source path
+/// and a line number in this crate, meaningless to a plugin author
+/// and an info leak in any error string a merchant sees
+/// (LUA-LOAD-STR-CHUNK-PATH-01). Both load doors name the chunk
+/// `plugin`; hooks defined by a load inherit that name.
+#[test]
+fn script_errors_name_a_stable_chunk_not_the_host_source_path() {
+    let lua = runtime();
+
+    let syntax = lua
+        .load_str("function broken(")
+        .expect_err("syntax error must refuse");
+    let runtime_err = lua
+        .load_str("error(\"boom\")")
+        .expect_err("runtime error must refuse");
+
+    let env = lua.inner().create_table().unwrap();
+    let env_err = lua
+        .load_str_in_env("error(\"env boom\")", &env)
+        .expect_err("env runtime error must refuse");
+
+    lua.load_str("function validate_order() error(\"hook boom\") end")
+        .unwrap();
+    let hook_err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("hook error must refuse");
+
+    for err in [&syntax, &runtime_err, &env_err, &hook_err] {
+        let text = err.to_string();
+        assert!(
+            text.contains("plugin:"),
+            "error must name the stable plugin chunk, got: {text}"
+        );
+        assert!(
+            !text.contains(".rs") && !text.contains("kasirmu-lua"),
+            "error must not embed the host source path, got: {text}"
+        );
+    }
+}
