@@ -2396,3 +2396,59 @@ fn menu_engineering_refuses_stored_garbage_refund_currency() {
         "expected currency validation refusal, got {err:?}"
     );
 }
+
+/// Mutation pin: refund netting matches on product identity as well
+/// as sku and currency. A reused sku keeps two product rows (the
+/// REP-05 era split); a refund of the newer product must net that
+/// row only, not whichever same-sku row happens to come first --
+/// dropping the product check from the match survived the suite.
+#[test]
+fn subtract_refunds_nets_only_the_refunded_product_row() {
+    let conn = fresh();
+    seed_product(&conn, "REUSED", 1000, 300);
+    let sale_id = complete_sale(&conn, "REUSED", 1, 1000);
+    seed_refund(
+        &conn,
+        "rf-product-match",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "REUSED",
+        1,
+        1000,
+    );
+    let product_id: String = conn
+        .query_row("SELECT id FROM products WHERE sku = 'REUSED'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mut rows: Vec<MenuEngineeringRow> = ["other-era-product", product_id.as_str()]
+        .iter()
+        .map(|id| {
+            let mut row = merge_probe_row(10, 7_000, 10_000);
+            row.product_id = (*id).to_string();
+            row.sku = "REUSED".to_string();
+            row
+        })
+        .collect();
+    subtract_refunds(
+        &conn,
+        &mut rows,
+        "2000-01-01T00:00:00.000Z",
+        "2099-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    assert_eq!(
+        (rows[0].total_volume, rows[0].total_revenue_minor),
+        (10, 10_000),
+        "the other product sharing the sku is untouched"
+    );
+    assert_eq!(
+        (
+            rows[1].total_volume,
+            rows[1].total_revenue_minor,
+            rows[1].total_margin_minor
+        ),
+        (9, 9_000, 6_300),
+        "the refunded product row nets volume, revenue and margin"
+    );
+}
