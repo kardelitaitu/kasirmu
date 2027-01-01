@@ -56,8 +56,10 @@ impl<'a> InventoryRepository<'a> {
     /// can still exact-match. A stored row whose fields fall outside
     /// every producer door's grammar (negative/over-ceiling price or
     /// cost, blank/overlong name, overlong SKU, control-bearing
-    /// barcode, non-positive version, non-boolean flags, or an
-    /// `image_hash` outside the 16-lowercase-hex Hash16 grammar)
+    /// barcode, non-positive version, non-boolean flags, an
+    /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
+    /// or a blank/padded/control-bearing `category_id` /
+    /// `default_supplier_id` reference)
     /// likewise refuses rather than reading back as a sellable
     /// product.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
@@ -258,6 +260,43 @@ impl<'a> InventoryRepository<'a> {
             }
         }
 
+        // Stored reference-identity guard: `category_id` and
+        // `default_supplier_id` are matched exactly downstream --
+        // the category join and the category-tax resolver key on
+        // `category_id` verbatim (a miss silently falls through
+        // to the default tax rate and drops KDS category
+        // routing), and supplier lookup keys on
+        // `default_supplier_id` verbatim. Both columns are FKs,
+        // so a blank, padded, or control-bearing spelling can
+        // only arrive via a restored/imported row written with
+        // FKs off; forwarding it hands back a sellable product
+        // whose category tax and supplier silently resolve to
+        // nothing. Refuse by field name without echoing the
+        // stored value; absent (NULL) and canonical references
+        // (including a legacy interior-space spelling) stay
+        // legitimate.
+        let category_id: Option<String> = row.get(5)?;
+        if foundation::validate_optional_identity_exact("category_id", category_id.as_deref())
+            .is_err()
+        {
+            return Err(InventoryError::validation(
+                "category_id",
+                "stored category id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+            ));
+        }
+        let default_supplier_id: Option<String> = row.get(19)?;
+        if foundation::validate_optional_identity_exact(
+            "default_supplier_id",
+            default_supplier_id.as_deref(),
+        )
+        .is_err()
+        {
+            return Err(InventoryError::validation(
+                "default_supplier_id",
+                "stored default supplier id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+            ));
+        }
+
         Ok(Product {
             id: row.get(0)?,
             sku,
@@ -266,7 +305,7 @@ impl<'a> InventoryRepository<'a> {
                 minor_units: price_minor,
                 currency,
             },
-            category_id: row.get(5)?,
+            category_id,
             barcode,
             created_at: row.get(7)?,
             updated_at: row.get(8)?,
@@ -377,7 +416,7 @@ impl<'a> InventoryRepository<'a> {
                     ));
                 }
             },
-            default_supplier_id: row.get(19)?,
+            default_supplier_id,
             image_hash,
         })
     }

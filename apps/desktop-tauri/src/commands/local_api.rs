@@ -687,8 +687,37 @@ pub async fn local_api_status_scoped(
     // store switch landing between gate and read must not leak the
     // foreign branch now served.
     let _op = state.local_api_op.lock().await;
-    require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_READ).await?;
-    build_status(&state).await
+    let authorized =
+        require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_READ)
+            .await?;
+    run_status_locked(&state, Some(&authorized)).await
+}
+
+/// Status body for the gated door, which holds the op lock and
+/// passes the store its branch gate judged as `authorized_store`.
+/// The snapshot re-resolves the served store (the running
+/// handle's, else the persisted selection / primary), and a
+/// primary reassignment landing between gate and read (the
+/// locations door takes no lifecycle op lock) must not leak the
+/// foreign branch now served — its id, port, or base URL — to a
+/// caller only authorized on the old store, so a snapshot naming
+/// any other store refuses whole (the mint rule). A running
+/// server diverged from the persisted selection still reports
+/// the store it serves, which is the store the gate judged, so
+/// that read stays legitimate.
+async fn run_status_locked(
+    state: &AppState,
+    authorized_store: Option<&str>,
+) -> Result<LocalApiStatus, AppError> {
+    let status = build_status(state).await?;
+    if let Some(authorized) = authorized_store
+        && status.store_id != authorized
+    {
+        return Err(AppError::PermissionDenied(
+            "the store this status was authorized for is no longer the served store".into(),
+        ));
+    }
+    Ok(status)
 }
 
 /// Enable or disable the local API server (persisted across restarts).
@@ -974,16 +1003,46 @@ pub async fn local_api_mint_token_scoped(
     // store binding: this judges the store served at mint time, and
     // secret rotation revokes outstanding tokens. Gate inside the
     // op lock so a store switch cannot land between gate and mint
-    // and leave the token credentialing the foreign branch.
+    // and leave the token credentialing the foreign branch. A
+    // primary reassignment bypasses that lock, so the judged
+    // store is bound through to issuance in the helper below.
     let _op = state.local_api_op.lock().await;
-    require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_EDIT).await?;
+    let authorized =
+        require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_EDIT)
+            .await?;
     let scope = local_api::resolve_mint_permissions(preset.as_deref(), full_access)
         .map_err(AppError::Invalid)?;
-    let secret = {
-        let db = state.db.lock().await;
-        local_api::load_or_create_secret(&db).map_err(AppError::Internal)?
-    };
-    local_api::mint_token_scoped(&secret, &label, expiry_hours, scope).map_err(AppError::Internal)
+    run_mint_token_locked(&state, &label, expiry_hours, scope, Some(&authorized)).await
+}
+
+/// Mint body for the gated door, which holds the op lock and
+/// passes the store its branch gate judged as `authorized_store`.
+/// The token carries no store binding, so it credentials whichever
+/// store the API serves when presented — including after a restart
+/// onto a reassigned primary. The op lock cannot stop that
+/// reassignment (the locations door takes no lifecycle op lock),
+/// so issuance re-resolves the served store and refuses whole,
+/// before the secret is created or read, when it no longer names
+/// the authorized store (the rotate-secret rule). Check, secret
+/// load, and signing share one global-DB lock hold, so a primary
+/// flip through that DB cannot land between check and issuance.
+async fn run_mint_token_locked(
+    state: &AppState,
+    label: &str,
+    expiry_hours: Option<i64>,
+    scope: Option<&[&str]>,
+    authorized_store: Option<&str>,
+) -> Result<kasirmu_api::auth::TokenResponse, AppError> {
+    let db = state.db.lock().await;
+    if let Some(authorized) = authorized_store
+        && local_api::resolve_store_id(&db) != authorized
+    {
+        return Err(AppError::PermissionDenied(
+            "the store this mint was authorized for is no longer the served store".into(),
+        ));
+    }
+    let secret = local_api::load_or_create_secret(&db).map_err(AppError::Internal)?;
+    local_api::mint_token_scoped(&secret, label, expiry_hours, scope).map_err(AppError::Internal)
 }
 
 // ── Named API keys (ADR-87 D4/D5): IPC-only doors ──────────────────

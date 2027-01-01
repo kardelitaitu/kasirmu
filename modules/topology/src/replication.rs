@@ -522,8 +522,9 @@ fn check_key_id_exact_if_present(
 /// value the producer could never have minted: counts are `usize`
 /// at the producer, the change note is stored in the publish
 /// door canonical (trimmed, length-capped) form, and attribution
-/// identities are non-blank, unpadded, and control-free. Reasons
-/// name the field, never the attacker-controlled value.
+/// identities name somebody visible: non-blank (invisible-only
+/// included), unpadded, and control-free. Reasons name the field,
+/// never the attacker-controlled value.
 fn check_unsigned_attribution_fields(
     item: &RemoteTopologyRevision,
 ) -> Result<(), TopologyReplicationError> {
@@ -545,8 +546,30 @@ fn check_unsigned_attribution_fields(
         _ => return Err(refuse("change_note")),
     }
     for (field, value) in [("actor", &item.actor), ("published_by", &item.published_by)] {
-        if value.is_empty() || value.trim() != value.as_str() || value.chars().any(char::is_control)
-        {
+        // Invisible-only attribution names nobody, however
+        // non-empty its spelling: format characters are neither
+        // whitespace nor `char::is_control`, so they survive the
+        // empty/trim/control checks, render as blank provenance
+        // in the immutable history, and stored on first apply
+        // make the legitimate replay refuse as divergent forever.
+        // Judged per character through the foundation blank seam
+        // plus the bidi marks/controls that seam omits, so a
+        // mixture of format and bidi characters still names
+        // nobody; any visible character makes it a real
+        // attribution again, judged as spelled below.
+        let names_nobody = value.chars().all(|c| {
+            let mut buf = [0u8; 4];
+            foundation::identity::is_blank_identity(c.encode_utf8(&mut buf))
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        });
+        if names_nobody || value.trim() != value.as_str() || value.chars().any(char::is_control) {
             return Err(refuse(field));
         }
     }
@@ -628,6 +651,22 @@ pub fn verify_remote_topology_revision<'a>(
         .signature
         .as_deref()
         .ok_or(TopologyReplicationError::MissingSignature(item.revision))?;
+    // Producer-canonical spelling only: the signing side mints
+    // `hex::encode` output (lowercase), and the apply door stores
+    // the signature verbatim into the immutable history.
+    // `hex::decode` also accepts the uppercase spelling of the
+    // same HMAC bytes, so without this gate a mutated transport
+    // copy verifies whole and poisons the row with a spelling no
+    // producer mints -- which the deflated-row divergence proof
+    // then reads as different content from the legitimate replay.
+    // Refuse whole as the invalid signature it is, leaving the
+    // watermark unmoved for the legitimate revision.
+    if signature.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(TopologyReplicationError::InvalidSignature {
+            key_id: key_id.to_string(),
+            revision: item.revision,
+        });
+    }
     let canonical = canonical_topology_revision_payload(
         &item.tenant_id,
         &item.org_id,
@@ -870,7 +909,12 @@ fn check_duplicate_revision_content(
                 && stored_base == item.base_revision
                 && let (Some(stored_sig), Some(incoming_sig)) = (&stored_signature, &item.signature)
                 && !stored_sig.is_empty()
-                && stored_sig != incoming_sig
+                // Hex case is spelling, not content: a row stored
+                // with the uppercase spelling before the verify
+                // gate refused it carries the same HMAC bytes as
+                // the legitimate lowercase replay, and must not
+                // false-conflict against it once deflated.
+                && !stored_sig.eq_ignore_ascii_case(incoming_sig)
             {
                 return Err(conflict(
                     "signature differs from the applied (deflated) row under the same key",

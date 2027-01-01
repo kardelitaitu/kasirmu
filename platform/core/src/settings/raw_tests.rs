@@ -1571,6 +1571,82 @@ fn origin_lww_set_stamps_the_identity_the_canonical_reader_reads() {
     }
 }
 
+/// Twin of the settings-mirror oversized-identity fix (19221cb3a),
+/// on the production funnel itself: a stored `sync_terminal_id`
+/// longer than any value the canonical typed/bounds gate admits
+/// (64 KiB for an ordinary key) is corrupt seeded data no canonical
+/// write door could have stored, yet `set` copied it verbatim into
+/// the origin stamp of every row it wrote -- amplifying the table
+/// by the identity's size on each typed-setter write and letting
+/// the LWW tie-break compare a pseudo-terminal no credential was
+/// minted for. An identity the canonical gate refuses names no
+/// terminal for stamping: the stamp is the empty unpaired id. An
+/// identity exactly at the gate's cap still stamps, so the bound
+/// is the gate's own, not a second invented one.
+#[test]
+fn origin_lww_set_stamps_unpaired_when_stored_terminal_identity_is_oversized() {
+    let conn = fresh_stamped();
+    let oversized = "t".repeat(64 * 1024 + 1);
+    seed_stamped(&conn, keys::SYNC_TERMINAL_ID, &oversized, None, None);
+    // Premise: the canonical gate refuses this identity as a value.
+    assert!(
+        Settings::validated_value(keys::SYNC_TERMINAL_ID, &oversized, "term-a").is_err(),
+        "premise broken: the gate must refuse an over-cap identity value"
+    );
+
+    Settings::set(&conn, keys::STORE_NAME, "Toko").unwrap();
+    let (created_at, terminal_id) = Settings::origin_stamp(&conn, keys::STORE_NAME)
+        .unwrap()
+        .expect("a local set on the migrated shape must stamp the row");
+    assert!(
+        terminal_id.is_empty(),
+        "an oversized identity stamps as unpaired, not {} copied bytes",
+        terminal_id.len()
+    );
+    assert_eq!(created_at.len(), 24, "the write instant still stamps");
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_NAME).unwrap().as_deref(),
+        Some("Toko")
+    );
+
+    // Overwrite arm: restamping must not plant the oversized bytes
+    // over a row that carried a real writer's origin.
+    conn.execute(
+        "UPDATE settings SET origin_terminal_id = 'term-old' WHERE key = ?1",
+        rusqlite::params![keys::STORE_NAME],
+    )
+    .unwrap();
+    Settings::set(&conn, keys::STORE_NAME, "Toko Baru").unwrap();
+    let terminal_id = Settings::origin_stamp(&conn, keys::STORE_NAME)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(
+        terminal_id.is_empty(),
+        "overwrite restamps unpaired, never the oversized identity ({} bytes)",
+        terminal_id.len()
+    );
+
+    // Counter-pin: an identity exactly at the gate's value cap is a
+    // value a canonical door admits, and it still stamps verbatim.
+    let at_cap = "t".repeat(64 * 1024);
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = ?2",
+        rusqlite::params![at_cap, keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    Settings::set(&conn, "store.city", "Kediri").unwrap();
+    let terminal_id = Settings::origin_stamp(&conn, "store.city")
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(
+        terminal_id == at_cap,
+        "an at-cap identity still stamps verbatim ({} bytes)",
+        terminal_id.len()
+    );
+}
+
 /// `origin_stamp` answers only for a complete stamp: absent key,
 /// pre-stamp row, and either half NULL are all `None`, while an
 /// empty-string terminal (the unpaired stamp) is a real stamp and

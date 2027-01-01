@@ -148,6 +148,55 @@ describe('shift dialogs close on Escape exactly once', () => {
   });
 });
 
+// -- Escape must not dismiss while the write is in flight --------------
+//
+// Both buttons carry `disabled={closingShift}` / `disabled={openingShift}`,
+// so Cancel cannot dismiss the dialog while the money write is in flight --
+// but Escape could: the trap's onEscape called requestClose() unguarded.
+// The write does NOT cancel with the dialog, so a cashier who pressed
+// Escape believing they had backed out still closed (or opened) the shift;
+// and if the write then FAILED, its error landed behind a dismissed dialog
+// and reopening resets the counted cash / opening balance, so the count
+// had to be taken again. The Enter guards in closeShiftEnterHazard pin the
+// same in-flight rule for the confirm key; this pins it for the dismiss key.
+// The exactly-once cases above prove Escape still dismisses when idle.
+describe('shift dialogs do not dismiss on Escape while in flight', () => {
+  it('CloseShiftConfirm keeps the dialog and its error while closing', async () => {
+    const requestClose = vi.fn();
+    const setCloseShiftError = vi.fn();
+    render(
+      withFluent(
+        <CloseShiftConfirm
+          {...closeProps()}
+          closingShift
+          setCloseShiftError={setCloseShiftError}
+          closeShiftExit={{ shouldRender: true, exiting: false, requestClose }}
+        />,
+        productsFtl,
+      ),
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(requestClose, 'Escape dismissed the close dialog mid-write').not.toHaveBeenCalled();
+    expect(setCloseShiftError).not.toHaveBeenCalled();
+  });
+
+  it('OpenShiftModal keeps the dialog while opening', async () => {
+    const requestClose = vi.fn();
+    render(
+      withFluent(
+        <OpenShiftModal
+          {...openProps()}
+          openingShift
+          openShiftExit={{ shouldRender: true, exiting: false, requestClose }}
+        />,
+        productsFtl,
+      ),
+    );
+    await userEvent.keyboard('{Escape}');
+    expect(requestClose, 'Escape dismissed the open dialog mid-write').not.toHaveBeenCalled();
+  });
+});
+
 describe('shift dialogs trap focus', () => {
   it('CloseShiftConfirm', async () => {
     await assertTrapped(<CloseShiftConfirm {...closeProps()} />);

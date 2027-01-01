@@ -272,7 +272,14 @@ impl<'a> SalesRepository<'a> {
     /// stock deduction and the report snapshot joins match the
     /// stored SKU verbatim against `products.sku`, so a blank,
     /// padded or control-bearing SKU sells goods whose stock never
-    /// decrements and whose report row joins no product.
+    /// decrements and whose report row joins no product. A present
+    /// serial number is the same identity class with a uniqueness
+    /// clause: it names one physical unit, the checkout UI sends
+    /// it exactly as typed (blank-filtered, never trimmed) and
+    /// the bridge stamps it verbatim, so a padded spelling evades
+    /// exact-match duplicate and warranty lookups, and two lines
+    /// carrying one serial record that unit sold twice while the
+    /// second line's goods leave with no tracked identity.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         // The money/qty sign-and-ceiling class, shared with every other
         // sale door rather than restated: coherence alone (parts agreeing
@@ -306,6 +313,7 @@ impl<'a> SalesRepository<'a> {
         }
         let mut seen_line_ids: Vec<&str> = Vec::with_capacity(sale.lines.len());
         let mut seen_positions: Vec<i64> = Vec::with_capacity(sale.lines.len());
+        let mut seen_serials: Vec<&str> = Vec::new();
         for line in &sale.lines {
             if seen_line_ids.contains(&line.id.as_str()) {
                 return Err(SalesError::validation(
@@ -340,6 +348,30 @@ impl<'a> SalesRepository<'a> {
                         line.sku
                     ),
                 ));
+            }
+            if let Some(serial) = &line.serial_number {
+                if serial.trim() != serial.as_str()
+                    || serial.is_empty()
+                    || serial.chars().any(char::is_control)
+                {
+                    return Err(SalesError::validation(
+                        "serial_number",
+                        format!(
+                            "sale line serial number {serial:?} is not the trimmed, \
+                             non-empty, control-free spelling a serial lookup matches"
+                        ),
+                    ));
+                }
+                if seen_serials.contains(&serial.as_str()) {
+                    return Err(SalesError::validation(
+                        "serial_number",
+                        format!(
+                            "duplicate sale line serial number {serial}: \
+                             one serial names one physical unit"
+                        ),
+                    ));
+                }
+                seen_serials.push(serial);
             }
             if line.qty <= 0 {
                 return Err(SalesError::validation(

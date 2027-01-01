@@ -1229,3 +1229,75 @@ fn map_dto_refuses_a_noncanonical_product_id() {
         assert_eq!(dto.id, good_id);
     }
 }
+
+/// Twin of the repository-door reference guard: a product whose
+/// `category_id` or `default_supplier_id` is blank, padded, or
+/// control-bearing names no stored category/supplier under the
+/// exact-match lookups downstream — the category-tax resolver
+/// silently falls through to the default rate, KDS category
+/// routing misses, and supplier lookup resolves to nothing — yet
+/// the DTO mapper forwarded the product as sellable (and the
+/// supplier spelling onto the wire). Refuse by field name on
+/// both mapping paths without echoing the stored value; absent
+/// and canonical references (including a legacy interior-space
+/// spelling) stay legitimate.
+#[test]
+fn product_dto_refuses_noncanonical_reference_ids() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.category_id = Some(bad.to_string());
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a noncanonical category_id must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "category_id"),
+            "category_id={bad:?}: refusal must name category_id, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a noncanonical category_id too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "category_id"),
+            "batch category_id={bad:?}: refusal must name category_id, got: {err:?}"
+        );
+
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.default_supplier_id = Some(bad.to_string());
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a noncanonical default_supplier_id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "default_supplier_id"),
+            "default_supplier_id={bad:?}: refusal must name default_supplier_id, got: {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains('\u{7}'),
+            "the refusal must not echo the stored value, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a noncanonical default_supplier_id too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "default_supplier_id"),
+            "batch default_supplier_id={bad:?}: refusal must name default_supplier_id, got: {err:?}"
+        );
+    }
+
+    // Canonical and legacy interior-space references map verbatim;
+    // absent references stay absent.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.category_id = Some("cat 9".to_string());
+    pwd.product.default_supplier_id = Some("sup-9".to_string());
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("canonical reference ids must still map");
+    assert_eq!(dto.default_supplier_id.as_deref(), Some("sup-9"));
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.category_id = None;
+    pwd.product.default_supplier_id = None;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("absent reference ids must still map");
+    assert_eq!(dto.default_supplier_id, None);
+}

@@ -81,6 +81,25 @@ use crate::PluginError;
 /// disagree with this one.
 pub const MAX_QUERY_ROWS: usize = 10_000;
 
+/// Maximum encoded size, in bytes, of one plugin `query` result.
+///
+/// The row ceiling alone does not bound memory: a single row can carry a
+/// multi-megabyte TEXT/BLOB cell (stored, or generated in the statement
+/// itself, e.g. `zeroblob(...)`), and 10 000 such rows would grow the host
+/// far past the 10 MiB Lua VM budget the row cap is sized against before
+/// the result string ever crossed into the VM. This ceiling is therefore
+/// charged on the ENCODED JSON size — escaped text, base64 blobs, keys and
+/// punctuation included — cumulatively across every row and cell, and is
+/// checked from the borrowed SQLite value BEFORE that cell is copied,
+/// base64-expanded, or inserted into the result tree. Like the row cap it
+/// errors ([`PluginError::PermissionDenied`]) instead of truncating, so a
+/// hook never computes over a silently shortened result. 8 MiB leaves
+/// headroom inside the VM budget for the script's own tables while staying
+/// far beyond a legitimate hook result. Accounting counts every cell the
+/// engine produces, including duplicate column names that later collapse
+/// into one JSON key, so no statement shape can under-report its size.
+pub const MAX_QUERY_RESULT_BYTES: usize = 8 * 1024 * 1024;
+
 /// A validated, namespace-isolated database handle for a single plugin.
 ///
 /// Wraps a shared `rusqlite::Connection` behind `Arc<Mutex<>>` so that
@@ -160,6 +179,8 @@ impl PluginDb {
     /// more fails with [`PluginError::PermissionDenied`] rather than returning a
     /// truncated prefix — see that constant for why the cap exists and why it
     /// errors instead of truncating.
+    /// The encoded result is likewise capped at
+    /// [`MAX_QUERY_RESULT_BYTES`], charged cumulatively while reading.
     ///
     /// The row ceiling is enforced by COUNTING rows as they are read, never by
     /// rewriting the plugin's SQL. A rewrite would have to append to a
@@ -195,6 +216,12 @@ impl PluginDb {
         // allocation per distinct name per query instead of one per cell.
         let column_names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let mut owned_keys: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
+        // Escaped key sizes are charged per row below; resolve them once
+        // alongside the names instead of rescanning per cell.
+        let key_encoded_lens: Vec<usize> = column_names
+            .iter()
+            .map(|name| json_escaped_len(name.as_bytes()) + 2)
+            .collect();
 
         let mut rows: Vec<serde_json::Value> = Vec::with_capacity(MAX_QUERY_ROWS.min(256));
 
@@ -203,6 +230,8 @@ impl PluginDb {
                 .query([])
                 .map_err(|e| PluginError::Internal(format!("query error: {e}")))?;
             let mut seen: usize = 0;
+            // Encoded JSON bytes charged so far, starting with `[]`.
+            let mut result_bytes: usize = 2;
             while let Some(row) = row_iter
                 .next()
                 .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?
@@ -216,6 +245,8 @@ impl PluginDb {
                     )));
                 }
                 seen += 1;
+                // `{}` plus the comma separating this row from the last.
+                result_bytes = result_bytes.saturating_add(2 + usize::from(seen > 1));
 
                 if owned_keys.is_empty() {
                     // First row: build every owning key once.
@@ -228,6 +259,25 @@ impl PluginDb {
 
                 let mut obj = serde_json::Map::new();
                 for (i, key_buf) in owned_keys.iter().enumerate() {
+                    // Charge this cell's encoded size from the BORROWED
+                    // value and refuse before copying/base64-expanding it
+                    // into the result tree (see MAX_QUERY_RESULT_BYTES).
+                    let borrowed = row
+                        .get_ref(i)
+                        .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?;
+                    let cell_bytes = usize::from(i > 0)
+                        .saturating_add(key_encoded_lens[i])
+                        .saturating_add(1)
+                        .saturating_add(encoded_value_len(borrowed));
+                    result_bytes = result_bytes.saturating_add(cell_bytes);
+                    if result_bytes > MAX_QUERY_RESULT_BYTES {
+                        return Err(PluginError::PermissionDenied(format!(
+                            "query result exceeds {MAX_QUERY_RESULT_BYTES} encoded bytes \
+                             — plugin query results are capped at \
+                             {MAX_QUERY_RESULT_BYTES} bytes; select fewer or narrower \
+                             columns, add a LIMIT, or page through the data"
+                        )));
+                    }
                     let val: rusqlite::types::Value = row
                         .get::<_, rusqlite::types::Value>(i)
                         .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?;
@@ -290,26 +340,64 @@ const BLOCKED_KEYWORDS: &[&str] = &[
 // `sql_validation_regexes_compile` (test module) additionally compiles every
 // literal under CI so a broken edit fails loudly in tests, never in prod.
 
+/// SQLite bare-identifier shape for the extraction patterns below,
+/// spelled out in each: an identifier may START with a non-ASCII
+/// letter (`évil` is a legal table name) and continue with `$`.
+/// ASCII-only classes extracted zero tables for such a name, so the
+/// prefix loop had nothing to refuse and the statement reached a
+/// table outside the plugin namespace. The lexical scans mirror the
+/// same classes in `is_ident_start` / `ident_end`.
 /// `FROM <table1>, <table2>, ...` — captures the full comma-separated list.
-const FROM_PATTERN: &str =
-    r"(?i)\bFROM\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)";
+const FROM_PATTERN: &str = concat!(
+    r"(?i)\bFROM\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    r"(?:\s*,\s*",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")*)"
+);
 /// `JOIN <table>`.
-const JOIN_PATTERN: &str = r"(?i)\bJOIN\s+([A-Za-z_][A-Za-z0-9_]*)";
+const JOIN_PATTERN: &str = concat!(
+    r"(?i)\bJOIN\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `INTO <table>` (INSERT INTO).
-const INTO_PATTERN: &str = r"(?i)\bINTO\s+([A-Za-z_][A-Za-z0-9_]*)";
+const INTO_PATTERN: &str = concat!(
+    r"(?i)\bINTO\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `UPDATE [OR <conflict>] <table>` — the optional conflict clause
 /// (OR IGNORE/REPLACE/ABORT/FAIL/ROLLBACK) is not the table name.
-const UPDATE_PATTERN: &str =
-    r"(?i)\bUPDATE\s+(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\s+)?([A-Za-z_][A-Za-z0-9_]*)";
+const UPDATE_PATTERN: &str = concat!(
+    r"(?i)\bUPDATE\s+(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\s+)?(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `TABLE <table>` (CREATE TABLE / DROP TABLE), skipping `IF [NOT] EXISTS`.
-const TABLE_PATTERN: &str = r"(?i)\bTABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
+const TABLE_PATTERN: &str = concat!(
+    r"(?i)\bTABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `INSERT INTO <table>`.
-const INSERT_INTO_PATTERN: &str = r"(?i)\bINSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)";
+const INSERT_INTO_PATTERN: &str = concat!(
+    r"(?i)\bINSERT\s+INTO\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `DELETE FROM <table>`.
-const DELETE_FROM_PATTERN: &str = r"(?i)\bDELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)";
+const DELETE_FROM_PATTERN: &str = concat!(
+    r"(?i)\bDELETE\s+FROM\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `DROP TABLE <table>`, skipping `IF EXISTS`.
-const DROP_TABLE_PATTERN: &str =
-    r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
+const DROP_TABLE_PATTERN: &str = concat!(
+    r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 
 /// Word-boundary template for a blocked keyword: `(?i)\b<escaped keyword>\b`.
 ///
@@ -816,8 +904,10 @@ fn extract_table_references(sql: &str) -> Vec<String> {
         {
             let before = cap.get(0).map_or("", |m| sql[..m.start()].trim_end());
             let prev_word_start = before
-                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .map_or(0, |i| i + 1);
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !c.is_ascii_alphanumeric() && *c != '_')
+                .map_or(0, |(i, c)| i + c.len_utf8());
             let prev = &before[prev_word_start..];
             if prev.eq_ignore_ascii_case("ON")
                 || (tbl.eq_ignore_ascii_case("SET") && prev.eq_ignore_ascii_case("DO"))
@@ -1109,13 +1199,21 @@ fn is_from_clause_terminator(sql: &str, start: usize, end: usize) -> bool {
     }
 }
 
+/// Byte-level mirror of the extraction patterns' identifier classes:
+/// a non-ASCII byte starts an identifier (SQLite accepts a non-ASCII
+/// letter there, and UTF-8 lead/continuation bytes are all >= 0x80,
+/// so a multi-byte letter is consumed whole by `ident_end`), and `$`
+/// continues one. An ASCII-only start let a non-ASCII-start table
+/// slip every lexical scan the same way it slipped the patterns.
 fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
 }
 
 fn ident_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80)
+    {
         i += 1;
     }
     i
@@ -1342,6 +1440,53 @@ fn parse_cte_list(sql: &str, with_start: usize, with_end: usize, scopes: &mut Ve
             continue;
         }
         return;
+    }
+}
+
+/// Length of `bytes` after JSON string escaping, excluding the quotes.
+/// Mirrors `serde_json`: quote, backslash and the short escapes cost 2,
+/// other control characters cost 6 (`\u00XX`), everything else passes
+/// through byte-for-byte.
+fn json_escaped_len(bytes: &[u8]) -> usize {
+    bytes.iter().fold(0usize, |acc, &b| {
+        acc.saturating_add(match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0C => 2,
+            0x00..=0x1F => 6,
+            _ => 1,
+        })
+    })
+}
+
+/// Encoded JSON length of one borrowed SQLite value, as
+/// [`sqlite_value_to_json`] will emit it. Numbers are charged at their
+/// widest spelling (i64 / f64) so the total is an upper bound; text and
+/// blob (base64) sizes are exact.
+fn encoded_value_len(val: rusqlite::types::ValueRef<'_>) -> usize {
+    use rusqlite::types::ValueRef;
+    match val {
+        ValueRef::Null => 4,
+        ValueRef::Integer(_) => 20,
+        ValueRef::Real(_) => 24,
+        ValueRef::Text(bytes) => {
+            if std::str::from_utf8(bytes).is_ok() {
+                json_escaped_len(bytes).saturating_add(2)
+            } else {
+                // Invalid UTF-8 is lossy-converted on its way into the
+                // JSON string: one invalid byte becomes the 3-byte
+                // replacement character, so raw length under-counts the
+                // encoded size. Charge the per-byte upper bound instead
+                // of materialising the lossy copy to measure it.
+                bytes.iter().fold(2usize, |acc, &b| {
+                    acc.saturating_add(match b {
+                        b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0C => 2,
+                        0x00..=0x1F => 6,
+                        0x80..=0xFF => 3,
+                        _ => 1,
+                    })
+                })
+            }
+        }
+        ValueRef::Blob(bytes) => bytes.len().div_ceil(3).saturating_mul(4).saturating_add(2),
     }
 }
 

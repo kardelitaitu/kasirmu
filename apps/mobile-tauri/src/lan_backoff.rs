@@ -31,7 +31,12 @@ pub(crate) const LAN_SESSION_HEALTHY: Duration = Duration::from_secs(30);
 ///   unnoticed for 30 seconds.
 /// - A session that reached [`LAN_SESSION_HEALTHY`]: return the base. The peer
 ///   proved itself reachable; the next drop starts from the bottom.
-/// - Otherwise: double, capped at [`LAN_BACKOFF_MAX`].
+/// - Otherwise: double, floored at [`LAN_BACKOFF_BASE`] and capped
+///   at [`LAN_BACKOFF_MAX`]. The floor keeps a zero (or otherwise
+///   sub-base) wait from doubling to itself forever and spinning
+///   the daemon in a no-sleep reconnect loop; the doubling is
+///   saturating so an enormous wait caps instead of panicking on
+///   `Duration` multiplication overflow and killing the daemon.
 pub(crate) fn reconnect_delay(
     current: Duration,
     had_config: bool,
@@ -40,7 +45,8 @@ pub(crate) fn reconnect_delay(
     if !had_config || session_lasted >= LAN_SESSION_HEALTHY {
         return LAN_BACKOFF_BASE;
     }
-    std::cmp::min(current * 2, LAN_BACKOFF_MAX)
+    let doubled = current.checked_mul(2).unwrap_or(LAN_BACKOFF_MAX);
+    doubled.clamp(LAN_BACKOFF_BASE, LAN_BACKOFF_MAX)
 }
 
 #[cfg(test)]

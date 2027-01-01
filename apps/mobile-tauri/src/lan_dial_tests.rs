@@ -242,6 +242,7 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "user@desktop.local:9180",
         "[::1]",
         "[::1]9180",
+        "[::1",
         "[not-an-ip]:9180",
         "::1",
         ".desktop.local:9180",

@@ -1797,3 +1797,109 @@ fn invisible_only_customer_name_never_plants_or_projects_a_balance() {
         "Sari\u{200d} Dewi"
     );
 }
+
+/// The exact-id match must not depend on the column collation a
+/// rebuilt/restored table happens to declare, the twin of the
+/// terminal lookup pin: under `COLLATE NOCASE` a case-variant
+/// spelling would otherwise resolve the row, loyalty points and
+/// lifetime spend included, and under `COLLATE RTRIM` a padded
+/// spelling would resolve it too — both spellings the exact-id pin
+/// above says resolve nothing. The erased-id check on the create
+/// door judges the same exact spelling: a case-variant of an erased
+/// id is a different identity, so under a NOCASE primary key it
+/// meets the storage conflict a live duplicate meets, never the
+/// erased-id validation the exact spelling earns. The exact
+/// spelling still resolves on the same rebuilt schema, so the
+/// refusal is the spelling, not the schema.
+#[test]
+fn exact_match_ignores_column_collation() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('cust-case', 'Case', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-gone', 'Gone', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         UPDATE customers SET erased_at = '2025-06-01T00:00:00.000Z'
+             WHERE id = 'cust-gone';",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    assert!(
+        repo.get_customer("CUST-CASE").unwrap().is_none(),
+        "case-variant id must resolve nothing even under COLLATE NOCASE"
+    );
+    let exact = repo.get_customer("cust-case").unwrap().unwrap();
+    assert_eq!(exact.loyalty_points, 900);
+    assert_eq!(exact.total_spent_minor, 12345);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-gone", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "exact erased id reuse stays Validation under COLLATE NOCASE, got {err:?}"
+    );
+    drop(tx);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("CUST-GONE", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "case-variant of an erased id is a different identity meeting the \
+         storage conflict, not the erased-id refusal, got {err:?}"
+    );
+    drop(tx);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2, "neither reuse spelling may plant a row");
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT PRIMARY KEY COLLATE RTRIM, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('cust-pad', 'Pad', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    assert!(
+        repo.get_customer("cust-pad   ").unwrap().is_none(),
+        "padded id must resolve nothing even under COLLATE RTRIM"
+    );
+    let exact = repo.get_customer("cust-pad").unwrap().unwrap();
+    assert_eq!(exact.loyalty_points, 700);
+}

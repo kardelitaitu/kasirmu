@@ -1334,9 +1334,17 @@ impl LuaRuntime {
                     .to_string(),
             ));
         }
-        env.set("_G", env.clone()).map_err(script_error)?;
+        // Raw writes: a `__newindex` on the env metatable (or on
+        // the metatable's own metatable) must not be able to
+        // refuse or silently swallow either protection write --
+        // a swallowed `_G` pin leaves `_G` resolving to the
+        // shared globals through the chain, and a swallowed
+        // `__metatable` pin hands the plugin the real env
+        // metatable with the globals table in its `__index`.
+        // Same bypass `restore_top_level` already uses.
+        env.raw_set("_G", env.clone()).map_err(script_error)?;
         env_mt
-            .set("__metatable", "protected")
+            .raw_set("__metatable", "protected")
             .map_err(script_error)?;
         // Direct chunk load, as in `load_str`: a Lua-level
         // wrapper's re-raise lookup would resolve in this env.

@@ -757,6 +757,120 @@ fn query_cap_counts_engine_rows_not_the_plugins_limit_clause() {
     assert_eq!(parsed.len(), MAX_QUERY_ROWS);
 }
 
+/// Result-BYTE ceiling: the row cap alone does not bound memory, because
+/// one row can carry an arbitrarily wide cell. A single 16 MiB blob (which
+/// base64-expands past 21 MiB in the JSON) must refuse instead of
+/// materialising into the host and then into the 10 MiB Lua VM.
+#[test]
+fn query_result_bytes_single_huge_blob_row_is_refused() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    let err = db
+        .query("SELECT zeroblob(16777216) AS v FROM plugin_4_test_items")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-byte-cap query must be a permission error, got: {err:?}"
+    );
+}
+
+/// The byte ceiling is cumulative across rows, not per-cell: 100 rows of
+/// 120 000 text bytes each are individually modest and far below the row
+/// cap, but together exceed the result budget.
+#[test]
+fn query_result_bytes_cumulative_across_rows_is_refused() {
+    let db = make_db("test");
+    seed_rows(&db, 100);
+    let err = db
+        .query("SELECT hex(zeroblob(60000)) AS v FROM plugin_4_test_items")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "cumulatively over-byte-cap query must be a permission error, got: {err:?}"
+    );
+}
+
+/// Boundary is inclusive: a result whose encoded JSON is exactly the byte
+/// ceiling succeeds whole; one byte more refuses rather than truncating.
+#[test]
+fn query_result_bytes_at_cap_succeeds_and_one_over_refuses() {
+    const CAP: usize = MAX_QUERY_RESULT_BYTES;
+    assert_eq!(CAP, 8 * 1024 * 1024, "the byte ceiling value is pinned");
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    // JSON shape [{"v":"..."}] adds 10 bytes around the text.
+    let text_len = CAP - 10;
+    let at_cap = db
+        .query(&format!(
+            "SELECT hex(zeroblob({})) AS v FROM plugin_4_test_items",
+            text_len / 2
+        ))
+        .unwrap();
+    assert_eq!(at_cap.len(), CAP);
+    let err = db
+        .query(&format!(
+            "SELECT hex(zeroblob({})) || 'a' AS v FROM plugin_4_test_items",
+            text_len / 2
+        ))
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "one byte over the cap must be a permission error, got: {err:?}"
+    );
+}
+
+/// Invalid-UTF-8 TEXT expands under lossy conversion (one 0xFF byte becomes
+/// the 3-byte replacement character), so charging raw byte length would
+/// under-count the encoded result roughly threefold. 3 MiB of 0xFF must
+/// refuse even though its raw length is well under the ceiling.
+#[test]
+fn query_result_bytes_invalid_utf8_text_expansion_is_charged() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    let err = db
+        .query(
+            "SELECT CAST(unhex(replace(hex(zeroblob(3145728)), '00', 'ff')) AS TEXT) AS v \
+             FROM plugin_4_test_items",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "lossy-expanded text over the cap must be a permission error, got: {err:?}"
+    );
+}
+
+/// Expansion is charged, not raw length: a 7 MiB blob is under the ceiling
+/// raw but base64-expands past it, and 2 MiB of control characters are
+/// under it raw but JSON-escape sixfold past it.
+#[test]
+fn query_result_bytes_escape_and_base64_expansion_are_charged() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    for sql in [
+        "SELECT zeroblob(7340032) AS v FROM plugin_4_test_items",
+        "SELECT CAST(unhex(replace(hex(zeroblob(2097152)), '00', '01')) AS TEXT) AS v \
+         FROM plugin_4_test_items",
+    ] {
+        let err = db.query(sql).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "expansion over the cap must be a permission error for {sql}, got: {err:?}"
+        );
+    }
+}
+
 /// The names half of O-M48 changes HOW the row maps are built, so this pins
 /// that the OUTPUT is unchanged: every row carries every column exactly once,
 /// with its name spelled as SQLite reports it, and the original `SELECT *`,
@@ -1672,4 +1786,59 @@ fn plugin_db_namespaces_are_disjoint_for_hyphen_extended_ids() {
             assert!(result.contains('1'), "own table must answer: {result}");
         }
     }
+}
+
+/// SQLite identifiers may START with a non-ASCII letter (`évil` is a
+/// legal bare table name), but every extraction pattern anchored on
+/// `[A-Za-z_]` and the lexical scans' ASCII `is_ident_start`, so a
+/// non-ASCII-start table extracted ZERO references and the prefix
+/// loop had nothing to refuse: full CRUD on a table outside the
+/// plugin namespace, including dropping another plugin's such table.
+/// Every door that names a table must refuse it, while legitimate
+/// non-ASCII shapes — literal text, a CTE name, a prefixed table
+/// with a non-ASCII suffix — stay allowed.
+#[test]
+fn validate_sql_refuses_non_ascii_start_table_names() {
+    for sql in [
+        "CREATE TABLE évil (id INTEGER)",
+        "INSERT INTO évil VALUES (1)",
+        "REPLACE INTO évil VALUES (1)",
+        "SELECT * FROM évil",
+        "SELECT * FROM plugin_4_test_items JOIN évil ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items, évil",
+        "UPDATE évil SET id = 1",
+        "DELETE FROM évil",
+        "DROP TABLE évil",
+        "CREATE TABLE plugin_4_test_items (id INTEGER REFERENCES évil(id))",
+    ] {
+        let err = validate_sql(sql, "plugin_4_test_").unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "non-ASCII-start table must refuse as permission-denied: {sql} -> {err:?}"
+        );
+    }
+
+    // End to end: the table is never created, so no later door can
+    // reach it either.
+    let db = make_db("test");
+    let err = db.execute("CREATE TABLE évil (id INTEGER)").unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)), "{err:?}");
+    let err = db.query("SELECT * FROM évil").unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)), "{err:?}");
+
+    // Legitimate non-ASCII shapes stay allowed.
+    for sql in [
+        "INSERT INTO plugin_4_test_items VALUES ('café')",
+        "SELECT * FROM plugin_4_test_café",
+        "WITH é AS (SELECT * FROM plugin_4_test_items) SELECT * FROM é",
+        "SELECT 1 AS é FROM plugin_4_test_items",
+    ] {
+        validate_sql(sql, "plugin_4_test_").unwrap_or_else(|e| {
+            panic!("legitimate non-ASCII shape must stay allowed: {sql} -> {e}")
+        });
+    }
+
+    // A non-ASCII word before UPDATE must not panic the validator
+    // (the previous-word slice assumed a one-byte separator).
+    validate_sql("é UPDATE plugin_4_test_items SET id = 1", "plugin_4_test_").unwrap();
 }

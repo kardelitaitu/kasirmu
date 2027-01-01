@@ -42,9 +42,15 @@ use rusqlite::OptionalExtension as _;
 /// verbatim, so a negative would jump its dish ahead of position
 /// 0 within its course and a duplicate would leave dish order --
 /// and which same-sku line a later item replacement carries
-/// progress onto, FIFO in position order -- ambiguous), or an
-/// unbelievable `occurred_at` (it becomes `received_at`, which the
-/// board orders by as text: a garbled stamp sorts after every
+/// progress onto, FIFO in position order -- ambiguous), or a
+/// blank, padded, or over-long line `display_name` (the producer
+/// mints it from the product row, whose name every product write
+/// path stores trimmed, non-empty, and at most 255 characters,
+/// falling back to the sku; a name outside that shape put an
+/// unnamed dish on the board -- summary "2x " -- and a re-place
+/// carrying one overwrote a real ticket's stored line name and
+/// summary with the blank), or an unbelievable `occurred_at`
+/// (it becomes `received_at`, which the board orders by as text: a garbled stamp sorts after every
 /// RFC-3339 year and buries the ticket behind the whole queue, a
 /// pre-floor stamp jumps it to the front, and a far-future stamp
 /// buries it just as surely and pins it past retention; the
@@ -67,6 +73,7 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
             i.kds_order_id != placed.kds_order_id
                 || i.item_status != "pending"
                 || i.line_position < 0
+                || !line_display_name_believable(i)
                 || !line_stamps_believable(i)
                 || !line_ids.insert(i.id.as_str())
                 || !line_positions.insert(i.line_position)
@@ -209,6 +216,30 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
         );
         return false;
     }
+    // The stamp is the stale-recall guard's only input: core
+    // discards a recall no newer than `served_at`, and an
+    // unreadable stamp counts as not newer -- but a far-future
+    // stamp defeats the guard outright, so a recall generated
+    // before the ticket was served, buffered by a peer whose
+    // clock is broken far ahead, read as newer than any
+    // `served_at` and un-served the finished ticket. The
+    // pending -> preparing spelling has no core stamp check at
+    // all. Refuse an unbelievable stamp whole, mirroring the
+    // desktop recall arm; the foundation default tolerance
+    // (24h) still admits a peer clock minutes fast, and the
+    // canonical spelling is what core compares.
+    let occurred_at = match foundation::timestamp::bounded_stamp(&recalled.occurred_at) {
+        Ok(stamp) => stamp,
+        Err(fault) => {
+            tracing::warn!(
+                order = %recalled.kds_order_id,
+                occurred_at = %recalled.occurred_at,
+                fault = %fault,
+                "refusing a KDS recall with an unbelievable stamp"
+            );
+            return false;
+        }
+    };
     let store = kasirmu_core::db::Store::new(db);
     // KDS-03: a served ticket must take the recall writer, not the
     // forward-only one. The writer also returns Ok with the unchanged
@@ -223,7 +254,7 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
     match store.apply_remote_kds_recall_at(
         &recalled.kds_order_id,
         &recalled.recall_to,
-        Some(recalled.occurred_at.as_str()),
+        Some(occurred_at.as_str()),
     ) {
         Ok(order) => before.as_deref() != Some(order.status.as_str()),
         Err(e) => {
@@ -441,7 +472,11 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// negative or duplicated `line_position` (producer-enumerated
 /// 0-based and unique per ticket; the board orders by course
 /// then position with no tiebreak, so either would reorder or
-/// ambiguously order the ticket's dishes), or an unbelievable
+/// ambiguously order the ticket's dishes), a blank, padded, or
+/// over-long line `display_name` (minted from the product row:
+/// trimmed, non-empty, at most 255 characters, as on the placed
+/// door; ingested verbatim it would blank a resident ticket's
+/// dish name and summary), or an unbelievable
 /// header stamp (`received_at` is the board's text ordering key
 /// and the progress stamps feed text comparisons in the merge
 /// and recall doors, so a garbled, pre-floor, or far-future
@@ -483,11 +518,24 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
             l.kds_order_id == order.id
                 && kds_status_known(&l.item_status)
                 && l.line_position >= 0
+                && line_display_name_believable(l)
                 && line_stamps_believable(l)
                 && line_ids.insert(l.id.as_str())
                 && line_positions.insert(l.line_position)
         })
         && line_item_count(lines).is_some()
+}
+
+/// Whether a line's `display_name` is a shape the producer can
+/// mint: it resolves the name from the product row
+/// (`product_name_by_sku`, falling back to the sku), and every
+/// product write path stores that name trimmed, non-empty, and at
+/// most 255 characters. Control characters are not judged here:
+/// the product doors do not refuse them, so a name carrying one
+/// can be producer-minted and must still land.
+fn line_display_name_believable(line: &KdsLineItem) -> bool {
+    let name = &line.display_name;
+    !name.trim().is_empty() && name.trim() == name && name.chars().count() <= 255
 }
 
 /// Whether a line's own stamps can be believed: `created_at` is

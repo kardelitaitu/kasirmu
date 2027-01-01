@@ -1083,3 +1083,79 @@ fn get_product_refuses_a_stored_image_hash_outside_the_hash16_grammar() {
         .expect("an absent image_hash must still read back");
     assert_eq!(p.image_hash, None);
 }
+
+/// Stored reference identities (`category_id`,
+/// `default_supplier_id`) are matched exactly downstream: the
+/// category join and category-tax resolver key on `category_id`
+/// verbatim (a miss silently falls through to the default tax
+/// rate and drops KDS category routing), and supplier lookup keys
+/// on `default_supplier_id` verbatim. Both columns are FKs, so a
+/// blank, padded, or control-bearing spelling can only arrive via
+/// a restored/imported row written with FKs off — but this door
+/// forwarded it as a sellable product whose category tax and
+/// supplier silently resolve to nothing. Refuse by field name
+/// without echoing the stored value; absent (NULL) and canonical
+/// references (including a legacy interior-space spelling) stay
+/// legitimate.
+#[test]
+fn get_product_refuses_noncanonical_stored_reference_ids() {
+    let conn = fresh();
+    seed_product(&conn, "p-ref", "REF-1", "Widget", 1500, "USD");
+    // Forging the corrupt row is the point: the FKs would refuse
+    // these spellings at write time, which is not the read path
+    // under test.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    let repo = InventoryRepository::new(&conn);
+
+    for field in ["category_id", "default_supplier_id"] {
+        for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+            conn.execute(
+                &format!("UPDATE products SET {field} = ?1 WHERE id = 'p-ref'"),
+                rusqlite::params![bad],
+            )
+            .unwrap();
+            let err = repo
+                .get_product("p-ref")
+                .expect_err("a noncanonical stored reference id must refuse");
+            assert!(
+                matches!(&err, InventoryError::Validation { field: f, .. } if *f == field),
+                "{field}={bad:?}: refusal must be a typed Validation naming {field}, got: {err:?}"
+            );
+            assert!(
+                !format!("{err:?}").contains('\u{7}'),
+                "the refusal must not echo the stored value, got: {err:?}"
+            );
+        }
+        conn.execute(
+            &format!("UPDATE products SET {field} = NULL WHERE id = 'p-ref'"),
+            [],
+        )
+        .unwrap();
+    }
+
+    // Canonical and legacy interior-space references read back
+    // verbatim; absent references stay absent.
+    conn.execute(
+        "UPDATE products SET category_id = 'cat 9', default_supplier_id = 'sup-9' WHERE id = 'p-ref'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ref")
+        .unwrap()
+        .expect("canonical reference ids must still read back");
+    assert_eq!(p.category_id.as_deref(), Some("cat 9"));
+    assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
+
+    conn.execute(
+        "UPDATE products SET category_id = NULL, default_supplier_id = NULL WHERE id = 'p-ref'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ref")
+        .unwrap()
+        .expect("absent reference ids must still read back");
+    assert_eq!(p.category_id, None);
+    assert_eq!(p.default_supplier_id, None);
+}
