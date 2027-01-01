@@ -21,6 +21,63 @@ fn grants_json_encodes_permission_keys_for_role_authoring() {
 }
 
 #[tokio::test]
+async fn staff_write_wrappers_reject_an_unknown_session_before_store_access() {
+    let app = build_app(crate::state::AppState::for_test());
+    let state: tauri::State<'_, crate::state::AppState> = app.state();
+    assert!(matches!(
+        create_role_scoped(
+            "ghost".into(),
+            CreateRoleArgs {
+                name: "X".into(),
+                description: String::new(),
+                permissions: vec![]
+            },
+            state.clone()
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_role_scoped(
+            "ghost".into(),
+            UpdateRoleArgs {
+                id: "role".into(),
+                name: "X".into(),
+                description: String::new(),
+                permissions: vec![]
+            },
+            state.clone()
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_role_scoped("role".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_role_holders_scoped("role".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_staff_scoped("user".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        restore_staff_scoped("user".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        restore_role_scoped("role".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_role_trash_scoped("ghost".into(), state).await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
 async fn staff_read_wrappers_reject_an_unknown_session_before_store_access() {
     let app = build_app(crate::state::AppState::for_test());
     let state: tauri::State<'_, crate::state::AppState> = app.state();

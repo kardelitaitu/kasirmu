@@ -21110,3 +21110,10 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from
 Added grants_json_encodes_permission_keys_for_role_authoring to apps/mobile-tauri/src/commands/staff_tests.rs. The test pins the shim’s permission-key serialization used by role create/update wrappers.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from 72/192 = 37.50% to 75/192 = 39.06%, with identical denominators and three newly covered lines. Reports: /Volumes/External/kasirmu-tmp/staff495-before.json and /Volumes/External/kasirmu-tmp/staff495-after.json.
+
+
+## Round 496 — staff write wrapper gates
+
+Added staff_write_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The ghost token exercises create_role_scoped, update_role_scoped, delete_role_scoped, list_role_holders_scoped, delete_staff_scoped, restore_staff_scoped, restore_role_scoped, and list_role_trash_scoped; every wrapper rejects with InvalidSession before store access.
+
+Focused test: 1 passed. A valid same-filter llvm-cov pair kept the 192-line denominator and raised apps/mobile-tauri/src/commands/staff.rs from 75/192 (39.06%) to 164/192 (85.42%), closing 89 lines with no denominator drift. Reports: /Volumes/External/kasirmu-tmp/staff496-before.json and /Volumes/External/kasirmu-tmp/staff496-after.json.
