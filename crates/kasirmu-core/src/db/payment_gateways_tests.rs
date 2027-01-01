@@ -384,11 +384,9 @@ fn non_boolean_gateway_is_active_refuses_on_get_and_list() {
                 "stored is_active={bad} must refuse, got {err:?}"
             );
         }
-        assert!(
-            store
-                .list_active_payment_gateways("default")
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            store.list_active_payment_gateways("default").unwrap(),
+            Vec::new()
         );
     }
     conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")

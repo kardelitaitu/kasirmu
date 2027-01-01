@@ -25,6 +25,23 @@ pub enum ExportError {
         /// Human-readable description of the failure.
         message: String,
     },
+
+    /// A `.kasirpkg` package crossed one of its import bounds.
+    ///
+    /// Deliberately separate from [`ExportError::Validation`] so the caller
+    /// can tell "this backup is too large to import safely" apart from "this
+    /// backup is malformed", and it names the bound in `limit` rather than
+    /// leaving the reader to guess which cap fired. Display is identical to
+    /// the `CoreError::PackageLimitExceeded` this code raised in kasirmu-core.
+    #[error("kasirpkg import refused: {limit} exceeds its limit ({actual} > {cap})")]
+    PackageLimitExceeded {
+        /// The bound that was hit, with its unit.
+        limit: String,
+        /// The observed size (bytes) or count (rows).
+        actual: u64,
+        /// The configured cap for that bound.
+        cap: u64,
+    },
 }
 
 #[cfg(test)]

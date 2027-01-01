@@ -14,33 +14,34 @@ import { Visual } from './shared/Visual';
 import { rowDeltas, useCardDataCompare } from './shared/useCardData';
 import { useMoney } from './shared/useMoney';
 
-export function StaffCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
-  const { l10n } = useLocalization();
-  const { short, fmt, fmtIn } = useMoney();
-  const { data: staff, prev: prevStaff, error } = useCardDataCompare<StaffAnalyticsRow[]>('staff', q, compare ?? false);
-  if (error) return <CardError error={error} />;
-  if (!staff) return <CardLoading />;
-  if (staff.length === 0) return <CardEmpty message={l10n.getString('analytics-empty-generic')} />;
-  // One ranked row per (staff, currency). A scalar total per staff member
-  // would add minor units of different currencies together — the defect
-  // ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 reports — so the currency becomes
-  // part of the row identity.
-  const buildRows = (rows: StaffAnalyticsRow[]): RankRow[] => {
-    const flattened = rows.flatMap((row) =>
-      [...row.sale_totals_by_currency]
-        .sort((a, b) => a.currency.localeCompare(b.currency))
-        .map((total) => ({ row, total })),
-    );
-    const mixed = new Set(flattened.map((f) => f.total.currency)).size > 1;
-    return flattened
-      .sort((a, b) => b.total.sale_total_minor - a.total.sale_total_minor)
-      .map(({ row, total }) => ({
-        name: mixed ? `${row.display_name} · ${total.currency}` : row.display_name,
-        value: total.sale_total_minor,
-        display: short(total.sale_total_minor),
-      }));
-  };
-  const rows = rowDeltas(buildRows(staff), prevStaff ? buildRows(prevStaff) : null);
+// skipcq: JS-0067 -- ES module scope, not the global scope
+// One ranked row per (staff, currency). A scalar total per staff member
+// would add minor units of different currencies together — the defect
+// ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 reports — so the currency becomes
+// part of the row identity.
+function buildStaffRows(rows: StaffAnalyticsRow[], short: (minor: number) => string): RankRow[] {
+  const flattened = rows.flatMap((row) =>
+    [...row.sale_totals_by_currency]
+      .sort((a, b) => a.currency.localeCompare(b.currency))
+      .map((total) => ({ row, total })),
+  );
+  const mixed = new Set(flattened.map((f) => f.total.currency)).size > 1;
+  return flattened
+    .sort((a, b) => b.total.sale_total_minor - a.total.sale_total_minor)
+    .map(({ row, total }) => ({
+      name: mixed ? `${row.display_name} · ${total.currency}` : row.display_name,
+      value: total.sale_total_minor,
+      display: short(total.sale_total_minor),
+    }));
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffTotals(
+  staff: StaffAnalyticsRow[],
+  prevStaff: StaffAnalyticsRow[] | null,
+  compare: boolean | undefined,
+  short: (minor: number) => string,
+) {
   // KPI: never add across currencies. One currency renders its total; several
   // are joined per currency, ordered by code (e.g. "Rp 75.000 + $50").
   const byCurrency = new Map<string, number>();
@@ -69,6 +70,18 @@ export function StaffCard({ q, title, expanded, compare }: { q: AnalyticsQuery; 
   const curSingle = compare ? singleCurrencyTotal(staff) : null;
   const prevSingle = compare && prevStaff ? singleCurrencyTotal(prevStaff) : null;
   const delta = curSingle !== null && prevSingle !== null ? periodDelta(curSingle, prevSingle) : null;
+  return { totalSales, delta };
+}
+
+export function StaffCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
+  const { l10n } = useLocalization();
+  const { short, fmt, fmtIn } = useMoney();
+  const { data: staff, prev: prevStaff, error } = useCardDataCompare<StaffAnalyticsRow[]>('staff', q, compare ?? false);
+  if (error) return <CardError error={error} />;
+  if (!staff) return <CardLoading />;
+  if (staff.length === 0) return <CardEmpty message={l10n.getString('analytics-empty-generic')} />;
+  const rows = rowDeltas(buildStaffRows(staff, short), prevStaff ? buildStaffRows(prevStaff, short) : null);
+  const { totalSales, delta } = staffTotals(staff, prevStaff, compare, short);
   return (
     <Visual>
       <div className="analytics-kpi-row">

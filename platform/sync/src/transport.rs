@@ -70,7 +70,7 @@ pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 /// the two coincide today (both 1), and that coincidence is what made the fallback
 /// look correct. Raising the constant would otherwise relabel every legacy payload as
 /// the new version and import it through code paths whose new fields default silently
-/// — the exact failure the newer-peer refusal (`lib.rs:539`) exists to prevent.
+/// — the exact failure the newer-peer refusal (`lib.rs:632`) exists to prevent.
 pub const LEGACY_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
 /// Legacy servers omit the version field — treat them as schema v1.
@@ -563,36 +563,12 @@ impl SyncTransport {
         )
     }
 
-    /// Push pending items to the server.
-    ///
-    /// Returns a vector of outcomes, one per item in the same order.
-    pub async fn push_items(
-        &self,
-        items: &[OfflineQueueItem],
-    ) -> Result<Vec<PushOutcome>, SyncError> {
-        #[cfg(test)]
-        if let Some(script) = &self.script {
-            script
-                .pushed_ids
-                .lock()
-                .unwrap()
-                .extend(items.iter().map(|item| item.id.clone()));
-            return script
-                .push_results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| {
-                    Err(SyncError::Transport(
-                        "scripted transport: no push result scripted".into(),
-                    ))
-                });
-        }
-        let url = format!("{}/api/sync/push", self.base_url);
-
-        // Stamp only when enabled, and once per item: the counter advances per
-        // item so two items in one batch do not carry the same logical instant.
-        let stamped = match &self.stamp {
+    /// Stamp outgoing items with causality metadata when enabled: once
+    /// per item, the counter advancing per item so two items in one
+    /// batch do not carry the same logical instant. `None` when
+    /// stamping is off (the caller sends `items` as-is).
+    fn stamp_push_items(&self, items: &[OfflineQueueItem]) -> Option<Vec<OfflineQueueItem>> {
+        match &self.stamp {
             Some(stamp) => {
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
@@ -627,7 +603,37 @@ impl SyncTransport {
                 Some(out)
             }
             None => None,
-        };
+        }
+    }
+
+    /// Push pending items to the server.
+    ///
+    /// Returns a vector of outcomes, one per item in the same order.
+    pub async fn push_items(
+        &self,
+        items: &[OfflineQueueItem],
+    ) -> Result<Vec<PushOutcome>, SyncError> {
+        #[cfg(test)]
+        if let Some(script) = &self.script {
+            script
+                .pushed_ids
+                .lock()
+                .unwrap()
+                .extend(items.iter().map(|item| item.id.clone()));
+            return script
+                .push_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| {
+                    Err(SyncError::Transport(
+                        "scripted transport: no push result scripted".into(),
+                    ))
+                });
+        }
+        let url = format!("{}/api/sync/push", self.base_url);
+
+        let stamped = self.stamp_push_items(items);
         let body = stamped.as_deref().unwrap_or(items);
 
         let resp = self
@@ -644,37 +650,7 @@ impl SyncTransport {
             // `text()` consumes the response.
             let status = resp.status();
             let body = take_capped_error_text(resp).await;
-            // ADR sync-auth-hardening P1/P4: a 401 with `token_expired` means
-            // stale auth — the caller refreshes and retries once; a genuinely
-            // invalid token is a config problem that must not be masked.
-            if status == reqwest::StatusCode::UNAUTHORIZED {
-                return Err(classify_auth_401(&body));
-            }
-            // ADR sync-plan-gating: a 403 plan_required is terminal — no
-            // refresh, no retry, no quarantine.
-            if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(&body) {
-                return Err(SyncError::PlanRequired);
-            }
-            // G3.5: 426 upgrade_required is terminal sync-paused.
-            if status == reqwest::StatusCode::UPGRADE_REQUIRED {
-                return Err(classify_upgrade_required(&body));
-            }
-
-            // ADR #11: Detect server migration redirect. ONLY on 421 —
-            // the emitter (cloud redirect middleware) answers migrations
-            // with MISDIRECTED_REQUEST and nothing else, so a
-            // server_migrated body on any other status (a crashing
-            // proxy's 500, a maintenance 503) is not a redirect and must
-            // not repoint this install at a host the response names.
-            if status == reqwest::StatusCode::MISDIRECTED_REQUEST
-                && let Some(new_url) = parse_server_migrated(&body)
-            {
-                return Err(SyncError::ServerMigrated { new_url });
-            }
-
-            return Err(SyncError::Transport(format!(
-                "push returned {status}: {body}"
-            )));
+            return Err(classify_push_error(status, &body));
         }
 
         let push_resp: PushResponse = read_capped_json(
@@ -919,6 +895,41 @@ async fn take_capped_error_text(resp: reqwest::Response) -> String {
         kasirmu_core::sync_client::SYNC_ERROR_BODY_MAX_BYTES,
     )
     .await
+}
+
+/// Classify a non-success push response: 401 stale-vs-invalid auth,
+/// 403 plan gate, 426 upgrade-required, 421 server migration, else a
+/// generic transport error naming the status and body.
+fn classify_push_error(status: reqwest::StatusCode, body: &str) -> SyncError {
+    // ADR sync-auth-hardening P1/P4: a 401 with `token_expired` means
+    // stale auth — the caller refreshes and retries once; a genuinely
+    // invalid token is a config problem that must not be masked.
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return classify_auth_401(body);
+    }
+    // ADR sync-plan-gating: a 403 plan_required is terminal — no
+    // refresh, no retry, no quarantine.
+    if status == reqwest::StatusCode::FORBIDDEN && is_plan_required(body) {
+        return SyncError::PlanRequired;
+    }
+    // G3.5: 426 upgrade_required is terminal sync-paused.
+    if status == reqwest::StatusCode::UPGRADE_REQUIRED {
+        return classify_upgrade_required(body);
+    }
+
+    // ADR #11: Detect server migration redirect. ONLY on 421 —
+    // the emitter (cloud redirect middleware) answers migrations
+    // with MISDIRECTED_REQUEST and nothing else, so a
+    // server_migrated body on any other status (a crashing
+    // proxy's 500, a maintenance 503) is not a redirect and must
+    // not repoint this install at a host the response names.
+    if status == reqwest::StatusCode::MISDIRECTED_REQUEST
+        && let Some(new_url) = parse_server_migrated(body)
+    {
+        return SyncError::ServerMigrated { new_url };
+    }
+
+    SyncError::Transport(format!("push returned {status}: {body}"))
 }
 
 /// Classify a 426 body: extract the server-stated minimum version

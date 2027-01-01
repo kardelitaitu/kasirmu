@@ -136,12 +136,13 @@ fn family_prefix(key: &str) -> &str {
     }
 }
 
-/// All receipt display options in one shot - the UI loads these on
-pub mod dto;
+// Settings wire DTOs live in platform-core (moved 2026-12-27, PR #160
+// ceiling repair); re-exported as `dto` so shell call sites are unchanged.
 pub use dto::{
     CreditSaleDto, CreditSettingsDto, DeploymentInfo, GatewayStatusEntry, HardwareSettingsDto,
     ReceiptSettingsDto, StoreSettingsDto, UserPrefEntry,
 };
+pub use platform_core::settings_dto as dto;
 
 /// Build the deployment-info payload. Split out so tests exercise the exact
 /// production path without standing up a session.
@@ -387,7 +388,7 @@ pub async fn get_hardware_settings(
         printer_paper_size: Settings::get_printer_paper_size(&conn)?,
         scanner_device_id: Settings::get_scanner_device_id(&conn)?,
         scanner_input_mode: Settings::get_scanner_input_mode(&conn)?,
-        ..Default::default()
+        ..TerminalProfile::default()
     };
 
     // Persist to both JSON (for backward compat readers) and DB (canonical).

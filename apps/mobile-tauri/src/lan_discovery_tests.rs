@@ -148,10 +148,10 @@ fn snapshot_order() -> kasirmu_core::KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: Some("kitchen".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
     }
 }
 
@@ -212,7 +212,8 @@ fn header_only_snapshot_ticket_is_announced() {
 /// phantom board change — the snapshot twin of the placed-event arm.
 #[test]
 fn snapshot_of_only_garbled_identity_tickets_is_not_announced() {
-    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_lan::KdsQueueTicket)>)> = vec![
+    type Poison = Box<dyn Fn(&mut kasirmu_lan::KdsQueueTicket)>;
+    let poisons: Vec<(&str, Poison)> = vec![
         (
             "padded order id",
             Box::new(|t| t.order.id = " kds-1".into()),
@@ -232,7 +233,7 @@ fn snapshot_of_only_garbled_identity_tickets_is_not_announced() {
         ),
         (
             "blank line id",
-            Box::new(|t| t.line_items[0].id = String::new()),
+            Box::new(|t| t.line_items[0].id = String::default()),
         ),
         (
             "padded line sku",

@@ -91,11 +91,8 @@ pub fn journal_detail(
     )?;
     let rows = statement.query_map([journal_id], |row| {
         let direction: String = row.get(3)?;
-        let direction = match direction.as_str() {
-            "debit" => EntryDirection::Debit,
-            "credit" => EntryDirection::Credit,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
+        let direction =
+            EntryDirection::from_stored(&direction).ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(JournalLineDetail {
             account_id: row.get(0)?,
             account_code: row.get(1)?,

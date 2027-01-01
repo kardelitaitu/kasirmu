@@ -16,7 +16,7 @@ import {
   setLineCourseScoped,
 } from '@/api/sales';
 import type { ShiftDto } from '@/api/shifts';
-import type { CartId, CartLine, CourseId, ModifierSelection, Product } from '@/types/domain';
+import type { CartId, CartLine, CourseId, LineId, ModifierSelection, Product } from '@/types/domain';
 
 /** Exact addToast signature, taken from the Toast provider's own hook. */
 type AddToast = ReturnType<typeof useToast>['addToast'];
@@ -33,11 +33,18 @@ type L10nRef = { current: Parameters<typeof requiredLocalized>[0] };
  * position, so a bare line cannot be restored to its original spot. See
  * `handleRemoveLine` for the measurement that made the difference visible.
  */
-interface RemovedLine {
+export interface RemovedLine {
   /** The line that was removed. */
   line: CartLine;
   /** Index the line held in `lines` at removal time. */
   index: number;
+  /**
+   * Id of the line directly above it at removal time, or `null` when it was
+   * first (or absent from the snapshot). The anchor survives other lines
+   * being added or removed while this sits on the stack, where a bare index
+   * would drift; `index` is the fallback when the anchor itself is gone.
+   */
+  afterId: LineId | null;
 }
 
 export interface UsePosCartActionsParams {
@@ -58,6 +65,12 @@ export interface UsePosCartActionsParams {
   changeQty: PosState['changeQty'];
   updateLinePrice: PosState['updateLinePrice'];
   removeLine: PosState['removeLine'];
+  /**
+   * The rendered cart lines. Removal reads the line's position from this
+   * snapshot SYNCHRONOUSLY -- see `handleRemoveLine` for why the position
+   * must not be captured inside the `setLines` updater.
+   */
+  lines: PosState['lines'];
   setLines: PosState['setLines'];
   setDiscount: PosState['setDiscount'];
   /** Discount form fields — the inputs stay owned by PosScreen's JSX. */
@@ -90,6 +103,7 @@ export function usePosCartActions({
   addProduct,
   changeQty,
   updateLinePrice,
+  lines,
   setLines,
   setDiscount,
   discountInput,
@@ -310,20 +324,34 @@ export function usePosCartActions({
   // pressing Undo produced [removed, 1st, 3rd] instead of [1st, removed, 3rd],
   // so the ticket order changed underneath the waiter.
   //
-  // The index is read INSIDE the updater, so it is the index against the
-  // committed list rather than against whatever the row rendered with — the same
-  // committed-state discipline `changeQty` uses.
+  // ⚠️ THE POSITION IS READ FROM THE RENDERED SNAPSHOT, SYNCHRONOUSLY, and
+  // never from inside the `setLines` updater. The first version of this fix
+  // captured the index with a side effect inside the updater and read it
+  // immediately after the `setLines` call. That only works when React runs
+  // the updater eagerly during dispatch, which it does solely when no
+  // update is already pending for that state. With any update queued --
+  // routine under load -- the updater runs later, the captured index is
+  // still -1, it clamps to 0, and Undo restores the line to the TOP: the
+  // exact defect this stack exists to prevent, returning intermittently
+  // (measured as a 1-in-16965 flake in the full UI suite under pre-push
+  // load, while scoped reruns passed). Updaters must stay pure; a value
+  // needed synchronously cannot be harvested from one.
+  //
+  // The snapshot is the list the cashier is looking at, which is the order
+  // Undo has to reproduce. `afterId` anchors the restore to the line above,
+  // so adds/removes landing while this sits on the stack cannot shift it.
   const handleRemoveLine = useCallback((line: CartLine) => {
-    let removedIndex = -1;
-    setLines((prev) => {
-      removedIndex = prev.findIndex((l) => l.id === line.id);
-      return prev.filter((l) => l.id !== line.id);
+    const removedIndex = lines.findIndex((l) => l.id === line.id);
+    setLines((prev) => prev.filter((l) => l.id !== line.id));
+    // -1 means the line was not in the rendered list (a double-remove off a
+    // stale row). Clamped to 0 / no anchor on restore, which is the old
+    // behaviour and the only sensible reading when no position was recorded.
+    animatedUndoStack.push({
+      line,
+      index: Math.max(0, removedIndex),
+      afterId: removedIndex > 0 ? lines[removedIndex - 1]!.id : null,
     });
-    // -1 means the line was not in the committed list (a double-remove off a
-    // stale row). Clamped to 0 on restore, which is the old behaviour and the
-    // only sensible reading when no position was recorded.
-    animatedUndoStack.push({ line, index: Math.max(0, removedIndex) });
-  }, [setLines, animatedUndoStack]);
+  }, [lines, setLines, animatedUndoStack]);
 
   // Pop the top of the undo stack and re-insert the line at the index it was
   // removed from. When the pop empties the stack, the hook schedules the
@@ -335,9 +363,19 @@ export function usePosCartActions({
     triggerInteraction('undo-cart');
     setLines((prev) => {
       const restored = [...prev];
-      // Clamp: lines may have been removed or reordered while this sat on the
-      // stack (it holds up to 5), so the recorded index can exceed the list.
-      const at = Math.min(Math.max(0, popped.index), restored.length);
+      // Anchor first: put it back directly under the line it sat under, so
+      // adds/removes since the removal cannot shift it. Only when that
+      // anchor is itself gone (removed and not yet undone) fall back to the
+      // recorded index, clamped -- lines may have been removed while this
+      // sat on the stack (it holds up to 5), so it can exceed the list.
+      const anchorAt =
+        popped.afterId === null ? -1 : restored.findIndex((l) => l.id === popped.afterId);
+      const at =
+        popped.afterId === null
+          ? 0
+          : anchorAt >= 0
+            ? anchorAt + 1
+            : Math.min(Math.max(0, popped.index), restored.length);
       restored.splice(at, 0, popped.line);
       return restored;
     });

@@ -21,8 +21,6 @@ terminal-secret-label = Optional shared secret for sync authentication
 terminal-metadata-label = Optional JSON metadata
 # Save-handler validation. Key names match the l10n.getString() call sites
 # in TerminalManagementScreen verbatim.
-terminal-error-name-required = Terminal name is required
-terminal-error-device-id-required = Device ID is required
 terminal-is-active = Active
 terminal-is-inactive = Inactive
 terminal-status = Status

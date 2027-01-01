@@ -274,8 +274,8 @@ def step_rows(workflow_path: Path, jobs: list) -> list:
     """Every step with a run block, in workflow order, as plain dicts.
 
     A step that reads a matrix variable fans out to one row per matrix combination the
-    way a matrix job does, so the three-way shard partition of the nextest job is three
-    rows and the census covers the workspace once, not a third of it. Job order is the
+    way a matrix job does, so the six-way shard partition of the nextest job is six
+    rows and the census covers the workspace once, not a sixth of it. Job order is the
     workflow order, which is what lets a step read an earlier step answer in the same job.
     """
     global _WORKFLOW_ENV, _WORKFLOW

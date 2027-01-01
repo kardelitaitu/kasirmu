@@ -68,6 +68,82 @@ def _unknown_keys(obj: dict, allowed: frozenset, where: str, problems: list[str]
         problems.append(f"{where}: unknown manifest key {key!r}")
 
 
+def _check_command(cmd, module: str, seen: set, problems: list[str]) -> None:
+    if not isinstance(cmd, dict):
+        problems.append(f"{module}: manifest command must be an object, got {cmd!r}")
+        return
+    name = cmd.get("command")
+    _unknown_keys(cmd, COMMAND_KEYS, f"command {name!r}", problems)
+    if not isinstance(name, str) or not name:
+        problems.append(
+            f"{module}: manifest command name must be a non-empty string, got {name!r}"
+        )
+        name = "<unnamed>"
+    if name in seen:
+        problems.append(f"duplicate command in manifest: {name}")
+    seen.add(name)
+    for field in ("bridge_path", "args", "call", "returns", "doc"):
+        if field not in cmd:
+            problems.append(f"{name}: manifest missing {field}")
+    if "permission" not in cmd:
+        problems.append(f"{name}: manifest missing permission (null if ungated)")
+    elif cmd["permission"] is not None and not (
+        isinstance(cmd["permission"], str) and cmd["permission"]
+    ):
+        problems.append(
+            f"{name}: manifest permission must be a non-empty string or null, "
+            f"got {cmd['permission']!r}"
+        )
+    if not isinstance(cmd.get("specta"), bool):
+        problems.append(f"{name}: manifest specta flag must be a boolean")
+
+
+def _check_domain(domain, seen: set, seen_modules: set, problems: list[str]):
+    """Validate one manifest domain; return it when it is renderable."""
+    if not isinstance(domain, dict):
+        problems.append(f"manifest domain must be an object, got {domain!r}")
+        return None
+    module = domain.get("module")
+    _unknown_keys(domain, DOMAIN_KEYS, f"domain {module!r}", problems)
+    if not isinstance(module, str) or not module:
+        problems.append(f"manifest domain module must be a non-empty string, got {module!r}")
+        return None
+    if module in seen_modules:
+        problems.append(f"duplicate domain module in manifest: {module}")
+    seen_modules.add(module)
+    commands = domain.get("commands")
+    if not isinstance(commands, list) or not commands:
+        problems.append(f"{module}: manifest commands must be a non-empty list")
+        return None
+    for cmd in commands:
+        _check_command(cmd, module, seen, problems)
+    return domain
+
+
+def _check_rendered(gen, root: Path, domain: dict, shell: str, problems: list[str]) -> None:
+    rel = Path("apps") / f"{shell}-tauri" / "src" / "commands" / f"{domain['module']}.rs"
+    path = root / rel
+    if not path.is_file():
+        problems.append(f"generated shim missing: {rel}")
+        return
+    try:
+        actual = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"{rel}: generated shim unreadable: {exc}")
+        return
+    if not actual.startswith(gen.HEADER):
+        problems.append(f"{rel}: missing @generated header")
+    try:
+        rendered = gen.render_domain(domain, shell)
+    except Exception as exc:  # a malformed entry is a verdict, not a crash
+        problems.append(f"{rel}: manifest entry does not render: {exc!r}")
+        return
+    if actual != rendered:
+        problems.append(
+            f"{rel}: drift from manifest; run scripts/dev/gen-shell-shims.py"
+        )
+
+
 def check(root: Path) -> list[str]:
     gen = _load_generator(root)
     manifest_path = root / "scripts" / "shell-shims" / "manifest.json"
@@ -90,77 +166,15 @@ def check(root: Path) -> list[str]:
         return problems
     seen: set[str] = set()
     seen_modules: set[str] = set()
-    renderable: list[dict] = []
-    for domain in domains:
-        if not isinstance(domain, dict):
-            problems.append(f"manifest domain must be an object, got {domain!r}")
-            continue
-        module = domain.get("module")
-        _unknown_keys(domain, DOMAIN_KEYS, f"domain {module!r}", problems)
-        if not isinstance(module, str) or not module:
-            problems.append(f"manifest domain module must be a non-empty string, got {module!r}")
-            continue
-        if module in seen_modules:
-            problems.append(f"duplicate domain module in manifest: {module}")
-        seen_modules.add(module)
-        commands = domain.get("commands")
-        if not isinstance(commands, list) or not commands:
-            problems.append(f"{module}: manifest commands must be a non-empty list")
-            continue
-        renderable.append(domain)
-        for cmd in commands:
-            if not isinstance(cmd, dict):
-                problems.append(f"{module}: manifest command must be an object, got {cmd!r}")
-                continue
-            name = cmd.get("command")
-            _unknown_keys(cmd, COMMAND_KEYS, f"command {name!r}", problems)
-            if not isinstance(name, str) or not name:
-                problems.append(
-                    f"{module}: manifest command name must be a non-empty string, got {name!r}"
-                )
-                name = "<unnamed>"
-            if name in seen:
-                problems.append(f"duplicate command in manifest: {name}")
-            seen.add(name)
-            for field in ("bridge_path", "args", "call", "returns", "doc"):
-                if field not in cmd:
-                    problems.append(f"{name}: manifest missing {field}")
-            if "permission" not in cmd:
-                problems.append(f"{name}: manifest missing permission (null if ungated)")
-            elif cmd["permission"] is not None and not (
-                isinstance(cmd["permission"], str) and cmd["permission"]
-            ):
-                problems.append(
-                    f"{name}: manifest permission must be a non-empty string or null, "
-                    f"got {cmd['permission']!r}"
-                )
-            if not isinstance(cmd.get("specta"), bool):
-                problems.append(f"{name}: manifest specta flag must be a boolean")
+    renderable = [
+        d for d in (_check_domain(d, seen, seen_modules, problems) for d in domains)
+        if d is not None
+    ]
     # Render against this root, not the generator's own ROOT, so the
     # self-test fixture grades fixture files.
     for domain in renderable:
         for shell in ("desktop", "mobile"):
-            rel = Path("apps") / f"{shell}-tauri" / "src" / "commands" / f"{domain['module']}.rs"
-            path = root / rel
-            if not path.is_file():
-                problems.append(f"generated shim missing: {rel}")
-                continue
-            try:
-                actual = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                problems.append(f"{rel}: generated shim unreadable: {exc}")
-                continue
-            if not actual.startswith(gen.HEADER):
-                problems.append(f"{rel}: missing @generated header")
-            try:
-                rendered = gen.render_domain(domain, shell)
-            except Exception as exc:  # a malformed entry is a verdict, not a crash
-                problems.append(f"{rel}: manifest entry does not render: {exc!r}")
-                continue
-            if actual != rendered:
-                problems.append(
-                    f"{rel}: drift from manifest; run scripts/dev/gen-shell-shims.py"
-                )
+            _check_rendered(gen, root, domain, shell, problems)
     return problems
 
 

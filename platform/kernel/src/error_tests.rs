@@ -16,7 +16,7 @@ fn duplicate_module_display() {
 #[test]
 fn duplicate_module_debug() {
     let err = KernelError::DuplicateModule("test");
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn internal_error_display() {
 #[test]
 fn kernel_error_debug() {
     let err = KernelError::NoModulesRegistered;
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

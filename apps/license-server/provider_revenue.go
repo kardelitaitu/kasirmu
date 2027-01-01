@@ -72,6 +72,18 @@ type monthRevenue struct {
 	Sources     map[string]bool // "paddle", "midtrans"
 }
 
+// monthBucketKey returns the "YYYY-MM" bucket for an instant, always in
+// UTC. PocketBase datetimes are UTC internally, so every ledger row
+// buckets by its UTC month; normalizing here, rather than trusting each
+// caller to hand over a UTC time, keeps a local-time input -- e.g. a WIB
+// (UTC+7) server's time.Now() in the first 7 hours of a month, when the
+// local month has rolled over but the UTC month has not -- from looking
+// up a month bucket the ledger never wrote.
+func monthBucketKey(t time.Time) string {
+	u := t.UTC()
+	return fmt.Sprintf("%d-%02d", u.Year(), u.Month())
+}
+
 var (
 	providerRevCache   *providerRevenueCacheEntry
 	providerRevCacheMu sync.Mutex
@@ -106,7 +118,7 @@ func loadProviderRevenue(app core.App) *providerRevenueCacheEntry {
 		idr := float64(re.GetInt("amount_idr"))
 		created := re.GetDateTime("created").Time()
 		provider := re.GetString("provider")
-		key := fmt.Sprintf("%d-%02d", created.Year(), created.Month())
+		key := monthBucketKey(created)
 
 		m := byMonth[key]
 		m.Usd += usd
@@ -172,7 +184,7 @@ func loadProviderRevenue(app core.App) *providerRevenueCacheEntry {
 		usd := adj.GetFloat("amount_usd")
 		idr := float64(adj.GetInt("amount_idr"))
 		created := adj.GetDateTime("created").Time()
-		key := fmt.Sprintf("%d-%02d", created.Year(), created.Month())
+		key := monthBucketKey(created)
 
 		m := byMonth[key]
 		m.RefundUsd += usd

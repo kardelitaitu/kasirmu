@@ -48,7 +48,7 @@ fn seed_terminals(conn: &Connection) {
 fn list_terminals_empty_db() {
     let conn = fresh();
     let terminals = store(&conn).list_terminals().unwrap();
-    assert!(terminals.is_empty());
+    assert_eq!(terminals, []);
 }
 
 #[test]
@@ -400,8 +400,8 @@ fn update_terminal_basic() {
         is_active: true,
         last_seen_at: None,
         metadata: Some("{\"version\":2}".to_string()),
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     store(&conn).update_terminal(&updated).unwrap();
 
@@ -434,8 +434,8 @@ fn update_terminal_deactivate() {
         is_active: false,
         last_seen_at: None,
         metadata: Some("{}".to_string()),
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     store(&conn).update_terminal(&updated).unwrap();
 
@@ -627,7 +627,7 @@ fn update_terminal_empty_name_rejected() {
     let conn = fresh();
     seed_terminals(&conn);
     let mut t = store(&conn).get_terminal("term-1").unwrap().unwrap();
-    t.name = String::new();
+    t.name = String::default();
     let err = store(&conn).update_terminal(&t).unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "name"));
 }
@@ -1111,7 +1111,7 @@ fn blank_terminal_secret_is_absent_on_read_and_write_doors() {
     assert_eq!(raw, None, "create must not persist a blank secret");
 
     let mut cleared = store.get_terminal("t-padded").unwrap().unwrap();
-    cleared.terminal_secret = Some(String::new());
+    cleared.terminal_secret = Some(String::default());
     store.update_terminal(&cleared).unwrap();
     let raw: Option<String> = conn
         .query_row(

@@ -30,8 +30,8 @@ fn make_profile(id: &str, name: &str) -> LocationProfile {
     LocationProfile {
         id: id.to_owned(),
         name: name.to_owned(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".to_owned(),
         timezone: "UTC".to_owned(),
         is_primary: false,
@@ -80,7 +80,7 @@ async fn list_workspaces_rejects_forged_or_missing_ticket() {
         .unwrap();
 
     for ticket in [
-        String::new(),
+        String::default(),
         "garbage-not-a-ticket".into(),
         picker_ticket::sign_picker_ticket(
             b"attacker-secret",

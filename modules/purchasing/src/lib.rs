@@ -12,22 +12,25 @@ next: none (migrate supplier/PO logic when built) | perf: N/A
 //!
 //! Key types: [`PurchasingModule`] (kernel lifecycle), [`PurchasingError`].
 //!
-//! ## Stub status
+//! ## Promotion status
 //!
-//! This is a **stub**: it registers with the kernel, declares its
-//! dependency on `inventory`, and logs its lifecycle transitions. It owns
-//! no tables and no commands yet. The `purchase-orders` feature flag
-//! (`kasirmu_core::features::Feature::PurchaseOrders`) already gates the
-//! capability, so enabling the flag and starting this module are separate,
-//! independently reviewable steps.
+//! Promoted 2026-12-31: the supplier / purchase-order command DTOs and
+//! pure `&Connection` bodies moved here from `kasirmu-bridge`
+//! ([`commands`]). The bridge keeps the session/permission doors and
+//! the error-arm rebuild; nothing here resolves a session or checks a
+//! permission, so callers must gate first. Supplier/PO tables and
+//! queries stay in `kasirmu-core` below this module. The
+//! `purchase-orders` feature flag
+//! (`kasirmu_core::features::Feature::PurchaseOrders`) gates the
+//! capability separately from module start.
 //!
-//! Promotion path — see `modules/README.md`:
+//! Remaining promotion path — see `modules/README.md`:
 //! 1. Move supplier/PO tables and queries into `repository.rs`.
-//! 2. Move receipt orchestration into `service.rs` behind a transaction.
-//! 3. Subscribe to `stock.adjusted` / emit `purchase.received` in `on_load`.
+//! 2. Subscribe to `stock.adjusted` / emit `purchase.received` in `on_load`.
 
 #![deny(unsafe_code)]
 
+pub mod commands;
 pub mod error;
 
 pub use error::PurchasingError;
@@ -64,17 +67,17 @@ impl Module for PurchasingModule {
     }
 
     fn on_load(&mut self) -> ModuleResult {
-        info!("purchasing module: on_load (stub — no handlers registered yet)");
+        info!("purchasing module: on_load (no event handlers registered yet)");
         Ok(())
     }
 
     fn on_start(&mut self) -> ModuleResult {
-        info!("purchasing module: on_start (stub)");
+        info!("purchasing module: on_start");
         Ok(())
     }
 
     fn on_stop(&mut self) -> ModuleResult {
-        info!("purchasing module: on_stop (stub)");
+        info!("purchasing module: on_stop");
         Ok(())
     }
 }

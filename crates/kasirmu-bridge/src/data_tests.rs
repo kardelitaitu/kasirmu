@@ -494,7 +494,10 @@ fn export_data_result_serialize() {
     };
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["size_bytes"], 256);
-    assert!(json["types"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["types"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
 }
 
 // ── ImportPreviewArgs ───────────────────────────────────────────────
@@ -5250,7 +5253,7 @@ async fn export_selection_carries_only_named_arms_and_blanks_pin_hashes() {
         payload.products.is_empty(),
         "an unnamed arm carries no rows"
     );
-    assert!(payload.categories.is_empty());
+    assert_eq!(payload.categories, [] as [serde_json::Value; 0]);
     assert!(
         payload.sales.is_none(),
         "an unnamed optional arm is absent, not empty"
@@ -5351,7 +5354,7 @@ async fn restore_prepare_refuses_a_candidate_with_no_store_name_and_trims_confir
         RestorePrepareArgs {
             candidate_path: scratch.generation0().display().to_string(),
             // Even an empty confirmation must not match a missing name.
-            confirm_store_name: String::new(),
+            confirm_store_name: String::default(),
         },
     )
     .await
@@ -5588,7 +5591,7 @@ fn import_role_authority_snapshot_arms() {
     let authority = import_role_authority(&store, "user-gone").unwrap();
     assert!(!authority.is_owner);
     assert!(!authority.can_manage_roles);
-    assert!(authority.grants.is_empty());
+    assert_eq!(authority.grants, [] as [std::string::String; 0]);
 
     // The assignment, not the displayed role_id, supplies the grants:
     // displayed Staff, assigned Manager — the snapshot must carry the
@@ -6857,8 +6860,8 @@ fn s20b_warn_if_header_unauthenticated_only_for_v1() {
         app_version: "0.0.33".into(),
         created_at: "2026-08-30T00:00:00Z".into(),
         data_types: vec!["products".into()],
-        salt: String::new(),
-        nonce: String::new(),
+        salt: String::default(),
+        nonce: String::default(),
         features: std::collections::HashMap::new(),
         header_authenticated: authenticated,
     };
@@ -7024,7 +7027,7 @@ async fn s20b_empty_and_relative_paths_refuse_cleanly() {
         &ctx,
         &token,
         ExportDataArgs {
-            output_path: String::new(),
+            output_path: String::default(),
             password: "pw".into(),
             types: vec!["settings".into()],
             date_from: None,
@@ -7041,7 +7044,7 @@ async fn s20b_empty_and_relative_paths_refuse_cleanly() {
         &ctx,
         &token,
         ImportPreviewArgs {
-            file_path: String::new(),
+            file_path: String::default(),
             password: "pw".into(),
         },
     )
@@ -8978,7 +8981,7 @@ fn s30c_protected_path_scan_fault_refuses_instead_of_shrinking_the_set() {
     // nothing, and a file database protects itself, its sidecars
     // and its backup generations.
     let protected = collect_protected_db_paths(vec![
-        Ok(String::new()),
+        Ok(String::default()),
         Ok("/data/kasirmu/store.db".to_string()),
     ])
     .unwrap();

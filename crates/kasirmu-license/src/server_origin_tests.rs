@@ -30,7 +30,7 @@ fn compiled_default_is_main() {
 fn blank_values_are_unconfigured_not_empty_base_urls() {
     // The documented invariant: "OZ_LICENSE_SERVER_URL=" (as shipped in
     // .env.example) must not blank out the base URL.
-    let resolved = resolve_origin(Some(String::new()), Some("   ".to_string()));
+    let resolved = resolve_origin(Some(String::default()), Some("   ".to_string()));
     assert_eq!(resolved.url, MAIN_SERVER_ORIGIN);
     assert_eq!(resolved.source, OriginSource::Main);
 }

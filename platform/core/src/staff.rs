@@ -34,10 +34,10 @@ impl Role {
         Self {
             id: id.into(),
             name,
-            description: String::new(),
+            description: String::default(),
             permissions: "[]".into(),
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 
@@ -166,8 +166,8 @@ impl User {
             display_name,
             role_id: role_id.into(),
             is_active: true,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 }

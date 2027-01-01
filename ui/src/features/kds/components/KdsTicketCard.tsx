@@ -153,6 +153,262 @@ export function nextActionKey(status: string): string | null {
   }
 }
 
+
+type KdsTicketL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function KdsTicketHeader({ order, l10n, collapsed, toggleCollapsed, hdrBg, hdrText, showOrderId, showTableNumber, level, urgent, display }: {
+  order: KdsOrder;
+  l10n: KdsTicketL10n;
+  collapsed: boolean;
+  toggleCollapsed: (e: React.MouseEvent) => void;
+  hdrBg: string;
+  hdrText: string;
+  showOrderId: boolean;
+  showTableNumber: boolean;
+  level: ReturnType<typeof useTicketSla>['level'];
+  urgent: boolean;
+  display: ReturnType<typeof useTicketSla>['display'];
+}) {
+  return (
+    <>
+      {/* ── Card header — collapse toggle ─────────────────────────── */}
+  <button
+    className="kds-card-header"
+    style={{ background: hdrBg, color: hdrText }}
+    onClick={toggleCollapsed}
+    aria-expanded={!collapsed}
+    aria-label={requiredLocalized(
+      l10n,
+      collapsed ? 'kds-toggle-card-aria-collapsed' : 'kds-toggle-card-aria',
+      { number: order.display_number ?? 0 },
+    )}
+    data-testid={`kds-order-card-${order.display_number ?? order.id}-header`}
+  >
+    <span className="kds-card-header-icon" aria-hidden="true">
+      {order.table_number ? DINE_ICON : TAKEAWAY_ICON}
+    </span>
+    <span className="kds-card-header-left">
+      <span className="kds-card-header-row">
+        {showOrderId && <span className="order-no">#{order.display_number}</span>}
+        {showTableNumber && order.table_number && (
+          <span className="kds-ticket-table">{order.table_number}</span>
+        )}
+        {order.priority && (
+          <span className="kds-rush-badge">
+            <Localized id="kds-rush-badge">RUSH</Localized>
+          </span>
+        )}
+      </span>
+    </span>
+    <span className="kds-card-header-right">
+      <span className="kds-card-header-meta">
+        <KdsTimerBadge level={level} urgent={urgent} display={display} />
+        <span className={`status status--${order.status}`}>
+          {requiredLocalized(l10n, `kds-${order.status}`)}
+        </span>
+      </span>
+    </span>
+      </button>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function KdsTicketBody({ order, l10n, courseGroups, collapsedCats, toggleCategoryCollapsed, courseLabel, handleAdvanceItem, lineItemsLoading }: {
+  order: KdsOrder;
+  l10n: KdsTicketL10n;
+  courseGroups: ReturnType<typeof groupByCourse> | null;
+  collapsedCats: Set<string>;
+  toggleCategoryCollapsed: (key: string) => (e: React.MouseEvent) => void;
+  courseLabel: (course: string | null) => string;
+  handleAdvanceItem: ((item: KdsLineItem) => void) | undefined;
+  lineItemsLoading: boolean;
+}) {
+  return (
+    <div className="kds-card-main">
+      {/* ── Course-grouped line items as categories ─────────── */}
+      {courseGroups ? (
+        courseGroups.map((group) => {
+          const key = group.course ?? '__other__';
+          const doneCount = group.items.filter(itemDone).length;
+          const allDone = doneCount === group.items.length;
+          const catCollapsed = collapsedCats.has(key);
+          return (
+            <div key={key} className="kds-category">
+              <button
+                className={`kds-category-header${allDone ? ' done' : ''}`}
+                onClick={toggleCategoryCollapsed(key)}
+                aria-expanded={!catCollapsed}
+                data-testid={`kds-order-card-${order.display_number ?? order.id}-cat-${key}`}
+              >
+                <span className="kds-cat-label">
+                  {doneCount}/{group.items.length} {courseLabel(group.course)}
+                </span>
+                <span className={`kds-cat-check${allDone ? ' done' : ''}`} aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ width: 10, height: 10 }}>
+                    <path d="M4 12.5l5 5L20 6.5" />
+                  </svg>
+                </span>
+              </button>
+              {!catCollapsed && group.items.map((item) => (
+                <KdsTicketLineItem
+                  key={item.id}
+                  item={item}
+                  testIdBase={order.display_number ?? order.id}
+                  receivedAt={order.received_at}
+                  onAdvanceItem={handleAdvanceItem}
+                />
+              ))}
+            </div>
+          );
+        })
+      ) : (
+        /* ── Fallback: flat items_summary (loading, old orders) ── */
+        <span className="kds-ticket-items">
+          {lineItemsLoading
+            ? requiredLocalized(l10n, 'kds-course-loading')
+            : order.items_summary}
+        </span>
+      )}
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function KdsTicketEditForm({ order, l10n, editing, inputRef, editSummary, setEditSummary, editCount, setEditCount, handleKeyDown, handleSaveEdit, handleCancelEdit }: {
+  order: KdsOrder;
+  l10n: KdsTicketL10n;
+  editing: boolean;
+  inputRef: { current: HTMLInputElement | null };
+  editSummary: string;
+  setEditSummary: (value: string) => void;
+  editCount: string;
+  setEditCount: (value: string) => void;
+  handleKeyDown: (e: React.KeyboardEvent) => void;
+  handleSaveEdit: () => void;
+  handleCancelEdit: () => void;
+}) {
+  return (
+    <>
+    {editing && (
+      <div
+        className="kds-ticket-edit"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === 'Escape') handleCancelEdit(); }}
+        role="presentation"
+        tabIndex={-1}
+      >
+        <input
+          ref={inputRef}
+          className="kds-ticket-edit-input"
+          type="text"
+          value={editSummary}
+          onChange={(e) => setEditSummary(e.target.value)}
+          onKeyDown={handleKeyDown}
+          aria-label={requiredLocalized(l10n, 'kds-edit-items-aria')}
+          data-testid={`kds-order-card-${order.display_number ?? order.id}-edit-input`}
+        />
+        <div className="kds-ticket-edit-row">
+          <label className="kds-ticket-edit-label">
+            <Localized id="kds-edit-count-label">Count</Localized>:
+            <input
+              className="kds-ticket-edit-count"
+              type="number"
+              min={1}
+              value={editCount}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (e.target.value === '' || (Number.isInteger(v) && v >= 1)) setEditCount(e.target.value);
+              }}
+              onKeyDown={handleKeyDown}
+              aria-label={requiredLocalized(l10n, 'kds-edit-count-aria')}
+              data-testid={`kds-order-card-${order.display_number ?? order.id}-edit-count`}
+            />
+          </label>
+          <div className="kds-ticket-edit-actions">
+            <button
+              className="kds-ticket-edit-save"
+              onClick={handleSaveEdit}
+              disabled={!editSummary.trim() || parseInt(editCount, 10) <= 0}
+              aria-label={requiredLocalized(l10n, 'kds-edit-save-aria')}
+            >
+              <Localized id="kds-edit-save">Save</Localized>
+            </button>
+            <button
+              className="kds-ticket-edit-cancel"
+              onClick={handleCancelEdit}
+              aria-label={requiredLocalized(l10n, 'kds-edit-cancel-aria')}
+            >
+              <Localized id="kds-edit-cancel">Cancel</Localized>
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function KdsTicketFooterActions({ order, l10n, editing, canAdvance, nextKey, colors, handleAdvance, advanceLabel, onSaveItems, startEditing, onAddItems }: {
+  order: KdsOrder;
+  l10n: KdsTicketL10n;
+  editing: boolean;
+  canAdvance: boolean;
+  nextKey: string | null;
+  colors: ReturnType<typeof useKdsCardColors>['colors'];
+  handleAdvance: () => void;
+  advanceLabel: string;
+  onSaveItems: KdsTicketCardProps['onSaveItems'];
+  startEditing: (e: React.MouseEvent) => void;
+  onAddItems: KdsTicketCardProps['onAddItems'];
+}) {
+  return (
+    <div className="kds-footer-actions">
+      {!editing && canAdvance && nextKey && (
+        <button
+          className="kds-status-btn"
+          style={{
+            // Ready orders get the green complete colour; anything
+            // still in progress stays amber (processing).
+            background: order.status === 'ready' ? colors.complete : colors.processing,
+            color: contrastText(order.status === 'ready' ? colors.complete : colors.processing),
+          }}
+          onClick={handleAdvance}
+          aria-label={`${advanceLabel} ${order.display_number ?? ''}`.trim()}
+          data-testid={`kds-order-card-${order.display_number ?? order.id}-status-advance`}
+        >
+          {advanceLabel}
+        </button>
+      )}
+      {onSaveItems && !editing && (
+        <button
+          className="kds-ticket-edit-btn"
+          onClick={startEditing}
+          aria-label={requiredLocalized(l10n, 'kds-edit-items-btn-aria')}
+          data-testid={`kds-order-card-${order.display_number ?? order.id}-edit-items`}
+        >
+          <Localized id="kds-edit-items-btn">Edit Items</Localized>
+        </button>
+      )}
+      {onAddItems && !editing && (
+        <button
+          className="kds-ticket-add-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAddItems(order.id);
+          }}
+          aria-label={requiredLocalized(l10n, 'kds-add-items-btn-aria')}
+          data-testid={`kds-order-card-${order.display_number ?? order.id}-add-items`}
+        >
+          <Localized id="kds-add-items-btn">Add Items</Localized>
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * KdsTicketCard renders a single KDS ticket with the design-language
  * prototype anatomy (see docs/specs/_active/tauri-ux-design-language-plan.md):
@@ -396,94 +652,33 @@ export const KdsTicketCard = memo(function KdsTicketCard({
       className={`kds-ticket kds-ticket--${level}${urgent ? ' kds-ticket--urgent' : ''}${selected ? ' kds-ticket--selected' : ''}${order.priority ? ' kds-ticket--rush' : ''}${isNew ? ' kds-ticket--new kds-card-spawn' : ''}${collapsed ? ' kds-card collapsed' : ''}`}
       data-testid={`kds-order-card-${order.display_number ?? order.id}`}
     >
-      {/* ── Card header — collapse toggle ─────────────────────────── */}
-      <button
-        className="kds-card-header"
-        style={{ background: hdrBg, color: hdrText }}
-        onClick={toggleCollapsed}
-        aria-expanded={!collapsed}
-        aria-label={requiredLocalized(
-          l10n,
-          collapsed ? 'kds-toggle-card-aria-collapsed' : 'kds-toggle-card-aria',
-          { number: order.display_number ?? 0 },
-        )}
-        data-testid={`kds-order-card-${order.display_number ?? order.id}-header`}
-      >
-        <span className="kds-card-header-icon" aria-hidden="true">
-          {order.table_number ? DINE_ICON : TAKEAWAY_ICON}
-        </span>
-        <span className="kds-card-header-left">
-          <span className="kds-card-header-row">
-            {showOrderId && <span className="order-no">#{order.display_number}</span>}
-            {showTableNumber && order.table_number && (
-              <span className="kds-ticket-table">{order.table_number}</span>
-            )}
-            {order.priority && (
-              <span className="kds-rush-badge">
-                <Localized id="kds-rush-badge">RUSH</Localized>
-              </span>
-            )}
-          </span>
-        </span>
-        <span className="kds-card-header-right">
-          <span className="kds-card-header-meta">
-            <KdsTimerBadge level={level} urgent={urgent} display={display} />
-            <span className={`status status--${order.status}`}>
-              {requiredLocalized(l10n, `kds-${order.status}`)}
-            </span>
-          </span>
-        </span>
-      </button>
+      <KdsTicketHeader
+        order={order}
+        l10n={l10n}
+        collapsed={collapsed}
+        toggleCollapsed={toggleCollapsed}
+        hdrBg={hdrBg}
+        hdrText={hdrText}
+        showOrderId={showOrderId}
+        showTableNumber={showTableNumber}
+        level={level}
+        urgent={urgent}
+        display={display}
+      />
 
       {/* ── Collapsible body ──────────────────────────────────────── */}
       <div className="kds-card-collapsible">
         <div className="kds-card-collapsible-inner">
-          <div className="kds-card-main">
-            {/* ── Course-grouped line items as categories ─────────── */}
-            {courseGroups ? (
-              courseGroups.map((group) => {
-                const key = group.course ?? '__other__';
-                const doneCount = group.items.filter(itemDone).length;
-                const allDone = doneCount === group.items.length;
-                const catCollapsed = collapsedCats.has(key);
-                return (
-                  <div key={key} className="kds-category">
-                    <button
-                      className={`kds-category-header${allDone ? ' done' : ''}`}
-                      onClick={toggleCategoryCollapsed(key)}
-                      aria-expanded={!catCollapsed}
-                      data-testid={`kds-order-card-${order.display_number ?? order.id}-cat-${key}`}
-                    >
-                      <span className="kds-cat-label">
-                        {doneCount}/{group.items.length} {courseLabel(group.course)}
-                      </span>
-                      <span className={`kds-cat-check${allDone ? ' done' : ''}`} aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" style={{ width: 10, height: 10 }}>
-                          <path d="M4 12.5l5 5L20 6.5" />
-                        </svg>
-                      </span>
-                    </button>
-                    {!catCollapsed && group.items.map((item) => (
-                      <KdsTicketLineItem
-                        key={item.id}
-                        item={item}
-                        testIdBase={order.display_number ?? order.id}
-                        receivedAt={order.received_at}
-                        onAdvanceItem={handleAdvanceItem}
-                      />
-                    ))}
-                  </div>
-                );
-              })
-            ) : (
-              /* ── Fallback: flat items_summary (loading, old orders) ── */
-              <span className="kds-ticket-items">
-                {lineItemsLoading
-                  ? requiredLocalized(l10n, 'kds-course-loading')
-                  : order.items_summary}
-              </span>
-            )}
-          </div>
+          <KdsTicketBody
+            order={order}
+            l10n={l10n}
+            courseGroups={courseGroups}
+            collapsedCats={collapsedCats}
+            toggleCategoryCollapsed={toggleCategoryCollapsed}
+            courseLabel={courseLabel}
+            handleAdvanceItem={handleAdvanceItem}
+            lineItemsLoading={lineItemsLoading}
+          />
 
           {/* ── Card footer: notes + actions ──────────────────────── */}
           <div className="kds-card-footer">
@@ -491,103 +686,33 @@ export const KdsTicketCard = memo(function KdsTicketCard({
               <span className="kds-ticket-notes">{order.notes}</span>
             )}
 
-            {editing && (
-              <div
-                className="kds-ticket-edit"
-                onClick={(e) => e.stopPropagation()}
-                onKeyDown={(e) => { if (e.key === 'Escape') handleCancelEdit(); }}
-                role="presentation"
-                tabIndex={-1}
-              >
-                <input
-                  ref={inputRef}
-                  className="kds-ticket-edit-input"
-                  type="text"
-                  value={editSummary}
-                  onChange={(e) => setEditSummary(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  aria-label={requiredLocalized(l10n, 'kds-edit-items-aria')}
-                  data-testid={`kds-order-card-${order.display_number ?? order.id}-edit-input`}
-                />
-                <div className="kds-ticket-edit-row">
-                  <label className="kds-ticket-edit-label">
-                    <Localized id="kds-edit-count-label">Count</Localized>:
-                    <input
-                      className="kds-ticket-edit-count"
-                      type="number"
-                      min={1}
-                      value={editCount}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (e.target.value === '' || (Number.isInteger(v) && v >= 1)) setEditCount(e.target.value);
-                      }}
-                      onKeyDown={handleKeyDown}
-                      aria-label={requiredLocalized(l10n, 'kds-edit-count-aria')}
-                      data-testid={`kds-order-card-${order.display_number ?? order.id}-edit-count`}
-                    />
-                  </label>
-                  <div className="kds-ticket-edit-actions">
-                    <button
-                      className="kds-ticket-edit-save"
-                      onClick={handleSaveEdit}
-                      disabled={!editSummary.trim() || parseInt(editCount, 10) <= 0}
-                      aria-label={requiredLocalized(l10n, 'kds-edit-save-aria')}
-                    >
-                      <Localized id="kds-edit-save">Save</Localized>
-                    </button>
-                    <button
-                      className="kds-ticket-edit-cancel"
-                      onClick={handleCancelEdit}
-                      aria-label={requiredLocalized(l10n, 'kds-edit-cancel-aria')}
-                    >
-                      <Localized id="kds-edit-cancel">Cancel</Localized>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+            <KdsTicketEditForm
+              order={order}
+              l10n={l10n}
+              editing={editing}
+              inputRef={inputRef}
+              editSummary={editSummary}
+              setEditSummary={setEditSummary}
+              editCount={editCount}
+              setEditCount={setEditCount}
+              handleKeyDown={handleKeyDown}
+              handleSaveEdit={handleSaveEdit}
+              handleCancelEdit={handleCancelEdit}
+            />
 
-            <div className="kds-footer-actions">
-              {!editing && canAdvance && nextKey && (
-                <button
-                  className="kds-status-btn"
-                  style={{
-                    // Ready orders get the green complete colour; anything
-                    // still in progress stays amber (processing).
-                    background: order.status === 'ready' ? colors.complete : colors.processing,
-                    color: contrastText(order.status === 'ready' ? colors.complete : colors.processing),
-                  }}
-                  onClick={handleAdvance}
-                  aria-label={`${advanceLabel} ${order.display_number ?? ''}`.trim()}
-                  data-testid={`kds-order-card-${order.display_number ?? order.id}-status-advance`}
-                >
-                  {advanceLabel}
-                </button>
-              )}
-              {onSaveItems && !editing && (
-                <button
-                  className="kds-ticket-edit-btn"
-                  onClick={startEditing}
-                  aria-label={requiredLocalized(l10n, 'kds-edit-items-btn-aria')}
-                  data-testid={`kds-order-card-${order.display_number ?? order.id}-edit-items`}
-                >
-                  <Localized id="kds-edit-items-btn">Edit Items</Localized>
-                </button>
-              )}
-              {onAddItems && !editing && (
-                <button
-                  className="kds-ticket-add-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onAddItems(order.id);
-                  }}
-                  aria-label={requiredLocalized(l10n, 'kds-add-items-btn-aria')}
-                  data-testid={`kds-order-card-${order.display_number ?? order.id}-add-items`}
-                >
-                  <Localized id="kds-add-items-btn">Add Items</Localized>
-                </button>
-              )}
-            </div>
+            <KdsTicketFooterActions
+              order={order}
+              l10n={l10n}
+              editing={editing}
+              canAdvance={canAdvance}
+              nextKey={nextKey}
+              colors={colors}
+              handleAdvance={handleAdvance}
+              advanceLabel={advanceLabel}
+              onSaveItems={onSaveItems}
+              startEditing={startEditing}
+              onAddItems={onAddItems}
+            />
 
             <span className="kds-ticket-count">
               <Localized id="kds-items" vars={{ count: order.item_count }}>

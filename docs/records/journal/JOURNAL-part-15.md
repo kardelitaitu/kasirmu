@@ -1650,6 +1650,24 @@ HEAD 0f649fda7 (changelog + release-workflow gate since c5aa25980; neither touch
 **Test counts:** bridge terminals 77, kds 100; core audit 148+17, loyalty 84+1 pre-existing stale reversal test (owning-lane ruling), payout 39; desktop_link 19, products 14, subscription 17; mobile nextest regional/desktop_link 27; Go Renew pass, vet/gofmt clean; qris-core notification 39. Scoped only, no llvm-cov under load, no floor proposal.
 **Remaining risks:** Gradle/Android compile unverified for the Kotlin parser (no SDK); verify-agents-mirrors self-test red on committed docs/CI drift (docs lane); LanPeers synchronous latch owed; bridge local open/lock copies remain in inventory/sync/pos/receipt_format.
 
+## 2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)
+
+**Problem:** Coverage Floors shards 1, 5 and 6 of PR #189 run 52912969684 each failed on one test, before any floor grading: `desktop_command_census_matches_pin` (the `ledger` module gates permissions on disk but was not in the pinned census: 8 gate calls, keys SETTINGS_EDIT/SETTINGS_READ), `drift_pin_registration_floor_is_met` (the handler list registers 522 commands, the floor said 514), and `tablet_command_census_matches_pin` (tablet `receipt_format` pinned 2/SETTINGS_EDIT against source 0, and tablet `ledger` absent from the pinned census). The eight additions are `37c04998f` ("feat(bridge): expose ledger settings and statements over ipc", 2026-12-31), registered on both shells:
+
+- `commands::ledger::list_ledger_accounts_scoped` (SETTINGS_READ)
+- `commands::ledger::seed_ledger_chart_scoped` (SETTINGS_EDIT)
+- `commands::ledger::list_ledger_mappings_scoped` (SETTINGS_READ)
+- `commands::ledger::upsert_ledger_mapping_scoped` (SETTINGS_EDIT)
+- `commands::ledger::set_ledger_mapping_active_scoped` (SETTINGS_EDIT)
+- `commands::ledger::get_ledger_trial_balance_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_income_statement_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_balance_sheet_scoped` (SETTINGS_READ)
+
+All eight arrived already gated in `kasirmu_bridge::ledger`, so they moved no debt row — which is exactly the blind spot the floor and census exist for. The tablet `receipt_format` drift is `b3b597bae` delegating the tablet bodies to `kasirmu_bridge::receipt_format`: the gates moved to the bridge (pinned under the desktop row, 6 calls), they did not disappear.
+**Solution:** raised `REGISTERED_FLOOR` 514 -> 522 with a dated doc paragraph naming all eight; regenerated the generated debt ledger in the same pass (`REGISTERED_TOTAL` 497 -> 522, debt rows unchanged) because 522 - 497 exceeds `REGISTERED_SLACK`; pinned desktop census `ledger` at (8, SETTINGS_EDIT/SETTINGS_READ), tablet `ledger` at (0, &[]) and tablet `receipt_format` at (0, &[]), each with its provenance comment. Raising the floor records what landed; it does not approve it. No coverage floor was lowered and no production code changed.
+The tablet registration floor was the same drift one shell over and no shard had reached it yet (fail-fast cancelled first): measured red locally at 436 registered against `REGISTERED_FLOOR` 428 in `apps/mobile-tauri/src/commands/registration_gate_tests.rs`, exactly the eight ledger doors. Pre-cleared in the same pass: floor 428 -> 436 with a dated history paragraph naming all eight, generated ledger regenerated (`REGISTERED_TOTAL` 428 -> 436, 50 debt rows unchanged).
+**Commits:** none yet — edit-only repair in the pr-189-reconcile worktree, awaiting the parent lane's pathspec commit.
+
 ## 2026-12-31 — Coding Agent #1 rotation 13:46 WIB: shell banking, enterprise mint refusal
 
 **Problem:** Gate-debt ledgers re-derived live are all-justified (desktop 55 = 39 no-session + 16 session-only; mobile 50/436 = 37 + 13), so no honest gating remained without contradicting census rulings (customers both-shells ruling still owed). Test-only adapters still shipped in production in both shells. In the Go license server, every enterprise-code mint field was optional, so misspelled/null/whitespace/unknown fields decoded to zero and minted a random bearer code for a 30-day Enterprise trial nobody described (8 malformed bodies minted 8 codes pre-fix).
@@ -1859,3 +1877,13 @@ Docs commits 2c64096cf (desktop cites), 0539d8e2b (mobile image LRU/store-read),
 - Fuzz residue triaged (read-only): two coherent Dec 30 test-only slices adopt-with-tests — lua_parse sandbox probes +294 lines with 31 corpus seeds mirroring probes 1:1 (padding residues verified), restore_candidate oracle +126 lines with 9 intent-to-add corpus seeds; each needs one corpus replay + one sabotage before commit, no ceiling impact. Six crash-* root files are provably stale: byte-identical to already-committed corpus seeds, mtimes before seed commits (pre-land sabotage artifacts) — discard recommended, nothing deleted by this lane. Register FUZZ-NIGHTLY-CI-01 stays open; adoption does not close it.
 - Next: 1 ledger lane lands period slice with extraction or attributed ceiling raise >=25533, then this lane lands parked 5 commits immediately 2 fuzz adoption replays (lua 32 files, restore 10 files) once commits can land 3 tax P2 hardening as filler only; rulings dangling plugin script, giftcard note scrub, dup service ids, staff last-owner, topology identical-row receipt.
 - Correction 19:37 WIB: HEAD moved to b7f97ac5c (468b6a03a + b7f97ac5c, docs-only ledger/updater entries from another lane) during journal append; dirty 103. Gates re-run unchanged: bridge +139, core +167. Parked 18:38 diffs unaffected.
+
+## 2026-12-31 — Registration floors 522 -> 525 / 436 -> 439 and gate census ledger 8 -> 11 (journal doors, PR #191 merge)
+
+**Problem:** PR #191 CI run 52966736626 failed `drift_pin_registration_floor_is_met` (desktop handler list registers 525, floor said 522) and `desktop_command_census_matches_pin`. Root cause is the merge of two pins that each described only one parent: the branch parent `6d7565d5c` registered three journal doors in `ae5de1a1c` without raising either floor (desktop 514, tablet 436), while main `327927e9b` had raised the desktop floor 514 -> 522 for the eight general-ledger doors and pinned the census `ledger` row at 8. The merged tree registers 525 desktop / 439 tablet commands; no registration was dropped in merge resolution (handler lists compared against merge-base and both parents: main adds nothing over the base list, the branch adds exactly the three doors below, the merge carries all three).
+
+- `commands::ledger::list_ledger_journals_scoped` (SETTINGS_READ)
+- `commands::ledger::get_ledger_journal_scoped` (SETTINGS_READ)
+- `commands::ledger::reverse_ledger_journal_scoped` (SETTINGS_EDIT)
+
+**Solution:** all three arrived already gated in `kasirmu_bridge::ledger`, so no debt row moved. Raised desktop `REGISTERED_FLOOR` 522 -> 525 and tablet 436 -> 439, each with a dated doc paragraph naming the three; regenerated both generated debt ledgers in the same pass (`REGISTERED_TOTAL` 522 -> 525 and 436 -> 439, debt rows unchanged; the tablet floor must equal its ledger total); desktop census `ledger` pin 8 -> 11 with keys unchanged (tablet row stays 0, its census has no bridge root). Raising the floors records what landed; it does not approve it. No floor was lowered and no production code changed.

@@ -393,7 +393,7 @@ fn old_schema_discover_still_deserializes() {
     let probe: OldDiscoverProbe = serde_json::from_str(line).unwrap();
     assert_eq!(probe.op, "discover");
     assert!(!probe.want_queue);
-    assert!(probe.station_ids.is_empty());
+    assert_eq!(probe.station_ids, [] as [std::string::String; 0]);
     assert!(probe.device_id.is_none());
 }
 
@@ -792,7 +792,7 @@ fn snapshot_order(id: &str) -> KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: None,
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     }
@@ -804,8 +804,8 @@ fn snapshot_order(id: &str) -> KdsOrder {
 /// a pure legacy discover.
 #[test]
 fn an_empty_device_id_is_no_identity() {
-    assert!(subscription_from_wire(vec![], Some(String::new())).is_none());
-    let scoped = subscription_from_wire(vec!["grill".into()], Some(String::new()))
+    assert!(subscription_from_wire(vec![], Some(String::default())).is_none());
+    let scoped = subscription_from_wire(vec!["grill".into()], Some(String::default()))
         .expect("stations still scope the peer");
     assert_eq!(scoped.device_id, None);
     assert_eq!(scoped.station_ids, vec!["grill".to_string()]);
@@ -851,7 +851,7 @@ fn padded_or_control_station_ids_are_dropped_not_trimmed() {
             " grill".into(),
             "fry\u{7}".into(),
             "grill".into(),
-            String::new(),
+            String::default(),
             "  ".into(),
             "fry station".into(),
             "fry".into(),
@@ -885,7 +885,7 @@ fn a_refinement_with_empty_device_id_keeps_the_hello_identity() {
         station_ids: vec!["grill".into()],
     };
     let discover = PeerSubscription {
-        device_id: Some(String::new()),
+        device_id: Some(String::default()),
         station_ids: vec!["grill".into()],
     };
     let merged = merge_refined_subscription(Some(hello), Some(discover)).unwrap();

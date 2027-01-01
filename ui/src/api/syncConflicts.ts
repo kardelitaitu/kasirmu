@@ -57,6 +57,7 @@ export function asSeverity(value: string | null | undefined): ConflictSeverity {
 }
 
 /** List the current store's conflicts, newest first. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function listSyncConflictsScoped(
   sessionToken: string,
   args: ListSyncConflictsArgs = {},
@@ -65,6 +66,7 @@ export function listSyncConflictsScoped(
 }
 
 /** Record a manager's decision on a conflict. Returns `false` when the row was not open. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function resolveSyncConflictScoped(
   sessionToken: string,
   args: ResolveSyncConflictArgs,

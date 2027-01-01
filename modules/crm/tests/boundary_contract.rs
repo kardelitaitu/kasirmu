@@ -170,7 +170,7 @@ fn customer_serializes_exact_wire_field_names() {
         loyalty_points: 7,
         total_spent_minor: 8900,
         currency: "IDR".into(),
-        notes: String::new(),
+        notes: String::default(),
         created_at: "2025-01-02T03:04:05.000Z".into(),
         updated_at: "2025-01-02T03:04:05.000Z".into(),
     };

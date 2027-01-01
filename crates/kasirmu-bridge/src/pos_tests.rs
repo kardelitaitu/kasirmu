@@ -218,7 +218,7 @@ fn set_cart_discount_args_debug() {
 fn start_sale_args_default_currency() {
     let json = r#"{}"#;
     let args: StartSaleArgs = serde_json::from_str(json).unwrap();
-    assert!(args.currency.is_empty());
+    assert_eq!(args.currency, "");
 }
 
 #[test]
@@ -640,7 +640,10 @@ fn runtime_plan_selects_stock_target_for_pos_source() {
         runtime_stock_target_instances(&plan, "pos-main"),
         vec!["warehouse-main"]
     );
-    assert!(runtime_stock_target_instances(&plan, "other-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "other-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -673,7 +676,10 @@ fn runtime_plan_does_not_treat_operation_feed_to_kds_as_stock() {
             "target_node_kind": "workspace"
         }]
     });
-    assert!(runtime_stock_target_instances(&plan, "restaurant-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "restaurant-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -769,8 +775,8 @@ fn scoped_bridge_typed(
     // instance must exist wherever the session claims it.
     //
     // Seeded into the STORE db, not the global one: `start_sale_scoped` takes its
-    // connection from `ctx.resolve_store(token)` (`pos/cart.rs:126`) and resolves the
-    // location against THAT (`:157`), while `with_conn` above supplies the global
+    // connection from `ctx.resolve_store(token)` (`pos/cart.rs:122`) and resolves the
+    // location against THAT (`:158`), while `with_conn` above supplies the global
     // identity db. Seeding into the global connection is the obvious-looking mistake
     // here and it does not work — measured: the assertion still failed with the row
     // present in the wrong database.
@@ -1888,7 +1894,7 @@ async fn stale_attempt_id_on_a_different_cart_settles_a_new_sale() {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -2080,7 +2086,7 @@ fn replay_guard_bridge() -> crate::testing::TestBridge {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -3186,7 +3192,7 @@ fn plugin_gate_bridge(
         let db = store_conn.lock().unwrap();
         db.execute_batch(
             // The session below names `plugin-instance`, which the cart-start door
-            // resolves to choose the deduction location (`pos/cart.rs:126,157`).
+            // resolves to choose the deduction location (`pos/cart.rs:122,158`).
             // Nothing seeded it, so these tests passed only while that door swallowed
             // the `NotFound` and substituted the canonical default. It now PROPAGATES.
             // The binding targets the SAME location the stock row below uses, so the
@@ -3482,7 +3488,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
 #[tokio::test]
 async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_honour_it() {
     // PLG-LINETARGET-01, the silent half. The guide advertises
-    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:187), but
+    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:236), but
     // the sale model has no per-line discount field anywhere — sales carries
     // one discount_percent/discount_label pair (foundation/src/sales.rs:226-227)
     // — so the checkout applied the drained percent to the WHOLE basket. A
@@ -5994,11 +6000,7 @@ async fn s20d_add_line_without_deduction_lock_refused() {
         matches!(err, BridgeError::Invalid(ref m) if m.contains("deduction location lock")),
         "got {err:?}"
     );
-    assert!(
-        load_cart(&bridge, "s20d-no-lock", &cart_id)
-            .lines()
-            .is_empty()
-    );
+    assert_eq!(load_cart(&bridge, "s20d-no-lock", &cart_id).lines(), []);
 }
 
 #[tokio::test]
@@ -6014,13 +6016,20 @@ async fn s20d_start_sale_invalid_stored_default_currency_refused() {
             .open_store("s20d-bad-default")
             .unwrap();
         let db = conn.lock().unwrap();
-        kasirmu_core::Settings::set_default_currency(&db, "NOT-A-CODE").unwrap();
+        // Seed the corrupt row directly: the typed setter now refuses
+        // malformed codes, so only a legacy/hand-edited row can hold one.
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('currency.default', 'NOT-A-CODE') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
     }
     let err = start_sale_scoped(
         &bridge.ctx(),
         "tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await
@@ -6312,15 +6321,42 @@ async fn s20d_compute_cart_tax_nonzero_exclusive_integer() {
 
 #[tokio::test]
 async fn s20d_override_price_extreme_minor_units() {
+    // The money ceiling (MONEY-BOUNDS) bounds the override door: one
+    // minor unit above it refuses and leaves the line untouched,
+    // while the ceiling itself is a legitimate extreme price that
+    // persists verbatim.
+    let cap = foundation::money::MAX_MINOR_UNITS;
     let bridge = owner_bridge("s20d-override-extreme");
     let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    let err = override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: cap + 1,
+        },
+    )
+    .await
+    .expect_err("an over-ceiling override price must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds the maximum")),
+        "expected the ceiling Invalid, got {err:?}"
+    );
+    let cart = load_cart(&bridge, "s20d-override-extreme", &cart_id);
+    assert_eq!(
+        cart.lines()[0].overridden_price.map(|m| m.minor_units),
+        None,
+        "the refused override leaves the line unoverridden"
+    );
+
     override_line_price_scoped(
         &bridge.ctx(),
         "tok",
         OverrideLinePriceScopedArgs {
             cart_id,
             line_id,
-            new_price_minor: i64::MAX,
+            new_price_minor: cap,
         },
     )
     .await
@@ -6328,13 +6364,13 @@ async fn s20d_override_price_extreme_minor_units() {
     let cart = load_cart(&bridge, "s20d-override-extreme", &cart_id);
     assert_eq!(
         cart.lines()[0].overridden_price.map(|m| m.minor_units),
-        Some(i64::MAX),
-        "the extreme price persists verbatim in minor units"
+        Some(cap),
+        "the ceiling price persists verbatim in minor units"
     );
     assert_eq!(
         cart.lines()[0].total().map(|m| m.minor_units),
-        Some(i64::MAX),
-        "qty 1 x i64::MAX is representable"
+        Some(cap),
+        "qty 1 x the ceiling is representable"
     );
 }
 
@@ -8029,13 +8065,17 @@ async fn s26c_preview_faults_refuse_instead_of_pricing_a_guess() {
 #[tokio::test]
 async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
     // A line total that overflows i64 has no payable: Invalid on
-    // both doors, never a wrapped or saturated total.
+    // both doors, never a wrapped or saturated total. The unit price
+    // sits AT the money ceiling (the most the wire doors accept), so
+    // the overflow is driven by quantity alone.
+    let cap = foundation::money::MAX_MINOR_UNITS;
+    let overflow_qty = i64::MAX / cap + 1;
     let bridge = owner_bridge("s26c-preview-overflow");
     let err = preview_promoted_total_from_lines_scoped(
         &bridge.ctx(),
         "tok",
         s26c_from_lines(
-            vec![s26c_preview_line("S26C-HUGE", 2, i64::MAX / 2 + 1, "USD")],
+            vec![s26c_preview_line("S26C-HUGE", overflow_qty, cap, "USD")],
             vec![],
         ),
     )
@@ -8049,8 +8089,8 @@ async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
     let mut cart = kasirmu_core::Cart::new(usd());
     cart.add_line(kasirmu_core::CartLine::new(
         Sku::new("S26C-HUGE"),
-        2,
-        price(i64::MAX / 2 + 1),
+        overflow_qty,
+        price(cap),
     ))
     .unwrap();
     let cart_id = cart.id();
@@ -8097,8 +8137,8 @@ async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
     let mut cart = kasirmu_core::Cart::new(usd());
     cart.add_line(kasirmu_core::CartLine::new(
         Sku::new("PLUGIN-COFFEE"),
-        2,
-        price(i64::MAX / 2 + 1),
+        overflow_qty,
+        price(cap),
     ))
     .unwrap();
     let cart_id = cart.id();
@@ -8971,13 +9011,17 @@ async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
     // A cart whose total overflows i64 cannot be priced; both doors
     // refuse Invalid instead of settling a wrapped total. The preview
     // pinned its own overflow arm (s26c); these are the checkout
-    // doors' Sale::from_cart refusals.
+    // doors' Sale::from_cart refusals. The unit price sits AT the
+    // money ceiling (the most the wire doors accept), so the
+    // overflow is driven by quantity alone.
+    let cap = foundation::money::MAX_MINOR_UNITS;
+    let overflow_qty = i64::MAX / cap + 1;
     let bridge = owner_bridge("s31e-overflow-main");
     let mut cart = kasirmu_core::Cart::new(usd());
     cart.add_line(kasirmu_core::CartLine::new(
         Sku::new("S31E-HUGE"),
-        2,
-        price(i64::MAX / 2 + 1),
+        overflow_qty,
+        price(cap),
     ))
     .unwrap();
     let cart_id = cart.id();
@@ -9001,8 +9045,8 @@ async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
     let bridge = owner_bridge("s31e-overflow-shortfall");
     let mut args = s25d_shortfall_args();
     args.lines[0].sku = "S31E-HUGE".into();
-    args.lines[0].qty = 2;
-    args.lines[0].unit_price_minor = i64::MAX / 2 + 1;
+    args.lines[0].qty = overflow_qty;
+    args.lines[0].unit_price_minor = cap;
     let err = complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", args)
         .await
         .expect_err("an overflowing basket must refuse the shortfall checkout");
@@ -9047,7 +9091,7 @@ async fn s33c_start_sale_empty_currency_without_a_store_default_falls_back_to_us
         &bridge.ctx(),
         "tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await
@@ -9073,7 +9117,7 @@ async fn s33c_start_sale_empty_currency_without_a_store_default_falls_back_to_us
         &bridge.ctx(),
         "tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await

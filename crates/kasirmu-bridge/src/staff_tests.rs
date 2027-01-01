@@ -131,7 +131,7 @@ fn complete_profile_args() -> ProfileArgs {
         monthly_take_home_minor: Some(5_000_000),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..ProfileArgs::default()
     }
 }
 
@@ -1740,7 +1740,7 @@ fn bootstrap_owner_creates_user_with_owner_role() {
     assert_eq!(result.session.display_name, "Store Owner");
     assert_eq!(result.session.role_name, "Owner");
     assert_eq!(result.session.role_id, "role-owner");
-    assert!(!result.session.user_id.is_empty());
+    assert_ne!(result.session.user_id, "");
 
     // Verify directly via Store.
     let store = Store::new(&conn);
@@ -2693,7 +2693,7 @@ async fn staff_door_permission_keys_owner_lists_registry_others_refused() {
         .expect("registry carries staff:read");
     assert_eq!(read.family, "staff");
     assert!(!read.sensitive);
-    assert!(!read.description.is_empty());
+    assert_ne!(read.description, "");
     let refund = keys
         .iter()
         .find(|k| k.key == REFUND_KEY)
@@ -2795,7 +2795,7 @@ fn staff_door_assignment_spec_accepts_org_default_and_location_pair() {
         workspaces_all: true,
         scope_type: Some(String::default()),
         scope_id: Some("   ".into()),
-        ..Default::default()
+        ..AssignmentArgs::default()
     })
     .expect("empty scope_type is the org-wide default");
     assert_eq!(org.scope_mode, ScopeMode::Global);
@@ -2808,7 +2808,7 @@ fn staff_door_assignment_spec_accepts_org_default_and_location_pair() {
         workspace_keys: vec!["pos".into()],
         scope_type: Some("location".into()),
         scope_id: Some("  loc-1  ".into()),
-        ..Default::default()
+        ..AssignmentArgs::default()
     })
     .expect("location with an id parses");
     assert_eq!(location.scope_mode, ScopeMode::Scoped);
@@ -2826,7 +2826,7 @@ fn staff_door_assignment_spec_refuses_mismatched_scope_pairs() {
                 scope_mode: "global".into(),
                 scope_type: Some("organization".into()),
                 scope_id: Some("loc-1".into()),
-                ..Default::default()
+                ..AssignmentArgs::default()
             },
             "must not carry a scope_id",
         ),
@@ -2835,7 +2835,7 @@ fn staff_door_assignment_spec_refuses_mismatched_scope_pairs() {
                 scope_mode: "scoped".into(),
                 scope_type: Some("legal_entity".into()),
                 scope_id: None,
-                ..Default::default()
+                ..AssignmentArgs::default()
             },
             "requires a scope_id",
         ),
@@ -2844,14 +2844,14 @@ fn staff_door_assignment_spec_refuses_mismatched_scope_pairs() {
                 scope_mode: "scoped".into(),
                 scope_type: Some("branch".into()),
                 scope_id: Some("b-1".into()),
-                ..Default::default()
+                ..AssignmentArgs::default()
             },
             "invalid scope_type",
         ),
         (
             AssignmentArgs {
                 scope_mode: "branch".into(),
-                ..Default::default()
+                ..AssignmentArgs::default()
             },
             "invalid scope_mode",
         ),
@@ -2914,7 +2914,7 @@ fn staff_door_profile_args_into_profile_defaults_text_slots() {
     let profile = ProfileArgs {
         phone: Some("+14155550123".into()),
         email: Some("fixture@example.com".into()),
-        ..Default::default()
+        ..ProfileArgs::default()
     }
     .into_profile();
     assert_eq!(profile.phone.as_deref(), Some("+14155550123"));
@@ -3147,7 +3147,7 @@ async fn staff_door_create_staff_validation_refuses_each_blank_field() {
     let mut bad_scope = base("newhire", "1234", "New Hire", "role-lite");
     bad_scope.assignment = Some(AssignmentArgs {
         scope_mode: "branch".into(),
-        ..Default::default()
+        ..AssignmentArgs::default()
     });
     let result = create_staff_scoped("owner-token".into(), bad_scope, &ctx).await;
     assert!(
@@ -3191,7 +3191,7 @@ async fn staff_door_update_staff_refuses_unknown_target_and_bad_scope() {
                 scope_mode: "scoped".into(),
                 scope_type: Some("organization".into()),
                 scope_id: Some("loc-1".into()),
-                ..Default::default()
+                ..AssignmentArgs::default()
             }),
         ),
         &ctx,

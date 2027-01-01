@@ -204,6 +204,7 @@ let mockEdcTerminals: MockEdcTerminalRow[] = [
   },
 ];
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function createPaymentHandlers(deps: PaymentDeps): Record<string, MockHandler> {
   const { unwrapArgs } = deps;
   return {

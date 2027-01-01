@@ -30,6 +30,10 @@ fn kds_queue_snapshot_guard(
     }
 }
 
+/// Reusable cached tickets by order id: line items and station routing.
+pub(crate) type ReusableKdsTickets =
+    std::collections::HashMap<String, (Vec<kasirmu_core::KdsLineItem>, Vec<String>)>;
+
 /// Classify the cached snapshot for a scoped refresh: tickets this
 /// session may reuse line items/routing from, and foreign tickets
 /// (another instance's target, another store's row) to carry over
@@ -49,10 +53,7 @@ pub(crate) fn scan_cached_kds_snapshot(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     session: Option<&kasirmu_core::session::SessionContext>,
     live_orders: &[kasirmu_core::KdsOrder],
-) -> (
-    std::collections::HashMap<String, (Vec<kasirmu_core::KdsLineItem>, Vec<String>)>,
-    Vec<crate::lan_server::KdsQueueTicket>,
-) {
+) -> (ReusableKdsTickets, Vec<crate::lan_server::KdsQueueTicket>) {
     if session.is_none() {
         return (std::collections::HashMap::new(), Vec::new());
     }

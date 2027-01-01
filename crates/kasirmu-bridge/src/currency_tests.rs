@@ -410,9 +410,48 @@ async fn slice9_currency_global_doors() {
         get_default_currency(&ctx).await.unwrap().as_deref(),
         Some("USD")
     );
-    // Legacy global door carries no code validation (scoped door does): pin truth.
-    set_default_currency(&ctx, "XX").await.unwrap();
+    // The global door now validates through the repository/platform
+    // typed setter, like the scoped door: a malformed code is refused
+    // as Validation and the previous default stays untouched.
+    let refused = set_default_currency(&ctx, "XX").await.unwrap_err();
+    assert!(
+        matches!(
+            &refused,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                message,
+            } if message.contains("code")
+        ),
+        "global door must refuse a malformed code as Validation: {refused:?}"
+    );
+    assert_eq!(
+        get_default_currency(&ctx).await.unwrap().as_deref(),
+        Some("USD"),
+        "a refused write must not replace the previous default"
+    );
+    // A corrupt row planted before validation (or by another writer)
+    // still reads back verbatim -- never silently re-denominated --
+    // and a valid set through the door heals it. Seed the row
+    // directly: the validating door above rightly refuses to create it.
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('currency.default', 'XX') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        get_default_currency(&ctx).await.unwrap().as_deref(),
+        Some("XX"),
+        "a corrupt stored default stays visible to caller validation"
+    );
     set_default_currency(&ctx, "USD").await.unwrap();
+    assert_eq!(
+        get_default_currency(&ctx).await.unwrap().as_deref(),
+        Some("USD")
+    );
     let made = create_exchange_rate(&ctx, &args("USD", "IDR", None))
         .await
         .unwrap();

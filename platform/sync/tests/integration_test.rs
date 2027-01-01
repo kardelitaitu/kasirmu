@@ -1647,7 +1647,7 @@ async fn anchor_expired_410_triggers_snapshot_recovery_and_advances_pull_anchor(
                             price_updated_at: None,
                             track_serial: false,
                             store_id: None,
-                            ..Default::default()
+                            ..SnapshotProduct::default()
                         }],
                         tax_rates: vec![SnapshotTaxRate {
                             id: "tax-snap-1".into(),
@@ -1661,7 +1661,7 @@ async fn anchor_expired_410_triggers_snapshot_recovery_and_advances_pull_anchor(
                             location_id: None,
                             effective_from: None,
                             effective_to: None,
-                            rounding_mode: String::new(),
+                            rounding_mode: String::default(),
                         }],
                         users: vec![SnapshotUser {
                             id: "user-snap-1".into(),

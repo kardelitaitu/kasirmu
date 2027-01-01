@@ -299,6 +299,98 @@ def load_json(path: Path, label: str) -> Any:
         raise ValueError(f"malformed {label}: {path}: {exc}") from exc
 
 
+def _mask_block_step(text: str, i: int, out: list[str]) -> tuple[int, bool]:
+    """One step inside a /* */ comment; returns (next i, still in block)."""
+    char = text[i]
+    nxt = text[i + 1] if i + 1 < len(text) else ""
+    if char == "*" and nxt == "/":
+        out.extend("  ")
+        return i + 2, False
+    out.append("\n" if char == "\n" else " ")
+    return i + 1, True
+
+
+def _mask_string_step(text: str, i: int, out: list[str],
+                      quote: str) -> tuple[int, str | None]:
+    """One step inside a quoted string; returns (next i, open quote or None)."""
+    char = text[i]
+    if char == "\\" and i + 1 < len(text):
+        # An escape pair. If the escaped character is a newline (a Rust
+        # string line-continuation, "abc\<newline>def"), emit a real
+        # newline for it: dropping it would shift every later line number
+        # by one, and the Rule 1 scanner reports line numbers. Two spaces
+        # elsewhere keeps offsets intact.
+        out.append("\n" if text[i + 1] == "\n" else " ")
+        out.append(" ")
+        return i + 2, quote
+    out.append("\n" if char == "\n" else " ")
+    return i + 1, None if char == quote else quote
+
+
+def _mask_quote_step(text: str, i: int, out: list[str]) -> int:
+    """A char literal ('a', '\\n', '"') or a lifetime ('a), from the quote.
+
+    Only a CLOSED char literal is a string-like region; a lifetime has no
+    closing quote and must not open one, or <'a> blanks the rest of the
+    file and any impl/label after it is never seen.
+    """
+    if i + 1 < len(text) and text[i + 1] == "\\" and i + 2 < len(text):
+        out.append(" ")
+        i += 1
+        # consume the escape and its closing quote if present
+        out.extend(" " * 2)
+        i += 2
+        if i < len(text) and text[i] == "'":
+            out.append(" ")
+            i += 1
+        return i
+    if i + 2 < len(text) and text[i + 2] == "'":
+        out.extend("   ")
+        return i + 3
+    out.append(" ")
+    return i + 1
+
+
+def _mask_raw_string_step(text: str, i: int, out: list[str]) -> int:
+    """An `r` that may open a raw string: r"..." or r#"..."# (r##"..."##).
+
+    The masker must consume a raw literal whole: without this branch the
+    quotes INSIDE it (r#"{"type":"kds."#) are read as ordinary string
+    delimiters, which closes and reopens the string an even or odd number
+    of times and can leave a later real impl blanked -- the kds_sync.rs
+    false-stale that motivated this branch. An `r` opening no raw string
+    is ordinary code and passes through.
+    """
+    hashes = 0
+    j = i + 1
+    while j < len(text) and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= len(text) or text[j] != '"':
+        out.append(text[i])
+        return i + 1
+    terminator = '"' + "#" * hashes
+    out.append(" ")
+    k = j + 1
+    while k < len(text) and not text.startswith(terminator, k):
+        out.append("\n" if text[k] == "\n" else " ")
+        k += 1
+    if k < len(text):
+        out.extend(" " * len(terminator))
+        k += len(terminator)
+    return k
+
+
+def _mask_line_comment_step(text: str, i: int, out: list[str]) -> int:
+    """A // comment through (not including) its newline, blanked."""
+    out.extend("  ")
+    i += 2
+    while i < len(text) and text[i] != "\n":
+        out.append(" ")
+        i += 1
+    return i
+
+
 def mask_comments_and_strings(text: str) -> str:
     """Blank comment and string contents while preserving offsets and newlines.
 
@@ -316,87 +408,19 @@ def mask_comments_and_strings(text: str) -> str:
         char = text[i]
         nxt = text[i + 1] if i + 1 < len(text) else ""
         if in_block:
-            if char == "*" and nxt == "/":
-                in_block = False
-                out.extend("  ")
-                i += 2
-            else:
-                out.append("\n" if char == "\n" else " ")
-                i += 1
-            continue
-        if in_string:
-            if char == "\\" and i + 1 < len(text):
-                # An escape pair. If the escaped character is a newline (a Rust
-                # string line-continuation, "abc\<newline>def"), emit a real
-                # newline for it: dropping it would shift every later line number
-                # by one, and the Rule 1 scanner reports line numbers. Two spaces
-                # elsewhere keeps offsets intact.
-                out.append("\n" if text[i + 1] == "\n" else " ")
-                out.append(" ")
-                i += 2
-                continue
-            if char == in_string:
-                in_string = None
-            out.append("\n" if char == "\n" else " ")
-            i += 1
-            continue
-        if char == "'":
-            # A char literal ('a', '\\n', '"') or a lifetime ('a). Only a
-            # CLOSED char literal is a string-like region; a lifetime has no
-            # closing quote and must not open one, or <'a> blanks the rest of
-            # the file and any impl/label after it is never seen.
-            if i + 1 < len(text) and text[i + 1] == "\\" and i + 2 < len(text):
-                out.append(" ")
-                i += 1
-                # consume the escape and its closing quote if present
-                out.extend(" " * 2)
-                i += 2
-                if i < len(text) and text[i] == "'":
-                    out.append(" ")
-                    i += 1
-                continue
-            if i + 2 < len(text) and text[i + 2] == "'":
-                out.extend("   ")
-                i += 3
-                continue
-            out.append(" ")
-            i += 1
+            i, in_block = _mask_block_step(text, i, out)
+        elif in_string:
+            i, in_string = _mask_string_step(text, i, out, in_string)
+        elif char == "'":
+            i = _mask_quote_step(text, i, out)
         elif char == "r" and nxt in ('"', "#"):
-            # A raw string: r"..." or r#"..."# (or r##"..."##). The masker
-            # must consume it whole: without this branch the quotes INSIDE a
-            # raw literal (r#"{"type":"kds."#) are read as ordinary string
-            # delimiters, which closes and reopens the string an even or odd
-            # number of times and can leave a later real impl blanked -- the
-            # kds_sync.rs false-stale that motivated this branch.
-            hashes = 0
-            j = i + 1
-            while j < len(text) and text[j] == "#":
-                hashes += 1
-                j += 1
-            if j < len(text) and text[j] == '"':
-                terminator = '"' + "#" * hashes
-                out.append(" ")
-                k = j + 1
-                while k < len(text) and not text.startswith(terminator, k):
-                    out.append("\n" if text[k] == "\n" else " ")
-                    k += 1
-                if k < len(text):
-                    out.extend(" " * len(terminator))
-                    k += len(terminator)
-                i = k
-                continue
-            out.append(char)
-            i += 1
+            i = _mask_raw_string_step(text, i, out)
         elif char in ('"', "`"):
             in_string = char
             out.append(" ")
             i += 1
         elif char == "/" and nxt == "/":
-            out.extend("  ")
-            i += 2
-            while i < len(text) and text[i] != "\n":
-                out.append(" ")
-                i += 1
+            i = _mask_line_comment_step(text, i, out)
         elif char == "/" and nxt == "*":
             in_block = True
             out.extend("  ")
@@ -405,6 +429,81 @@ def mask_comments_and_strings(text: str) -> str:
             out.append(char)
             i += 1
     return "".join(out)
+
+def _skip_line_comment(text: str, i: int) -> int:
+    """Index of the newline ending a // comment (or end of text)."""
+    n = len(text)
+    while i < n and text[i] != "\n":
+        i += 1
+    return i
+
+
+def _skip_block_comment(text: str, i: int, line: int) -> tuple[int, int]:
+    """(index past */, line) for a /* */ comment starting at i."""
+    n = len(text)
+    i += 2
+    while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
+        if text[i] == "\n":
+            line += 1
+        i += 1
+    return i + 2, line
+
+
+def _raw_literal_at(text: str, i: int, line: int,
+                    literals: list[tuple[str, int]]) -> tuple[int, int]:
+    """An `r` that may open a raw literal; appends its body when it does."""
+    n = len(text)
+    j = i + 1
+    hashes = 0
+    while j < n and text[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or text[j] != '"':
+        return i + 1, line
+    body_start = j + 1
+    close = '"' + "#" * hashes
+    end = text.find(close, body_start)
+    if end == -1:
+        end = n
+    literals.append((text[body_start:end], line))
+    return end + len(close), line + text[i:end].count("\n")
+
+
+def _skip_char_literal(text: str, i: int) -> int:
+    """Past a char literal ('a', '\\n', '"') or a lifetime ('a), from the quote.
+
+    A '"' inside a char literal must NOT open a string, or
+    trim_matches('"') merges the next real literal into this one (the bug
+    that made "sale" leak out of prose). Skip the enclosed character and
+    its closing quote when one is present; a lifetime or lone quote
+    consumes just the apostrophe.
+    """
+    n = len(text)
+    if i + 1 < n and text[i + 1] == "\\" and i + 2 < n:
+        i += 3
+        if i < n and text[i] == "'":
+            i += 1
+        return i
+    if i + 2 < n and text[i + 2] == "'":
+        return i + 3
+    return i + 1
+
+
+def _quoted_literal_at(text: str, i: int, line: int,
+                       literals: list[tuple[str, int]]) -> tuple[int, int]:
+    """A normal double-quoted literal at i; appends (body, start line)."""
+    n = len(text)
+    body_start = i + 1
+    j = body_start
+    while j < n:
+        if text[j] == "\\" and j + 1 < n:
+            j += 2
+            continue
+        if text[j] == '"':
+            break
+        j += 1
+    literals.append((text[body_start:j], line))
+    return j + 1, line + text[i:j].count("\n")
 
 
 def sql_literals(text: str) -> list[tuple[str, int]]:
@@ -435,71 +534,20 @@ def sql_literals(text: str) -> list[tuple[str, int]]:
         if char == "\n":
             line += 1
             i += 1
-            continue
-        if char == "/" and nxt == "/":
-            while i < n and text[i] != "\n":
-                i += 1
-            continue
-        if char == "/" and nxt == "*":
-            i += 2
-            while i < n and not (text[i] == "*" and i + 1 < n and text[i + 1] == "/"):
-                if text[i] == "\n":
-                    line += 1
-                i += 1
-            i += 2
-            continue
-        # Raw string: r", r#", r##" ...
-        if char == "r" and (nxt == '"' or nxt == "#"):
-            j = i + 1
-            hashes = 0
-            while j < n and text[j] == "#":
-                hashes += 1
-                j += 1
-            if j < n and text[j] == '"':
-                body_start = j + 1
-                close = '"' + "#" * hashes
-                end = text.find(close, body_start)
-                if end == -1:
-                    end = n
-                body = text[body_start:end]
-                literals.append((body, line))
-                line += text[i:end].count("\n")
-                i = end + len(close)
-                continue
-        # Char literal or lifetime: 'a', '\\n', '"'. A '"' must NOT open a
-        # string, or trim_matches('"') merges the next real literal into this
-        # one (the bug that made "sale" leak out of prose). Skip the enclosed
-        # character and its closing quote when one is present.
-        if char == "'":
-            if i + 1 < n and text[i + 1] == "\\" and i + 2 < n:
-                i += 3
-                if i < n and text[i] == "'":
-                    i += 1
-                continue
-            if i + 2 < n and text[i + 2] == "'":
-                i += 3
-                continue
-            # A lifetime ('a) or a lone quote: consume just the apostrophe.
+        elif char == "/" and nxt == "/":
+            i = _skip_line_comment(text, i)
+        elif char == "/" and nxt == "*":
+            i, line = _skip_block_comment(text, i, line)
+        elif char == "r" and (nxt == '"' or nxt == "#"):
+            # Raw string: r", r#", r##" ... (or a plain `r` identifier).
+            i, line = _raw_literal_at(text, i, line, literals)
+        elif char == "'":
+            i = _skip_char_literal(text, i)
+        elif char == '"':
+            i, line = _quoted_literal_at(text, i, line, literals)
+        else:
             i += 1
-            continue
-        if char == '"':
-            body_start = i + 1
-            j = body_start
-            while j < n:
-                if text[j] == "\\" and j + 1 < n:
-                    j += 2
-                    continue
-                if text[j] == '"':
-                    break
-                j += 1
-            body = text[body_start:j]
-            literals.append((body, line))
-            line += text[i:j].count("\n")
-            i = j + 1
-            continue
-        i += 1
     return literals
-
 
 SQL_VERB_RE = re.compile(
     r"^\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH)\b", re.IGNORECASE
@@ -695,6 +743,28 @@ def handler_findings(root: Path, classifications: set[str], scope: dict[str, int
     return findings
 
 
+def _impl_block(code: str, match: re.Match) -> str:
+    """The impl block from the match to its matching close brace.
+
+    The handler_type override is scanned for inside this slice, so a
+    sibling impl's override is never read as this type's declaration.
+    """
+    depth = 0
+    i = match.end()
+    started = False
+    while i < len(code):
+        ch = code[i]
+        if ch == "{":
+            depth += 1
+            started = True
+        elif ch == "}":
+            depth -= 1
+            if started and depth == 0:
+                break
+        i += 1
+    return code[match.start():i + 1]
+
+
 def declared_handler_types(root: Path) -> dict[str, tuple[str, str, int, str]]:
     """type name -> (category, repo-relative path, line, raw variant) from the Rust.
 
@@ -721,23 +791,7 @@ def declared_handler_types(root: Path) -> dict[str, tuple[str, str, int, str]]:
             rel = relative_path(path, root)
             for match in EVENT_HANDLER_RE.finditer(code):
                 type_name = match.group(1)
-                # The impl block runs from the match to the matching close brace;
-                # scan that slice for the handler_type override.
-                depth = 0
-                i = match.end()
-                started = False
-                while i < len(code):
-                    ch = code[i]
-                    if ch == "{":
-                        depth += 1
-                        started = True
-                    elif ch == "}":
-                        depth -= 1
-                        if started and depth == 0:
-                            break
-                    i += 1
-                block = code[match.start():i + 1]
-                override = HANDLER_TYPE_RE.search(block)
+                override = HANDLER_TYPE_RE.search(_impl_block(code, match))
                 if override is None:
                     continue
                 variant = override.group(1)
@@ -980,6 +1034,49 @@ def census_rows(root: Path, entries: list[dict[str, Any]], scope: dict[str, int]
     ]
     return stale, retired, unclassified
 
+def _manifest_dependencies(manifest: Path) -> set[str] | None:
+    """The dependencies a module manifest declares; None when unreadable.
+
+    Manifest validity is another gate's subject, so a manifest this gate
+    cannot parse skips its module rather than failing Rule 3's report.
+    """
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None  # manifest validity is another gate's subject
+    dependencies = data.get("dependencies") if isinstance(data, dict) else None
+    if not isinstance(dependencies, list):
+        return set()
+    return {str(d) for d in dependencies}
+
+
+def _undeclared_edges_in_file(root: Path, path: Path, module: str,
+                              declared: set[str]) -> list[dict[str, Any]]:
+    """Undeclared cross-vertical edges named in one module source file."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"cannot read module source: {path}: {exc}") from exc
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for body, start_line in sql_literals(raw):
+        if not is_sql_literal(body):
+            continue
+        for match in SQL_TABLE_RE.finditer(body):
+            table = match.group(1).lower()
+            if table in SQL_CLAUSE_KEYWORDS:
+                continue
+            owner = TABLE_TO_MODULE.get(table)
+            if owner is None or owner == module:
+                continue
+            key = (relative_path(path, root), owner)
+            if key in seen or owner in declared:
+                continue
+            seen.add(key)
+            findings.append(make_finding("undeclared-dependency", key[0], f"{table} (owned by {owner}, not in dependencies)", start_line + body.count("\n", 0, match.start()), "note"))
+    return findings
+
+
 def dependency_findings(root: Path, scope: dict[str, int]) -> list[dict[str, Any]]:
     """Cross-vertical edges whose owning module is not declared (Rule 3)."""
     findings: list[dict[str, Any]] = []
@@ -988,42 +1085,19 @@ def dependency_findings(root: Path, scope: dict[str, int]) -> list[dict[str, Any
         return findings
     for manifest in sorted(modules_root.glob("*/manifest.json")):
         module = manifest.parent.name
-        try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue  # manifest validity is another gate's subject
-        dependencies = data.get("dependencies") if isinstance(data, dict) else None
-        if not isinstance(dependencies, list):
-            dependencies = []
-        declared = {str(d) for d in dependencies}
-        edges_module = 0
-        for path in production_sources(manifest.parent):
-            try:
-                raw = path.read_text(encoding="utf-8")
-            except OSError as exc:
-                raise ValueError(f"cannot read module source: {path}: {exc}") from exc
-            seen: set[tuple[str, str]] = set()
-            for body, start_line in sql_literals(raw):
-                if not is_sql_literal(body):
-                    continue
-                for match in SQL_TABLE_RE.finditer(body):
-                    table = match.group(1).lower()
-                    if table in SQL_CLAUSE_KEYWORDS:
-                        continue
-                    owner = TABLE_TO_MODULE.get(table)
-                    if owner is None or owner == module:
-                        continue
-                    key = (relative_path(path, root), owner)
-                    if key in seen or owner in declared:
-                        continue
-                    seen.add(key)
-                    edges_module += 1
-                    scope["undeclared_edges"] += 1
-                    findings.append(make_finding("undeclared-dependency", key[0], f"{table} (owned by {owner}, not in dependencies)", start_line + body.count("\n", 0, match.start()), "note"))
-        if edges_module:
+        declared = _manifest_dependencies(manifest)
+        if declared is None:
+            continue
+        edges = [
+            finding
+            for path in production_sources(manifest.parent)
+            for finding in _undeclared_edges_in_file(root, path, module, declared)
+        ]
+        findings.extend(edges)
+        scope["undeclared_edges"] += len(edges)
+        if edges:
             scope["modules_with_undeclared_edges"] += 1
     return findings
-
 
 RULE_REMEDIATION = {
     "cross-vertical-sql": "Route the read through kasirmu_core::db::reports, declare the dependency, or add a reasoned baseline entry.",
@@ -1314,6 +1388,95 @@ def emit_census(root: Path, entries: list[dict[str, Any]]) -> int:
     return 0
 
 
+def _shell_ladder_rungs_1_3(run, build, tmp) -> int | None:
+    """Rungs 1-3: cross-vertical SQL blocks, benign greens, unmarked blocks.
+
+    Returns the rung count, or None after printing the failed rung.
+    """
+    # rung 1 IS the killing rung: a cross-vertical table in fixture SQL
+    root = build(tmp, code="SQL")
+    rc, said = run(root, "--json")
+    if rc != 1 or '"blocking": 1' not in said \
+            or '"rule": "cross-vertical-sql"' not in said \
+            or "modules/inventory/src/repo.rs" not in said:
+        print("  x rung 1: a fixture cross-vertical read must fail rc 1 "
+              "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return None
+    # rung 2: one benign module file greens WITH its population named
+    root = build(tmp, code="BENIGN")
+    (root / "modules" / "inventory" / "src" / "repo.rs").write_text(
+        "pub fn ping() -> u32 { 7 }\n", encoding="utf-8", newline="\n")
+    rc, said = run(root)
+    if rc != 0 or "0 new blocking finding(s)" not in said \
+            or "[population examined: 1 module source file(s)" not in said:
+        print("  x rung 2: a benign fixture must green with its population "
+              "named (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return None
+    # rung 3: T3 -- a baseline entry alone no longer excuses a
+    # cross-vertical read. The entry (self-calibrated from the SAME
+    # extractor, so recorded debt and fresh finding share one key) matches,
+    # but without the in-code grant marker the finding BLOCKS as "unmarked"
+    # and the remediation names the marker, not the access.
+    root = build(tmp, code="SQL")
+    scope = new_scope()
+    findings = module_sql_findings(root, scope)
+    if not findings:
+        print("  x rung 3: extractor found no finding in its own fixture",
+              file=sys.stderr)
+        return None
+    entry = {"rule": findings[0]["rule"], "path": findings[0]["path"],
+             "target": findings[0]["target"],
+             "reason": "ladder fixture"}
+    root = build(tmp, code="SQL", baseline=[entry])
+    rc, said = run(root, "--json")
+    if rc != 1 or '"blocking": 1' not in said \
+            or '"baseline_status": "unmarked"' not in said \
+            or "Add an in-code grant marker" not in said:
+        print("  x rung 3: an unmarked read with a baseline entry must "
+              "block as unmarked (rc=%r said=%r)" % (rc, said[-240:]),
+              file=sys.stderr)
+        return None
+    return 3
+
+
+def _shell_ladder_rungs_4_6(run, build, tmp, handler_code: str) -> int | None:
+    """Rungs 4-6: unclassified handler, granted/strict, empty-tree floor.
+
+    Returns the rung count, or None after printing the failed rung.
+    """
+    # rung 4: Rule 2 -- an unclassified EventHandler impl blocks
+    root = build(tmp, handlers=[])
+    (root / "modules" / "inventory" / "src" / "events.rs").write_text(
+        handler_code, encoding="utf-8", newline="\n")
+    rc, said = run(root, "--json")
+    if rc != 1 or '"blocking": 1' not in said:
+        print("  x rung 4: an unclassified handler must block rc 1 "
+              "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return None
+    # rung 5: a granted cross-vertical read passes by default but --strict
+    # promotes the undeclared-dependency note to a verdict (Phase 4 P4.5)
+    root = build(tmp, code="SQL", grant=True)
+    rc, said = run(root, "--json")
+    if rc != 0 or '"blocking": 0' not in said:
+        print("  x rung 5a: a granted read must pass by default rc 0 "
+              "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return None
+    rc, said = run(root, "--json", "--strict")
+    if rc != 1 or '"blocking": 1' not in said:
+        print("  x rung 5b: --strict must promote the note to a verdict "
+              "rc 1 (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return None
+    # rung 6: scan()'s own floor -- an empty modules/ is refused rc 2,
+    # never a hollow green
+    root = build(tmp)
+    rc, said = run(root)
+    if rc != 2 or "nothing was graded" not in said:
+        print("  x rung 6: an empty modules/ must refuse rc 2 (rc=%r "
+              "said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        return None
+    return 3
+
+
 def shell_ladder() -> int:
     """r227: the root contract, graded on fixture trees through main(argv, root).
 
@@ -1369,93 +1532,21 @@ def shell_ladder() -> int:
     rung_n = iter(range(1000))
     shell = 0
     with tempfile.TemporaryDirectory() as tmp:
-        # rung 1 IS the killing rung: a cross-vertical table in fixture SQL
-        root = build(tmp, code="SQL")
-        rc, said = run(root, "--json")
-        if rc != 1 or '"blocking": 1' not in said \
-                or '"rule": "cross-vertical-sql"' not in said \
-                or "modules/inventory/src/repo.rs" not in said:
-            print("  x rung 1: a fixture cross-vertical read must fail rc 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        first = _shell_ladder_rungs_1_3(run, build, tmp)
+        if first is None:
             return 1
-        shell += 1
-        # rung 2: one benign module file greens WITH its population named
-        root = build(tmp, code="BENIGN")
-        (root / "modules" / "inventory" / "src" / "repo.rs").write_text(
-            "pub fn ping() -> u32 { 7 }\n", encoding="utf-8", newline="\n")
-        rc, said = run(root)
-        if rc != 0 or "0 new blocking finding(s)" not in said \
-                or "[population examined: 1 module source file(s)" not in said:
-            print("  x rung 2: a benign fixture must green with its population "
-                  "named (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
+        second = _shell_ladder_rungs_4_6(run, build, tmp, HANDLER_CODE)
+        if second is None:
             return 1
-        shell += 1
-        # rung 3: T3 -- a baseline entry alone no longer excuses a
-        # cross-vertical read. The entry (self-calibrated from the SAME
-        # extractor, so recorded debt and fresh finding share one key) matches,
-        # but without the in-code grant marker the finding BLOCKS as "unmarked"
-        # and the remediation names the marker, not the access.
-        root = build(tmp, code="SQL")
-        scope = new_scope()
-        findings = module_sql_findings(root, scope)
-        if not findings:
-            print("  x rung 3: extractor found no finding in its own fixture",
-                  file=sys.stderr)
-            return 1
-        entry = {"rule": findings[0]["rule"], "path": findings[0]["path"],
-                 "target": findings[0]["target"],
-                 "reason": "ladder fixture"}
-        root = build(tmp, code="SQL", baseline=[entry])
-        rc, said = run(root, "--json")
-        if rc != 1 or '"blocking": 1' not in said \
-                or '"baseline_status": "unmarked"' not in said \
-                or "Add an in-code grant marker" not in said:
-            print("  x rung 3: an unmarked read with a baseline entry must "
-                  "block as unmarked (rc=%r said=%r)" % (rc, said[-240:]),
-                  file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4: Rule 2 -- an unclassified EventHandler impl blocks
-        root = build(tmp, handlers=[])
-        (root / "modules" / "inventory" / "src" / "events.rs").write_text(
-            HANDLER_CODE, encoding="utf-8", newline="\n")
-        rc, said = run(root, "--json")
-        if rc != 1 or '"blocking": 1' not in said:
-            print("  x rung 4: an unclassified handler must block rc 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5: a granted cross-vertical read passes by default but --strict
-        # promotes the undeclared-dependency note to a verdict (Phase 4 P4.5)
-        root = build(tmp, code="SQL", grant=True)
-        rc, said = run(root, "--json")
-        if rc != 0 or '"blocking": 0' not in said:
-            print("  x rung 5a: a granted read must pass by default rc 0 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        rc, said = run(root, "--json", "--strict")
-        if rc != 1 or '"blocking": 1' not in said:
-            print("  x rung 5b: --strict must promote the note to a verdict "
-                  "rc 1 (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 6: scan()'s own floor -- an empty modules/ is refused rc 2,
-        # never a hollow green
-        root = build(tmp)
-        rc, said = run(root)
-        if rc != 2 or "nothing was graded" not in said:
-            print("  x rung 6: an empty modules/ must refuse rc 2 (rc=%r "
-                  "said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        shell = first + second
 
     print("NAMESPACE-GOVERNANCE SHELL LADDER OK (%d cases through argv and "
           "root, no repository file touched)" % shell)
     return 0
 
 
-def main(argv=None, root=None) -> int:
-    configure_streams()
+def _parse_args(argv):
+    """The command line, exactly as main() has always accepted it."""
     parser = argparse.ArgumentParser(description="Verify soft namespace-governance rules.")
     parser.add_argument("--report-only", action="store_true", help="Report findings but never fail. The printed line says NOT JUDGING.")
     parser.add_argument("--strict", action="store_true", help="Phase 4 P4.5: an undeclared dependency blocks instead of being informational.")
@@ -1473,19 +1564,48 @@ def main(argv=None, root=None) -> int:
     parser.add_argument("--emit-registry", action="store_true", help="Regenerate scripts/handler-classification.json from the Rust handler_type declarations.")
     parser.add_argument("--check", action="store_true", help="Fail when the committed registry drifts from the Rust handler_type declarations.")
     args = parser.parse_args(argv)
-    if args.self_test:
-        return self_test()
-    # r227: the r166 contract. argv is explicit; a root kwarg names the tree to
-    # grade from code and overrides --root exactly as --root overrides the
-    # default. None keeps today's behavior byte-for-byte. The tool already had
-    # --root and root-parameterized walkers -- the seam added here is
-    # callability, and the ladder proves the kwarg moves every walker together.
-    if root is not None:
-        root = Path(root).resolve()
-    else:
-        root = (args.root or Path(__file__).resolve().parents[2]).resolve()
-    baseline_path = (args.baseline_file or root / "scripts" / "namespace-governance-baseline.json").resolve()
-    classification_path = (args.classification_file or root / "scripts" / "handler-classification.json").resolve()
+    return args
+
+
+def _census_report(root: Path, classification_path: Path) -> int:
+    """--census: stale/retired registry rows and unclassified impls.
+
+    Report-only; always exit 0 unless the registry or the tree cannot be
+    read at all.
+    """
+    try:
+        entries = load_classification_entries(classification_path)
+    except (ValueError, OSError) as exc:
+        return fail(str(exc))
+    scope = new_scope()
+    if not (root / MODULE_SOURCE_ROOT).is_dir():
+        return fail(f"no production module source found under {root / MODULE_SOURCE_ROOT}: nothing was graded.")
+    stale, retired, unclassified = census_rows(root, entries, scope)
+    print(
+        f"verify-namespace-governance --census: {len(entries)} registry row(s), "
+        f"{len(stale)} stale, {len(retired)} retired, {len(unclassified)} unclassified "
+        f"[population: {len(production_handler_impls(root))} impl type(s) found; REPORT-ONLY, never fails]."
+    )
+    if stale:
+        print("\nStale registry rows (site no longer names the impl):")
+        for f in stale:
+            print(f"  [stale] {f['path']}:{f['line']} -> {f['target']}")
+    if retired:
+        print("\nRetired registry rows (type in no production file):")
+        for f in retired:
+            print(f"  [retired] {f['path']}:{f['line']} -> {f['target']}")
+    if unclassified:
+        print("\nUnclassified impls (no registry row):")
+        for f in unclassified:
+            print(f"  [unclassified] {f['path']}:{f['line']} -> {f['target']}")
+    return 0
+
+
+def _dispatch_mode(args, root: Path, classification_path: Path) -> int | None:
+    """Run a one-shot mode (--check-ownership, --census, ...), or None.
+
+    None means no mode flag was given and the default scan should run.
+    """
     if args.check_ownership:
         return check_ownership(root)
     if args.check_capabilities:
@@ -1505,32 +1625,13 @@ def main(argv=None, root=None) -> int:
             return fail(str(exc))
         return emit_census(root, entries)
     if args.census:
-        try:
-            entries = load_classification_entries(classification_path)
-        except (ValueError, OSError) as exc:
-            return fail(str(exc))
-        scope = new_scope()
-        if not (root / MODULE_SOURCE_ROOT).is_dir():
-            return fail(f"no production module source found under {root / MODULE_SOURCE_ROOT}: nothing was graded.")
-        stale, retired, unclassified = census_rows(root, entries, scope)
-        print(
-            f"verify-namespace-governance --census: {len(entries)} registry row(s), "
-            f"{len(stale)} stale, {len(retired)} retired, {len(unclassified)} unclassified "
-            f"[population: {len(production_handler_impls(root))} impl type(s) found; REPORT-ONLY, never fails]."
-        )
-        if stale:
-            print("\nStale registry rows (site no longer names the impl):")
-            for f in stale:
-                print(f"  [stale] {f['path']}:{f['line']} -> {f['target']}")
-        if retired:
-            print("\nRetired registry rows (type in no production file):")
-            for f in retired:
-                print(f"  [retired] {f['path']}:{f['line']} -> {f['target']}")
-        if unclassified:
-            print("\nUnclassified impls (no registry row):")
-            for f in unclassified:
-                print(f"  [unclassified] {f['path']}:{f['line']} -> {f['target']}")
-        return 0
+        return _census_report(root, classification_path)
+    return None
+
+
+def _scan_and_report(args, root: Path, baseline_path: Path,
+                     classification_path: Path) -> int:
+    """The default run: scan, report, and grade unless --report-only."""
     try:
         tracked, blocking, stale, notes, scope, classification_count = scan(root, baseline_path, classification_path, strict=args.strict)
     except (ValueError, OSError) as exc:
@@ -1550,6 +1651,28 @@ def main(argv=None, root=None) -> int:
     if args.report_only:
         return 0
     return 1 if blocking or stale else 0
+
+
+def main(argv=None, root=None) -> int:
+    configure_streams()
+    args = _parse_args(argv)
+    if args.self_test:
+        return self_test()
+    # r227: the r166 contract. argv is explicit; a root kwarg names the tree to
+    # grade from code and overrides --root exactly as --root overrides the
+    # default. None keeps today's behavior byte-for-byte. The tool already had
+    # --root and root-parameterized walkers -- the seam added here is
+    # callability, and the ladder proves the kwarg moves every walker together.
+    if root is not None:
+        root = Path(root).resolve()
+    else:
+        root = (args.root or Path(__file__).resolve().parents[2]).resolve()
+    baseline_path = (args.baseline_file or root / "scripts" / "namespace-governance-baseline.json").resolve()
+    classification_path = (args.classification_file or root / "scripts" / "handler-classification.json").resolve()
+    dispatched = _dispatch_mode(args, root, classification_path)
+    if dispatched is not None:
+        return dispatched
+    return _scan_and_report(args, root, baseline_path, classification_path)
 
 
 def render_table_owners(owners: dict[str, tuple[str, ...]]) -> str:
@@ -1690,99 +1813,157 @@ def emit_ownership(root: Path, script_path: Path) -> int:
     return 0
 
 
-def self_test() -> int:
-    """Mutation-test the pure classifiers this gate depends on."""
-    failures: list[str] = []
+def _self_test_ownership_and_render(check, failures: list[str]) -> None:
+    import tempfile
+    # Ownership-map single-source parity (plan \u00a77).
+    with tempfile.TemporaryDirectory() as tmp:
+        tr = Path(tmp)
+        (tr / "modules").mkdir()
+        (tr / "modules" / "ownership.json").write_text(
+            json.dumps({"owners": {"sales": ["sales", "sale_lines"]}}), encoding="utf-8"
+        )
+        check("load_ownership reads the source", load_ownership(tr),
+              {"sales": ("sales", "sale_lines")})
+        (tr / "modules" / "ownership.json").write_text(
+            json.dumps({"owners": {"sales": ["sales"], "b": ["sales"]}}), encoding="utf-8"
+        )
+        try:
+            load_ownership(tr)
+            failures.append("load_ownership should reject a table claimed twice")
+        except ValueError:
+            pass
+        (tr / "modules" / "ownership.json").write_text(
+            json.dumps({"owners": {}}), encoding="utf-8"
+        )
+        try:
+            load_ownership(tr)
+            failures.append("load_ownership should reject an empty owners map")
+        except ValueError:
+            pass
+    check("render_table_owners round-trips an empty module",
+          render_table_owners({"reporting": ()}).splitlines()[-2].strip(),
+          '"reporting": (),')
+    # The empty-module case above is the ONE branch that was already correct,
+    # which is why both bugs survived: nothing exercised a populated entry.
+    check("render_table_owners terminates a populated entry",
+          render_table_owners({"sales": ("sales", "payments")}).splitlines()[-2].strip(),
+          '"sales": ("sales", "payments"),')
+    check("render_table_owners keeps a one-element entry a tuple",
+          render_table_owners({"crm": ("customers",)}).splitlines()[-2].strip(),
+          '"crm": ("customers",),')
+    try:
+        compile(render_table_owners({"sales": ("sales", "payments"),
+                                     "crm": ("customers",),
+                                     "reporting": ()}),
+                "<rendered TABLE_OWNERS>", "exec")
+        rendered_compiles = True
+    except SyntaxError:
+        rendered_compiles = False
+    check("render_table_owners emits a literal Python can parse", rendered_compiles, True)
 
-    def check(name: str, got: Any, want: Any) -> None:
-        if got != want:
-            failures.append(f"{name}: got {got!r}, want {want!r}")
 
-    check("mask keeps code",
-          mask_comments_and_strings("SELECT * FROM sales").strip(),
-          "SELECT * FROM sales")
-    check("mask blanks a line comment",
-          mask_comments_and_strings("-- FROM customers\nX").splitlines()[1],
-          "X")
-    check("mask blanks a string literal",
-          SQL_TABLE_RE.findall(mask_comments_and_strings('let q = "FROM customers";')),
-          [])
-    check("sql_literals reads a table out of a string literal",
-          SQL_TABLE_RE.findall(" ".join(b for b, _ in sql_literals('let q = "SELECT 1 FROM sales";'))),
-          ["sales"])
-    check("sql_literals reports the literal's start line",
-          sql_literals('let a = 1;\nlet q = "FROM sales";')[0][1], 2)
-    check("sql_literals ignores a line comment naming a table",
-          sql_literals("// FROM customers\nlet q = 1;"), [])
-    check("sql_literals ignores a doc-comment block naming a table",
-          sql_literals("/* FROM customers */ let q = 1;"), [])
-    check("sql_literals keeps a single quote inside SQL as literal text",
-          SQL_TABLE_RE.findall(sql_literals("prepare(\"FROM sales WHERE status = 'completed'\")")[0][0]),
-          ["sales"])
-    check("sql_literals reads a raw string",
-          SQL_TABLE_RE.findall(sql_literals('let q = r#"FROM gift_cards"#;')[0][0]),
-          ["gift_cards"])
-    check("sql_literals reads a double-hash raw string",
-          SQL_TABLE_RE.findall(sql_literals('let q = r##"FROM sales"##;')[0][0]),
-          ["sales"])
-    check("sql_literals does not open on a char literal",
-          [b for b, _ in sql_literals("let c = 'x'; let s = \"ok\";")], ["ok"])
-    check("sql_literals does not merge literals across a char quote",
-          [b for b, _ in sql_literals("let a = s.trim_matches('\"'); let q = \"FROM sales\";")],
-          ["FROM sales"])
-    check("sql_literals skips a lifetime",
-          [b for b, _ in sql_literals("fn f<'a>(x: &'a str) { let q = \"FROM sales\"; }")],
-          ["FROM sales"])
-    check("is_sql_literal accepts a SELECT",
-          is_sql_literal("SELECT 1 FROM sales"), True)
-    check("is_sql_literal accepts an UPDATE",
-          is_sql_literal("UPDATE sales SET x = 1"), True)
-    check("is_sql_literal rejects prose that mentions a table",
-          is_sql_literal("failed to construct sale from cart"), False)
-    check("SQL clause keywords stay capturable but are filtered by the readers",
-          [t.lower() for t in SQL_TABLE_RE.findall("ON CONFLICT(key) DO UPDATE SET value = ?2")],
-          ["set"])
-    check("SQL_TABLE_RE names FROM/JOIN/UPDATE/DELETE targets",
-          SQL_TABLE_RE.findall("SELECT a FROM sales JOIN customers ON 1 UPDATE products SET x DELETE FROM gift_cards"),
-          ["sales", "customers", "products", "gift_cards"])
-    check("EVENT_HANDLER_RE names the implementing type",
-          EVENT_HANDLER_RE.findall("impl EventHandler<SaleCompleted> for SaleSyncEnqueuer {"),
-          ["SaleSyncEnqueuer"])
-    check("ownership lookup resolves an owned table",
-          TABLE_TO_MODULE.get("gift_cards"), "giftcards")
-    check("ownership lookup returns None for an unmodelled table",
-          TABLE_TO_MODULE.get("migrations"), None)
-    check("test file suffix is skipped",
-          is_production_source(Path("modules/x/src/handlers_tests.rs")), False)
-    check("a file named tests.rs is skipped",
-          is_production_source(Path("platform/kernel/src/kernel/tests.rs")), False)
-    check("mask does not let a lifetime swallow the file",
-          "impl EventHandler<SaleCompleted> for X" in
-          mask_comments_and_strings("fn f<'a>(x: &'a str) -> &'a str { x }\nimpl EventHandler<SaleCompleted> for X {}"),
-          True)
-    check("mask blanks a char literal",
-          mask_comments_and_strings("let c = 'x'; OK").strip(), "let c =    ; OK")
-    check("EVENT_HANDLER_RE rejects a qualified path target",
-          EVENT_HANDLER_RE.findall("impl EventHandler<TestBusEvent> for std::sync::Arc<BusHandler> {"),
-          [])
-    check("EVENT_HANDLER_RE accepts a bare target",
-          EVENT_HANDLER_RE.findall("impl EventHandler<SaleCompleted> for SaleSyncEnqueuer {"),
-          ["SaleSyncEnqueuer"])
-    check("tests directory is skipped",
-          is_production_source(Path("modules/x/tests/boundary_contract.rs")), False)
-    check("a repository source is production",
-          is_production_source(Path("modules/x/src/repository.rs")), True)
-    check("module_id_for reads the first component under modules/",
-          module_id_for(Path("/r/modules/loyalty/src/repository.rs"), Path("/r")), "loyalty")
-    check("mask preserves a newline in a backslash-newline continuation",
-          len(mask_comments_and_strings('let s = "a\\\nb";').split("\n")), 2)
-    check("mask keeps a raw string's impl line honest",
-          EVENT_HANDLER_RE.findall(
-              mask_comments_and_strings('let j = r#"{"k":"v"}"#;\nimpl EventHandler<X> for Y {}')),
-          ["Y"])
-    check("census site parses <path>:<line>",
-          SITE_RE.match("modules/x/src/handlers.rs:220").group("line"), "220")
+def _self_test_grants_and_strict(check) -> None:
+    import tempfile
+    # T3: grant markers -- no marker fails, matching marker passes, wrong
+    # table (and own-table) marker fails or is stale.
+    check("GRANT_MARKER_RE reads table and reason",
+          GRANT_MARKER_RE.search(
+              "// namespace: cross-vertical read sales granted (daily report)").groups(),
+          ("sales", "daily report"))
+    check("GRANT_MARKER_RE tolerates extra spacing",
+          GRANT_MARKER_RE.search(
+              "//  namespace:  cross-vertical  read  gift_cards  granted ( x )").group("table"),
+          "gift_cards")
+    check("grant_markers reports 1-based line numbers",
+          [(t, ln) for t, ln, _ in grant_markers("let a = 1;\n// namespace: cross-vertical read sales granted (r)\n")],
+          [("sales", 2)])
+    check("grant_for finds a marker within the window above the statement",
+          grant_for("sales", 5, grant_markers(
+              "l1\nl2\n// namespace: cross-vertical read sales granted (r)\nl4\nl5")),
+          ("r", 3))
+    check("grant_for is one-way: a marker BELOW the statement does not grant",
+          grant_for("sales", 1, grant_markers(
+              "l1\nl2\n// namespace: cross-vertical read sales granted (r)")),
+          None)
+    check("grant_for ignores a marker further than the window",
+          grant_for("sales", 10, grant_markers(
+              "// namespace: cross-vertical read sales granted (r)")),
+          None)
+    check("grant_for ignores a marker naming another table",
+          grant_for("gift_cards", 1, grant_markers(
+              "// namespace: cross-vertical read sales granted (r)")),
+          None)
 
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp)
+        src = tree / "modules" / "loyalty" / "src"
+        src.mkdir(parents=True)
+        scope = new_scope()
+        baseline = [{"rule": "cross-vertical-sql",
+                     "path": "modules/loyalty/src/repository.rs",
+                     "target": "gift_cards (owned by giftcards)",
+                     "reason": "frozen edge"}]
+
+        def sql_file(body: str) -> None:
+            (src / "repository.rs").write_text(body, encoding="utf-8")
+
+        # An unmarked frozen edge is blocking: the baseline is not enough.
+        sql_file('let q = "FROM gift_cards WHERE card_number = ?1";\n')
+        findings = module_sql_findings(tree, scope)
+        tracked, blocking, stale = apply_baseline(findings, baseline)
+        check("T3: an unmarked frozen edge blocks",
+              [len(tracked), [f["baseline_status"] for f in blocking]], [0, ["unmarked"]])
+
+        # The same edge WITH a matching marker is permitted (tracked/granted).
+        sql_file("// namespace: cross-vertical read gift_cards granted (gift card redemption)\n"
+                 'let q = "FROM gift_cards WHERE card_number = ?1";\n')
+        findings = module_sql_findings(tree, scope)
+        tracked, blocking, stale = apply_baseline(findings, baseline)
+        check("T3: a matching grant marker permits the frozen edge",
+              [len(blocking), [f["baseline_status"] for f in tracked]], [0, ["granted"]])
+        check("T3: the granted finding carries the marker's reason",
+              tracked[0]["grant_reason"], "gift card redemption")
+
+        # A marker naming the wrong table does not grant.
+        sql_file("// namespace: cross-vertical read sales granted (wrong)\n"
+                 'let q = "FROM gift_cards WHERE card_number = ?1";\n')
+        findings = module_sql_findings(tree, scope)
+        tracked, blocking, stale = apply_baseline(findings, baseline)
+        check("T3: a wrong-table marker does not grant",
+              [len(tracked), [f["baseline_status"] for f in blocking]], [0, ["unmarked"]])
+
+        # A marker on a reference to the module's own table is a stale grant.
+        sql_file("// namespace: cross-vertical read loyalty_accounts granted (outlived)\n"
+                 'let q = "FROM loyalty_accounts WHERE id = ?1";\n')
+        findings = module_sql_findings(tree, scope)
+        check("T3: a marker on the module's own table is a stale grant",
+              [f["rule"] for f in findings], ["stale-grant"])
+        tracked, blocking, stale = apply_baseline(findings, baseline)
+        check("T3: a stale grant always blocks",
+              [len(tracked), [f["rule"] for f in blocking]], [0, ["stale-grant"]])
+
+        # An unowned table with a marker is still just informational.
+        sql_file("// namespace: cross-vertical read sqlite_master granted (introspection)\n"
+                 'let q = "FROM sqlite_master";\n')
+        findings = module_sql_findings(tree, scope)
+        check("T3: an unowned table stays a note even with a marker",
+              [f["rule"] for f in findings], ["unowned-table"])
+
+    # Phase 4 P4.5: strict promotes an undeclared dependency from note to verdict.
+    soft = [make_finding("undeclared-dependency", "modules/x/src/repository.rs",
+                         "sales (owned by sales, not in dependencies)", 7, "note")]
+    promoted = promote_strict([dict(f) for f in soft])
+    check("strict: an undeclared dependency becomes a verdict",
+          [f["severity"] for f in promoted], ["verdict"])
+    check("strict: promotion does not touch a cross-vertical note",
+          [f["severity"] for f in promote_strict(
+              [make_finding("cross-vertical-sql", "p", "t", 1, "note")])],
+          ["note"])
+    check("soft: an undeclared dependency stays a note without strict",
+          [f["severity"] for f in soft], ["note"])
+
+
+def _self_test_baseline_census_registry(check, failures: list[str]) -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         bad = Path(tmp) / "bad.json"
@@ -1936,149 +2117,106 @@ def self_test() -> int:
         except ValueError:
             pass
 
-    # T3: grant markers -- no marker fails, matching marker passes, wrong
-    # table (and own-table) marker fails or is stale.
-    check("GRANT_MARKER_RE reads table and reason",
-          GRANT_MARKER_RE.search(
-              "// namespace: cross-vertical read sales granted (daily report)").groups(),
-          ("sales", "daily report"))
-    check("GRANT_MARKER_RE tolerates extra spacing",
-          GRANT_MARKER_RE.search(
-              "//  namespace:  cross-vertical  read  gift_cards  granted ( x )").group("table"),
-          "gift_cards")
-    check("grant_markers reports 1-based line numbers",
-          [(t, ln) for t, ln, _ in grant_markers("let a = 1;\n// namespace: cross-vertical read sales granted (r)\n")],
-          [("sales", 2)])
-    check("grant_for finds a marker within the window above the statement",
-          grant_for("sales", 5, grant_markers(
-              "l1\nl2\n// namespace: cross-vertical read sales granted (r)\nl4\nl5")),
-          ("r", 3))
-    check("grant_for is one-way: a marker BELOW the statement does not grant",
-          grant_for("sales", 1, grant_markers(
-              "l1\nl2\n// namespace: cross-vertical read sales granted (r)")),
-          None)
-    check("grant_for ignores a marker further than the window",
-          grant_for("sales", 10, grant_markers(
-              "// namespace: cross-vertical read sales granted (r)")),
-          None)
-    check("grant_for ignores a marker naming another table",
-          grant_for("gift_cards", 1, grant_markers(
-              "// namespace: cross-vertical read sales granted (r)")),
-          None)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tree = Path(tmp)
-        src = tree / "modules" / "loyalty" / "src"
-        src.mkdir(parents=True)
-        scope = new_scope()
-        baseline = [{"rule": "cross-vertical-sql",
-                     "path": "modules/loyalty/src/repository.rs",
-                     "target": "gift_cards (owned by giftcards)",
-                     "reason": "frozen edge"}]
+def _self_test_classifiers(check) -> None:
+    check("mask keeps code",
+          mask_comments_and_strings("SELECT * FROM sales").strip(),
+          "SELECT * FROM sales")
+    check("mask blanks a line comment",
+          mask_comments_and_strings("-- FROM customers\nX").splitlines()[1],
+          "X")
+    check("mask blanks a string literal",
+          SQL_TABLE_RE.findall(mask_comments_and_strings('let q = "FROM customers";')),
+          [])
+    check("sql_literals reads a table out of a string literal",
+          SQL_TABLE_RE.findall(" ".join(b for b, _ in sql_literals('let q = "SELECT 1 FROM sales";'))),
+          ["sales"])
+    check("sql_literals reports the literal's start line",
+          sql_literals('let a = 1;\nlet q = "FROM sales";')[0][1], 2)
+    check("sql_literals ignores a line comment naming a table",
+          sql_literals("// FROM customers\nlet q = 1;"), [])
+    check("sql_literals ignores a doc-comment block naming a table",
+          sql_literals("/* FROM customers */ let q = 1;"), [])
+    check("sql_literals keeps a single quote inside SQL as literal text",
+          SQL_TABLE_RE.findall(sql_literals("prepare(\"FROM sales WHERE status = 'completed'\")")[0][0]),
+          ["sales"])
+    check("sql_literals reads a raw string",
+          SQL_TABLE_RE.findall(sql_literals('let q = r#"FROM gift_cards"#;')[0][0]),
+          ["gift_cards"])
+    check("sql_literals reads a double-hash raw string",
+          SQL_TABLE_RE.findall(sql_literals('let q = r##"FROM sales"##;')[0][0]),
+          ["sales"])
+    check("sql_literals does not open on a char literal",
+          [b for b, _ in sql_literals("let c = 'x'; let s = \"ok\";")], ["ok"])
+    check("sql_literals does not merge literals across a char quote",
+          [b for b, _ in sql_literals("let a = s.trim_matches('\"'); let q = \"FROM sales\";")],
+          ["FROM sales"])
+    check("sql_literals skips a lifetime",
+          [b for b, _ in sql_literals("fn f<'a>(x: &'a str) { let q = \"FROM sales\"; }")],
+          ["FROM sales"])
+    check("is_sql_literal accepts a SELECT",
+          is_sql_literal("SELECT 1 FROM sales"), True)
+    check("is_sql_literal accepts an UPDATE",
+          is_sql_literal("UPDATE sales SET x = 1"), True)
+    check("is_sql_literal rejects prose that mentions a table",
+          is_sql_literal("failed to construct sale from cart"), False)
+    check("SQL clause keywords stay capturable but are filtered by the readers",
+          [t.lower() for t in SQL_TABLE_RE.findall("ON CONFLICT(key) DO UPDATE SET value = ?2")],
+          ["set"])
+    check("SQL_TABLE_RE names FROM/JOIN/UPDATE/DELETE targets",
+          SQL_TABLE_RE.findall("SELECT a FROM sales JOIN customers ON 1 UPDATE products SET x DELETE FROM gift_cards"),
+          ["sales", "customers", "products", "gift_cards"])
+    check("EVENT_HANDLER_RE names the implementing type",
+          EVENT_HANDLER_RE.findall("impl EventHandler<SaleCompleted> for SaleSyncEnqueuer {"),
+          ["SaleSyncEnqueuer"])
+    check("ownership lookup resolves an owned table",
+          TABLE_TO_MODULE.get("gift_cards"), "giftcards")
+    check("ownership lookup returns None for an unmodelled table",
+          TABLE_TO_MODULE.get("migrations"), None)
+    check("test file suffix is skipped",
+          is_production_source(Path("modules/x/src/handlers_tests.rs")), False)
+    check("a file named tests.rs is skipped",
+          is_production_source(Path("platform/kernel/src/kernel/tests.rs")), False)
+    check("mask does not let a lifetime swallow the file",
+          "impl EventHandler<SaleCompleted> for X" in
+          mask_comments_and_strings("fn f<'a>(x: &'a str) -> &'a str { x }\nimpl EventHandler<SaleCompleted> for X {}"),
+          True)
+    check("mask blanks a char literal",
+          mask_comments_and_strings("let c = 'x'; OK").strip(), "let c =    ; OK")
+    check("EVENT_HANDLER_RE rejects a qualified path target",
+          EVENT_HANDLER_RE.findall("impl EventHandler<TestBusEvent> for std::sync::Arc<BusHandler> {"),
+          [])
+    check("EVENT_HANDLER_RE accepts a bare target",
+          EVENT_HANDLER_RE.findall("impl EventHandler<SaleCompleted> for SaleSyncEnqueuer {"),
+          ["SaleSyncEnqueuer"])
+    check("tests directory is skipped",
+          is_production_source(Path("modules/x/tests/boundary_contract.rs")), False)
+    check("a repository source is production",
+          is_production_source(Path("modules/x/src/repository.rs")), True)
+    check("module_id_for reads the first component under modules/",
+          module_id_for(Path("/r/modules/loyalty/src/repository.rs"), Path("/r")), "loyalty")
+    check("mask preserves a newline in a backslash-newline continuation",
+          len(mask_comments_and_strings('let s = "a\\\nb";').split("\n")), 2)
+    check("mask keeps a raw string's impl line honest",
+          EVENT_HANDLER_RE.findall(
+              mask_comments_and_strings('let j = r#"{"k":"v"}"#;\nimpl EventHandler<X> for Y {}')),
+          ["Y"])
+    check("census site parses <path>:<line>",
+          SITE_RE.match("modules/x/src/handlers.rs:220").group("line"), "220")
 
-        def sql_file(body: str) -> None:
-            (src / "repository.rs").write_text(body, encoding="utf-8")
 
-        # An unmarked frozen edge is blocking: the baseline is not enough.
-        sql_file('let q = "FROM gift_cards WHERE card_number = ?1";\n')
-        findings = module_sql_findings(tree, scope)
-        tracked, blocking, stale = apply_baseline(findings, baseline)
-        check("T3: an unmarked frozen edge blocks",
-              [len(tracked), [f["baseline_status"] for f in blocking]], [0, ["unmarked"]])
+def self_test() -> int:
+    """Mutation-test the pure classifiers this gate depends on."""
+    failures: list[str] = []
 
-        # The same edge WITH a matching marker is permitted (tracked/granted).
-        sql_file("// namespace: cross-vertical read gift_cards granted (gift card redemption)\n"
-                 'let q = "FROM gift_cards WHERE card_number = ?1";\n')
-        findings = module_sql_findings(tree, scope)
-        tracked, blocking, stale = apply_baseline(findings, baseline)
-        check("T3: a matching grant marker permits the frozen edge",
-              [len(blocking), [f["baseline_status"] for f in tracked]], [0, ["granted"]])
-        check("T3: the granted finding carries the marker's reason",
-              tracked[0]["grant_reason"], "gift card redemption")
+    def check(name: str, got: Any, want: Any) -> None:
+        if got != want:
+            failures.append(f"{name}: got {got!r}, want {want!r}")
 
-        # A marker naming the wrong table does not grant.
-        sql_file("// namespace: cross-vertical read sales granted (wrong)\n"
-                 'let q = "FROM gift_cards WHERE card_number = ?1";\n')
-        findings = module_sql_findings(tree, scope)
-        tracked, blocking, stale = apply_baseline(findings, baseline)
-        check("T3: a wrong-table marker does not grant",
-              [len(tracked), [f["baseline_status"] for f in blocking]], [0, ["unmarked"]])
-
-        # A marker on a reference to the module's own table is a stale grant.
-        sql_file("// namespace: cross-vertical read loyalty_accounts granted (outlived)\n"
-                 'let q = "FROM loyalty_accounts WHERE id = ?1";\n')
-        findings = module_sql_findings(tree, scope)
-        check("T3: a marker on the module's own table is a stale grant",
-              [f["rule"] for f in findings], ["stale-grant"])
-        tracked, blocking, stale = apply_baseline(findings, baseline)
-        check("T3: a stale grant always blocks",
-              [len(tracked), [f["rule"] for f in blocking]], [0, ["stale-grant"]])
-
-        # An unowned table with a marker is still just informational.
-        sql_file("// namespace: cross-vertical read sqlite_master granted (introspection)\n"
-                 'let q = "FROM sqlite_master";\n')
-        findings = module_sql_findings(tree, scope)
-        check("T3: an unowned table stays a note even with a marker",
-              [f["rule"] for f in findings], ["unowned-table"])
-
-    # Phase 4 P4.5: strict promotes an undeclared dependency from note to verdict.
-    soft = [make_finding("undeclared-dependency", "modules/x/src/repository.rs",
-                         "sales (owned by sales, not in dependencies)", 7, "note")]
-    promoted = promote_strict([dict(f) for f in soft])
-    check("strict: an undeclared dependency becomes a verdict",
-          [f["severity"] for f in promoted], ["verdict"])
-    check("strict: promotion does not touch a cross-vertical note",
-          [f["severity"] for f in promote_strict(
-              [make_finding("cross-vertical-sql", "p", "t", 1, "note")])],
-          ["note"])
-    check("soft: an undeclared dependency stays a note without strict",
-          [f["severity"] for f in soft], ["note"])
-    # Ownership-map single-source parity (plan \u00a77).
-    with tempfile.TemporaryDirectory() as tmp:
-        tr = Path(tmp)
-        (tr / "modules").mkdir()
-        (tr / "modules" / "ownership.json").write_text(
-            json.dumps({"owners": {"sales": ["sales", "sale_lines"]}}), encoding="utf-8"
-        )
-        check("load_ownership reads the source", load_ownership(tr),
-              {"sales": ("sales", "sale_lines")})
-        (tr / "modules" / "ownership.json").write_text(
-            json.dumps({"owners": {"sales": ["sales"], "b": ["sales"]}}), encoding="utf-8"
-        )
-        try:
-            load_ownership(tr)
-            failures.append("load_ownership should reject a table claimed twice")
-        except ValueError:
-            pass
-        (tr / "modules" / "ownership.json").write_text(
-            json.dumps({"owners": {}}), encoding="utf-8"
-        )
-        try:
-            load_ownership(tr)
-            failures.append("load_ownership should reject an empty owners map")
-        except ValueError:
-            pass
-    check("render_table_owners round-trips an empty module",
-          render_table_owners({"reporting": ()}).splitlines()[-2].strip(),
-          '"reporting": (),')
-    # The empty-module case above is the ONE branch that was already correct,
-    # which is why both bugs survived: nothing exercised a populated entry.
-    check("render_table_owners terminates a populated entry",
-          render_table_owners({"sales": ("sales", "payments")}).splitlines()[-2].strip(),
-          '"sales": ("sales", "payments"),')
-    check("render_table_owners keeps a one-element entry a tuple",
-          render_table_owners({"crm": ("customers",)}).splitlines()[-2].strip(),
-          '"crm": ("customers",),')
-    try:
-        compile(render_table_owners({"sales": ("sales", "payments"),
-                                     "crm": ("customers",),
-                                     "reporting": ()}),
-                "<rendered TABLE_OWNERS>", "exec")
-        rendered_compiles = True
-    except SyntaxError:
-        rendered_compiles = False
-    check("render_table_owners emits a literal Python can parse", rendered_compiles, True)
-
+    _self_test_classifiers(check)
+    _self_test_baseline_census_registry(check, failures)
+    _self_test_grants_and_strict(check)
+    _self_test_ownership_and_render(check, failures)
     if failures:
         print("verify-namespace-governance: self-test FAILED", file=sys.stderr)
         for failure in failures:

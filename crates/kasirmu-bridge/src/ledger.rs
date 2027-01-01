@@ -104,16 +104,16 @@ pub struct LedgerMappingDto {
 /// The stored purpose and tender method for one typed mapping key.
 fn key_parts(key: &LedgerMappingKey) -> (String, String) {
     match key {
-        LedgerMappingKey::Revenue => ("revenue".to_string(), String::new()),
-        LedgerMappingKey::Returns => ("returns".to_string(), String::new()),
+        LedgerMappingKey::Revenue => ("revenue".to_string(), String::default()),
+        LedgerMappingKey::Returns => ("returns".to_string(), String::default()),
         LedgerMappingKey::Tender(method) => ("tender".to_string(), method.clone()),
-        LedgerMappingKey::PayoutExpense => ("expense".to_string(), String::new()),
-        LedgerMappingKey::PayoutCash => ("cash".to_string(), String::new()),
-        LedgerMappingKey::ReceivableAccount => ("receivable".to_string(), String::new()),
-        LedgerMappingKey::PayableAccount => ("payable".to_string(), String::new()),
-        LedgerMappingKey::Cogs => ("cogs".to_string(), String::new()),
-        LedgerMappingKey::Inventory => ("inventory".to_string(), String::new()),
-        LedgerMappingKey::TaxPayable => ("tax".to_string(), String::new()),
+        LedgerMappingKey::PayoutExpense => ("expense".to_string(), String::default()),
+        LedgerMappingKey::PayoutCash => ("cash".to_string(), String::default()),
+        LedgerMappingKey::ReceivableAccount => ("receivable".to_string(), String::default()),
+        LedgerMappingKey::PayableAccount => ("payable".to_string(), String::default()),
+        LedgerMappingKey::Cogs => ("cogs".to_string(), String::default()),
+        LedgerMappingKey::Inventory => ("inventory".to_string(), String::default()),
+        LedgerMappingKey::TaxPayable => ("tax".to_string(), String::default()),
     }
 }
 
@@ -342,6 +342,8 @@ impl LedgerBalanceSheetDto {
 fn day_start(date: &str) -> Result<chrono::DateTime<Utc>, BridgeError> {
     let parsed = NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
         .map_err(|_| BridgeError::Invalid(format!("invalid date {date:?}: expected YYYY-MM-DD")))?;
+    // INVARIANT: 00:00:00 is a valid time on every NaiveDate, so
+    // and_hms_opt(0, 0, 0) cannot return None for a parsed date.
     Ok(Utc.from_utc_datetime(&parsed.and_hms_opt(0, 0, 0).expect("midnight is valid")))
 }
 
@@ -636,7 +638,7 @@ pub struct ReverseLedgerJournalArgs {
     pub reason: Option<String>,
 }
 
-/// List committed journals for the store currency, newest first page window.
+/// List committed journals for the store currency, oldest first page window.
 pub async fn list_ledger_journals_scoped(
     ctx: &BridgeCtx<'_>,
     args: ListLedgerJournalsArgs,
@@ -800,3 +802,7 @@ pub async fn reopen_ledger_period_scoped(
     let currency = store_currency(&db)?;
     reopen_period(&db, DEFAULT_TENANT_ID, &currency, &args.starts_on).map_err(ledger_error)
 }
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod ledger_tests;

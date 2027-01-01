@@ -27,7 +27,7 @@ func TestRenew_KeyMarkSaveDBErrorFailsClosed(t *testing.T) {
 	licenseKey := "rnwkeyfailkey01-key"
 	seedTenant(t, app, tenantID, apiKey, "active")
 	seedSubscription(t, app, tenantID, "pro", "active")
-	seedLicenseKey(t, app, licenseKey, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, licenseKey, "pro", "unused", futureTestExpiryRFC3339())
 
 	body := `{"tenant_id":"` + tenantID + `","key":"` + licenseKey + `"}`
 

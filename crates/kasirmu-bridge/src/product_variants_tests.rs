@@ -691,7 +691,7 @@ async fn s33d_blank_parent_sku_and_update_sku_refuse_by_field() {
             args.parent_sku = "   ".into();
         }
         if blank_sku {
-            args.sku = String::new();
+            args.sku = String::default();
         }
         match create_scoped(&ctx, &create, &args).await {
             Err(BridgeError::Invalid(msg)) => assert!(

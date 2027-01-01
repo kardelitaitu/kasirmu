@@ -30,7 +30,7 @@
 # ── Stage 1: Builder ─────────────────────────────────────────────────
 # DOCKER-02: base images pinned to immutable digests (refreshed 2026-08-03).
 # rust:1.88-slim tag — multi-arch index digest.
-FROM rust:1.99-slim@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS builder
+FROM rust:1.100-slim@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS builder
 
 # Install build dependencies needed by some native crates (rusqlite
 # bundles its own libsqlite3, but some transitive deps might need
@@ -92,6 +92,7 @@ COPY modules/giftcards/Cargo.toml modules/giftcards/
 COPY modules/kitchen/Cargo.toml modules/kitchen/
 COPY modules/promotions/Cargo.toml modules/promotions/
 COPY modules/purchasing/Cargo.toml modules/purchasing/
+COPY modules/topology/Cargo.toml modules/topology/
 COPY scripts/updater-compat-check/Cargo.toml scripts/updater-compat-check/
 COPY apps/cloud-server/Cargo.toml apps/cloud-server/
 
@@ -132,7 +133,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
              modules/staff/src modules/reporting/src modules/terminal/src \
              modules/currency/src modules/loyalty/src modules/topology/src \
              modules/giftcards/src modules/kitchen/src \
-             modules/promotions/src modules/purchasing/src \
+             modules/promotions/src modules/purchasing/src modules/topology/src \
              apps/cloud-server/src apps/desktop-tauri/src apps/mobile-tauri/src \
     && echo "// dummy" > crates/kasirmu-core/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-api/src/lib.rs \
@@ -175,6 +176,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
     && echo "// dummy" > modules/kitchen/src/lib.rs \
     && echo "// dummy" > modules/promotions/src/lib.rs \
     && echo "// dummy" > modules/purchasing/src/lib.rs \
+    && echo "// dummy" > modules/topology/src/lib.rs \
     && echo "// dummy" > apps/cloud-server/src/main.rs \
     && echo "// dummy" > apps/desktop-tauri/src/main.rs \
     && printf '[package]\nname = "kasirmu-app"\nversion = "0.0.44"\nedition = "2024"\n' > apps/desktop-tauri/Cargo.toml \

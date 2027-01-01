@@ -593,7 +593,7 @@ async fn tls_request(
 }
 
 fn decode_chunked(body: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::default();
     let mut rest = body;
     while let Some((size_line, after)) = rest.split_once("\r\n") {
         let Ok(size) = usize::from_str_radix(size_line.trim(), 16) else {
@@ -851,7 +851,7 @@ async fn lan_tls_end_to_end_keys_only() {
         let read = tcp.read(&mut buf);
         let received = match read {
             Ok(n) => String::from_utf8_lossy(&buf[..n]).into_owned(),
-            Err(_) => String::new(),
+            Err(_) => String::default(),
         };
         assert!(
             !received.contains("HTTP/"),
@@ -1282,7 +1282,7 @@ async fn a_refused_lan_start_records_lan_start_failed() {
         fx.api_db.clone(),
         fx.api_path.clone(),
         fx.dir.join("images"),
-        String::new(),
+        String::default(),
         Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
         ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
         LanConfig {
@@ -1935,7 +1935,7 @@ async fn extending_7_8_recipes_run_verbatim_against_real_lan_bind() {
     // stands in for the operator's 3100 (probed free, retried —
     // the probe/drop/bind race is the only concession).
     let mut handle = None;
-    let mut last_error = String::new();
+    let mut last_error = String::default();
     for _ in 0..3 {
         let probe = std::net::TcpListener::bind((bind, 0)).unwrap();
         let port = probe.local_addr().unwrap().port();

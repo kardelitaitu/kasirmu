@@ -127,7 +127,7 @@ fn blank_constructor_trims_the_value_it_keeps() {
 fn organization_layer_drops_blank_optionals() {
     // Some("") from the settings table is "row exists, value empty" — it must
     // not shadow the built-in default.
-    let l = RegionalLayer::organization(Some(String::new()), Some("VND".into()));
+    let l = RegionalLayer::organization(Some(String::default()), Some("VND".into()));
     assert_eq!(l.locale, None);
     assert_eq!(l.currency.as_deref(), Some("VND"));
     assert_eq!(l.scope, ConfigScope::Organization);
@@ -237,7 +237,7 @@ fn blank_legal_entity_id_is_not_an_entity_link() {
     // older writer must not surface as Some("") to an authorization check.
     let cfg = RegionalConfig::resolve(
         "loc-1",
-        Some(String::new()),
+        Some(String::default()),
         &[layer(ConfigScope::Location, None, None, None, None)],
     );
     assert_eq!(cfg.legal_entity_id, None);
@@ -453,10 +453,10 @@ fn sea_regional_presets_cover_all_six_phase_two_markets() {
         let preset = regional_preset_for_country(code)
             .unwrap_or_else(|| panic!("preset for {code} must exist"));
         assert_eq!(preset.country_code, code);
-        assert!(!preset.currency.is_empty());
-        assert!(!preset.default_locale.is_empty());
-        assert!(!preset.default_timezone.is_empty());
-        assert!(!preset.tax_regime.is_empty());
+        assert_ne!(preset.currency, "");
+        assert_ne!(preset.default_locale, "");
+        assert_ne!(preset.default_timezone, "");
+        assert_ne!(preset.tax_regime, "");
     }
 }
 

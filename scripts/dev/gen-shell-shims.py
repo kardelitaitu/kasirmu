@@ -144,7 +144,10 @@ def render_domain(domain: dict, shell: str) -> str:
         lines.append("")
         lines.append("#[cfg(test)]")
         lines.append(f'#[path = "{test_module}.rs"]')
-        lines.append("mod tests;")
+        # A *_shim_tests file mounts as shim_tests so it can sit beside an
+        # epilogue mod tests (purchasing on mobile carries both); every
+        # other test file keeps the plain tests name.
+        lines.append("mod shim_tests;" if test_module.endswith("_shim_tests") else "mod tests;")
     return "\n".join(lines) + "\n"
 
 

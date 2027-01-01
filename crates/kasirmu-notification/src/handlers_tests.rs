@@ -1263,7 +1263,7 @@ async fn stock_low_alert_blank_sku_and_reason_become_dash_parameters() {
         sku: " \n\t ".into(),
         delta: -1,
         new_qty: 3,
-        reason: String::new(),
+        reason: String::default(),
     };
 
     handler.handle(&event).unwrap();

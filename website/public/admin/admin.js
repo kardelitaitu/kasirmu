@@ -1,5 +1,7 @@
-// Type-checking declarations (checkJs): admin-utils.js installs these
-// helpers as globals; bare `var` only tells the checker their shapes.
+// Type-checking declarations (checkJs): admin-utils.js loads first and
+// installs these helpers as globals; each binding below reads the
+// installed global explicitly (the JSDoc tells the checker its shape)
+// instead of relying on the shared window scope.
 /**
  * @typedef {Record<string, any>} ChartRow
  * @typedef {Object} ChartOpts
@@ -29,67 +31,67 @@
 /** @type {<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, text?: unknown) => HTMLElementTagNameMap[K]} */
 var el = (/** @type {any} */ (globalThis)).el;
 /** @type {(key: string) => string} */
-var t;
+var t = (/** @type {any} */ (globalThis)).t;
 /** @type {(val: number) => string} */
-var fmtIdr;
+var fmtIdr = (/** @type {any} */ (globalThis)).fmtIdr;
 /** @type {(val: number) => string} */
-var fmtUsd;
+var fmtUsd = (/** @type {any} */ (globalThis)).fmtUsd;
 /** @type {() => {next: () => number, isCurrent: (id: number) => boolean}} */
 var createSeqGuard = (/** @type {any} */ (globalThis)).createSeqGuard;
 /** @type {(id: string, data: ChartRow[], series: string[], opts?: ChartOpts) => string} */
-var svgChart;
+var svgChart = (/** @type {any} */ (globalThis)).svgChart;
 /** @type {(id: string, data: ChartRow[], labelKey: string, valueKey: string, colors?: string[]) => {svg: string, legend: string}} */
-var svgDonut;
+var svgDonut = (/** @type {any} */ (globalThis)).svgDonut;
 /** @type {(label: string, value: unknown, sub?: unknown, variant?: string) => HTMLDivElement} */
-var statC;
+var statC = (/** @type {any} */ (globalThis)).statC;
 /** @type {(heading: string, headers: string[], rows: unknown[][]) => HTMLDivElement} */
-var tableCard;
+var tableCard = (/** @type {any} */ (globalThis)).tableCard;
 /** @type {(tenant: Record<string, any>, onDetails: (id: any) => void) => HTMLTableRowElement} */
-var tenantRow;
+var tenantRow = (/** @type {any} */ (globalThis)).tenantRow;
 /** @type {(data: Record<string, any>) => any[][]} */
-var tenantDetailRows;
+var tenantDetailRows = (/** @type {any} */ (globalThis)).tenantDetailRows;
 /** @type {(email: string, onConfirm: () => void, opts?: {title?: string, hint?: string, confirmLabel?: string, extraWarn?: string}) => {box: HTMLDivElement, cancelBtn: HTMLButtonElement}} */
-var revokeConfirmModal;
+var revokeConfirmModal = (/** @type {any} */ (globalThis)).revokeConfirmModal;
 /** @type {(id: string, data: ChartRow[], opts?: ChartOpts) => string} */
-var svgBarChart;
+var svgBarChart = (/** @type {any} */ (globalThis)).svgBarChart;
 /** @type {(id: string, data: ChartRow[], opts?: ChartOpts) => string} */
-var svgStackedBars;
+var svgStackedBars = (/** @type {any} */ (globalThis)).svgStackedBars;
 /** @type {(svgEl: Element | null, rows: ChartRow[], series: Array<{key: string, label: string}>, fmt?: (v: number) => string, kind?: string) => void} */
-var bindChartTooltip;
+var bindChartTooltip = (/** @type {any} */ (globalThis)).bindChartTooltip;
 /** @type {(raw: unknown) => AdminStats} */
-var normalizeStats;
+var normalizeStats = (/** @type {any} */ (globalThis)).normalizeStats;
 /** @type {(btn: HTMLButtonElement | null | undefined, fn: () => unknown) => () => unknown} */
-var busyWrap;
+var busyWrap = (/** @type {any} */ (globalThis)).busyWrap;
 /** @type {(fetchImpl?: typeof fetch, timeoutMs?: number) => Promise<{rate: number | null, updatedAt: string, live: boolean}>} */
-var fetchFxRate;
+var fetchFxRate = (/** @type {any} */ (globalThis)).fetchFxRate;
 /** @type {(iso: unknown) => string} */
-var fxTimeLabel;
+var fxTimeLabel = (/** @type {any} */ (globalThis)).fxTimeLabel;
 /** @type {(lines: Array<Record<string, any>> | null | undefined) => HTMLDivElement} */
-var logView;
+var logView = (/** @type {any} */ (globalThis)).logView;
 /** @type {(deploys: Array<Record<string, any>> | null | undefined) => HTMLDivElement} */
-var cfDeployRows;
+var cfDeployRows = (/** @type {any} */ (globalThis)).cfDeployRows;
 /** @type {(iso: unknown, nowMs?: number) => string} */
-var relTime;
+var relTime = (/** @type {any} */ (globalThis)).relTime;
 /** @type {(buckets: Array<Record<string, any>>, opts?: ChartOpts) => string} */
-var sparkline;
+var sparkline = (/** @type {any} */ (globalThis)).sparkline;
 /** @type {(s: Record<string, any> | null | undefined) => HTMLDivElement} */
-var nfStatusCard;
+var nfStatusCard = (/** @type {any} */ (globalThis)).nfStatusCard;
 /** @type {(checks: Array<Record<string, any>> | null | undefined) => HTMLDivElement} */
-var uptimeRows;
+var uptimeRows = (/** @type {any} */ (globalThis)).uptimeRows;
 /** @type {(modalRoot: HTMLElement, box: HTMLElement) => () => void} */
-var mountModal;
+var mountModal = (/** @type {any} */ (globalThis)).mountModal;
 /** @type {(container: HTMLElement, msg: string, ttlMs?: number) => HTMLDivElement} */
-var flashMessage;
+var flashMessage = (/** @type {any} */ (globalThis)).flashMessage;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
-var fetchWithTimeout;
+var fetchWithTimeout = (/** @type {any} */ (globalThis)).fetchWithTimeout;
 /** @type {(fetchImpl: typeof fetch | undefined) => Promise<string|null>} */
 var serverLogout = /** @type {any} */ (window).serverLogout;
 /** @type {(btns: ArrayLike<HTMLElement>, activeBtn: HTMLElement | null | undefined) => void} */
-var setNavActive;
+var setNavActive = (/** @type {any} */ (globalThis)).setNavActive;
 /** @type {(status: number) => boolean} */
-var isAuthDenied;
+var isAuthDenied = (/** @type {any} */ (globalThis)).isAuthDenied;
 /** @type {(path: string) => Error} */
-var authDeniedError;
+var authDeniedError = (/** @type {any} */ (globalThis)).authDeniedError;
 
     // Worker-orchestrated logout (revoke + cookie clear). Failure
     // surfaces and stays put so the admin can retry — the old path
@@ -158,61 +160,8 @@ var authDeniedError;
     // response landing after the user switched tabs overwrote the tenants/
     // health view. Same last-click-wins pattern as renderTenants (B15).
     const dashboardGuard = createSeqGuard();
-    /** @param {boolean} [background] @param {boolean} [forceRefresh] */
-    async function renderDashboard(background, forceRefresh) {
-      // Build into a detached fragment and swap only when fully rendered —
-      // a background refresh never flashes a skeleton over the live view.
-      const c = el('div');
-      const seq = dashboardGuard.next();
-
-      // Load real stats; on failure show an error state (no MOCK fallback).
-      // ?refresh=1 bypasses the 5-minute provider-revenue cache on the server.
-      let stats = null;
-      let loadError = null;
-      try { stats = await api('/api/v1/admin/stats' + (forceRefresh ? '?refresh=1' : '')); } catch (err) { loadError = err; }
-      // A newer render superseded this one while we awaited — drop out.
-      if (!dashboardGuard.isCurrent(seq)) { return; }
-      if (!stats) {
-        // api() already rendered an "Access denied" screen for 401/403 —
-        // don't overwrite it with a generic error. Only show the retry UI
-        // for network / server errors. A BACKGROUND refresh keeps the
-        // last good view mounted instead of replacing it with an error.
-        if (loadError && (/** @type {any} */ (loadError)).authDenied) { return; }
-        if (background) { return; }
-        c.innerHTML =
-          '<div class="card" style="text-align:center;padding:2rem">' +
-          '<h2 style="margin:0 0 .5rem;color:var(--bad)">' + t('common.statsUnavailable') + '</h2>' +
-          '<p class="empty">' + t('common.statsApiNoResponse') + '</p>' +
-          '<button class="btn" id="retry-stats">' + t('common.retry') + '</button>' +
-          '</div>';
-        const retry = document.getElementById('retry-stats');
-        if (retry) { retry.addEventListener('click', () => renderDashboard(false)); }
-        setTabContent('dashboard', c);
-        return;
-      }
-      // B6 fix: normalizeStats guarantees the array/kpis shapes the render
-      // below dereferences — previously a partial payload made
-      // m.revenueTrend.forEach throw before any chart guard could run.
-      const m = normalizeStats(stats);
-
-      // FX rate: prefer the real endpoint's value; otherwise fetch live.
-      if (m.kpis.fxRate) { fxRate = m.kpis.fxRate; fxLive = !!m.kpis.fxLive; fxUpdatedAt = m.kpis.fxUpdatedAt || ''; }
-      else {
-        const fx = await fetchFxRate();
-        if (!dashboardGuard.isCurrent(seq)) { return; } // superseded mid-fx-fetch
-        if (fx.live) { fxRate = /** @type {number} */ (fx.rate); fxLive = true; fxUpdatedAt = fx.updatedAt; }
-        else { fxLive = false; }
-      }
-      // Convert all revenue data to IDR — but keep the server's
-      // provider-verified per-month idr when present (revenue_events
-      // ledger writes BOTH currencies at webhook time; re-deriving idr
-      // from usd×fx would double-convert Midtrans IDR and drift with the
-      // live rate). Fall back to usd×fx only when the server sent no idr
-      // (older server build / estimate months).
-      m.revenueTrend.forEach(d => { if (!(d.idr > 0)) d.idr = Math.round((d.usd || 0) * fxRate); });
-
-      c.innerHTML = '';
-
+    /** @param {AdminStats} m @returns {HTMLDivElement} */
+    function buildDashboardHead(m) {
       // --- Page head: title + context caption + FX chip (design-language
       //     page header — one h1 per page, secondary caption in muted) ---
       const head = el('div', 'page-head');
@@ -228,8 +177,11 @@ var authDeniedError;
       if (!fxLive) fx.appendChild(el('span', 'small', t('common.stale')));
       head.appendChild(headTitle);
       head.appendChild(fx);
-      c.appendChild(head);
+      return head;
+    }
 
+    /** @param {AdminStats} m @param {() => void} onRefresh @returns {HTMLDivElement} */
+    function buildDashboardHero(m, onRefresh) {
       // --- Hero: the ONE brand-colored highlight card per view
       //     (design-language → Cards → Highlight) — revenue is the hero.
       //     Value = provider-verified monthly gross (revenue_events ledger
@@ -257,7 +209,7 @@ var authDeniedError;
       refreshBtn.type = 'button';
       refreshBtn.textContent = '↻';
       refreshBtn.title = t('common.refresh');
-      refreshBtn.addEventListener('click', function () { renderDashboard(false, true); });
+      refreshBtn.addEventListener('click', function () { onRefresh(); });
       heroLabelRow.appendChild(heroLabel);
       heroLabelRow.appendChild(refreshBtn);
       hero.appendChild(heroLabelRow);
@@ -282,20 +234,11 @@ var authDeniedError;
         }
       }
       hero.appendChild(heroSub);
-      c.appendChild(hero);
+      return hero;
+    }
 
-      // --- Stats row: tinted stat cards (spec: tinted bg + 20% border +
-      //     hero number in the semantic color, used sparingly) ---
-      const statGrid = el('div', 'stat-grid');
-      statGrid.appendChild(statC(t('kpi.totalUsers'), String(m.kpis.totalUsers), m.kpis.activeUsers + ' ' + t('common.active'), 'primary'));
-      statGrid.appendChild(statC(t('kpi.totalSubscribers'), String(m.kpis.totalSubscribers), t('toolbar.nonFree'), 'success'));
-      statGrid.appendChild(statC(t('kpi.activeTerminals'), String(m.kpis.activeDevices), t('toolbar.perSubscriber'), 'info'));
-      statGrid.appendChild(statC(t('kpi.trialToPaid'), m.kpis.trialToPaidRate + '%', t('toolbar.conversionRate'), 'warning'));
-      c.appendChild(statGrid);
-
-      // --- Revenue section: full-width trend + tier/provider distribution ---
-      c.appendChild(el('h2', 'section-title', t('section.revenue')));
-      const chartGrid = el('div', 'chart-grid');
+    /** @param {HTMLDivElement} c @param {AdminStats} m */
+    function appendDashboardCharts(c, m) {
       // Chart canvas variant: the 1280-wide "wide" canvases are 1:1 on a
       // desktop full-row card but downscale chart text to ~3px on a phone
       // card. The phone variant renders ~1:1 (labels at true size).
@@ -305,6 +248,16 @@ var authDeniedError;
       const cvPhone = window.matchMedia && window.matchMedia('(max-width: 640px)').matches;
       const fullCv = cvPhone ? { phone: true } : { wide: true };
       const halfCv = cvPhone ? { phone: true } : {}; // narrow (600px) — proportional to half-column
+      appendRevenueCharts(c, m, fullCv);
+      appendGrowthCharts(c, m, fullCv, halfCv);
+
+    }
+
+    /** @param {HTMLDivElement} c @param {AdminStats} m @param {ChartOpts} fullCv */
+    function appendRevenueCharts(c, m, fullCv) {
+      // --- Revenue section: full-width trend + tier/provider distribution ---
+      c.appendChild(el('h2', 'section-title', t('section.revenue')));
+      const chartGrid = el('div', 'chart-grid');
 
       // Revenue trend (spans the full row — the hero chart)
       const revCard = el('div', 'chart-card chart-card--wide');
@@ -365,7 +318,10 @@ var authDeniedError;
       provCard.appendChild(provRow);
       chartGrid.appendChild(provCard);
       c.appendChild(chartGrid);
+    }
 
+    /** @param {HTMLDivElement} c @param {AdminStats} m @param {ChartOpts} fullCv @param {ChartOpts} halfCv */
+    function appendGrowthCharts(c, m, fullCv, halfCv) {
       // --- Growth section: subscribers + signups + monthly churn ---
       c.appendChild(el('h2', 'section-title', t('section.growth')));
       const chartGrid2 = el('div', 'chart-grid');
@@ -419,7 +375,10 @@ var authDeniedError;
       }
 
       c.appendChild(chartGrid2);
+    }
 
+    /** @param {HTMLDivElement} c @param {AdminStats} m */
+    function appendDashboardTables(c, m) {
       // --- Tables ---
       // Top subscribers
       if (m.topSubscribers && m.topSubscribers.length > 0) {
@@ -473,6 +432,79 @@ var authDeniedError;
         attCard.appendChild(attList);
         c.insertBefore(attCard, c.firstChild);
       }
+    }
+
+    /** @param {boolean} [background] @param {boolean} [forceRefresh] */
+    async function renderDashboard(background, forceRefresh) {
+      // Build into a detached fragment and swap only when fully rendered —
+      // a background refresh never flashes a skeleton over the live view.
+      const c = el('div');
+      const seq = dashboardGuard.next();
+
+      // Load real stats; on failure show an error state (no MOCK fallback).
+      // ?refresh=1 bypasses the 5-minute provider-revenue cache on the server.
+      let stats = null;
+      let loadError = null;
+      try { stats = await api('/api/v1/admin/stats' + (forceRefresh ? '?refresh=1' : '')); } catch (err) { loadError = err; }
+      // A newer render superseded this one while we awaited — drop out.
+      if (!dashboardGuard.isCurrent(seq)) { return; }
+      if (!stats) {
+        // api() already rendered an "Access denied" screen for 401/403 —
+        // don't overwrite it with a generic error. Only show the retry UI
+        // for network / server errors. A BACKGROUND refresh keeps the
+        // last good view mounted instead of replacing it with an error.
+        if (loadError && (/** @type {any} */ (loadError)).authDenied) { return; }
+        if (background) { return; }
+        c.innerHTML =
+          '<div class="card" style="text-align:center;padding:2rem">' +
+          '<h2 style="margin:0 0 .5rem;color:var(--bad)">' + t('common.statsUnavailable') + '</h2>' +
+          '<p class="empty">' + t('common.statsApiNoResponse') + '</p>' +
+          '<button class="btn" id="retry-stats">' + t('common.retry') + '</button>' +
+          '</div>';
+        const retry = document.getElementById('retry-stats');
+        if (retry) { retry.addEventListener('click', () => renderDashboard(false)); }
+        setTabContent('dashboard', c);
+        return;
+      }
+      // B6 fix: normalizeStats guarantees the array/kpis shapes the render
+      // below dereferences — previously a partial payload made
+      // m.revenueTrend.forEach throw before any chart guard could run.
+      const m = normalizeStats(stats);
+
+      // FX rate: prefer the real endpoint's value; otherwise fetch live.
+      if (m.kpis.fxRate) { fxRate = m.kpis.fxRate; fxLive = !!m.kpis.fxLive; fxUpdatedAt = m.kpis.fxUpdatedAt || ''; }
+      else {
+        const fx = await fetchFxRate();
+        if (!dashboardGuard.isCurrent(seq)) { return; } // superseded mid-fx-fetch
+        if (fx.live) { fxRate = /** @type {number} */ (fx.rate); fxLive = true; fxUpdatedAt = fx.updatedAt; }
+        else { fxLive = false; }
+      }
+      // Convert all revenue data to IDR — but keep the server's
+      // provider-verified per-month idr when present (revenue_events
+      // ledger writes BOTH currencies at webhook time; re-deriving idr
+      // from usd×fx would double-convert Midtrans IDR and drift with the
+      // live rate). Fall back to usd×fx only when the server sent no idr
+      // (older server build / estimate months).
+      m.revenueTrend.forEach(d => { if (!(d.idr > 0)) d.idr = Math.round((d.usd || 0) * fxRate); });
+
+      c.innerHTML = '';
+
+      c.appendChild(buildDashboardHead(m));
+
+      c.appendChild(buildDashboardHero(m, () => renderDashboard(false, true)));
+
+      // --- Stats row: tinted stat cards (spec: tinted bg + 20% border +
+      //     hero number in the semantic color, used sparingly) ---
+      const statGrid = el('div', 'stat-grid');
+      statGrid.appendChild(statC(t('kpi.totalUsers'), String(m.kpis.totalUsers), m.kpis.activeUsers + ' ' + t('common.active'), 'primary'));
+      statGrid.appendChild(statC(t('kpi.totalSubscribers'), String(m.kpis.totalSubscribers), t('toolbar.nonFree'), 'success'));
+      statGrid.appendChild(statC(t('kpi.activeTerminals'), String(m.kpis.activeDevices), t('toolbar.perSubscriber'), 'info'));
+      statGrid.appendChild(statC(t('kpi.trialToPaid'), m.kpis.trialToPaidRate + '%', t('toolbar.conversionRate'), 'warning'));
+      c.appendChild(statGrid);
+
+      appendDashboardCharts(c, m);
+
+      appendDashboardTables(c, m);
       setTabContent('dashboard', c);
     }
 
@@ -965,6 +997,309 @@ var authDeniedError;
       if (healthLoader) healthLoader.refreshAuto();
       healthLastRefresh = Date.now();
     }
+    // Cloud-service / uptime panels for the health tab: both cards plus
+    // their sequence-guarded loaders (uptime also probes the three
+    // kasir.mu-zone hosts from the browser). Split out of buildHealthTab;
+    // the loaders are returned for refreshAll/Auto.
+    /** @param {HTMLDivElement} c @returns {{loadService: () => Promise<void>, loadUptime: () => Promise<void>}} */
+    function buildHealthServicePanels(c) {
+      // ── Cloud Service card (Northflank metadata via worker proxy) ───
+      const svcCard = el('div', 'card table-card');
+      const svcHead = el('div', 'logs-head');
+      svcHead.appendChild(el('h2', null, t('health.serviceTitle')));
+      const svcRefresh = el('button', 'btn btn-ghost btn-sm', t('health.serviceRefresh'));
+      svcRefresh.type = 'button';
+      svcHead.appendChild(svcRefresh);
+      svcCard.appendChild(svcHead);
+      const svcWrap = el('div');
+      svcWrap.appendChild(el('p', 'empty', t('common.loading')));
+      svcCard.appendChild(svcWrap);
+      c.appendChild(svcCard);
+
+      // ── Uptime card (edge self-check via worker proxy, no API key) ──
+      const upCard = el('div', 'card table-card');
+      const upHead = el('div', 'logs-head');
+      upHead.appendChild(el('h2', null, t('health.uptimeTitle')));
+      const upRefresh = el('button', 'btn btn-ghost btn-sm', t('health.uptimeRefresh'));
+      upRefresh.type = 'button';
+      upHead.appendChild(upRefresh);
+      upCard.appendChild(upHead);
+      const upWrap = el('div');
+      upWrap.appendChild(el('p', 'empty', t('common.loading')));
+      upCard.appendChild(upWrap);
+      c.appendChild(upCard);
+
+      // ── Loaders for the two cards created above the logs panel ──────
+      const svcGuard = createSeqGuard();
+      async function loadService() {
+        const seq = svcGuard.next();
+        svcRefresh.disabled = true;
+        try {
+          const res = await fetchWithTimeout(undefined, '/__oz/nf-status');
+          const body = await res.json();
+          if (!svcGuard.isCurrent(seq)) { return; }
+          svcWrap.innerHTML = '';
+          if (!body || !body.ok) {
+            const detail = body && body.error ? ' ' + body.error : '';
+            svcWrap.appendChild(el('p', 'empty', t('health.serviceFailed') + detail));
+          } else {
+            svcWrap.appendChild(nfStatusCard(body.status));
+          }
+        } catch (e) {
+          if (!svcGuard.isCurrent(seq)) { return; }
+          svcWrap.innerHTML = '';
+          svcWrap.appendChild(el('p', 'empty', t('health.serviceFailed')));
+        }
+        svcRefresh.disabled = false;
+      }
+
+      const upGuard = createSeqGuard();
+      // The three kasir.mu-zone hosts cannot be probed from inside
+      // the Worker (same-zone subrequests bypass Workers routes and 522
+      // against a nonexistent origin), so they are probed from the
+      // browser instead — no-cors fetch, opaque but honest reachability
+      // from the user's real vantage.
+      /** @param {string} name @param {string} url @param {boolean} [sameOrigin] */
+      async function probeBrowser(name, url, sameOrigin) {
+        const t0 = performance.now();
+        try {
+          const opts = /** @type {RequestInit} */ (sameOrigin ? { cache: 'no-store' } : { mode: 'no-cors', cache: 'no-store' });
+          await fetchWithTimeout(undefined, url, opts, 6000);
+          return { name, up: true, ms: Math.round(performance.now() - t0), error: '', vantage: 'browser' };
+        } catch (e) {
+          return { name, up: false, ms: Math.round(performance.now() - t0), error: 'unreachable', vantage: 'browser' };
+        }
+      }
+      async function loadUptime() {
+        const seq = upGuard.next();
+        upRefresh.disabled = true;
+        try {
+          const res = await fetchWithTimeout(undefined, '/__oz/uptime');
+          const body = await res.json();
+          const browserChecks = await Promise.all([
+            probeBrowser('website (kasir.mu)', 'https://kasir.mu/'),
+            probeBrowser('dashboard', 'https://dashboard.kasir.mu/'),
+            probeBrowser('admin', '/', true),
+          ]);
+          if (!upGuard.isCurrent(seq)) { return; }
+          upWrap.innerHTML = '';
+          const edgeOk = body && body.ok;
+          const checks = (edgeOk ? body.checks : []).concat(browserChecks);
+          if (checks.length === 0) {
+            upWrap.appendChild(el('p', 'empty', (body && body.error ? t('health.uptimeFailed') + ' ' + body.error : t('health.uptimeFailed'))));
+          } else {
+            if (!edgeOk) checks.unshift({ name: 'license api', up: false, ms: 0, error: body && body.error ? body.error : 'edge probe failed', vantage: 'edge' });
+            upWrap.appendChild(uptimeRows(checks));
+          }
+        } catch (e) {
+          if (!upGuard.isCurrent(seq)) { return; }
+          upWrap.innerHTML = '';
+          upWrap.appendChild(el('p', 'empty', t('health.uptimeFailed')));
+        }
+        upRefresh.disabled = false;
+      }
+      svcRefresh.addEventListener('click', loadService);
+      upRefresh.addEventListener('click', loadUptime);
+      return { loadService, loadUptime };
+    }
+
+    // Platform-log / Cloudflare-deploy panels for the health tab: each
+    // card plus its sequence-guarded loader. Split out of buildHealthTab;
+    // the loaders are returned for refreshAll/Auto.
+    /** @param {HTMLDivElement} c @returns {{loadLogs: () => Promise<void>, loadDeploys: () => Promise<void>}} */
+    function buildHealthPlatformPanels(c) {
+      // ── Platform logs (Northflank cloud pod, via the worker proxy) ──
+      // The NF key lives in a Worker secret; the browser only talks to
+      // same-origin /__oz/nf-logs, which requires the admin session.
+      const logsCard = el('div', 'card table-card');
+      const logsHead = el('div', 'logs-head');
+      logsHead.appendChild(el('h2', null, t('health.logsTitle')));
+      const logMeta = el('span', 'muted log-meta');
+      logsHead.appendChild(logMeta);
+      const linesSel = el('select', 'lines-sel');
+      linesSel.setAttribute('aria-label', t('health.logsLines'));
+      ['100', '300', '500'].forEach(n => {
+        const o = el('option', null, n + ' lines');
+        o.value = n;
+        if (n === '100') o.selected = true;
+        linesSel.appendChild(o);
+      });
+      logsHead.appendChild(linesSel);
+      const refreshBtn = el('button', 'btn btn-ghost btn-sm', t('health.logsRefresh'));
+      refreshBtn.type = 'button';
+      logsHead.appendChild(refreshBtn);
+      logsCard.appendChild(logsHead);
+      const logWrap = el('div');
+      logWrap.appendChild(el('p', 'empty', t('common.loading')));
+      logsCard.appendChild(logWrap);
+      c.appendChild(logsCard);
+
+      // Sequence guard: a stale log response must not overwrite a
+      // fresher one (same last-click-wins pattern as the other tabs).
+      const logsGuard = createSeqGuard();
+      async function loadLogs() {
+        const seq = logsGuard.next();
+        refreshBtn.disabled = true;
+        logWrap.innerHTML = '';
+        logWrap.appendChild(el('p', 'empty', t('common.loading')));
+        let body = null;
+        try {
+          const res = await fetchWithTimeout(undefined, '/__oz/nf-logs?lines=' + linesSel.value);
+          body = await res.json();
+        } catch (e) { body = null; }
+        if (!logsGuard.isCurrent(seq)) { return; }
+        refreshBtn.disabled = false;
+        logWrap.innerHTML = '';
+        if (!body || !body.ok) {
+          const detail = body && body.error ? ' ' + body.error : '';
+          logWrap.appendChild(el('p', 'empty', t('health.logsFailed') + detail));
+          return;
+        }
+        logMeta.textContent = t('health.logsCaption');
+        logWrap.appendChild(logView(body.lines));
+      }
+      refreshBtn.addEventListener('click', loadLogs);
+
+      // ── Cloudflare deployments (worker oz-pos, via the worker proxy) ─
+      // Same trust shape as the log panel: the CF token lives in a Worker
+      // secret; the browser talks only to same-origin /__oz/cf-deploys.
+      const cfCard = el('div', 'card table-card');
+      const cfHead = el('div', 'logs-head');
+      cfHead.appendChild(el('h2', null, t('health.deploysTitle')));
+      const cfMeta = el('span', 'muted log-meta');
+      cfHead.appendChild(cfMeta);
+      const cfRefresh = el('button', 'btn btn-ghost btn-sm', t('health.deploysRefresh'));
+      cfRefresh.type = 'button';
+      cfHead.appendChild(cfRefresh);
+      cfCard.appendChild(cfHead);
+      const cfWrap = el('div');
+      cfWrap.appendChild(el('p', 'empty', t('common.loading')));
+      cfCard.appendChild(cfWrap);
+      c.appendChild(cfCard);
+
+      const cfGuard = createSeqGuard();
+      async function loadDeploys() {
+        const seq = cfGuard.next();
+        cfRefresh.disabled = true;
+        cfWrap.innerHTML = '';
+        cfWrap.appendChild(el('p', 'empty', t('common.loading')));
+        let body = null;
+        try {
+          const res = await fetchWithTimeout(undefined, '/__oz/cf-deploys');
+          body = await res.json();
+        } catch (e) { body = null; }
+        if (!cfGuard.isCurrent(seq)) { return; }
+        cfRefresh.disabled = false;
+        cfWrap.innerHTML = '';
+        if (!body || !body.ok) {
+          const detail = body && body.error ? ' ' + body.error : '';
+          cfWrap.appendChild(el('p', 'empty', t('health.deploysFailed') + detail));
+          return;
+        }
+        cfMeta.textContent = t('health.deploysCaption');
+        cfWrap.appendChild(cfDeployRows(body.deploys));
+      }
+      cfRefresh.addEventListener('click', loadDeploys);
+
+      return { loadLogs, loadDeploys };
+    }
+
+    // Worker runtime-log / traffic panels for the health tab: each card
+    // plus its sequence-guarded loader. Split out of buildHealthTab;
+    // the loaders are returned for refreshAll/Auto.
+    /** @param {HTMLDivElement} c @returns {{loadWorkerLogs: () => Promise<void>, loadTraffic: () => Promise<void>}} */
+    function buildHealthWorkerPanels(c) {
+      // ── Worker runtime logs (Cloudflare observability, via proxy) ───
+      const wlCard = el('div', 'card table-card');
+      const wlHead = el('div', 'logs-head');
+      wlHead.appendChild(el('h2', null, t('health.workerLogsTitle')));
+      const wlMeta = el('span', 'muted log-meta');
+      wlHead.appendChild(wlMeta);
+      const wlRefresh = el('button', 'btn btn-ghost btn-sm', t('health.workerLogsRefresh'));
+      wlRefresh.type = 'button';
+      wlHead.appendChild(wlRefresh);
+      wlCard.appendChild(wlHead);
+      const wlWrap = el('div');
+      wlWrap.appendChild(el('p', 'empty', t('common.loading')));
+      wlCard.appendChild(wlWrap);
+      c.appendChild(wlCard);
+      const wlGuard = createSeqGuard();
+      async function loadWorkerLogs() {
+        const seq = wlGuard.next();
+        wlRefresh.disabled = true;
+        wlWrap.innerHTML = '';
+        wlWrap.appendChild(el('p', 'empty', t('common.loading')));
+        let body = null;
+        try {
+          const res = await fetchWithTimeout(undefined, '/__oz/worker-logs');
+          body = await res.json();
+        } catch (e) { body = null; }
+        if (!wlGuard.isCurrent(seq)) { return; }
+        wlRefresh.disabled = false;
+        wlWrap.innerHTML = '';
+        if (!body || !body.ok) {
+          const detail = body && body.error ? ' ' + body.error : '';
+          wlWrap.appendChild(el('p', 'empty', t('health.workerLogsFailed') + detail));
+          return;
+        }
+        wlMeta.textContent = t('health.logsCaption');
+        const rows = (/** @type {Array<Record<string, any>>} */ (body.events || [])).map(e => ({
+          ts: e.ts,
+          log: (e.outcome && e.outcome !== 'ok' ? '[' + e.outcome + '] ' : '') + (e.message || ('HTTP ' + e.status)),
+        }));
+        wlWrap.appendChild(logView(rows));
+      }
+
+      wlRefresh.addEventListener('click', loadWorkerLogs);
+
+      // ── Traffic card (GraphQL analytics via worker proxy) ───────────
+      const trCard = el('div', 'card table-card');
+      const trHead = el('div', 'logs-head');
+      trHead.appendChild(el('h2', null, t('health.trafficTitle')));
+      const trMeta = el('span', 'muted log-meta');
+      trHead.appendChild(trMeta);
+      const trRefresh = el('button', 'btn btn-ghost btn-sm', t('health.trafficRefresh'));
+      trRefresh.type = 'button';
+      trHead.appendChild(trRefresh);
+      trCard.appendChild(trHead);
+      const trWrap = el('div');
+      trWrap.appendChild(el('p', 'empty', t('common.loading')));
+      trCard.appendChild(trWrap);
+      c.appendChild(trCard);
+      const trGuard = createSeqGuard();
+      async function loadTraffic() {
+        const seq = trGuard.next();
+        trRefresh.disabled = true;
+        trWrap.innerHTML = '';
+        trWrap.appendChild(el('p', 'empty', t('common.loading')));
+        let body = null;
+        try {
+          const res = await fetchWithTimeout(undefined, '/__oz/traffic');
+          body = await res.json();
+        } catch (e) { body = null; }
+        if (!trGuard.isCurrent(seq)) { return; }
+        trRefresh.disabled = false;
+        trWrap.innerHTML = '';
+        if (!body || !body.ok) {
+          const detail = body && body.error ? ' ' + body.error : '';
+          trWrap.appendChild(el('p', 'empty', t('health.trafficFailed') + detail));
+          return;
+        }
+        const buckets = /** @type {Array<Record<string, any>>} */ (body.buckets || []);
+        const total = buckets.reduce((a, b) => a + (b.req || 0), 0);
+        const errs = buckets.reduce((a, b) => a + (b.err || 0), 0);
+        trMeta.textContent = total + ' requests · ' + errs + ' errors / 24h';
+        // sparkline() returns HTML (label column + svg plot) with only
+        // generated labels — all labels are escaped inside the helper.
+        // The y-axis labels are HTML so they never stretch with the
+        // preserveAspectRatio="none" plot.
+        trWrap.innerHTML = sparkline(buckets);
+      }
+
+      trRefresh.addEventListener('click', loadTraffic);
+      return { loadWorkerLogs, loadTraffic };
+    }
+
     function buildHealthTab() {
       stopHealthAuto();
       const c = el('div');
@@ -1009,285 +1344,12 @@ var authDeniedError;
         kvTime.textContent = h.time || '—';
       }
 
-        // ── Cloud Service card (Northflank metadata via worker proxy) ───
-        const svcCard = el('div', 'card table-card');
-        const svcHead = el('div', 'logs-head');
-        svcHead.appendChild(el('h2', null, t('health.serviceTitle')));
-        const svcRefresh = el('button', 'btn btn-ghost btn-sm', t('health.serviceRefresh'));
-        svcRefresh.type = 'button';
-        svcHead.appendChild(svcRefresh);
-        svcCard.appendChild(svcHead);
-        const svcWrap = el('div');
-        svcWrap.appendChild(el('p', 'empty', t('common.loading')));
-        svcCard.appendChild(svcWrap);
-        c.appendChild(svcCard);
+        const { loadService, loadUptime } = buildHealthServicePanels(c);
 
-        // ── Uptime card (edge self-check via worker proxy, no API key) ──
-        const upCard = el('div', 'card table-card');
-        const upHead = el('div', 'logs-head');
-        upHead.appendChild(el('h2', null, t('health.uptimeTitle')));
-        const upRefresh = el('button', 'btn btn-ghost btn-sm', t('health.uptimeRefresh'));
-        upRefresh.type = 'button';
-        upHead.appendChild(upRefresh);
-        upCard.appendChild(upHead);
-        const upWrap = el('div');
-        upWrap.appendChild(el('p', 'empty', t('common.loading')));
-        upCard.appendChild(upWrap);
-        c.appendChild(upCard);
-
-        // ── Platform logs (Northflank cloud pod, via the worker proxy) ──
-        // The NF key lives in a Worker secret; the browser only talks to
-        // same-origin /__oz/nf-logs, which requires the admin session.
-        const logsCard = el('div', 'card table-card');
-        const logsHead = el('div', 'logs-head');
-        logsHead.appendChild(el('h2', null, t('health.logsTitle')));
-        const logMeta = el('span', 'muted log-meta');
-        logsHead.appendChild(logMeta);
-        const linesSel = el('select', 'lines-sel');
-        linesSel.setAttribute('aria-label', t('health.logsLines'));
-        ['100', '300', '500'].forEach(n => {
-          const o = el('option', null, n + ' lines');
-          o.value = n;
-          if (n === '100') o.selected = true;
-          linesSel.appendChild(o);
-        });
-        logsHead.appendChild(linesSel);
-        const refreshBtn = el('button', 'btn btn-ghost btn-sm', t('health.logsRefresh'));
-        refreshBtn.type = 'button';
-        logsHead.appendChild(refreshBtn);
-        logsCard.appendChild(logsHead);
-        const logWrap = el('div');
-        logWrap.appendChild(el('p', 'empty', t('common.loading')));
-        logsCard.appendChild(logWrap);
-        c.appendChild(logsCard);
-
-        // Sequence guard: a stale log response must not overwrite a
-        // fresher one (same last-click-wins pattern as the other tabs).
-        const logsGuard = createSeqGuard();
-        async function loadLogs() {
-          const seq = logsGuard.next();
-          refreshBtn.disabled = true;
-          logWrap.innerHTML = '';
-          logWrap.appendChild(el('p', 'empty', t('common.loading')));
-          let body = null;
-          try {
-            const res = await fetchWithTimeout(undefined, '/__oz/nf-logs?lines=' + linesSel.value);
-            body = await res.json();
-          } catch (e) { body = null; }
-          if (!logsGuard.isCurrent(seq)) { return; }
-          refreshBtn.disabled = false;
-          logWrap.innerHTML = '';
-          if (!body || !body.ok) {
-            const detail = body && body.error ? ' ' + body.error : '';
-            logWrap.appendChild(el('p', 'empty', t('health.logsFailed') + detail));
-            return;
-          }
-          logMeta.textContent = t('health.logsCaption');
-          logWrap.appendChild(logView(body.lines));
-        }
-        refreshBtn.addEventListener('click', loadLogs);
-
-        // ── Cloudflare deployments (worker oz-pos, via the worker proxy) ─
-        // Same trust shape as the log panel: the CF token lives in a Worker
-        // secret; the browser talks only to same-origin /__oz/cf-deploys.
-        const cfCard = el('div', 'card table-card');
-        const cfHead = el('div', 'logs-head');
-        cfHead.appendChild(el('h2', null, t('health.deploysTitle')));
-        const cfMeta = el('span', 'muted log-meta');
-        cfHead.appendChild(cfMeta);
-        const cfRefresh = el('button', 'btn btn-ghost btn-sm', t('health.deploysRefresh'));
-        cfRefresh.type = 'button';
-        cfHead.appendChild(cfRefresh);
-        cfCard.appendChild(cfHead);
-        const cfWrap = el('div');
-        cfWrap.appendChild(el('p', 'empty', t('common.loading')));
-        cfCard.appendChild(cfWrap);
-        c.appendChild(cfCard);
-
-        const cfGuard = createSeqGuard();
-        async function loadDeploys() {
-          const seq = cfGuard.next();
-          cfRefresh.disabled = true;
-          cfWrap.innerHTML = '';
-          cfWrap.appendChild(el('p', 'empty', t('common.loading')));
-          let body = null;
-          try {
-            const res = await fetchWithTimeout(undefined, '/__oz/cf-deploys');
-            body = await res.json();
-          } catch (e) { body = null; }
-          if (!cfGuard.isCurrent(seq)) { return; }
-          cfRefresh.disabled = false;
-          cfWrap.innerHTML = '';
-          if (!body || !body.ok) {
-            const detail = body && body.error ? ' ' + body.error : '';
-            cfWrap.appendChild(el('p', 'empty', t('health.deploysFailed') + detail));
-            return;
-          }
-          cfMeta.textContent = t('health.deploysCaption');
-          cfWrap.appendChild(cfDeployRows(body.deploys));
-        }
-        cfRefresh.addEventListener('click', loadDeploys);
-
-        // ── Worker runtime logs (Cloudflare observability, via proxy) ───
-        const wlCard = el('div', 'card table-card');
-        const wlHead = el('div', 'logs-head');
-        wlHead.appendChild(el('h2', null, t('health.workerLogsTitle')));
-        const wlMeta = el('span', 'muted log-meta');
-        wlHead.appendChild(wlMeta);
-        const wlRefresh = el('button', 'btn btn-ghost btn-sm', t('health.workerLogsRefresh'));
-        wlRefresh.type = 'button';
-        wlHead.appendChild(wlRefresh);
-        wlCard.appendChild(wlHead);
-        const wlWrap = el('div');
-        wlWrap.appendChild(el('p', 'empty', t('common.loading')));
-        wlCard.appendChild(wlWrap);
-        c.appendChild(wlCard);
-        const wlGuard = createSeqGuard();
-        async function loadWorkerLogs() {
-          const seq = wlGuard.next();
-          wlRefresh.disabled = true;
-          wlWrap.innerHTML = '';
-          wlWrap.appendChild(el('p', 'empty', t('common.loading')));
-          let body = null;
-          try {
-            const res = await fetchWithTimeout(undefined, '/__oz/worker-logs');
-            body = await res.json();
-          } catch (e) { body = null; }
-          if (!wlGuard.isCurrent(seq)) { return; }
-          wlRefresh.disabled = false;
-          wlWrap.innerHTML = '';
-          if (!body || !body.ok) {
-            const detail = body && body.error ? ' ' + body.error : '';
-            wlWrap.appendChild(el('p', 'empty', t('health.workerLogsFailed') + detail));
-            return;
-          }
-          wlMeta.textContent = t('health.logsCaption');
-          const rows = (/** @type {Array<Record<string, any>>} */ (body.events || [])).map(e => ({
-            ts: e.ts,
-            log: (e.outcome && e.outcome !== 'ok' ? '[' + e.outcome + '] ' : '') + (e.message || ('HTTP ' + e.status)),
-          }));
-          wlWrap.appendChild(logView(rows));
-        }
-
-        // ── Traffic card (GraphQL analytics via worker proxy) ───────────
-        const trCard = el('div', 'card table-card');
-        const trHead = el('div', 'logs-head');
-        trHead.appendChild(el('h2', null, t('health.trafficTitle')));
-        const trMeta = el('span', 'muted log-meta');
-        trHead.appendChild(trMeta);
-        const trRefresh = el('button', 'btn btn-ghost btn-sm', t('health.trafficRefresh'));
-        trRefresh.type = 'button';
-        trHead.appendChild(trRefresh);
-        trCard.appendChild(trHead);
-        const trWrap = el('div');
-        trWrap.appendChild(el('p', 'empty', t('common.loading')));
-        trCard.appendChild(trWrap);
-        c.appendChild(trCard);
-        const trGuard = createSeqGuard();
-        async function loadTraffic() {
-          const seq = trGuard.next();
-          trRefresh.disabled = true;
-          trWrap.innerHTML = '';
-          trWrap.appendChild(el('p', 'empty', t('common.loading')));
-          let body = null;
-          try {
-            const res = await fetchWithTimeout(undefined, '/__oz/traffic');
-            body = await res.json();
-          } catch (e) { body = null; }
-          if (!trGuard.isCurrent(seq)) { return; }
-          trRefresh.disabled = false;
-          trWrap.innerHTML = '';
-          if (!body || !body.ok) {
-            const detail = body && body.error ? ' ' + body.error : '';
-            trWrap.appendChild(el('p', 'empty', t('health.trafficFailed') + detail));
-            return;
-          }
-          const buckets = /** @type {Array<Record<string, any>>} */ (body.buckets || []);
-          const total = buckets.reduce((a, b) => a + (b.req || 0), 0);
-          const errs = buckets.reduce((a, b) => a + (b.err || 0), 0);
-          trMeta.textContent = total + ' requests · ' + errs + ' errors / 24h';
-          // sparkline() returns HTML (label column + svg plot) with only
-          // generated labels — all labels are escaped inside the helper.
-          // The y-axis labels are HTML so they never stretch with the
-          // preserveAspectRatio="none" plot.
-          trWrap.innerHTML = sparkline(buckets);
-        }
-
-        // ── Loaders for the two cards created above the logs panel ──────
-        const svcGuard = createSeqGuard();
-        async function loadService() {
-          const seq = svcGuard.next();
-          svcRefresh.disabled = true;
-          try {
-            const res = await fetchWithTimeout(undefined, '/__oz/nf-status');
-            const body = await res.json();
-            if (!svcGuard.isCurrent(seq)) { return; }
-            svcWrap.innerHTML = '';
-            if (!body || !body.ok) {
-              const detail = body && body.error ? ' ' + body.error : '';
-              svcWrap.appendChild(el('p', 'empty', t('health.serviceFailed') + detail));
-            } else {
-              svcWrap.appendChild(nfStatusCard(body.status));
-            }
-          } catch (e) {
-            if (!svcGuard.isCurrent(seq)) { return; }
-            svcWrap.innerHTML = '';
-            svcWrap.appendChild(el('p', 'empty', t('health.serviceFailed')));
-          }
-          svcRefresh.disabled = false;
-        }
-
-        const upGuard = createSeqGuard();
-        // The three kasir.mu-zone hosts cannot be probed from inside
-        // the Worker (same-zone subrequests bypass Workers routes and 522
-        // against a nonexistent origin), so they are probed from the
-        // browser instead — no-cors fetch, opaque but honest reachability
-        // from the user's real vantage.
-        /** @param {string} name @param {string} url @param {boolean} [sameOrigin] */
-        async function probeBrowser(name, url, sameOrigin) {
-          const t0 = performance.now();
-          try {
-            const opts = /** @type {RequestInit} */ (sameOrigin ? { cache: 'no-store' } : { mode: 'no-cors', cache: 'no-store' });
-            await fetchWithTimeout(undefined, url, opts, 6000);
-            return { name, up: true, ms: Math.round(performance.now() - t0), error: '', vantage: 'browser' };
-          } catch (e) {
-            return { name, up: false, ms: Math.round(performance.now() - t0), error: 'unreachable', vantage: 'browser' };
-          }
-        }
-        async function loadUptime() {
-          const seq = upGuard.next();
-          upRefresh.disabled = true;
-          try {
-            const res = await fetchWithTimeout(undefined, '/__oz/uptime');
-            const body = await res.json();
-            const browserChecks = await Promise.all([
-              probeBrowser('website (kasir.mu)', 'https://kasir.mu/'),
-              probeBrowser('dashboard', 'https://dashboard.kasir.mu/'),
-              probeBrowser('admin', '/', true),
-            ]);
-            if (!upGuard.isCurrent(seq)) { return; }
-            upWrap.innerHTML = '';
-            const edgeOk = body && body.ok;
-            const checks = (edgeOk ? body.checks : []).concat(browserChecks);
-            if (checks.length === 0) {
-              upWrap.appendChild(el('p', 'empty', (body && body.error ? t('health.uptimeFailed') + ' ' + body.error : t('health.uptimeFailed'))));
-            } else {
-              if (!edgeOk) checks.unshift({ name: 'license api', up: false, ms: 0, error: body && body.error ? body.error : 'edge probe failed', vantage: 'edge' });
-              upWrap.appendChild(uptimeRows(checks));
-            }
-          } catch (e) {
-            if (!upGuard.isCurrent(seq)) { return; }
-            upWrap.innerHTML = '';
-            upWrap.appendChild(el('p', 'empty', t('health.uptimeFailed')));
-          }
-          upRefresh.disabled = false;
-        }
+        const { loadLogs, loadDeploys } = buildHealthPlatformPanels(c);
+        const { loadWorkerLogs, loadTraffic } = buildHealthWorkerPanels(c);
 
         // ── Wire refresh buttons + auto-refresh (60s, health tab only) ──
-        svcRefresh.addEventListener('click', loadService);
-        upRefresh.addEventListener('click', loadUptime);
-        wlRefresh.addEventListener('click', loadWorkerLogs);
-        trRefresh.addEventListener('click', loadTraffic);
         autoBtn.addEventListener('click', () => {
           healthAutoOn = !healthAutoOn;
           autoBtn.textContent = healthAutoOn ? t('health.autoOn') : t('health.autoOff');

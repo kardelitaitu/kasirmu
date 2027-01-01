@@ -70,7 +70,7 @@ test.describe('Remaining Workflow Screens', () => {
   // ── Void Orders ───────────────────────────────────────────
 
   // ── DISABLED: the dev-mock does not enable this feature ────────────────
-// ui/src/dev-mock/handlers/system.ts:744 answers get_enabled_features with
+// ui/src/dev-mock/handlers/system.ts:1624 answers get_enabled_features with
 //   ['sales', 'inventory', 'reporting', 'staff', 'settings']
 // and this screen is registered behind a feature key that set does NOT contain
 // (see the register entry named on the test). The screen is therefore correctly
@@ -98,7 +98,7 @@ test.fixme('Void Orders screen renders with table and filters', async ({ page })
   // ── Sales Dashboard ───────────────────────────────────────
 
   // ── DISABLED: the dev-mock does not enable this feature ────────────────
-// ui/src/dev-mock/handlers/system.ts:744 answers get_enabled_features with
+// ui/src/dev-mock/handlers/system.ts:1624 answers get_enabled_features with
 //   ['sales', 'inventory', 'reporting', 'staff', 'settings']
 // and this screen is registered behind a feature key that set does NOT contain
 // (see the register entry named on the test). The screen is therefore correctly

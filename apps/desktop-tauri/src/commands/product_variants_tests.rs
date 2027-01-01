@@ -361,14 +361,14 @@ async fn create_refuses_each_blank_field_before_it_touches_the_store() {
     ));
 
     let mut blank_name = create_args("TEA-L");
-    blank_name.name = String::new();
+    blank_name.name = String::default();
     assert!(matches!(
         create_product_variant_scoped(blank_name, t.clone(), app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("name")
     ));
 
     let mut blank_sku = create_args("TEA-L");
-    blank_sku.sku = String::new();
+    blank_sku.sku = String::default();
     assert!(matches!(
         create_product_variant_scoped(blank_sku, t.clone(), app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("sku")
@@ -488,7 +488,7 @@ async fn update_patches_only_the_supplied_fields_and_refuses_a_ghost() {
 
     // A blank SKU is refused before the lookup; a ghost is refused by it.
     let mut blank = update_args("TEA-L");
-    blank.sku = String::new();
+    blank.sku = String::default();
     assert!(matches!(
         update_product_variant_scoped(blank, t.clone(), app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("sku")
@@ -500,7 +500,7 @@ async fn update_patches_only_the_supplied_fields_and_refuses_a_ghost() {
 
     // A blank NAME inside a patch is refused by the same validator.
     let mut blank_name = update_args("TEA-L");
-    blank_name.name = Some(String::new());
+    blank_name.name = Some(String::default());
     assert!(matches!(
         update_product_variant_scoped(blank_name, t, app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("name")

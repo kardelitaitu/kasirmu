@@ -248,10 +248,16 @@ fn bound_peer_claiming_another_id_in_any_field_is_rejected() {
     }
     // One foreign claim among own-id claims rejects the whole line.
     let line = r#"{"terminal_id":"term-1","bumped_by":"term-2"}"#;
-    assert!(dispatched(Some(&bound), line).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), line),
+        [] as [std::string::String; 0]
+    );
     // Case differs = different terminal; ids are not normalised.
     let line = r#"{"terminal_id":"TERM-1"}"#;
-    assert!(dispatched(Some(&bound), line).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), line),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -260,10 +266,16 @@ fn bound_peer_cannot_smuggle_foreign_batch_items() {
     let own = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-1"}]}"#;
     assert_eq!(dispatched(Some(&bound), own), vec![own.to_string()]);
     let smuggled = r#"{"origin_terminal_id":"term-1","batch":[{"origin_terminal_id":"term-2"}]}"#;
-    assert!(dispatched(Some(&bound), smuggled).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), smuggled),
+        [] as [std::string::String; 0]
+    );
     // No top-level claim does not hide a foreign item claim.
     let bare_batch = r#"{"batch":[{"origin_terminal_id":"term-2"}]}"#;
-    assert!(dispatched(Some(&bound), bare_batch).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), bare_batch),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── dispatch_uplink: unbound identity (fail closed) ─────────────────
@@ -284,7 +296,10 @@ fn unbound_peer_may_make_no_identity_claim() {
             );
         }
         let batch = r#"{"batch":[{"origin_terminal_id":"term-1"}]}"#;
-        assert!(dispatched(subscription, batch).is_empty());
+        assert_eq!(
+            dispatched(subscription, batch),
+            [] as [std::string::String; 0]
+        );
         // Identity-less, null-claim and empty-claim lines still flow:
         // within the trusted shop they assert no one's identity.
         for line in [
@@ -312,7 +327,10 @@ fn whitespace_bound_id_is_a_real_binding() {
     let empty = r#"{"terminal_id":""}"#;
     assert_eq!(dispatched(Some(&bound), empty), vec![empty.to_string()]);
     let other = r#"{"terminal_id":"term-1"}"#;
-    assert!(dispatched(Some(&bound), other).is_empty());
+    assert_eq!(
+        dispatched(Some(&bound), other),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -328,7 +346,7 @@ fn malformed_uplink_never_reaches_handler() {
             dispatched(Some(&bound), line).is_empty(),
             "malformed {line:?} must be dropped"
         );
-        assert!(dispatched(None, line).is_empty());
+        assert_eq!(dispatched(None, line), [] as [std::string::String; 0]);
     }
 }
 
@@ -385,7 +403,7 @@ fn legacy_discover_defaults_everything() {
     assert_eq!(msg.op, "discover");
     assert!(!msg.want_queue);
     assert!(!msg.want_tables);
-    assert!(msg.station_ids.is_empty());
+    assert_eq!(msg.station_ids, [] as [std::string::String; 0]);
     assert_eq!(msg.device_id, None);
 }
 
@@ -410,7 +428,7 @@ fn full_discover_parses_every_field_any_key_order() {
     // mean is decided when the subscription is built (below).
     let msg = discover(r#"{"op":"discover","station_ids":[],"device_id":""}"#)
         .expect("empty fields parse");
-    assert!(msg.station_ids.is_empty());
+    assert_eq!(msg.station_ids, [] as [std::string::String; 0]);
     assert_eq!(msg.device_id.as_deref(), Some(""));
 }
 
@@ -462,10 +480,10 @@ fn empty_discover_device_id_binds_no_identity() {
     // a bare empty-id discover is a legacy discover (no
     // subscription), and its replay queue keys by address, not by a
     // `Device("")` queue every empty-id peer would drain and fill.
-    let bare = subscription_from_discover(vec![], Some(String::new()));
+    let bare = subscription_from_discover(vec![], Some(String::default()));
     assert!(bare.is_none(), "empty device id alone is no signal");
 
-    let scoped = subscription_from_discover(vec!["grill".to_string()], Some(String::new()))
+    let scoped = subscription_from_discover(vec!["grill".to_string()], Some(String::default()))
         .expect("station scope still subscribes");
     assert_eq!(scoped.device_id, None);
     assert_eq!(scoped.station_ids, vec!["grill".to_string()]);
@@ -487,7 +505,7 @@ fn empty_discover_device_id_does_not_erase_bound_identity() {
     // matching merge_refined_subscription's no-erase rule for an
     // omitted device_id.
     let existing = sub(Some("term-1"), &["grill"]);
-    let refinement = subscription_from_discover(vec!["grill".to_string()], Some(String::new()));
+    let refinement = subscription_from_discover(vec!["grill".to_string()], Some(String::default()));
     let merged =
         merge_refined_subscription(Some(existing), refinement).expect("merged subscription");
     assert_eq!(merged.device_id.as_deref(), Some("term-1"));
@@ -495,7 +513,7 @@ fn empty_discover_device_id_does_not_erase_bound_identity() {
     let existing = sub(Some("term-1"), &["grill"]);
     let merged = merge_refined_subscription(
         Some(existing),
-        subscription_from_discover(vec![], Some(String::new())),
+        subscription_from_discover(vec![], Some(String::default())),
     )
     .expect("merged subscription");
     assert_eq!(merged.device_id.as_deref(), Some("term-1"));
@@ -671,7 +689,7 @@ fn discover_station_cap_keeps_the_first_entries_in_order() {
     // bound (filter first, then take — the client twin in
     // build_discover_str is pinned the same way). Taking the cap
     // first would silently unbind the last valid stations.
-    let mut junk_first = vec![String::new(), "s".repeat(MAX_STATION_ID_LEN + 1)];
+    let mut junk_first = vec![String::default(), "s".repeat(MAX_STATION_ID_LEN + 1)];
     junk_first.extend(stations.iter().cloned());
     let sub = subscription_from_discover(junk_first, None).expect("subscription");
     assert_eq!(
@@ -1294,7 +1312,7 @@ async fn peer_phase1_plain_discovery_eof_still_streams_broadcast() {
     let _ = tx.send("{\"event\":\"after-eof\"}".into());
 
     let mut reader = tokio::io::BufReader::new(&mut client);
-    let mut line = String::new();
+    let mut line = String::default();
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
@@ -1363,7 +1381,7 @@ async fn peer_phase2_replay_merges_addr_and_device_queues_in_insertion_order() {
     let mut reader = tokio::io::BufReader::new(&mut client);
     let mut lines = Vec::new();
     for _ in 0..4 {
-        let mut line = String::new();
+        let mut line = String::default();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
@@ -1440,7 +1458,7 @@ async fn peer_superseded_same_device_session_does_not_double_buffer() {
         .await
         .unwrap();
         let mut reader = tokio::io::BufReader::new(client);
-        let mut line = String::new();
+        let mut line = String::default();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
@@ -1456,7 +1474,7 @@ async fn peer_superseded_same_device_session_does_not_double_buffer() {
     }
 
     async fn read_event(reader: &mut tokio::io::BufReader<tokio::net::TcpStream>) -> String {
-        let mut line = String::new();
+        let mut line = String::default();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::io::AsyncBufReadExt::read_line(reader, &mut line),
@@ -1530,7 +1548,7 @@ async fn peer_phase1_silent_plain_peer_streams_after_discovery_deadline() {
     let _ = tx.send("{\"event\":\"after-deadline\"}".into());
 
     let mut reader = tokio::io::BufReader::new(&mut client);
-    let mut line = String::new();
+    let mut line = String::default();
     tokio::time::timeout(
         std::time::Duration::from_secs(20),
         tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
@@ -1710,7 +1728,7 @@ async fn peer_phase3_heartbeat_pings_idle_peer_in_both_loops() {
     let started = std::time::Instant::now();
     for (server, mut client, _buffer, tx) in peers {
         let mut reader = tokio::io::BufReader::new(&mut client);
-        let mut line = String::new();
+        let mut line = String::default();
         tokio::time::timeout(
             std::time::Duration::from_secs(20),
             tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
@@ -1731,7 +1749,7 @@ async fn peer_phase3_heartbeat_pings_idle_peer_in_both_loops() {
         // The loop is still live after the ping: a broadcast queued
         // now is delivered next, in order.
         let _ = tx.send("{\"event\":\"after-ping\"}".into());
-        let mut line = String::new();
+        let mut line = String::default();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
@@ -2067,7 +2085,7 @@ async fn peer_phase3_scoped_uplink_peer_skips_other_stations_broadcasts() {
     .unwrap();
 
     let mut reader = tokio::io::BufReader::new(&mut client);
-    let mut response = String::new();
+    let mut response = String::default();
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut response),
@@ -2094,7 +2112,7 @@ async fn peer_phase3_scoped_uplink_peer_skips_other_stations_broadcasts() {
     let _ = tx.send("{\"event\":\"sentinel\"}".into());
 
     for expected in ["grill-1", "sentinel"] {
-        let mut line = String::new();
+        let mut line = String::default();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),

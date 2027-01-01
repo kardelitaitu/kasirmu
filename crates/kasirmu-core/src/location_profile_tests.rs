@@ -34,19 +34,19 @@ fn location_profile_long_name() {
 #[test]
 fn location_profile_empty_address() {
     let p = LocationProfile {
-        address: String::new(),
+        address: String::default(),
         ..default_profile()
     };
-    assert!(p.address.is_empty());
+    assert_eq!(p.address, "");
 }
 
 #[test]
 fn location_profile_empty_tax_id() {
     let p = LocationProfile {
-        tax_id: String::new(),
+        tax_id: String::default(),
         ..default_profile()
     };
-    assert!(p.tax_id.is_empty());
+    assert_eq!(p.tax_id, "");
 }
 
 #[test]
@@ -84,8 +84,8 @@ fn location_profile_serde_roundtrip_non_primary() {
     let p = LocationProfile {
         id: "branch-2".into(),
         name: "Branch 2".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "IDR".into(),
         timezone: "Asia/Jakarta".into(),
         is_primary: false,
@@ -110,7 +110,7 @@ fn location_profile_serde_json_field_names() {
 #[test]
 fn location_profile_debug() {
     let p = default_profile();
-    assert!(!format!("{p:?}").is_empty());
+    assert_ne!(format!("{p:?}"), "");
 }
 
 #[test]
@@ -125,8 +125,8 @@ fn location_profile_non_primary() {
     let p = LocationProfile {
         id: uuid::Uuid::now_v7().to_string(),
         name: "Branch 2".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "IDR".into(),
         timezone: "Asia/Jakarta".into(),
         is_primary: false,
