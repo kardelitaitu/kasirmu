@@ -716,3 +716,72 @@ fn reporting_readme_header_states_shell_only_truth() {
          module: {handlers}"
     );
 }
+
+#[test]
+fn reporting_crate_has_no_auto_discovered_or_dormant_code() {
+    // The Cargo section census pins declared sections, but Cargo also
+    // auto-discovers targets no section names: a `build.rs` build
+    // script, `src/main.rs` / `src/bin/*` binaries, and
+    // `examples/` / `tests/` / `benches/` targets all compile (and a
+    // build script runs) without touching Cargo.toml, lib.rs, or the
+    // manifest -- a domain surface returning through the build while
+    // every shell pin stays green. Likewise `include!` or a second
+    // `#[path]` in lib.rs pulls dormant code in past the public-surface
+    // census, which only reads lib.rs lines. Census the crate's source
+    // tree and lib.rs inclusion points exactly so any of those is a
+    // deliberate edit to this pin.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for target in [
+        "build.rs",
+        "src/main.rs",
+        "src/bin",
+        "examples",
+        "tests",
+        "benches",
+    ] {
+        assert!(
+            !root.join(target).exists(),
+            "auto-discovered target {target} entered the reporting shell"
+        );
+    }
+    // A `[package] build = "..."` key points the build script at an
+    // arbitrary file, so the absent `build.rs` above is not enough.
+    let mut section = "";
+    for line in include_str!("../Cargo.toml").lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+        } else if section == "[package]" {
+            assert!(
+                line.split_once('=').map(|(key, _)| key.trim()) != Some("build"),
+                "Cargo.toml [package] declares a build script: {line}"
+            );
+        }
+    }
+    let mut sources: Vec<String> = std::fs::read_dir(root.join("src"))
+        .expect("src directory must be readable")
+        .map(|entry| {
+            entry
+                .expect("src entry must be readable")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    sources.sort();
+    assert_eq!(sources, ["handlers.rs", "lib.rs", "lib_tests.rs"]);
+    let lib = include_str!("lib.rs");
+    let path_attrs: Vec<&str> = lib
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("#[path"))
+        .collect();
+    assert_eq!(path_attrs, ["#[path = \"lib_tests.rs\"]"]);
+    assert!(
+        !lib.lines()
+            .map(str::trim)
+            .any(|line| !line.starts_with("//") && line.contains("include!")),
+        "lib.rs includes dormant code past the shell census"
+    );
+}
