@@ -148,6 +148,24 @@ fn resolve_persistent_device_id_respects_existing_setting() {
 }
 
 #[tokio::test]
+async fn get_device_id_command_returns_and_caches_a_persistent_id() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let state = crate::state::AppState::for_test_with_conn(conn);
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let first = get_device_id(app.state()).await.unwrap();
+    assert!(
+        !first.is_empty(),
+        "the command must return a usable device identity"
+    );
+    let second = get_device_id(app.state()).await.unwrap();
+    assert_eq!(second, first, "the command must reuse its cached identity");
+}
+
+#[tokio::test]
 async fn resolve_device_id_caches_in_app_state() {
     let mut conn = rusqlite::Connection::open_in_memory().unwrap();
     kasirmu_core::migrations::run(&mut conn).unwrap();
