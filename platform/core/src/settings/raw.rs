@@ -137,8 +137,13 @@ impl Settings {
     /// whitespace-only row stamps as unpaired and a padded id
     /// stamps the id it names, never a pseudo-terminal no reader
     /// recognises. A stored identity no reader can read (non-text,
-    /// or TEXT-typed invalid UTF-8) likewise stamps unpaired,
-    /// never its corrupt bytes.
+    /// or TEXT-typed invalid UTF-8), or no canonical write could
+    /// have stored (longer than the typed/bounds gate admits as a
+    /// value), likewise stamps unpaired, never its corrupt bytes:
+    /// copying an oversized identity into every stamp would
+    /// amplify the table by its size on each write through this
+    /// funnel, which typed setters reach without a capacity
+    /// question ever counting the stamp.
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
         if !conn.is_autocommit() {
             // The caller's transaction already serialises the
@@ -184,6 +189,18 @@ impl Settings {
         let origin_terminal_id = match identity {
             Some((kind, Some(bytes))) if kind == "text" => std::str::from_utf8(&bytes)
                 .map(|id| id.trim().to_owned())
+                .ok()
+                // An identity longer than the canonical gate admits
+                // as a value is corrupt seeded data: stamping it
+                // would copy it into every row this funnel writes.
+                // It names no terminal for stamping, exactly like a
+                // non-text identity. The bound is the gate's own,
+                // asked through `settings_bounds_refusal` (the
+                // bounds half of `validated_value`; the identity
+                // key has no typed arm), not a second cap.
+                .filter(|id| {
+                    settings_bounds_refusal(crate::settings::keys::SYNC_TERMINAL_ID, id).is_none()
+                })
                 .unwrap_or_default(),
             _ => String::new(),
         };
