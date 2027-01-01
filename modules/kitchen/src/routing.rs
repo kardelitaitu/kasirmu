@@ -127,8 +127,13 @@ pub fn list_rules(
 ///
 /// # Errors
 ///
-/// Returns [`KitchenError::Validation`] when the scope, a matcher
-/// value or a target station is padded or control-bearing — every
+/// Returns [`KitchenError::Validation`] when two active rules
+/// contradict at equal rank (same priority, matcher and matcher
+/// value, different target stations — the router cannot rank them,
+/// so the winner would be decided by list order over identical
+/// batch timestamps and random id tails), or when the scope, a
+/// matcher value or a target station is padded or control-bearing
+/// — every
 /// one is matched verbatim downstream (scope against the session,
 /// matcher against the line SKU / product category, station
 /// against device `station_ids`), so such a spelling would save
@@ -158,6 +163,33 @@ pub fn save_rules(
     for rule in rules {
         exact("matcher_value", &rule.matcher_value)?;
         exact("target_station", &rule.target_station)?;
+    }
+    // Equal-rank contradiction gate: priority and matcher
+    // specificity are the only ranks the router has, so two active rules
+    // tying on both while naming different stations leave the
+    // winner to list order — identical batch created_at, then
+    // the random tail of the server-assigned ids. Refuse the set
+    // instead of routing by coin flip; an inactive twin never
+    // routes and an exact duplicate agrees with itself.
+    for (i, rule) in rules.iter().enumerate() {
+        if !rule.is_active {
+            continue;
+        }
+        let contradicts = rules[..i].iter().any(|earlier| {
+            earlier.is_active
+                && earlier.priority == rule.priority
+                && earlier.matcher == rule.matcher
+                && earlier.matcher_value == rule.matcher_value
+                && earlier.target_station != rule.target_station
+        });
+        if contradicts {
+            return Err(KitchenError::Validation {
+                field: "priority",
+                message: format!(
+                    "rule at index {i} contradicts an earlier active rule at the same priority for the same matcher value; give one a different priority"
+                ),
+            });
+        }
     }
     Ok(Store::new(conn).save_kds_routing_rules(restaurant_pos_id, rules)?)
 }

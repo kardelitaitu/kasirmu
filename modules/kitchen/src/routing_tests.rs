@@ -380,3 +380,84 @@ fn padded_rule_identities_refuse_instead_of_silently_never_matching() {
     assert_eq!(corrected.len(), 1, "interior whitespace stays a spelling");
     assert_eq!(corrected[0].matcher_value, "ICE TEA");
 }
+
+#[test]
+fn contradictory_equal_rank_rules_refuse_instead_of_coin_flip_routing() {
+    // Two active rules at the same priority with the same matcher and
+    // value but different stations are a contradiction the router
+    // cannot rank: priority ties, specificity ties, and the remaining
+    // tie-break is list order, which for a batch save is created_at
+    // (identical for the whole set) then the random tail of the
+    // server-assigned UUID v7 ids. The same submitted set could
+    // therefore route BURGER to grill on one save and bar on the
+    // next. The save must refuse by field and preserve the previous
+    // set; unambiguous sets (different priority, an inactive twin, or
+    // an exact duplicate) stay legitimate.
+    let (conn, _order_id, _grill, _bar) = routed_conn();
+    let rule = |priority: i64, station: &str, is_active: bool| KdsRoutingRuleInput {
+        priority,
+        matcher: KdsRuleMatcher::Sku,
+        matcher_value: "BURGER".into(),
+        target_station: station.into(),
+        is_active,
+    };
+    let saved = save_rules(&conn, "pos-main", &[rule(1, "grill", true)]).unwrap();
+
+    let err = save_rules(
+        &conn,
+        "pos-main",
+        &[rule(1, "grill", true), rule(1, "bar", true)],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "priority",
+                ..
+            }
+        ),
+        "contradictory equal-rank rules must refuse by field: {err:?}"
+    );
+    assert_eq!(
+        list_rules(&conn, "pos-main").unwrap(),
+        saved,
+        "refused save preserves the previous rule set"
+    );
+
+    let ranked = save_rules(
+        &conn,
+        "pos-main",
+        &[rule(1, "grill", true), rule(2, "bar", true)],
+    )
+    .unwrap();
+    assert_eq!(ranked.len(), 2, "different priorities rank unambiguously");
+
+    let dormant = save_rules(
+        &conn,
+        "pos-main",
+        &[rule(1, "grill", true), rule(1, "bar", false)],
+    )
+    .unwrap();
+    assert_eq!(dormant.len(), 2, "an inactive twin never routes");
+
+    let dormant_first = save_rules(
+        &conn,
+        "pos-main",
+        &[rule(1, "bar", false), rule(1, "grill", true)],
+    )
+    .unwrap();
+    assert_eq!(
+        dormant_first.len(),
+        2,
+        "an inactive twin listed first still never routes"
+    );
+
+    let duplicate = save_rules(
+        &conn,
+        "pos-main",
+        &[rule(1, "grill", true), rule(1, "grill", true)],
+    )
+    .unwrap();
+    assert_eq!(duplicate.len(), 2, "an exact duplicate agrees with itself");
+}
