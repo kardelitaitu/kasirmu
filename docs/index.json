@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps broadcast cart claim desktop event frame holder identity kds lease mobile nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
+   "keywords": "announces apply apps cart claim desktop event frame holder identity kds lease line mobile nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr amplop any bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {

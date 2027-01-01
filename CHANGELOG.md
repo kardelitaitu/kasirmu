@@ -139,6 +139,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop KDS frames never broadcast on a failed station read**: ready/recall, placed, and line-bump frames publish nothing when the station routing read fails, instead of widening a routed ticket to every station; only a successful read returning no stations means broadcast.
 
+- **Android QRIS colon/dash-grouped amounts never auto-confirm**: `Rp 50:000` and the semicolon, en/em-dash, unicode-minus, middle-dot and bullet groupings (prefix and suffix form) refuse like the other separator-grouped figures instead of truncating to the first group; a labelled balance in that format stays set aside, and times/clause separators after a plain figure still parse. The Rust twin still spells only `-/_'`.
+
+- **Tablet KDS announces nothing for placed tickets construction refuses**: placed-event plausibility now runs the same construction apply runs, so impossible quantities, duplicated lines, a line past pending, a non-positive display number, and unbelievable header/line stamps announce no board change that never landed; ingest still runs either way.
+
+- **Tablet discovery announces landed snapshot tickets with interior-whitespace ids**: a snapshot ticket whose order or sale id carries interior whitespace — a spelling ingest stores verbatim — now announces like the other carried identities already did, instead of leaving a landed ticket off the kitchen board until a later refetch.
+
 - **Desktop table-status sync normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
 
 - **Tablet table-lease uplink frames normalise carried identities**: claim and release frames publish padded tab, table, and terminal identities trimmed, and publish nothing when any is blank or control-carrying; a present-but-blank table number never falls back to the tab key, while an absent one still keys on the tab. Caller-supplied tab/table identity remains exact-or-refused at the door.
