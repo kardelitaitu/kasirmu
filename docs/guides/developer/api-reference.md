@@ -511,8 +511,7 @@ accounts, mappings, statements, periods and the journal list; journal detail and
 reversal resolve by journal id within the session store.
 Accounts, mappings and statements are in the store's configured default
 currency (IDR when unset; an empty configured currency refuses `Invalid`).
-There is no local-API/HTTP surface for these commands. Posting is opt-in
-per mapping: an active revenue mapping posts sale journals (tender then
+There is no local-API/HTTP surface for these commands. Posting is gated per mapping (first-run provisioning seeds the mappings active, so a newly provisioned store posts by default; an existing install posts only once the relevant mapping is enabled): an active revenue mapping posts sale journals (tender then
 fail-closed), both `expense` and `cash` mappings active post cash-payout
 journals (either alone posts nothing, no refusal), and an active
 `receivable`/`payable` control mapping posts settlement journals (tender

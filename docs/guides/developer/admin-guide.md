@@ -94,9 +94,7 @@ idempotent and never overwrites an existing account, and mappings are
 saved or toggled one at a time on the same screen. Provisioning seeds
 under the provisioned tenant id (or `default`), while the Settings
 screen reads the `default` tenant, so a store provisioned under another
-tenant id will not see its seeded mappings there. Every completed sale
-then writes
-a balanced journal (debit each tender account, credit revenue for the gross
+tenant id will not see its seeded mappings there. Once an active revenue mapping exists — seeded at provisioning, or enabled later on an existing install — every completed sale writes a balanced journal (debit each tender account, credit revenue for the gross
 total — or total minus recorded tax, with the tax credited to tax payable,
 when the tax mapping is active). Cost of goods posts only when **both**
 the COGS and inventory mappings are active (debit COGS, credit inventory);

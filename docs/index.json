@@ -118,7 +118,7 @@
    "path": "docs/architecture/module-namespace-governance.md",
    "class": "claims",
    "title": "Module Namespace Governance (Phase 1 — now strict)",
-   "lines": 250,
+   "lines": 247,
    "headings": [
     "Module Namespace Governance (Phase 1 — now strict)",
     "1. Why this document exists",
@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 184,
+   "lines": 182,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2840,14 +2840,14 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping open opname owner pajak payout pengguna penjualan pos post refused report sale screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg install inventory journal karyawan mapping open opname pajak payout pengguna penjualan pos post refused report sale screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1144,
+   "lines": 1143,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
