@@ -454,8 +454,10 @@ async fn empty_queue_produces_no_push() {
     assert_eq!(result.pushed, 0);
     assert_eq!(result.pulled, 0);
 
-    let pushes = server.state.received_pushes.lock().unwrap();
-    assert!(pushes.is_empty());
+    {
+        let pushes = server.state.received_pushes.lock().unwrap();
+        assert!(pushes.is_empty());
+    }
 
     server.handle.abort();
 }
