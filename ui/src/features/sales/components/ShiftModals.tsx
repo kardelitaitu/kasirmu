@@ -121,7 +121,13 @@ export function CloseShiftConfirm({
   useFocusTrap(
     panelRef,
     closeShiftExit.shouldRender && !!activeShift && !closeShiftExit.exiting,
-    () => { closeShiftExit.requestClose(); setCloseShiftError(null); },
+    // Not while the close write is in flight: both buttons are
+    // `disabled={closingShift}`, so Cancel cannot dismiss mid-write, and
+    // Escape must not either -- the write does not cancel with the dialog,
+    // so dismissing only hides its outcome (a failure then lands behind a
+    // closed dialog, and reopening resets the counted cash). Mirrors the
+    // `!closingShift` guard on Enter below.
+    () => { if (!closingShift) { closeShiftExit.requestClose(); setCloseShiftError(null); } },
   );
   if (!closeShiftExit.shouldRender || !activeShift) return null;
   return (
@@ -477,7 +483,10 @@ export function OpenShiftModal({
   useFocusTrap(
     panelRef,
     openShiftExit.shouldRender && !openShiftExit.exiting,
-    () => openShiftExit.requestClose(),
+    // Not while the open write is in flight, for the close dialog's reason
+    // above: Cancel is `disabled={openingShift}` and the write does not
+    // cancel with the dialog. Mirrors the `!openingShift` guard on Enter.
+    () => { if (!openingShift) openShiftExit.requestClose(); },
   );
   if (!openShiftExit.shouldRender) return null;
   return (
