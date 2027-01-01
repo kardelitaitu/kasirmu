@@ -66,8 +66,9 @@ pub const OFFLINE_OUTBOX_LEGACY_FALLBACK_SQL: &str = "SELECT EXISTS(SELECT 1 FRO
               WHERE sale_id IS NULL AND status = 'pending' AND action = ?1 AND instr(payload, ?2) > 0)";
 
 /// Validate an enqueue `action` + `payload` pair and return the
-/// payload canonicalised (object keys sorted recursively, array
-/// order preserved — array order is meaning).
+/// payload canonicalised (object keys sorted recursively, numbers
+/// in one spelling per value, array order preserved — array order
+/// is meaning).
 ///
 /// `action` must be a bare name the dispatcher could match verbatim:
 /// non-empty, starting alphanumeric, then alphanumerics, `.`, `_` or
@@ -148,7 +149,7 @@ fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::Number(n) => write_canonical_number(n, out),
         Value::String(s) => {
             out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
         }
@@ -177,6 +178,52 @@ fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
             out.push('}');
         }
     }
+}
+
+/// One canonical spelling per numeric VALUE, mirroring the sync-side
+/// merged-stock effect key (`write_canonical_number` in
+/// platform/sync): integers verbatim (existing stored payloads stay
+/// byte-identical), integral floats folded to the integer they equal
+/// (`50.0`, `1e2`, `-0.0` -> `50`, `100`, `0`), non-integral floats in
+/// serde_json shortest round-trip form. Without the fold a respelled
+/// payload stored different bytes, the dedup probe missed, and the
+/// same effect queued (and pushed) twice. The fold is exactness-
+/// checked both ways, so a large integer and the nearest float stay
+/// distinct identities.
+fn write_canonical_number(number: &serde_json::Number, out: &mut String) {
+    if let Some(int) = number.as_i64() {
+        out.push_str(&int.to_string());
+        return;
+    }
+    if let Some(uint) = number.as_u64() {
+        out.push_str(&uint.to_string());
+        return;
+    }
+    let Some(float) = number.as_f64() else {
+        out.push_str(&number.to_string());
+        return;
+    };
+    if float == 0.0 {
+        out.push('0');
+        return;
+    }
+    if float.fract() == 0.0 {
+        if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) {
+            let int = float as i64;
+            if int as f64 == float {
+                out.push_str(&int.to_string());
+                return;
+            }
+        }
+        if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
+            let uint = float as u64;
+            if uint as f64 == float {
+                out.push_str(&uint.to_string());
+                return;
+            }
+        }
+    }
+    out.push_str(&number.to_string());
 }
 
 impl Store<'_> {
