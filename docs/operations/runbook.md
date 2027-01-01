@@ -1831,7 +1831,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
 `BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:396`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:336`). The lock lives as long as the boot's open handle:
+`apps/mobile-tauri/src/recovery.rs:353`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
