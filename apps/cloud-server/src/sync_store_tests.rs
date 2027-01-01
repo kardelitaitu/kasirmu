@@ -683,6 +683,40 @@ async fn sqlite_push_batch_rejects_ledger_journal_line_currency_mismatch() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_rejects_inactive_ledger_mapping_account() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, active) VALUES ('cash-inactive', 'tenant-inactive', '1000', 'Cash', 'asset', 'IDR', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-inactive", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-inactive", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-inactive")
+    };
+    assert!(store.push_batch(&[item], "tenant-inactive").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-inactive'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
