@@ -21286,3 +21286,10 @@ A clean git-archive same-filter pair for `commands::health::tests` passed 29 tes
 Added `get_storage_health_command_reports_the_database_volume` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the command with a MockRuntime and a temporary database path, asserting nonzero capacity, valid available/total ordering, and the 500 MiB threshold.
 
 A clean git-archive same-filter pair for `commands::health::tests` passed 30 tests before and 31 after. `health.rs` moved from 108/164 (65.85%) to 116/164 (70.73%), identical denominators, closing 8 lines. Reports: `/Volumes/External/kasirmu-tmp/pair111-storage/before.json` and `/Volumes/External/kasirmu-tmp/pair111-storage/after.json`.
+
+
+## Round 112 — mobile local-IP health command wrapper
+
+Added `get_local_ip_command_returns_a_nonempty_address` to `apps/mobile-tauri/src/commands/health_tests.rs`. The command-level test validates the returned address is nonempty and parses as an IP address.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 31 tests before and 32 after. `health.rs` moved from 116/164 (70.73%) to 122/164 (74.39%), identical denominators, closing 6 lines. Reports: `/Volumes/External/kasirmu-tmp/pair112-ip/before.json` and `/Volumes/External/kasirmu-tmp/pair112-ip/after.json`.

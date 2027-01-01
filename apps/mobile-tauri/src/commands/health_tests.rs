@@ -274,6 +274,16 @@ async fn get_storage_health_command_reports_the_database_volume() {
 }
 
 #[tokio::test]
+async fn get_local_ip_command_returns_a_nonempty_address() {
+    let address = get_local_ip().await.unwrap();
+    assert!(!address.trim().is_empty());
+    assert!(
+        address.parse::<std::net::IpAddr>().is_ok(),
+        "invalid IP: {address}"
+    );
+}
+
+#[tokio::test]
 async fn notify_memory_pressure_updates_state() {
     // The door reports onto the sync daemon's shared gate — the one
     // signal the run loop reads. Below the threshold (40) sync keeps
