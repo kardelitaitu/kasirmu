@@ -1194,6 +1194,58 @@ fn peer_refused_kds_snapshot_rebuild_preserves_existing_tickets() {
     assert_eq!(cache.read().unwrap().tickets.len(), 1);
 }
 
+#[test]
+fn unbelievable_stamp_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Publish-side twin of the mobile discovered-ticket stamp
+    // gate: the peer refuses a snapshot ticket whole when
+    // `received_at` is garbled, pre-floor, or far-future, or a
+    // non-blank progress stamp is unbelievable, because
+    // `received_at` is its board text ordering key and the
+    // progress stamps feed text comparisons in its merge and
+    // recall doors. This rebuild checked identities, positions,
+    // counts, and statuses but no stamps, so a copied/restored
+    // store DB carrying such a header replaced the last
+    // trustworthy snapshot with a ticket the peer then drops on
+    // discovery. Refuse the rebuild like a duplicate-bearing
+    // one; a blank optional stamp is the legacy spelling of
+    // absent and still publishes.
+    for poison in [
+        "garbled-received",
+        "pre-floor-received",
+        "far-future-received",
+        "garbled-started",
+        "far-future-ready",
+        "garbled-served",
+    ] {
+        let cache = seeded_cache();
+        let mut ticket = cached_ticket();
+        match poison {
+            "garbled-received" => ticket.order.received_at = "not-a-timestamp".to_string(),
+            "pre-floor-received" => ticket.order.received_at = "1999-12-31T23:59:59Z".to_string(),
+            "far-future-received" => ticket.order.received_at = "9999-12-31T23:59:59Z".to_string(),
+            "garbled-started" => ticket.order.started_at = Some("not-a-timestamp".to_string()),
+            "far-future-ready" => ticket.order.ready_at = Some("9999-12-31T23:59:59Z".to_string()),
+            _ => ticket.order.served_at = Some("not-a-timestamp".to_string()),
+        }
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]),
+            "{poison}: unbelievable-stamp rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(
+            guard.tickets[0].order.received_at, "2026-12-28T09:00:00Z",
+            "{poison}"
+        );
+    }
+    let cache = seeded_cache();
+    let mut ticket = cached_ticket();
+    ticket.order.started_at = Some(String::new());
+    assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]));
+    assert_eq!(cache.read().unwrap().tickets.len(), 1);
+}
+
 fn table_lock_event(terminal_id: &str) -> crate::lan_server::TableSyncEvent {
     crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
         table_id: "table-lease-1".to_string(),
