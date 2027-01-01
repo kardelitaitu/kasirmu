@@ -2038,3 +2038,134 @@ async fn lan_disable_refuses_or_binds_status_when_primary_moves_after_gate() {
     let status = status_door(&state, "editor-token").await.unwrap();
     assert_eq!(status.store_id, "store-b");
 }
+
+/// After-gate seam closure flipping the primary to store-b, the
+/// reassignment that takes no lifecycle op lock.
+fn flip_primary_to_store_b(state: &AppState) -> impl FnOnce() {
+    let db = state.db.clone();
+    move || {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+    }
+}
+
+/// LAN status is gated on the served store (the primary, when no
+/// selection is persisted and nothing runs), but the snapshot
+/// re-resolves that store when it is built: a primary
+/// reassignment landing between gate and snapshot must not let a
+/// branch-scoped reader learn the foreign branch now served —
+/// its id beside the persisted bind/port and fingerprint. The
+/// read persists nothing, so it refuses whole rather than
+/// returning a bound snapshot; a later read re-judges.
+#[tokio::test]
+async fn lan_status_refuses_when_primary_moves_after_gate() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "").unwrap();
+    }
+    // Control: primary is store-1, the branch reader's own branch.
+    let status = status_door(&state, "branch-token").await.unwrap();
+    assert_eq!(status.store_id, "store-1");
+
+    let result =
+        status_door_with_after_gate(&state, "branch-token", flip_primary_to_store_b(&state)).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "status gated on store-1 named the new primary store-b: {result:?}"
+    );
+    // A later read re-judges from scratch: an unscoped reader
+    // sees the new primary the refused read withheld.
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert_eq!(status.store_id, "store-b");
+}
+
+/// Certificate export is gated on the served store (the primary,
+/// when no selection is persisted and nothing runs), but the
+/// door discarded that judgement: a primary reassignment landing
+/// between gate and act let a branch-scoped editor generate the
+/// pairing identity for — and audit the generation into — the
+/// foreign branch that became primary, or export the existing
+/// identity while that branch is the one served. The door must
+/// refuse whole before generating or disclosing anything.
+#[tokio::test]
+async fn lan_export_cert_refuses_when_primary_moves_after_gate() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "").unwrap();
+    }
+    // A stored bind makes generation possible; the branch editor
+    // saving it while store-1 is primary is legitimate.
+    update_config_door(
+        &state,
+        "branch-token",
+        false,
+        Some("192.168.1.50".into()),
+        3100,
+        None,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+
+    // Primary moves after the gate judged store-1: refuse whole,
+    // and no identity is generated for the foreign branch.
+    let result =
+        export_cert_door_with_after_gate(&state, "branch-token", flip_primary_to_store_b(&state))
+            .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "export gated on store-1 acted for the new primary store-b: {result:?}"
+    );
+    {
+        let db = state.db.lock().await;
+        assert!(
+            local_api::tls_identity::peek_identity(&db)
+                .unwrap()
+                .is_none(),
+            "a refused export generated the pairing identity"
+        );
+    }
+
+    // Control: store-1 primary again, the same export generates
+    // and audits into the authorized store.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+    }
+    let cert = export_cert_door(&state, "branch-token").await.unwrap();
+    assert!(cert.cert_pem.contains("BEGIN CERTIFICATE"));
+    let kinds = audit_kinds(&state, "store-1", "cert_generated").await;
+    assert!(
+        kinds.iter().any(|d| d.contains("cert_generated")),
+        "cert_generated row missing from the authorized store: {kinds:?}"
+    );
+
+    // Existing-identity arm: the primary moves after the gate
+    // again, and the already-generated identity is not disclosed
+    // to the holder the gate judged on the previous branch.
+    let result =
+        export_cert_door_with_after_gate(&state, "branch-token", flip_primary_to_store_b(&state))
+            .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "export gated on store-1 disclosed the identity while store-b is served: {result:?}"
+    );
+    let again = export_cert_door(&state, "editor-token").await.unwrap();
+    assert_eq!(again.fingerprint_sha256, cert.fingerprint_sha256);
+}

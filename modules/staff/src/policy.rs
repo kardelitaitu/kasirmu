@@ -979,6 +979,23 @@ pub fn enforce_staff_scope_policy(
     if !caller.grants(spec) {
         return Err(staff_scope_refusal());
     }
+    // Org-wide is a status, not just all/all dimensions: a scoped
+    // all/all caller covers every branch and workspace, so the
+    // dimension test above waves a `global`/organization request
+    // through, yet that caller does not hold org-wide reach
+    // (`Assignment::is_org_wide` requires `global` mode) — and
+    // org-wide is what makes an Owner/Admin org-global, an Owner
+    // effective, and a reach cover accounts with no assignment
+    // row. Only a caller whose own assignment is already org-wide
+    // may grant it; a scoped caller manufacturing it (on themself
+    // or on a create) takes back the narrowing their assignment
+    // deliberately carries.
+    if spec.scope_mode == ScopeMode::Global
+        && spec.scope_type == ScopeType::Organization
+        && !caller.is_org_wide()
+    {
+        return Err(staff_scope_refusal());
+    }
     let resource_covered = store.assignment_covers_resource(
         caller_user_id,
         spec.scope_type,

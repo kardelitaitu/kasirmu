@@ -2930,3 +2930,78 @@ fn exact_keys_do_not_compose_upward_to_a_domain_wildcard() {
     enforce_role_assignment_policy(&store, "user-wild", None, "role-sales-wild", true)
         .expect("wildcard holder assigns the role it holds");
 }
+
+#[test]
+fn scope_policy_scoped_all_all_caller_must_not_grant_org_wide() {
+    // A scoped all/all assignment over the organization covers every
+    // branch and workspace, so the dimension subset test alone waves
+    // a requested `global`/organization spec through — yet the caller
+    // does not hold org-wide reach: `is_org_wide` requires `global`
+    // mode, and that mode is exactly what makes an Owner/Admin
+    // org-global, an Owner effective, and a reach cover accounts
+    // with no assignment row. The policy doc already states the
+    // rule ("only a caller who already holds it can grant it"); a
+    // deliberately scoped all/all Admin granting it to themself (or
+    // minting it on a create) manufactured the org-wide status their
+    // assignment withholds.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-global-lite', 'globallite', 'hash', 'Global Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'all', 'all', 'organization', NULL),
+            ('user-global-lite', 'role-lite', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some(),
+        "scoped all/all caller is restricted, not org-global"
+    );
+
+    // Neither a self-widening update nor a create may manufacture
+    // org-wide reach from a scoped assignment.
+    for target in [Some("user-cashier"), None] {
+        let err = enforce_staff_scope_policy(
+            &store,
+            "user-cashier",
+            target,
+            Some(&AssignmentSpec::org_wide()),
+        )
+        .expect_err("scoped caller must not grant org-wide scope");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg) if msg == STAFF_SCOPE_REFUSAL),
+            "target {target:?}: got {err:?}"
+        );
+    }
+
+    // Controls: the same caller re-saving its own scoped all/all
+    // scope is ordinary work, and a caller whose assignment already
+    // IS org-wide (global mode, non-preset role, so still restricted
+    // reach) may grant the org-wide scope it already holds.
+    let scoped_all_all = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-cashier"),
+        Some(&scoped_all_all),
+    )
+    .expect("re-saving scoped all/all stays allowed");
+    enforce_staff_scope_policy(
+        &store,
+        "user-global-lite",
+        Some("user-cashier"),
+        Some(&AssignmentSpec::org_wide()),
+    )
+    .expect("an org-wide assignment holder may grant org-wide scope");
+}

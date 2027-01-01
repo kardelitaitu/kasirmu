@@ -1207,8 +1207,24 @@ func subscriptionTimes(sub *paddleSubscription, tier string) (startsAt, expiresA
 	expiresAt = calculateExpiry(tier).Format(time.RFC3339)
 
 	if sub.CurrentBillingPeriod != nil {
-		if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.StartsAt); err == nil {
-			startsAt = t.UTC().Format(time.RFC3339)
+		if sub.CurrentBillingPeriod.StartsAt != "" {
+			if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.StartsAt); err != nil {
+				log.Printf("paddle subscription %s: current_billing_period starts_at %q is unparseable; using now as starts_at", sub.ID, sub.CurrentBillingPeriod.StartsAt)
+			} else if t.After(now.AddDate(10, 0, 0)) {
+				// Same ten-year house bound as the period end
+				// below: a far-future start is a dashboard
+				// misconfiguration or provider anomaly, not a
+				// paid term. Honouring it would persist and
+				// re-sign a licence whose validity window is
+				// inverted (starts millennia after it expires)
+				// and, since the current subscription resolves
+				// by latest starts_at, permanently shadow every
+				// legitimate later subscription. Keep now as
+				// the start and say so.
+				log.Printf("paddle subscription %s: current_billing_period starts_at %s exceeds the 10-year term bound; using now as starts_at", sub.ID, sub.CurrentBillingPeriod.StartsAt)
+			} else {
+				startsAt = t.UTC().Format(time.RFC3339)
+			}
 		}
 		if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.EndsAt); err == nil {
 			// Same ten-year house bound as the billing-cycle

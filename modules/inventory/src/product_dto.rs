@@ -32,7 +32,7 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
 /// code rather than relabelling the price, an overlong SKU,
-/// and a blank or overlong name, a negative or
+/// and a blank, overlong, or control-bearing name, a negative or
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice / carrying a hash outside
@@ -126,7 +126,8 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency, an overlong SKU, a blank or overlong name,
+/// price currency, an overlong SKU, a blank, overlong, or
+/// control-bearing name,
 /// a negative or over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, an out-of-range /
@@ -154,8 +155,8 @@ pub fn map_pwd_to_dto(
 ///
 /// Refuses with [`CoreError::Validation`] naming `id` when the
 /// product id is blank, padded, or control-bearing, naming `sku` when it
-/// is over 50 chars, naming `name` when it is blank or over
-/// 255 chars, naming `price` when it is
+/// is over 50 chars, naming `name` when it is blank, over
+/// 255 chars, or control-bearing, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
@@ -286,6 +287,21 @@ fn product_dto(
                 "product name must not exceed 255 characters, got {}",
                 pwd.product.name.chars().count()
             ),
+        });
+    }
+    // Control-bearing-name guard, twin of the repository door's
+    // stored-name guard: the wire name is what the grid renders
+    // and the receipt prints verbatim, so an ESC byte in it is a
+    // printer command (ESC p kicks the cash drawer) and a newline
+    // forges an extra receipt line. No legitimate catalog name
+    // carries a control character, but a restored/imported row
+    // (or a caller-constructed input) can. Refuse by field name
+    // without echoing the stored value; non-ASCII letters and
+    // interior plain space stay legitimate.
+    if pwd.product.name.chars().any(char::is_control) {
+        return Err(CoreError::Validation {
+            field: "name",
+            message: "product name must not contain control characters; refusing to forward a name receipts print verbatim".to_string(),
         });
     }
     // Money-sign guard, same fail-closed shape as the currency

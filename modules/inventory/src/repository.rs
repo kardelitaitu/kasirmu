@@ -55,8 +55,8 @@ impl<'a> InventoryRepository<'a> {
     /// plain space stays allowed so a stored legacy id carrying one
     /// can still exact-match. A stored row whose fields fall outside
     /// every producer door's grammar (negative/over-ceiling price or
-    /// cost, blank/overlong name, overlong SKU, control-bearing
-    /// barcode, non-positive version, non-boolean flags, an
+    /// cost, blank/overlong/control-bearing name, overlong SKU,
+    /// control-bearing barcode, non-positive version, non-boolean flags, an
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
     /// or a blank/padded/control-bearing `category_id` /
     /// `default_supplier_id` reference)
@@ -185,6 +185,23 @@ impl<'a> InventoryRepository<'a> {
                     "product name must not exceed 255 characters, got {}",
                     name.chars().count()
                 ),
+            ));
+        }
+        // Control-bearing-name guard, twin of the stored-barcode
+        // guard below: the name is printed verbatim on receipts
+        // and rendered on the POS grid, so an ESC byte in it is a
+        // printer command (ESC p kicks the cash drawer) and a
+        // newline forges an extra receipt line. No legitimate
+        // catalog name carries a control character -- every
+        // producer door trims the name it stores -- but
+        // `products.name` is unconstrained TEXT, so a restored or
+        // imported row can. Refuse by field name without echoing
+        // the stored value; non-ASCII letters and interior plain
+        // space stay legitimate.
+        if name.chars().any(char::is_control) {
+            return Err(InventoryError::validation(
+                "name",
+                "stored product name must not contain control characters; refusing to forward a name receipts print verbatim",
             ));
         }
 
