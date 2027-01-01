@@ -615,3 +615,46 @@ fn reporting_shell_public_surface_and_context_hook_stay_closed() {
         "lib.rs overrides on_context: the shell must not consume capabilities"
     );
 }
+
+#[test]
+fn reporting_readme_registration_snippet_names_dependency_prerequisite() {
+    // Twin parity: `dependencies()` declares inventory and sales, and
+    // the kernel refuses `load_all` when either is unregistered (see
+    // `reporting_module_load_refuses_each_missing_dependency_by_name`).
+    // The README Registration snippet is what operators copy, so it
+    // must not show a fresh kernel registering only `reporting` and
+    // then loading/starting it -- that sequence always errors. It
+    // must name every declared dependency as a registration
+    // prerequisite, and its code block must stay at reporting's own
+    // registration line rather than a lone-kernel lifecycle.
+    let readme = include_str!("../README.md");
+    let registration = readme
+        .split("## Registration")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must carry a Registration section");
+    for dep in ReportingModule::new().dependencies() {
+        assert!(
+            registration.contains(&format!("`{dep}`")),
+            "README Registration section does not name the `{dep}` \
+             dependency prerequisite: {registration}"
+        );
+    }
+    let snippet = registration
+        .split("```rust")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("README Registration section must carry a rust snippet");
+    assert!(
+        snippet.contains("ReportingModule::new()"),
+        "README Registration snippet lost reporting's registration: {snippet}"
+    );
+    for lifecycle in ["load_all", "start_all"] {
+        assert!(
+            !snippet.contains(lifecycle),
+            "README Registration snippet calls {lifecycle} on a kernel \
+             holding only reporting, which dependency resolution \
+             refuses: {snippet}"
+        );
+    }
+}

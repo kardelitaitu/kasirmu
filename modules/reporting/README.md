@@ -53,16 +53,15 @@ The module implements `foundation::contracts::Module`. Its lifecycle hooks are *
 
 ## Registration
 
-Registered with the kernel during application setup:
+Registered with the kernel during application setup, alongside its
+`inventory` and `sales` dependencies: both must also be registered or
+dependency resolution refuses to load reporting. Reporting's own
+registration is:
 
 ```rust
 use modules_reporting::ReportingModule;
-use platform_kernel::Kernel;
 
-let mut kernel = Kernel::new();
 kernel.register(Box::new(ReportingModule::new()))?;
-kernel.load_all()?;
-kernel.start_all()?;
 ```
 
 ## Manifest
