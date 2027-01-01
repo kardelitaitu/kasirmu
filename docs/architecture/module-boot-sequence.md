@@ -39,17 +39,17 @@ and to the tickets in `docs/records/superseded/phase2-implementation-tickets.md`
 init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │
   ├─ register 15 modules                     platform/startup/src/lib.rs:151-173
-  │    Kernel::register                      platform/kernel/src/kernel/lifecycle.rs:84
+  │    Kernel::register                      platform/kernel/src/kernel/lifecycle.rs:85
   │
   ├─ declare the wiring owner's capabilities platform/startup/src/lib.rs:183
-  │    Kernel::declare_capabilities          platform/kernel/src/kernel/lifecycle.rs:161
+  │    Kernel::declare_capabilities          platform/kernel/src/kernel/lifecycle.rs:173
   │
   ├─ load_all                               platform/startup/src/lib.rs:185
   │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:338
-  │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:617
+  │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:650
   │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:349
   │    ├─ per module, in order:
-  │    │    on_load                          platform/kernel/src/kernel/lifecycle.rs:366
+  │    │    on_load                          platform/kernel/src/kernel/lifecycle.rs:378
   │    │    on_context(KernelContext)        platform/kernel/src/kernel/lifecycle.rs:389
   │    └─ finish
   │
@@ -57,7 +57,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:407
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:911
+  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:923
   │    KernelError::MissingCapability on an ungranted topic
   │
   └─ init_pending_sale_reaper               platform/startup/src/lib.rs:372
@@ -66,10 +66,10 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
 ## 2. Registration
 
 `init_module_system` (`platform/startup/src/lib.rs:110`) registers the 15 vertical
-modules with `Kernel::register` (`platform/kernel/src/kernel/lifecycle.rs:84`) in a
+modules with `Kernel::register` (`platform/kernel/src/kernel/lifecycle.rs:85`) in a
 fixed order (`platform/startup/src/lib.rs:151-173`). Registration is deterministic
 by construction: the calls are literal, in source order, and the kernel rejects a
-duplicate id with `KernelError::DuplicateModule`. Registration is a boot-phase act: after `load_all` completes, `register` refuses a new module with `KernelError::Internal` (duplicates still answer `DuplicateModule`) until `stop_all` ends the cycle; a failed load does not block registration, so a missing dependency can be fixed and retried. Which modules exist is pinned
+duplicate id with `KernelError::DuplicateModule`, and refuses the empty id with `KernelError::Internal` — the empty id is reserved as the anonymous event-bus subscription sentinel (`platform/kernel/src/kernel/lifecycle.rs:92`), so a module registered under it would unsubscribe every anonymous handler when stopped; the manifest door rejects it too. Registration is a boot-phase act: after `load_all` completes, `register` refuses a new module with `KernelError::Internal` (duplicates still answer `DuplicateModule`) until `stop_all` ends the cycle; a failed load does not block registration, so a missing dependency can be fixed and retried. Which modules exist is pinned
 against `modules/*/manifest.json` by `every_module_manifest_is_registered`
 (`platform/startup/src/startup_tests.rs`).
 
@@ -83,14 +83,14 @@ it may listen on are named once in `STARTUP_WIRING_CAPABILITIES`
 (`platform/startup/src/lib.rs:90`): `subscribe:sale.completed`,
 `subscribe:product.created`, `subscribe:stock.adjusted`, `subscribe:settings.updated`.
 Each is declared as both required and granted via `Kernel::declare_capabilities`
-(`platform/kernel/src/kernel/lifecycle.rs:161`). A module that wants to subscribe
+(`platform/kernel/src/kernel/lifecycle.rs:173`). A module that wants to subscribe
 must make the same declaration in its manifest `capabilities` list. Declaration is likewise boot-phase: after `load_all`, `declare_capabilities` logs and ignores a late declaration (the verified declaration stays in force) and `declare_from_manifest` returns `KernelError::Internal`, until `stop_all`.
 
 ## 4. Dependency sort and the capability check
 
 `Kernel::load_all` (`platform/kernel/src/kernel/lifecycle.rs:338`) first resolves
 the dependency graph with `resolve_dependencies`
-(`platform/kernel/src/kernel/lifecycle.rs:617`) — a Kahn topological sort over the
+(`platform/kernel/src/kernel/lifecycle.rs:650`) — a Kahn topological sort over the
 `dependencies` each module returns (`foundation/src/contracts.rs:64`). A missing
 dependency is `KernelError::MissingDependency`; a cycle is
 `KernelError::CircularDependency`. A dependency's `on_load`/`on_start` always runs
@@ -108,7 +108,7 @@ unconstrained (the legacy path, §7).
 ## 5. Load, context, and start
 
 For each module in dependency order, `load_all` calls `on_load`
-(`platform/kernel/src/kernel/lifecycle.rs:366`), then builds a `KernelContext` <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
+(`platform/kernel/src/kernel/lifecycle.rs:378`), then builds a `KernelContext` <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
 scoped to that module (`platform/kernel/src/kernel/lifecycle.rs:388`) and hands it
 over through `Module::on_context` (`platform/kernel/src/kernel/lifecycle.rs:389`).
 `on_context` is a default no-op on the `Module` trait
@@ -119,13 +119,13 @@ already in `Loaded` or `Started` status, which keeps a retry idempotent and ensu
 
 `Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:407`) then calls
 `on_start` in the same order, auto-loading first if needed. `stop_all`
-(`platform/kernel/src/kernel/lifecycle.rs:475`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:738`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:769`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
+(`platform/kernel/src/kernel/lifecycle.rs:490`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:775`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:825`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
 
 ## 6. Gated subscriptions
 
 Handler wiring does not use the raw bus. Each of the 12 subscription sites calls
 `Kernel::subscribe_gated`
-(`platform/kernel/src/kernel/lifecycle.rs:911`) with the module id, topic, and the
+(`platform/kernel/src/kernel/lifecycle.rs:923`) with the module id, topic, and the
 `subscribe:<event>` capability it needs:
 
 ```rust

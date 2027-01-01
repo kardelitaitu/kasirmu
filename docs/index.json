@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares deterministic event fails foundation governance grant granted handler kernel kernelerror langganan lib lifecycle manifest missing modules namespace order path phase platform runs src startup stop subscribe tests verify",
+   "keywords": "both calls contracts declare declares deterministic empty event fails governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
