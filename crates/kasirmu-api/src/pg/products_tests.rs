@@ -590,6 +590,132 @@ async fn pg_adjust_stock_refusals_leave_the_ledger_untouched() {
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
 
+/// Multi-location conservation, the PG twin of the SQLite dispatch
+/// (LEGACY-STOCK-ADJUST-DOUBLE-COUNTS-LOCATIONS-01, closed for SQLite
+/// 2026-12-28): a location-less adjustment must move ONLY the canonical
+/// default location's row and report the cross-location total. Stamping
+/// the aggregate over the default row double-counts every unit held
+/// elsewhere (5 default + 45 branch, +1 -> read 96, phantom sellable),
+/// and a draw beyond the default row but within the total must refuse
+/// exactly as the SQLite canonical writer refuses it, writing nothing.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_adjust_stock_multi_location_conserves_total_and_refuses_beyond_default() {
+    let Some((pool, db_name, admin_pool)) = throwaway_or_skip("oz_prod_adjust_multi").await else {
+        return;
+    };
+    let created = create_product(&pool, "tenant-a", "ML-1", "Multi", usd(1), None, None, 0)
+        .await
+        .expect("create");
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .execute(
+                "INSERT INTO inventory (product_id, qty) VALUES ($1, 50)",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO inventory_locations (id, name) VALUES ($1, 'Default'), \
+                 ('loc-b', 'Branch') ON CONFLICT (id) DO NOTHING",
+                &[&CANONICAL_DEFAULT_LOCATION_UUID],
+            )
+            .await
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO stock_summary (item_id, location_id, qty) \
+                 VALUES ($1, $2, 5), ($1, 'loc-b', 45)",
+                &[&created.product.id, &CANONICAL_DEFAULT_LOCATION_UUID],
+            )
+            .await
+            .unwrap();
+    }
+
+    // +1 lands on the default row only: total 50 -> 51, never 96.
+    let adj = adjust_stock(&pool, "tenant-a", "ML-1", 1)
+        .await
+        .expect("adjust +1");
+    assert_eq!((adj.previous_qty, adj.new_qty), (50, 51));
+    let fetched = get_product(&pool, "tenant-a", "ML-1")
+        .await
+        .unwrap()
+        .expect("product");
+    assert_eq!(
+        fetched.stock_qty,
+        Some(51),
+        "the branch units must not be counted twice"
+    );
+    {
+        let client = pool.get().await.unwrap();
+        let rows: Vec<(String, i64)> = client
+            .query(
+                "SELECT location_id, qty FROM stock_summary WHERE item_id = $1 \
+                 ORDER BY location_id",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (CANONICAL_DEFAULT_LOCATION_UUID.to_string(), 6),
+                ("loc-b".to_string(), 45),
+            ],
+            "only the canonical default row moves"
+        );
+        let inv: i64 = client
+            .query_one(
+                "SELECT qty FROM inventory WHERE product_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(inv, 51, "the aggregate is the summary sum");
+    }
+
+    // -7 exceeds the default row (6) though the total (51) covers it:
+    // refuse, and write no movement.
+    assert!(
+        matches!(
+            adjust_stock(&pool, "tenant-a", "ML-1", -7).await,
+            Err(PgError::Validation(_))
+        ),
+        "a draw beyond the canonical default row must refuse"
+    );
+    {
+        let client = pool.get().await.unwrap();
+        let count: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM stock_movements WHERE item_id = $1",
+                &[&created.product.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(count, 1, "the refused draw wrote no movement");
+    }
+    let fetched = get_product(&pool, "tenant-a", "ML-1")
+        .await
+        .unwrap()
+        .expect("product after refusal");
+    assert_eq!(fetched.stock_qty, Some(51), "refusal changed no quantity");
+
+    // Exactly the default row empties it; the branch stock remains.
+    let adj = adjust_stock(&pool, "tenant-a", "ML-1", -6)
+        .await
+        .expect("adjust -6");
+    assert_eq!((adj.previous_qty, adj.new_qty), (51, 45));
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
 /// The row mapper carries every stored field, degrades an unparseable
 /// (whitespace) barcode to None instead of failing the read, and the
 /// tenant filter decides whose same-SKU row answers. A stored currency

@@ -1748,10 +1748,10 @@ fn apply_push_conflict_foreign_tenant_preserves_and_quarantines() {
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let mut local = OfflineQueueItem::new("product.update", r#"{"version":1}"#);
-    local.tenant_id = String::new();
+    local.tenant_id = String::default();
     let mut server_item = OfflineQueueItem::new("product.update", r#"{"version":99}"#);
     server_item.id = "server-blank-tenant".into();
-    server_item.tenant_id = String::new();
+    server_item.tenant_id = String::default();
 
     queue
         .apply_push_conflict(&store, &local, &server_item)
@@ -2374,6 +2374,78 @@ fn crdt_merge_end_to_end_resolve_to_apply() {
     // Step 3: consume — the normal remote dispatcher applies BOTH deltas.
     queue.apply_remote(&store, winner).unwrap();
     assert_eq!(inventory_qty(&store, "COFFEE"), 57, "50 + 10 - 3");
+}
+
+/// Replay idempotence of the merged-winner arm: the same stock
+/// conflict presented twice (a duplicate push outcome, or the
+/// immediate engine and the background daemon both applying the
+/// conflict they each fetched) must enqueue the merged union ONCE.
+/// The remote-won arm already receipt-guards its replay; the merged
+/// arm minted a fresh winner id per resolution, so a replay queued
+/// a second copy of the union for push. Replaying the very same
+/// `ResolvedItem` must likewise be a benign no-op, not a UNIQUE
+/// failure rolling the resolution back.
+#[test]
+fn merged_winner_resolution_replay_enqueues_the_union_once() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let local = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":10}"#)
+        .unwrap();
+    let remote = OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","delta":-3}"#);
+
+    queue.apply_push_conflict(&store, &local, &remote).unwrap();
+    assert_eq!(
+        store.list_pending_offline().unwrap().len(),
+        1,
+        "merged winner must be re-enqueued"
+    );
+
+    // Same conflict presented again: resolve mints a fresh winner
+    // id, but the union it carries is the same effect.
+    queue.apply_push_conflict(&store, &local, &remote).unwrap();
+    assert_eq!(
+        store.list_pending_offline().unwrap().len(),
+        1,
+        "replayed conflict must not enqueue the union a second time"
+    );
+
+    // The identical resolution object replayed: same winner id,
+    // same union — a benign no-op, not an error.
+    let resolved = crate::conflict::resolve_conflict(&local, &remote);
+    queue.apply_resolution(&store, &resolved).unwrap();
+    queue.apply_resolution(&store, &resolved).unwrap();
+    assert_eq!(
+        store.list_pending_offline().unwrap().len(),
+        1,
+        "replayed resolution must not enqueue the union again"
+    );
+
+    // A failed winner proves nothing landed and is never re-pushed,
+    // so it must not suppress the recovery enqueue.
+    let winner_id = store.list_pending_offline().unwrap()[0].id.clone();
+    queue.mark_failed(&store, &winner_id, "rejected").unwrap();
+    assert_eq!(store.list_pending_offline().unwrap().len(), 0);
+    queue.apply_push_conflict(&store, &local, &remote).unwrap();
+    assert_eq!(
+        store.list_pending_offline().unwrap().len(),
+        1,
+        "a failed winner must not suppress the recovery enqueue"
+    );
+
+    // The same union under another tenant is that tenant's effect,
+    // never suppressed by this tenant's queued copy.
+    let mut other_tenant = crate::conflict::resolve_conflict(&local, &remote);
+    other_tenant.winner.tenant_id = "store-b".to_string();
+    queue.apply_resolution(&store, &other_tenant).unwrap();
+    assert_eq!(
+        store.list_pending_offline().unwrap().len(),
+        2,
+        "another tenant's identical union must still enqueue"
+    );
 }
 
 /// Seed a product whose stock lives at TWO named locations via the canonical

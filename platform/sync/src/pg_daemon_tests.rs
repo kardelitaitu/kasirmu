@@ -136,7 +136,7 @@ fn snapshot_recovery_imports_before_resetting_anchor() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1654,12 +1654,24 @@ async fn nudge_triggers_a_pg_tick_before_the_interval_elapses() {
 
     daemon.nudge();
 
-    for _ in 0..300 {
+    // Advance virtual time past the debounce in small steps, yielding
+    // so the tick's spawn_blocking phases can complete on their real
+    // threads. Bounded: 3000 x 10 ms = 30 s virtual, far inside the
+    // hour-long interval. Each step also sleeps 1 ms of REAL time:
+    // virtual steps alone burn the whole 30 s budget in microseconds
+    // of wall clock, so under CI load the blocking threads may not be
+    // scheduled before the budget is gone even though the nudge tick
+    // is already in flight (PR #195 Nextest shard 6 flake). Pacing
+    // virtual time by real time gives those threads up to ~3 s of
+    // wall clock to stamp the status, without moving the virtual
+    // deadline any closer to the interval.
+    for _ in 0..3000 {
         if daemon.status().await.last_sync_at.is_some() {
             break;
         }
-        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::time::advance(Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1));
     }
 
     let status = daemon.status().await;
@@ -2571,7 +2583,7 @@ async fn harness_tick_recovers_from_anchor_expiry_via_snapshot() {
             name: "PG Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -2803,8 +2815,8 @@ async fn harness_cursor_stall_stops_the_pull() {
     let status = status.read().await;
     assert_eq!(status.last_pulled, 2);
     assert!(
-        status.last_error.is_none(),
-        "a stall stop is logged, not a failed cycle, got {:?}",
+        status.last_error.is_some(),
+        "the stall must surface, not report clean, got {:?}",
         status.last_error
     );
 }
@@ -3236,7 +3248,7 @@ async fn harness_snapshot_import_failure_retains_stale_anchor() {
             name: "PG Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -3350,7 +3362,7 @@ async fn harness_snapshot_fetch_failure_retains_anchor_then_retry_recovers() {
             name: "PG Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],

@@ -9,8 +9,13 @@
 //!
 //! A failed recovery must never become a failure to start. Every outcome is a value the
 //! caller logs; the live database is left untouched on any refusal, and the request file
-//! stays in place so an operator can read why. Success moves the request aside and leaves
-//! `kasirmu-core`'s pre-restore snapshot beside the database.
+//! stays in place so an operator can read why. The request is moved aside BEFORE the
+//! swap, never after: a swap whose request could not be archived would leave the
+//! request pending, and the next boot would replay the restore over whatever the
+//! restored database had written since, clobbering the pre-restore snapshot with the
+//! replayed state. A request that cannot be moved aside therefore refuses before
+//! anything is swapped. Success leaves `kasirmu-core`'s pre-restore snapshot beside
+//! the database.
 //!
 //! Invariants: the request is claimed exactly once through an OS advisory lock on the
 //! lock file, held for the duration of the boot and released by the kernel when the handle
@@ -160,17 +165,39 @@ pub fn consume_pending_restore(db_path: &Path) -> Outcome {
         };
     }
 
+    // Move the request aside before the swap (see the module doc):
+    // consumption is recorded first, so a completed restore can
+    // never be replayed by a later boot, and a request that cannot
+    // be archived refuses while the live database is still intact.
+    let archived = match archive_request(&request_path) {
+        Ok(archived) => archived,
+        Err(reason) => return Outcome::Refused { reason },
+    };
+
     match restore_from(&candidate, db_path) {
-        Ok(_) => {
-            archive_request(&request_path);
-            Outcome::Restored {
-                candidate,
-                snapshot: pre_restore_snapshot_path(db_path),
+        Ok(_) => Outcome::Restored {
+            candidate,
+            snapshot: pre_restore_snapshot_path(db_path),
+        },
+        Err(error) => {
+            // Nothing was consumed, so the request goes back where
+            // the operator (and a retry) expects it. If it cannot
+            // move back -- or a fresh request already sits there,
+            // which must never be clobbered -- the refusal names
+            // where the request remains instead of losing it.
+            if !request_path.exists() && std::fs::rename(&archived, &request_path).is_ok() {
+                Outcome::Refused {
+                    reason: error.to_string(),
+                }
+            } else {
+                Outcome::Refused {
+                    reason: format!(
+                        "{error}; the request could not be moved back and remains archived at '{}'",
+                        archived.display()
+                    ),
+                }
             }
         }
-        Err(error) => Outcome::Refused {
-            reason: error.to_string(),
-        },
     }
 }
 
@@ -229,21 +256,56 @@ fn read_request(request_path: &Path) -> Result<(PathBuf, RestoreRequest), String
 
 /// Verify the candidate is the exact database the request pinned.
 fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<(), String> {
+    // Regular file first, before anything opens the candidate: the
+    // hash below opens the path, and validation's own regular-file
+    // check runs only after this pin check. A request naming a FIFO
+    // blocks that open until a writer appears, and a device such as
+    // /dev/zero never reaches EOF -- either wedges the boot forever
+    // instead of refusing. Metadata follows symlinks, so a link to a
+    // regular backup still passes; a missing candidate keeps the
+    // hash path's error below.
+    if let Ok(meta) = std::fs::metadata(candidate)
+        && !meta.is_file()
+    {
+        return Err(format!(
+            "candidate {} is not a regular file; refusing to open it",
+            candidate.display()
+        ));
+    }
     // The pin hashes only the main file, but validation, the name check
     // below and the staged copy all read through a `-wal` sidecar, so a
     // wal added or changed after prepare would promote a database nobody
-    // confirmed while the pin still passes. Refuse until the candidate
-    // is checkpointed into the pinned file and the restore re-prepared.
-    // Canonicalize first: SQLite puts the sidecar beside the real file
-    // behind a symlinked candidate, not beside the link name.
+    // confirmed while the pin still passes. A non-empty `-journal`
+    // rollback journal is the same gap in the other journal mode: the
+    // candidate is mid-transaction or crash-torn, its pre-transaction
+    // pages live only in the journal, and a writer committing between
+    // this check and the staged copy would promote an unconfirmed
+    // database. Refuse until the candidate is a single self-contained
+    // file again and the restore is re-prepared. (An empty journal and
+    // a stray `-shm` without a wal hold no pages, so they do not
+    // refuse.) Canonicalize first: SQLite puts the sidecars beside the
+    // real file behind a symlinked candidate, not beside the link name.
     let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_owned());
-    let wal = with_suffix(&resolved, "-wal");
-    if std::fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0) {
-        return Err(format!(
-            "candidate {} carries an uncheckpointed '-wal' sidecar the hash pin does not cover; \
-             refusing to promote it (checkpoint the candidate, then re-prepare the restore)",
-            candidate.display()
-        ));
+    for (sidecar, description, remedy) in [
+        (
+            "-wal",
+            "an uncheckpointed '-wal' sidecar",
+            "checkpoint the candidate, then re-prepare the restore",
+        ),
+        (
+            "-journal",
+            "a '-journal' rollback-journal sidecar",
+            "let the candidate finish or roll back its transaction, then re-prepare the restore",
+        ),
+    ] {
+        let path = with_suffix(&resolved, sidecar);
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+            return Err(format!(
+                "candidate {} carries {description} the hash pin does not cover; \
+                 refusing to promote it ({remedy})",
+                candidate.display()
+            ));
+        }
     }
     let pinned = request
         .candidate_sha256
@@ -296,16 +358,38 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
     Ok(())
 }
 
-/// Move the consumed request aside so no later boot consumes it again.
+/// Move the request aside so no later boot consumes it again,
+/// returning where it went.
 ///
-/// Best effort: the swap has already happened, so failing to archive must not turn a
-/// completed restore into a failure. The request is removed instead, and if even that
-/// fails the next boot re-runs the same idempotent restore.
-fn archive_request(request_path: &Path) {
-    let archived = with_suffix(request_path, ".done");
-    if std::fs::rename(request_path, &archived).is_err() {
-        let _ = std::fs::remove_file(request_path);
-    }
+/// Called before the swap, so a failure here is a refusal, not a
+/// footnote: the caller must not swap a database whose request it
+/// cannot retire. The plain `.done` name is used only while it is
+/// free -- an earlier restore's archived request (or anything else
+/// sitting there) is never overwritten or deleted, later
+/// consumptions archive under a unique `.done-<pid>-<nanos>`
+/// sibling instead. The boot lock is held, so the existence check
+/// cannot race another consumer of the same request.
+fn archive_request(request_path: &Path) -> Result<PathBuf, String> {
+    let primary = with_suffix(request_path, ".done");
+    let archived = if primary.exists() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default();
+        with_suffix(
+            request_path,
+            &format!(".done-{}-{nanos}", std::process::id()),
+        )
+    } else {
+        primary
+    };
+    std::fs::rename(request_path, &archived).map(|()| archived.clone()).map_err(|error| {
+        format!(
+            "could not archive the restore request '{}' to '{}': {error}; refusing to restore while the request cannot be retired",
+            request_path.display(),
+            archived.display()
+        )
+    })
 }
 
 /// Why a boot could not claim the request.

@@ -78,8 +78,8 @@ impl Terminal {
             is_active: true,
             last_seen_at: None,
             metadata: None,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 

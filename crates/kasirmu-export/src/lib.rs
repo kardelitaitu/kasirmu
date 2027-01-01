@@ -20,6 +20,7 @@ next: none | perf: direct report-query reuse, no N+1
 
 /// Cloud warehouse export destinations (BigQuery / Snowflake).
 pub mod cloud_destination;
+mod csv;
 /// SMTP configuration and report email generation.
 pub mod email_report;
 /// Shared email scheduling & sending logic.
@@ -41,6 +42,10 @@ pub use rows::{
 };
 
 use serde::{Deserialize, Serialize};
+
+use csv::write_csv_row;
+#[cfg(test)]
+pub(crate) use csv::{csv_cell, csv_row, write_csv_cell};
 
 /// Resolve an IANA timezone name to its fixed UTC offset, or `None` when
 /// the name is unrecognised (callers fall back to UTC with a warning).
@@ -281,89 +286,6 @@ pub const REPORT_SCHEDULE_SETTINGS_KEY: &str = "report_schedule";
 /// Settings key used to persist the cloud export config.
 pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 
-/// Neutralising prefix for a cell a spreadsheet would evaluate as a
-/// formula. The rule matches the CLI writer and the UI escapers
-/// (CLI-EXPORT-CSV-FORMULA-01): a cell beginning with `=`, `+`, `-`,
-/// `@`, TAB or CR gets a leading `'`, so the CSV surfaces cannot
-/// disagree about a cell — negative totals included, deliberately.
-///
-/// Spreadsheets also trim leading whitespace/control characters before
-/// the formula check, so the trigger scan skips that padding (` =2+5`
-/// evaluates like `=2+5`) and `|`/`%` triggers are covered too — the
-/// same rule the bridge audit export and the CLI writer apply.
-fn csv_formula_prefix(value: &str) -> &'static str {
-    let formula = value.chars().next().is_some_and(char::is_control)
-        || matches!(
-            value
-                .trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
-                .chars()
-                .next(),
-            Some('=' | '+' | '-' | '@' | '|' | '%')
-        );
-    if formula { "'" } else { "" }
-}
-
-/// Whether a cell must be quoted: it contains the delimiter, a quote,
-/// or a line break. A bare CR counts — record-splitting parsers read
-/// an unquoted CR as a row break, tearing the field across rows.
-fn csv_needs_quotes(value: &str) -> bool {
-    value.contains([',', '"', '\n', '\r'])
-}
-
-/// CSV escape — neutralises a formula-leading cell, then wraps it in
-/// quotes (escaping internal quotes) when it needs them.
-fn csv_cell(value: &str) -> String {
-    let prefix = csv_formula_prefix(value);
-    if csv_needs_quotes(value) {
-        format!("\"{prefix}{}\"", value.replace('"', "\"\""))
-    } else {
-        format!("{prefix}{value}")
-    }
-}
-
-/// Write a CSV row from an iterator of cells.
-#[allow(dead_code)]
-fn csv_row(cells: impl Iterator<Item = String>) -> String {
-    cells.map(|c| csv_cell(&c)).collect::<Vec<_>>().join(",")
-}
-
-fn write_csv_cell<W: std::io::Write>(w: &mut W, value: &str) -> std::io::Result<()> {
-    // Streaming twin of `csv_cell` — same neutralisation, same quoting.
-    let prefix = csv_formula_prefix(value);
-    if csv_needs_quotes(value) {
-        w.write_all(b"\"")?;
-        w.write_all(prefix.as_bytes())?;
-        for byte in value.bytes() {
-            if byte == b'"' {
-                w.write_all(b"\"\"")?;
-            } else {
-                w.write_all(&[byte])?;
-            }
-        }
-        w.write_all(b"\"")?;
-    } else {
-        w.write_all(prefix.as_bytes())?;
-        w.write_all(value.as_bytes())?;
-    }
-    Ok(())
-}
-
-fn write_csv_row<W: std::io::Write, I>(w: &mut W, cells: I) -> std::io::Result<()>
-where
-    I: IntoIterator,
-    I::Item: AsRef<str>,
-{
-    let mut first = true;
-    for c in cells {
-        if !first {
-            w.write_all(b",")?;
-        }
-        first = false;
-        write_csv_cell(w, c.as_ref())?;
-    }
-    w.write_all(b"\n")
-}
-
 /// Every file a bundle may contain: the metadata completeness marker
 /// plus one CSV per report section. Names outside this set in the
 /// destination directory are not the bundle's and survive a re-export.
@@ -391,9 +313,13 @@ const BUNDLE_FILE_NAMES: [&str; 11] = [
 /// (metadata.json last, as the completeness marker) and swapped into
 /// place by rename, so a failure while writing leaves the previous
 /// bundle at the destination untouched instead of a partial mix of
-/// old and new sections. A destination that is a file, or that holds
-/// a directory squatting on a bundle file name, is refused before
-/// anything is touched. A symlinked destination (or one with no file
+/// old and new sections. A destination that is a file, that holds
+/// a directory squatting on a bundle file name, or that holds a
+/// case variant of a bundle file name (`Metadata.json` — the same
+/// directory entry as `metadata.json` on a case-insensitive
+/// filesystem, so installing would clobber or strand a file that
+/// is not the bundle's) is refused before anything is touched.
+/// A symlinked destination (or one with no file
 /// name, like `.`) cannot be swapped without replacing the link
 /// itself, so it is staged inside the destination and installed file
 /// by file, marker last; the same in-place install is the fallback
@@ -420,6 +346,13 @@ pub fn write_analytics_bundle_csv(
     use std::fs;
     use std::path::Path;
 
+    // Blank is a missing field, not the cwd the in-place install writes to.
+    let dir = (!dir.trim().is_empty())
+        .then_some(dir)
+        .ok_or_else(|| ExportError::Validation {
+            field: "dir",
+            message: "blank export directory".into(),
+        })?;
     let requested = Path::new(dir);
     // Normalize away a trailing separator (and `.` components before
     // the final name): rename semantics for a trailing slash on a
@@ -469,6 +402,39 @@ pub fn write_analytics_bundle_csv(
             {
                 return Err(ExportError::Internal(format!(
                     "export path {name} in {dir} is a directory; refusing to replace it"
+                )));
+            }
+        }
+        // A case variant of a bundle file name is not a bundle file,
+        // so it must survive like any unrelated entry — but on a
+        // case-insensitive filesystem (default macOS/Windows) it IS
+        // the bundle file's directory entry: the in-place install
+        // renames over it and reports success, the swap installs the
+        // new bundle and then strands the previous directory aside
+        // at carry-over, and a now-empty section's variant is
+        // deleted as stale. Windows additionally strips trailing
+        // dots/spaces, so `metadata.json.` conflates the same way.
+        // Refuse before touching anything, on every filesystem, so
+        // a bundle directory also stays safe to copy onto a
+        // case-insensitive one. Failing to list the destination
+        // refuses too: without the listing, no variant can be
+        // ruled out.
+        let entries = fs::read_dir(root).map_err(|e| {
+            ExportError::Internal(format!("failed to read export directory {dir}: {e}"))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                ExportError::Internal(format!("failed to read export directory {dir}: {e}"))
+            })?;
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            let folded = entry_name.trim_end_matches(['.', ' ']);
+            if let Some(bundle_name) = BUNDLE_FILE_NAMES
+                .iter()
+                .find(|name| folded.eq_ignore_ascii_case(name))
+                && entry_name != *bundle_name
+            {
+                return Err(ExportError::Internal(format!(
+                    "export directory {dir} holds {entry_name}, which collides with                      bundle file {bundle_name} on a case-insensitive filesystem;                      refusing to replace it"
                 )));
             }
         }

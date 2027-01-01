@@ -45,6 +45,12 @@
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (credential usability: blank/whitespace/control refuse)"
     },
     {
+      "path": "crates/kasirmu-crypto/src/lib.rs",
+      "fn": "rewrap_license_api_key",
+      "params": "value,machine_id",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; blank licence credential means cleared and must not be sealed over (machine_id only selects the legacy read candidate, the trimmed value is the credential, and this crate has no foundation dependency)"
+    },
+    {
       "path": "crates/kasirmu-export/src/cloud_destination.rs",
       "fn": "is_safe_gcp_project_id",
       "params": "s",

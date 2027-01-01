@@ -124,7 +124,7 @@ async fn serve_with_limits_answers_and_shuts_down() {
         .write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
         .await
         .unwrap();
-    let mut buf = String::new();
+    let mut buf = String::default();
     stream.read_to_string(&mut buf).await.unwrap();
     assert!(buf.contains("200"), "unexpected response: {buf}");
     assert!(buf.ends_with("ok"), "unexpected response: {buf}");
@@ -174,7 +174,7 @@ async fn connection_ceiling_sheds_instead_of_queueing() {
     shed.write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
         .await
         .unwrap();
-    let mut buf = String::new();
+    let mut buf = String::default();
     let read = tokio::time::timeout(StdDuration::from_secs(3), shed.read_to_string(&mut buf))
         .await
         .expect("shed connection must close promptly");
@@ -191,7 +191,7 @@ async fn connection_ceiling_sheds_instead_of_queueing() {
         .write_all(b"GET /health HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n")
         .await
         .unwrap();
-    let mut buf = String::new();
+    let mut buf = String::default();
     stream.read_to_string(&mut buf).await.unwrap();
     assert!(buf.contains("200"), "unexpected response: {buf}");
     let _ = shutdown.send(());
@@ -271,7 +271,7 @@ async fn shutdown_gracefully_closes_idle_keep_alive() {
 
     let _ = shutdown.send(());
     // The server closes the keep-alive connection on shutdown.
-    let mut rest = String::new();
+    let mut rest = String::default();
     tokio::time::timeout(StdDuration::from_secs(3), stream.read_to_string(&mut rest))
         .await
         .expect("keep-alive connection must close on shutdown")
@@ -384,7 +384,7 @@ async fn tls_get_peer(addr: SocketAddr, connector: &tokio_rustls::TlsConnector) 
     tls.write_all(b"GET /peer HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n")
         .await
         .unwrap();
-    let mut buf = String::new();
+    let mut buf = String::default();
     tokio::time::timeout(StdDuration::from_secs(3), tls.read_to_string(&mut buf))
         .await
         .expect("TLS response must arrive")

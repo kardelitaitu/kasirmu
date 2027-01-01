@@ -1245,6 +1245,86 @@ mod doors {
         assert!(after.is_empty());
     }
 
+    // Register refuses a blank/padded/control name at the door, before
+    // the session gate; update checked the name with `validate_not_empty`
+    // alone, after the gate and the store read, so a padded/control
+    // rename answered with the session/permission result (or the core
+    // store's validation error) instead of the door's Invalid naming the
+    // field. The core store backstop kept the garbled spelling out of
+    // the row; the door must refuse it the same way register does.
+    #[tokio::test]
+    async fn update_terminal_refuses_padded_or_control_name_at_the_door() {
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let created = term_ok(
+            "register",
+            register_terminal_scoped(
+                OWNER.to_string(),
+                register_args("Front Counter", "dev-update-name"),
+                state.clone(),
+            )
+            .await,
+        );
+        let update_args = |name: &str| UpdateTerminalArgs {
+            id: created.id.clone(),
+            name: Some(name.into()),
+            device_id: None,
+            terminal_secret: None,
+            is_active: None,
+            metadata: None,
+        };
+
+        for name in [
+            " Front Counter",
+            "Front Counter ",
+            "Front\u{7}Counter",
+            "   ",
+        ] {
+            let err = update_terminal_scoped(OWNER.to_string(), update_args(name), state.clone())
+                .await
+                .expect_err("a blank/padded/control rename must refuse");
+            assert!(
+                matches!(&err, AppError::Invalid(msg) if msg.contains("name")),
+                "{name:?}: expected Invalid naming name, got {err:?}"
+            );
+        }
+
+        // Malformed fields precede the session gate, as at register: a
+        // padded name answers Invalid even for a never-issued token.
+        let err = update_terminal_scoped(
+            "never-issued".into(),
+            update_args(" Front Counter"),
+            state.clone(),
+        )
+        .await
+        .expect_err("padded name must refuse before the session gate");
+        assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+
+        // Nothing landed, and a legitimate rename (interior space kept)
+        // still goes through.
+        let reread = term_ok(
+            "get after refused renames",
+            get_terminal_scoped(OWNER.to_string(), created.id.clone(), state.clone()).await,
+        )
+        .expect("the registered terminal");
+        assert_eq!(reread.name, "Front Counter");
+        term_ok(
+            "legitimate rename",
+            update_terminal_scoped(
+                OWNER.to_string(),
+                update_args("Front Counter Two"),
+                state.clone(),
+            )
+            .await,
+        );
+        let reread = term_ok(
+            "get after legitimate rename",
+            get_terminal_scoped(OWNER.to_string(), created.id.clone(), state.clone()).await,
+        )
+        .expect("the renamed terminal");
+        assert_eq!(reread.name, "Front Counter Two");
+    }
+
     #[tokio::test]
     async fn the_override_doors_round_trip_through_the_store() {
         let (app, _dir) = term_state();

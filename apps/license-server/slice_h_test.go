@@ -773,6 +773,11 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 	}
 }
 
+// Key-consumption save failure fails closed (landed behaviour,
+// activate_key_save_failclosed_test.go): granting a subscription
+// while the key stays "unused" would leave it replayable for a
+// second term, so activation must 500, grant no payload, and roll
+// the subscription back, leaving the key unused for one retry.
 func TestSliceH_ActivateKeyMarkFailureFailsClosed(t *testing.T) {
 	// Fail-closed contract (activate_key_save_failclosed_test.go): granting
 	// the payload while the key row stays "unused" leaves the purchased key
@@ -879,6 +884,9 @@ func TestSliceH_WebhookKeyExistingTenantSaveFailure(t *testing.T) {
 	}
 }
 
+// Webhook-reuse twin of the key-mark fail-closed rule above: a
+// failed key-consumption save must 500 with no minted credential,
+// keep the original subscription, and leave the key unused.
 func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
@@ -899,13 +907,13 @@ func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 	// Same fail-closed contract on the webhook-reuse branch: no payload and
 	// no minted api_key while the key row stays "unused" and replayable.
 	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("paddle reuse key-mark failure: got %d, want 500: %s", rec.Code, rec.Body.String())
+		t.Fatalf("paddle reuse key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "signed_payload") || strings.Contains(rec.Body.String(), "api_key") {
-		t.Errorf("paddle reuse key-mark failure granted credentials: %s", rec.Body.String())
+		t.Errorf("paddle reuse key-mark failure granted a credential: %s", rec.Body.String())
 	}
 	if n := countRecords(t, app, "subscriptions"); n != 1 {
-		t.Errorf("subscriptions = %d, want 1 (webhook original, no duplicate mint)", n)
+		t.Errorf("subscriptions = %d, want 1 (original, no duplicate mint)", n)
 	}
 	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-PADDLE1")
 	if err != nil {

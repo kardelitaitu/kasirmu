@@ -11,6 +11,93 @@ fn run_bootstrap_owner(
 }
 
 use super::*;
+
+#[test]
+fn grants_json_encodes_permission_keys_for_role_authoring() {
+    assert_eq!(
+        grants_json(&["sales:view".into(), "staff:manage".into()]).unwrap(),
+        "[\"sales:view\",\"staff:manage\"]"
+    );
+}
+
+#[tokio::test]
+async fn staff_write_wrappers_reject_an_unknown_session_before_store_access() {
+    let app = build_app(crate::state::AppState::for_test());
+    let state: tauri::State<'_, crate::state::AppState> = app.state();
+    assert!(matches!(
+        create_role_scoped(
+            "ghost".into(),
+            CreateRoleArgs {
+                name: "X".into(),
+                description: String::default(),
+                permissions: vec![]
+            },
+            state.clone()
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        update_role_scoped(
+            "ghost".into(),
+            UpdateRoleArgs {
+                id: "role".into(),
+                name: "X".into(),
+                description: String::default(),
+                permissions: vec![]
+            },
+            state.clone()
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_role_scoped("role".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_role_holders_scoped("role".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_staff_scoped("user".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        restore_staff_scoped("user".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        restore_role_scoped("role".into(), "ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_role_trash_scoped("ghost".into(), state).await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn staff_read_wrappers_reject_an_unknown_session_before_store_access() {
+    let app = build_app(crate::state::AppState::for_test());
+    let state: tauri::State<'_, crate::state::AppState> = app.state();
+    assert!(matches!(
+        list_staff_scoped("ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_roles_scoped("ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_permission_keys_scoped("ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_staff_trash_scoped("ghost".into(), state).await,
+        Err(AppError::InvalidSession)
+    ));
+}
 use kasirmu_test_support::tempdir;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -376,7 +463,7 @@ fn complete_profile_args() -> ProfileArgs {
         monthly_take_home_minor: Some(5_000_000),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..ProfileArgs::default()
     }
 }
 

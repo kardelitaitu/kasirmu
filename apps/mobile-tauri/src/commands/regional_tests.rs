@@ -476,3 +476,23 @@ async fn set_regional_config_scoped_denies_location_outside_the_assignment() {
             .unwrap();
     assert_eq!(written.timezone.value, "Asia/Makassar");
 }
+
+#[tokio::test]
+async fn get_active_market_profile_scoped_returns_the_seeded_default_profile() {
+    let conn = migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    seed_owner(&conn);
+    let state = flow_state(conn);
+    owner_session(&state, "owner-tok");
+    let app = mock_app(state);
+
+    let profile =
+        get_active_market_profile_scoped("default".into(), "owner-tok".into(), app.state())
+            .await
+            .expect("the seeded default location has an active market profile");
+
+    assert_eq!(profile.location_id, "default");
+    assert_eq!(profile.currency, "USD");
+    assert_eq!(profile.timezone, "UTC");
+    assert!(!profile.legal_entity_id.is_empty());
+}

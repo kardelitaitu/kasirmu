@@ -148,15 +148,8 @@ pub fn account_balances(
     for row in mapped {
         let (account_id, account_code, account_name, account_type, row_currency, direction, amount) =
             row?;
-        let account_type = match account_type.as_str() {
-            "asset" => crate::ledger::AccountType::Asset,
-            "liability" => crate::ledger::AccountType::Liability,
-            "equity" => crate::ledger::AccountType::Equity,
-            "revenue" => crate::ledger::AccountType::Revenue,
-            "cost_of_goods_sold" => crate::ledger::AccountType::CostOfGoodsSold,
-            "expense" => crate::ledger::AccountType::Expense,
-            _ => return Err(LedgerStoreError::Database(rusqlite::Error::InvalidQuery)),
-        };
+        let account_type = crate::ledger::AccountType::from_stored(&account_type)
+            .ok_or(LedgerStoreError::Database(rusqlite::Error::InvalidQuery))?;
         let Some(direction) = direction else {
             result.push(AccountBalanceRow {
                 account_id,
@@ -169,12 +162,7 @@ pub fn account_balances(
             continue;
         };
         let amount = amount.ok_or(LedgerStoreError::Database(rusqlite::Error::InvalidQuery))?;
-        let debit_normal = matches!(
-            account_type,
-            crate::ledger::AccountType::Asset
-                | crate::ledger::AccountType::CostOfGoodsSold
-                | crate::ledger::AccountType::Expense
-        );
+        let debit_normal = account_type.normal_direction() == crate::ledger::EntryDirection::Debit;
         let increases_normal = (direction == "debit") == debit_normal;
         let change = if increases_normal { amount } else { -amount };
         let Some(existing) = result.iter_mut().find(|item| item.account_id == account_id) else {

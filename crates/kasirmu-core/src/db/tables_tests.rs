@@ -25,8 +25,8 @@ fn dummy_table(id: &str) -> Table {
         section: "Main".into(),
         active: true,
         sort_order: 0,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -408,7 +408,7 @@ fn list_sections_excludes_empty() {
     let mut a = dummy_table("a");
     a.section = "Main".into();
     let mut b = dummy_table("b");
-    b.section = String::new();
+    b.section = String::default();
     s.create_table(&a).unwrap();
     s.create_table(&b).unwrap();
 
@@ -424,7 +424,7 @@ fn create_table_empty_name_rejected() {
     let conn = fresh();
     let s = store(&conn);
     let mut t = dummy_table("t1");
-    t.name = String::new();
+    t.name = String::default();
     let err = s.create_table(&t).unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "name"));
 }
@@ -455,7 +455,7 @@ fn update_table_empty_name_rejected() {
     let s = store(&conn);
     let mut t = dummy_table("t1");
     s.create_table(&t).unwrap();
-    t.name = String::new();
+    t.name = String::default();
     let err = s.update_table(&t).unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "name"));
 }
@@ -865,9 +865,9 @@ fn an_unstamped_snapshot_creates_but_never_overwrites() {
     let local = s.get_table("t1").unwrap().unwrap();
     let mut unstamped = dummy_table("t1");
     unstamped.name = "Unstamped wins".into();
-    unstamped.updated_at = String::new();
+    unstamped.updated_at = String::default();
     let mut fresh_peer = dummy_table("t9");
-    fresh_peer.updated_at = String::new();
+    fresh_peer.updated_at = String::default();
     let applied = s.apply_discovered_tables(&[unstamped, fresh_peer]).unwrap();
     assert_eq!(applied, 1, "only the unknown table may be created");
     let after = s.get_table("t1").unwrap().unwrap();

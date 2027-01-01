@@ -83,3 +83,46 @@ async fn create_user_at_the_length_ceilings_passes_validation() {
         "at-ceiling input must pass validation and reach the pool, got {err:?}"
     );
 }
+
+/// Twin of the SQLite door (`Store::create_user_in_tx` runs
+/// `validate_identity_exact` on the trimmed/lowercased username): a
+/// control character in the stored spelling must refuse as Validation
+/// before the pool. The cloud arm used to check only empty/length, so
+/// it minted a user the login door refuses and whose row then fails
+/// the snapshot import canonical-identity check for the whole tenant.
+/// Interior whitespace is part of the spelling on both doors and must
+/// still pass validation (proven by the dead pool answering `Db`).
+#[tokio::test]
+async fn create_user_refuses_control_character_username_before_touching_the_pool() {
+    let pool = dead_pool();
+    for username in ["al\u{7}ice", "alice\nbob", "alice\tbob", "\u{0}alice"] {
+        let err = create_user(
+            &pool,
+            "tenant-a",
+            username,
+            "pin-hash",
+            "Alice",
+            "role-staff",
+        )
+        .await
+        .expect_err("control-character username must be refused");
+        assert!(
+            matches!(err, PgError::Validation(_)),
+            "username {username:?}: expected Validation, got {err:?}"
+        );
+    }
+    let err = create_user(
+        &pool,
+        "tenant-a",
+        "alice bob",
+        "pin-hash",
+        "Alice",
+        "role-staff",
+    )
+    .await
+    .expect_err("the dead pool must fail the call after validation");
+    assert!(
+        matches!(err, PgError::Db(_)),
+        "interior-whitespace username must pass validation and reach the pool, got {err:?}"
+    );
+}

@@ -14,9 +14,9 @@ fn make_customer(id: &str, name: &str) -> Customer {
         loyalty_points: 0,
         total_spent_minor: 0,
         currency: "USD".into(),
-        notes: String::new(),
-        created_at: String::new(),
-        updated_at: String::new(),
+        notes: String::default(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -1261,4 +1261,56 @@ fn get_customer_refuses_stored_overlong_name_and_counts_trimmed_chars() {
     assert_eq!(at_cap.name.chars().count(), 255);
     assert_eq!(at_cap.loyalty_points, 40);
     assert_eq!(at_cap.total_spent_minor, 12345);
+}
+
+/// Erasure is fail-closed on a blank tombstone stamp: `erased_at` is
+/// written once and never cleared, and NULL is the only live spelling,
+/// so a legacy/mirrored row whose stamp degraded to blank or whitespace
+/// is still a tombstone — never a live customer. The blank-means-absent
+/// idiom the stamp and contact doors use must not be applied here:
+/// reading such a row back would resurrect a scrubbed identity, and
+/// freeing its id for reuse would attach a new person to the old
+/// customer's ledger references (sales, loyalty, receivables all key on
+/// this id). Both doors pin it: get reads absent, create refuses reuse
+/// as Validation on id, and the tombstone row is left untouched.
+#[test]
+fn blank_erased_at_tombstone_never_resurrects_or_frees_id() {
+    let conn = fresh();
+    for (id, erased_at) in [("cust-erased-blank", ""), ("cust-erased-spaces", "   ")] {
+        conn.execute(
+            "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at, erased_at)
+             VALUES (?1, 'Erased customer', NULL, NULL, 0, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', ?2)",
+            rusqlite::params![id, erased_at],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-erased-blank", "cust-erased-spaces"] {
+        assert!(
+            repo.get_customer(id).unwrap().is_none(),
+            "blank erased_at must read as erased, not live, for {id}"
+        );
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "New Person"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id reusing blank tombstone {id}, got {err:?}"
+        );
+        drop(tx); // skipcq: RS-E1011 -- rusqlite Transaction is not Copy; early drop rolls it back before the row check
+        let (name, total_spent): (String, i64) = conn
+            .query_row(
+                "SELECT name, total_spent_minor FROM customers WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Erased customer", "tombstone row must be untouched");
+        assert_eq!(
+            total_spent, 12345,
+            "tombstone money columns must be untouched"
+        );
+    }
 }

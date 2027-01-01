@@ -305,7 +305,20 @@ object QrisNotificationParser {
     // to you/your ...) are the settled-incoming phrasing and are
     // exempt, as is a bare trailing ke saldo/rekening/akun/dompet
     // ("masuk ke saldo"); ke rekening <number> or ke saldo <name>
-    // is another party's account and refuses. A pattern, not
+    // is another party's account and refuses. The clause window
+    // spans 200 characters, not 80: bank texts put the date, time
+    // and reference number between verb and destination
+    // ("Pembayaran QRIS sebesar Rp 50.000 pada 01/01/2027 pukul
+    // 13.00 dengan nomor referensi 123456789012 ke TOKO MAJU
+    // berhasil" puts ke 97 characters past the verb, a transfer
+    // with account and reference numbers 126), so the shorter
+    // window evaded the refusal and money the owner paid out read
+    // as money arriving. The window still cannot cross a sentence
+    // stop, and widening it only widens refusal within the clause
+    // -- a settled text caught by it falls back to manual
+    // confirmation. The Rust twin still bounds its window at 80;
+    // porting the wider bound there is owed (the parity gate
+    // grades the literal alternatives, not quantifiers). A pattern, not
     // REJECT_KEYWORDS entries, for the same parity reason as
     // TOP_UP_REGEX: that list is graded phrase for phrase against
     // the Rust twin, which carries these same patterns in code
@@ -320,7 +333,7 @@ object QrisNotificationParser {
             """kirim(?:kan)?|mengirim(?:kan)?|dikirim(?:kan)?|""" +
             """terkirim|""" +
             """payment|paid|sent|send|pay)\b""" +
-            """(?:[^.;\n]|\.(?=\d|\s\d)){0,80}?""" +
+            """(?:[^.;\n]|\.(?=\d|\s\d)){0,200}?""" +
             """\b(?:kepada|ke|to)\s+""" +
             """(?!(?:(?:rekening|saldo|akun|dompet|toko|merchant|""" +
             """account|wallet)\s+)?(?:kamu|anda|you|your)\b)""" +
@@ -399,13 +412,23 @@ object QrisNotificationParser {
     // (is_outgoing_payment). Refusing is fail-safe -- a settled
     // payment whose text also carries one of these forms falls
     // back to manual confirmation.
+    // "Baru" without "saja" ("Kamu baru membayar ... via QRIS")
+    // and a three-auxiliary English chain ("You have just
+    // successfully paid ...") are the same owner-paid forms and
+    // evaded the pattern while it required "baru saja" and capped
+    // the auxiliary chain at two, so money that just left read as
+    // money arriving; the chain bound is three on both sides and
+    // "saja" is optional. Word set unchanged, so the parity gate
+    // still grades the same alternatives; porting the bound and
+    // the optional "saja" to the Rust twin is owed, as with the
+    // direction window above.
     private val OUTGOING_SUBJECT_REGEX = Regex(
         """\b(?:anda|kamu)\s+""" +
-            """(?:(?:telah|sudah|baru\s+saja|berhasil)\s+){0,2}""" +
+            """(?:(?:telah|sudah|baru(?:\s+saja)?|berhasil)\s+){0,3}""" +
             """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
             """membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|""" +
             """mentransfer|transfer(?!\s+masuk))\b""" +
-            """|\byou\s+(?:(?:have|just|successfully)\s+){0,2}""" +
+            """|\byou\s+(?:(?:have|just|successfully)\s+){0,3}""" +
             """(?:paid|pay|sent|send|transferred|transfer)\b""" +
             """|\byour\s+(?:qris\s+)?(?:payment|transfer)\b""" +
             """|\b(?:pembayaran|transfer|pengiriman)(?:\s+qris)?\s+""" +

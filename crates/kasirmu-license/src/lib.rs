@@ -625,8 +625,11 @@ pub fn local_payload_verdict(
         }
     }
     let expires_at = expires_at.with_timezone(&chrono::Utc);
-    let grace_deadline = expires_at
-        .checked_add_signed(chrono::Duration::days(grace_days))
+    // try_days, not days: an absurd window must fail closed to the
+    // expiry instant, and Duration::days panics out of range before
+    // checked_add_signed ever gets to refuse.
+    let grace_deadline = chrono::Duration::try_days(grace_days)
+        .and_then(|window| expires_at.checked_add_signed(window))
         .unwrap_or(expires_at);
     if status == "active" && deadline_verdict(now, expires_at, Boundary::Exclusive).is_live() {
         (true, LocalPayloadVerdict::Valid, None, false)

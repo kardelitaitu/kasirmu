@@ -200,7 +200,7 @@ async fn every_reports_shim_delegates_to_the_bridge_and_answers() {
             t.clone(),
             START.into(),
             END.into(),
-            String::new(),
+            String::default(),
             app.state(),
         )
         .await,

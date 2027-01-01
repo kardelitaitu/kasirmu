@@ -178,6 +178,32 @@ async fn denies_staff_without_settings_edit() {
     assert!(matches!(result, Err(AppError::PermissionDenied(_))));
 }
 
+#[tokio::test]
+async fn gateway_wrappers_reject_an_unknown_session_before_credential_access() {
+    let app = mock_app(flow_state(migrations::fresh_db()));
+    let args = SetPaymentGatewayArgs {
+        gateway_name: "stripe".into(),
+        is_active: true,
+        config_json: "{}".into(),
+    };
+    assert!(matches!(
+        get_payment_gateway_config_scoped("stripe".into(), "ghost".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_payment_gateways_scoped("ghost".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_payment_gateway_config_scoped(args, "ghost".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        delete_payment_gateway_scoped("stripe".into(), "ghost".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
 #[test]
 fn rail_args_accept_the_snake_case_wire_the_ui_sends() {
     // Wire pin for the 2026-09-13 casing repair: the settings card sends

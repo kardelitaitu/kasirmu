@@ -188,8 +188,13 @@ pub type LogoPicker = Arc<
 /// connection and the two host names the environment carries, not of a live
 /// `AppHandle`: the feature gate, the device id and the registered-terminal
 /// lookup are all facts a test can name. `None` means the install is either
-/// single-terminal, has no device id, or has never registered this device as
-/// a terminal — every one of those is the same answer to the caller.
+/// single-terminal, has no device id, has never registered this device as
+/// a terminal, or registered it and an admin later deactivated it — every
+/// one of those is the same answer to the caller. A deactivated row must
+/// not pin: the pinned id drives LAN discovery, table leases, the
+/// hardware profile and inventory pub/sub attribution, so resolving it
+/// would keep a withdrawn identity acting (the bridge stock-transfer
+/// door already refuses inactive terminals the same way).
 fn resolve_startup_terminal_id(
     conn: &rusqlite::Connection,
     computer_name: Option<String>,
@@ -202,13 +207,21 @@ fn resolve_startup_terminal_id(
     let device_id = startup_device_id(computer_name, hostname)?;
     let store = kasirmu_core::db::Store::new(conn);
     match store.get_terminal_by_device_id(&device_id) {
-        Ok(Some(terminal)) => {
+        Ok(Some(terminal)) if terminal.is_active => {
             tracing::info!(
                 terminal_id = %terminal.id,
                 device_id = %device_id,
                 "terminal_id set at startup for multi-terminal"
             );
             Some(terminal.id)
+        }
+        Ok(Some(terminal)) => {
+            tracing::warn!(
+                terminal_id = %terminal.id,
+                device_id = %device_id,
+                "registered terminal is deactivated; not pinning terminal_id at startup"
+            );
+            None
         }
         _ => None,
     }
@@ -285,6 +298,19 @@ pub struct AppState {
     /// in-process execution. The flag makes the refusal visible instead of
     /// silent; the pending set is picked up on the next restart.
     pub plugin_change_refused: Arc<AtomicU64>,
+
+    /// True when the plugin watcher was attempted (the plugins
+    /// root resolved) but failed to start.
+    ///
+    /// Without this, a dead watcher is indistinguishable from a
+    /// healthy one with no refusals and from having no plugins
+    /// directory at all: plugin_watcher is None and the refusal
+    /// counter is 0 in all three cases, yet only the failed case
+    /// means a plugin change can go entirely unobserved. Set once
+    /// synchronously during setup, before this state exists, so a
+    /// plain bool is enough — unlike the refusal counter, no
+    /// callback ever writes it.
+    pub plugin_watcher_failed: bool,
 
     /// Background sync daemon. Started during app setup via
     /// `SyncDaemon::start` (platform_sync::daemon::SyncDaemon).
@@ -569,12 +595,8 @@ impl AppState {
         // Start the plugin change watcher (C2). It refuses rather than reloads:
         // a changed plugin set is never swapped into the live runtime.
         let plugin_change_refused = Arc::new(AtomicU64::new(0));
-        let plugin_watcher = match plugins_dir.as_ref() {
-            Some(dir) if dir.exists() => {
-                start_plugin_watcher(plugin_change_refused.clone(), dir.clone())
-            }
-            _ => None,
-        };
+        let (plugin_watcher, plugin_watcher_failed) =
+            start_plugin_watcher_at_boot(plugin_change_refused.clone(), plugins_dir.as_deref());
 
         // ── Kernel shutdown channel (M-2) ────────────────────────────
         // The receiver is dropped here — the infrastructure is in place for
@@ -585,6 +607,7 @@ impl AppState {
             cache_healthy = cache.is_healthy(),
             ?db_path,
             plugins_loaded = plugins.try_lock().is_ok_and(|g| g.is_some()),
+            plugin_watcher_failed,
             "AppState initialised"
         );
 
@@ -611,6 +634,7 @@ impl AppState {
             plugins,
             plugin_watcher,
             plugin_change_refused,
+            plugin_watcher_failed,
             sync_daemon: SyncDaemon::new(),
             pg_sync_daemon: PgSyncDaemon::new(),
             cache,
@@ -1126,6 +1150,83 @@ impl AppState {
     }
 }
 
+/// Record one plugin-watcher delivery in `refused`.
+///
+/// Split from the `notify` closure so the counting rule is testable
+/// without a live watcher: only a delivery that says the plugin set
+/// may have changed counts as a refused change.
+fn record_plugin_watch_event(
+    refused: &AtomicU64,
+    watched: &Path,
+    res: Result<notify::Event, notify::Error>,
+) {
+    match res {
+        // Non-mutating access (open/read/close) changes no plugin
+        // bytes; counting it would report a refused change that
+        // never happened on platforms that deliver access events.
+        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {
+            tracing::debug!(?event, dir = %watched.display(), "plugin access ignored");
+        }
+        Ok(event) => {
+            let count = refused.fetch_add(1, Ordering::SeqCst) + 1;
+            tracing::error!(
+                ?event,
+                dir = %watched.display(),
+                refusals = count,
+                "plugin change REFUSED: the plugin host does not hot-swap an unverified \
+                 plugin set. The running plugins are unchanged; restart the app to load \
+                 the new set."
+            );
+        }
+        // A watcher error is not a refused change: the delivery
+        // failed, so a change may have gone unobserved entirely.
+        // Counting it would claim the change was seen and held back.
+        Err(e) => tracing::error!(
+            error = %e,
+            dir = %watched.display(),
+            "plugin watcher error: a plugin change may have gone unobserved; \
+             the running plugins are unchanged"
+        ),
+    }
+}
+
+/// Decide the boot-time plugin watcher for the resolved plugins dir.
+///
+/// `None` is a refused root: nothing is watched and nothing failed,
+/// because the degraded manager already carries that refusal. A
+/// resolved dir that does not exist yet is the fresh-install case.
+fn start_plugin_watcher_at_boot(
+    refused: Arc<AtomicU64>,
+    plugins_dir: Option<&Path>,
+) -> (Option<notify::RecommendedWatcher>, bool) {
+    let Some(dir) = plugins_dir else {
+        return (None, false);
+    };
+    // Create the directory before watching it. Watching only a
+    // directory that already exists left the fresh-install case
+    // unwatched for the whole session: a plugin dropped into a
+    // plugins/ created after boot was never counted as refused,
+    // so the operator got no signal that a restart is what loads
+    // it — the one install shape with no visibility at all. An
+    // empty directory on a fresh install is not a false alarm:
+    // the watcher starts healthy and the counter stays at zero
+    // until something actually changes. A creation failure (a
+    // regular file in its place, a read-only data dir) means
+    // changes there can never be observed, so it surfaces as a
+    // failed watcher rather than the healthy no-plugins state.
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        tracing::error!(
+            error = %e,
+            dir = %dir.display(),
+            "plugin watcher FAILED to start: the plugins directory could not be \
+             created, so plugin changes will go unobserved; the running plugins \
+             are unchanged"
+        );
+        return (None, true);
+    }
+    start_plugin_watcher(refused, dir.to_path_buf())
+}
+
 /// Watch `plugins_dir` for changes and REFUSE to apply them (C2).
 ///
 /// This function used to hot-reload: a `.lua` file appearing in the plugins
@@ -1142,52 +1243,48 @@ impl AppState {
 ///
 /// `refused` counts observed change events so the shell can surface a loud,
 /// visible refusal rather than ignoring the edit silently.
+/// The bool is true when the watcher failed to start: the caller
+/// records it on AppState so a dead watcher never reads as a
+/// healthy watcher with zero refusals. A failed start is not a
+/// refused change, so it does not touch the counter.
 fn start_plugin_watcher(
     refused: Arc<AtomicU64>,
     plugins_dir: PathBuf,
-) -> Option<notify::RecommendedWatcher> {
+) -> (Option<notify::RecommendedWatcher>, bool) {
     // The closure owns a copy: `plugins_dir` is still needed for the watch call
     // below and the log line, and it is a small path, not a hot loop.
     let watched = plugins_dir.clone();
     let mut watcher = match notify::RecommendedWatcher::new(
         move |res: Result<notify::Event, notify::Error>| {
-            let count = refused.fetch_add(1, Ordering::SeqCst) + 1;
-            match res {
-                Ok(event) => tracing::error!(
-                    ?event,
-                    dir = %watched.display(),
-                    refusals = count,
-                    "plugin change REFUSED: the plugin host does not hot-swap an unverified \
-                     plugin set. The running plugins are unchanged; restart the app to load \
-                     the new set."
-                ),
-                Err(e) => tracing::error!(
-                    error = %e,
-                    dir = %watched.display(),
-                    refusals = count,
-                    "plugin watcher error"
-                ),
-            }
+            record_plugin_watch_event(&refused, &watched, res);
         },
         notify::Config::default(),
     ) {
         Ok(w) => w,
         Err(e) => {
-            tracing::warn!(error = %e, "failed to create plugin file watcher");
-            return None;
+            tracing::error!(
+                error = %e,
+                dir = %plugins_dir.display(),
+                "plugin watcher FAILED to start: plugin changes will go unobserved; the running plugins are unchanged"
+            );
+            return (None, true);
         }
     };
 
     if let Err(e) = watcher.watch(&plugins_dir, notify::RecursiveMode::Recursive) {
-        tracing::warn!(error = %e, "failed to watch plugins directory");
-        return None;
+        tracing::error!(
+            error = %e,
+            dir = %plugins_dir.display(),
+            "plugin watcher FAILED to start: plugin changes will go unobserved; the running plugins are unchanged"
+        );
+        return (None, true);
     }
 
     tracing::info!(
         dir = %plugins_dir.display(),
         "plugin watcher started — changes are refused, not hot-reloaded"
     );
-    Some(watcher)
+    (Some(watcher), false)
 }
 
 /// Resolve the live database path, running the one-time data-dir migration.
@@ -1214,9 +1311,40 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
 /// repaired by the same pass. A failed migration is reported with both paths --
 /// an operator needs to know which file was refused and where it was going.
 pub(crate) fn prepare_db_path(dir: &Path) -> Result<PathBuf, AppError> {
+    // A non-directory where the data directory belongs (a stray file, a
+    // broken symlink) can never hold kasir.db. Refuse it here, by name:
+    // answering Ok would defer the failure to the database open, after
+    // harden_dir had already chmodded the stray file. A symlink TO a
+    // directory is fine -- metadata follows it -- and a missing
+    // directory is fine: the open creates it.
+    if std::fs::symlink_metadata(dir).is_ok()
+        && !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(AppError::Internal(format!(
+            "app data path {dir:?} exists and is not a directory; \
+             refusing to place the database under it"
+        )));
+    }
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.app").join("oz-pos.db");
         let new_db = dir.join("kasir.db");
+        // A legacy path that is not a regular file must be refused
+        // BEFORE the copy, not discovered after it: migrate_legacy_db
+        // copies through a symlink and only then finds secure-delete
+        // refusing the link, so boot failed with the canonical copy
+        // already landed (and a FIFO would block the copy outright).
+        // Only when the canonical database is absent -- when it exists
+        // the legacy file is untouched whatever it is.
+        if !new_db.exists()
+            && let Ok(meta) = std::fs::symlink_metadata(&old_db)
+            && !meta.is_file()
+        {
+            return Err(AppError::Internal(format!(
+                "migrating db from {old_db:?} to {new_db:?}: legacy database \
+                 is not a regular file; refusing to copy through a link or \
+                 special file"
+            )));
+        }
         platform_core::file_hardening::migrate_legacy_db(&old_db, &new_db).map_err(|e| {
             AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
         })?;
@@ -1372,6 +1500,7 @@ impl AppState {
             plugins: Arc::new(Mutex::new(None)),
             plugin_watcher: None,
             plugin_change_refused: Arc::new(AtomicU64::new(0)),
+            plugin_watcher_failed: false,
             sync_daemon: SyncDaemon::new(),
             pg_sync_daemon: PgSyncDaemon::new(),
             cache: kasirmu_core::cache::create_cache("redis://127.0.0.1/", 300),

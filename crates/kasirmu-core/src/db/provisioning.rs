@@ -387,6 +387,49 @@ fn provision_device_inner(
     // visible and matches the bridge's own sequence.
     store.seed_default_roles()?;
 
+    let location_id = create_provisioned_location(tx, args)?;
+
+    // ── Step 4: the owner, in this transaction ───────────────────
+    // Reuses the bridge bootstrap's validation + hashing so an owner created
+    // here is indistinguishable from one created by the standalone command.
+    let owner_user_id = create_owner_in_tx(tx, args)?;
+
+    // ── Step 5: features, preset and default currency ────────────
+    // The effective content of today's write_setup, unchanged in meaning.
+    // Written directly rather than through Settings::set_batch, which opens
+    // its own transaction (see the doc comment above).
+    write_provisioning_settings(tx, args)?;
+
+    bootstrap_local_free_subscription(tx, args)?;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    seed_tax_preset(tx, args, &now)?;
+    seed_sample_products(tx, args, &now)?;
+    bootstrap_provisioning_ledger(tx, args)?;
+
+    // ── Step 6: the marker, LAST ─────────────────────────────────
+    let (record, _) = store.provision_terminal(&ProvisioningRecord {
+        terminal_id: args.terminal_id.clone(),
+        tenant_id: args.tenant_id.clone(),
+        location_id: Some(location_id.clone()),
+        owner_user_id: Some(owner_user_id.clone()),
+        device_id: args.device_credential_id.clone(),
+        mode: args.mode,
+        home_region: crate::regional::DEFAULT_REGION.to_string(),
+        provisioned_at: String::default(),
+    })?;
+
+    Ok(ProvisionDeviceResult {
+        record,
+        location_id,
+        owner_user_id,
+        created: true,
+    })
+}
+
+fn create_provisioned_location(
+    tx: &rusqlite::Transaction<'_>,
+    args: &ProvisionDeviceArgs,
+) -> Result<String, CoreError> {
     // ── Step 3: the location row, and the workspaces that point at it ─
     // §2.6 decided the seeded 'Default Store' placeholder and the five
     // default workspaces are REMOVED and created here instead, so this is a
@@ -450,8 +493,8 @@ fn provision_device_inner(
     // 'default' — the cloud quota detector counts locations per tenant
     // (apps/cloud-server/src/quota_detector.rs:439) and would score a paying
     // tenant 0. The value is the caller's own claim, the SAME one this
-    // function already trusts for the peer `provisioning` row at step 6
-    // below (which binds `args.tenant_id` verbatim), so the two rows cannot
+    // function already trusts for the peer `provisioning` row at the marker step
+    // (which binds `args.tenant_id` verbatim), so the two rows cannot
     // disagree about who owns the terminal.
     //
     // The `local` arm (None) deliberately OMITS the column rather than
@@ -491,18 +534,13 @@ fn provision_device_inner(
     // a provisioning rollback takes the queue row with it. No tenant_id in
     // the payload (D9), even on the linked arm.
     super::locations::enqueue_location_profile_in_tx(tx, "location.created", &location_id)?;
+    Ok(location_id)
+}
 
-    // ── Step 4: the owner, in this transaction ───────────────────
-    // Reuses the bridge bootstrap's validation + hashing so an owner created
-    // here is indistinguishable from one created by the standalone command.
-    let owner_user_id = create_owner_in_tx(tx, args)?;
-
-    // ── Step 5: features, preset and default currency ────────────
-    // The effective content of today's write_setup, unchanged in meaning.
-    // Written directly rather than through Settings::set_batch, which opens
-    // its own transaction (see the doc comment above).
-    write_provisioning_settings(tx, args)?;
-
+fn bootstrap_local_free_subscription(
+    tx: &rusqlite::Transaction<'_>,
+    args: &ProvisionDeviceArgs,
+) -> Result<(), CoreError> {
     // ── Step 5b: bootstrap Free subscription if no subscription row exists ──
     // ADR #56 §2.4: `local` is a supported permanent Free tier. Ensure the
     // install has an active Free subscription so capabilities fail-closed
@@ -530,9 +568,15 @@ fn provision_device_inner(
             )?;
         }
     }
+    Ok(())
+}
 
+fn seed_tax_preset(
+    tx: &rusqlite::Transaction<'_>,
+    args: &ProvisionDeviceArgs,
+    now: &str,
+) -> Result<(), CoreError> {
     // ── Step 5c: tax preset & sample product starter catalog ───────
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if let Some(tax_preset) = args.tax_preset.as_deref() {
         match tax_preset {
             "ppn11" => {
@@ -568,7 +612,14 @@ fn provision_device_inner(
             _ => {}
         }
     }
+    Ok(())
+}
 
+fn seed_sample_products(
+    tx: &rusqlite::Transaction<'_>,
+    args: &ProvisionDeviceArgs,
+    now: &str,
+) -> Result<(), CoreError> {
     if args.seed_sample_products.unwrap_or(false) {
         let cur = &args.currency;
         let is_restaurant = args.location_kind == LocationKind::Restaurant
@@ -680,7 +731,13 @@ fn provision_device_inner(
             )?;
         }
     }
+    Ok(())
+}
 
+fn bootstrap_provisioning_ledger(
+    tx: &rusqlite::Transaction<'_>,
+    args: &ProvisionDeviceArgs,
+) -> Result<(), CoreError> {
     // ── Step 5d: bootstrap the standard ledger and explicit tender rails ──
     // Keep this inside the provisioning transaction so a failed account or
     // mapping write cannot leave a merchant half-configured.
@@ -707,25 +764,7 @@ fn provision_device_inner(
         upsert_ledger_account_mapping_in_tx(tx, &mapping)
             .map_err(|e| CoreError::Internal(format!("ledger tender mapping failed: {e}")))?;
     }
-
-    // ── Step 6: the marker, LAST ─────────────────────────────────
-    let (record, _) = store.provision_terminal(&ProvisioningRecord {
-        terminal_id: args.terminal_id.clone(),
-        tenant_id: args.tenant_id.clone(),
-        location_id: Some(location_id.clone()),
-        owner_user_id: Some(owner_user_id.clone()),
-        device_id: args.device_credential_id.clone(),
-        mode: args.mode,
-        home_region: crate::regional::DEFAULT_REGION.to_string(),
-        provisioned_at: String::default(),
-    })?;
-
-    Ok(ProvisionDeviceResult {
-        record,
-        location_id,
-        owner_user_id,
-        created: true,
-    })
+    Ok(())
 }
 /// Validate everything `provision_device` will write, before it writes it.
 ///

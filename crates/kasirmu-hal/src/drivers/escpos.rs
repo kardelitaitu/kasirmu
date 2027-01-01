@@ -108,22 +108,30 @@ pub const DBL_BOTH: &[u8] = &[0x1D, 0x21, 0x11];
 
 // ── Barcode (GS k) ────────────────────────────────────────────
 
-/// Barcode symbology identifiers (GS k m).
+/// Barcode symbology identifiers (GS k m), Function B selectors.
+///
+/// GS k has two framings: Function A (m 0-6) is data + NUL with
+/// no length byte, Function B (m 65-73) is length + data. The
+/// barcode builder always emits the length byte, so these must be
+/// the Function B selectors: a Function A selector made the
+/// printer read the length byte as the first data character and keep consuming following
+/// receipt bytes as barcode data until a NUL happened by, printing
+/// a wrong barcode and swallowing the commands after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BarcodeType {
     /// UPC-A (11+1 numeric digits).
-    UpcA = 0,
+    UpcA = 65,
     /// UPC-E (6+1 numeric digits).
-    UpcE = 1,
+    UpcE = 66,
     /// EAN-13 (12+1 numeric digits).
-    Ean13 = 2,
+    Ean13 = 67,
     /// EAN-8 (7+1 numeric digits).
-    Ean8 = 3,
+    Ean8 = 68,
     /// Code 39 (alphanumeric, variable length).
-    Code39 = 4,
+    Code39 = 69,
     /// ITF (Interleaved 2 of 5, numeric even digits).
-    Itf = 5,
+    Itf = 70,
     /// Code 128 (full ASCII, variable length).
     Code128 = 73,
 }
@@ -133,28 +141,53 @@ pub enum BarcodeType {
 /// `data` must be valid for the chosen symbology (numeric-only for
 /// UPC/EAN/ITF, alphanumeric for Code39, full ASCII for Code128).
 ///
-/// If `data` exceeds 255 bytes it is refused whole — no command at
-/// all. The GS k length byte cannot carry more (O-L16), and clamping
-/// printed a valid-looking barcode for a truncated code the caller
-/// never asked for; a missing barcode is honest, a wrong one is not.
+/// If the encoded payload exceeds 255 bytes it is refused whole — no
+/// command at all. The GS k length byte cannot carry more (O-L16),
+/// and clamping printed a valid-looking barcode for a truncated code
+/// the caller never asked for; a missing barcode is honest, a wrong
+/// one is not.
 ///
 /// Empty `data` likewise emits no command at all (HAL-2): there is
 /// nothing to encode, and a GS k with n=0 only asks the printer to
 /// render nothing.
+///
+/// CODE128 data must open with a code-set selector (`{A`/`{B`/`{C`):
+/// without one the printer stops command processing and treats the
+/// payload as normal text, so no barcode prints at all. This builder
+/// prepends `{B` (full printable ASCII, what receipt numbers need)
+/// and doubles every literal `{` in `data` (`{{`), so a receipt
+/// number containing `{A` encodes those characters instead of
+/// silently switching code set mid-symbol. The selector and escapes
+/// count toward the 255-byte ceiling above.
 pub fn barcode(barcode_type: BarcodeType, data: &[u8]) -> Vec<u8> {
-    if data.is_empty() || data.len() > 255 {
+    if data.is_empty() {
         return Vec::new();
     }
-    let slice = data;
-    let n = slice.len() as u8;
-    let mut buf = Vec::with_capacity(4 + slice.len());
+    let encoded: Vec<u8> = if barcode_type == BarcodeType::Code128 {
+        let mut out = Vec::with_capacity(data.len() + 2);
+        out.extend_from_slice(b"{B");
+        for &byte in data {
+            if byte == b'{' {
+                out.push(b'{');
+            }
+            out.push(byte);
+        }
+        out
+    } else {
+        data.to_vec()
+    };
+    if encoded.len() > 255 {
+        return Vec::new();
+    }
+    let n = encoded.len() as u8;
+    let mut buf = Vec::with_capacity(10 + encoded.len());
     // Set barcode height to ~162 dots (~80px at 203dpi)
     buf.extend_from_slice(&[0x1D, 0x68, 0xA0]);
     // Set human-readable (HRI) position below the barcode
     buf.extend_from_slice(&[0x1D, 0x48, 0x02]);
     // Print barcode: GS k m n d1..dn
     buf.extend_from_slice(&[0x1D, 0x6B, barcode_type as u8, n]);
-    buf.extend_from_slice(slice);
+    buf.extend_from_slice(&encoded);
     buf
 }
 

@@ -1415,7 +1415,7 @@ fn batch_smtp_config_write_preserves_the_stored_password() {
             host: "smtp.old.com".into(),
             from: "a@b.com".into(),
             password: Some("stored-secret".into()),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
 
@@ -1460,7 +1460,7 @@ fn batch_funnel_returns_what_it_wrote_so_the_enqueue_carries_the_merged_blob() {
             host: "smtp.old.com".into(),
             from: "a@b.com".into(),
             password: Some("stored-secret".into()),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
 
@@ -1512,7 +1512,7 @@ fn single_write_funnel_returns_what_it_wrote() {
             host: "smtp.old.com".into(),
             from: "a@b.com".into(),
             password: Some("stored-secret".into()),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
 
@@ -2427,7 +2427,7 @@ fn hw_base_dir() -> (std::path::PathBuf, kasirmu_test_support::ScratchDir) {
 fn hw_profile(device_path: &str) -> TerminalProfile {
     TerminalProfile {
         printer_device_path: device_path.to_string(),
-        ..Default::default()
+        ..TerminalProfile::default()
     }
 }
 

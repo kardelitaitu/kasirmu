@@ -103,8 +103,11 @@ next: none — crate stable | perf: N/A
 //!   string through `table.unpack` ran thousands of host calls
 //!   (about 2.5 s) or about a gigabyte of parsing (about 1.45 s)
 //!   inside a single call past a 50 ms budget; over-budget calls
-//!   refuse before the first conversion. The other variadic
-//!   doors that coerce every argument the same way
+//!   refuse before the first conversion, counting every object
+//!   conversion in a call that carries any `__tostring`, since
+//!   that conversion's code can arm initially bare objects
+//!   sharing a metatable with a host `__tostring` mid-call.
+//!   The other variadic doors that coerce every argument the same way
 //!   (`string.char`, `utf8.char`, `math.max`/`min`, and
 //!   `string.pack`'s numeric options) carry the same summed
 //!   coerced-bytes budget.
@@ -200,6 +203,15 @@ const HOOK_BUDGET: Duration = Duration::from_millis(250);
 /// Wall-clock budget for one script load (top-level plugin code may do
 /// more setup work than a per-sale hook).
 const LOAD_BUDGET: Duration = Duration::from_secs(2);
+
+/// Stable chunk name for plugin code at both load doors. The
+/// default mlua chunk name is the Rust caller location, so script
+/// errors embedded this crate's source path and line number --
+/// meaningless to a plugin author and a build-path leak in any
+/// error string a merchant sees. The `=` prefix is Lua's custom
+/// chunk-name form, displayed verbatim as `plugin:<line>`; hooks
+/// defined by a load inherit it in their tracebacks.
+const PLUGIN_CHUNK_NAME: &str = "=plugin";
 
 /// Per-invocation execution budget state shared with the VM hook.
 ///
@@ -1248,7 +1260,11 @@ impl LuaRuntime {
         let globals = self.lua.globals();
         let sandbox_code = wrap_sandbox(code);
         run_atomic(&globals, || {
-            self.lua.load(&sandbox_code).exec().map_err(script_error)
+            self.lua
+                .load(&sandbox_code)
+                .set_name(PLUGIN_CHUNK_NAME)
+                .exec()
+                .map_err(script_error)
         })
     }
 
@@ -1294,6 +1310,7 @@ impl LuaRuntime {
         run_atomic(env, || {
             self.lua
                 .load(&sandbox_code)
+                .set_name(PLUGIN_CHUNK_NAME)
                 .set_environment(env.clone())
                 .exec()
                 .map_err(script_error)
@@ -1698,7 +1715,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // (`db/sales_tax.rs:370-377`).
             //
             // The documented shape is `{rate_bps, is_inclusive}` or `nil`
-            // (`lib.rs:152`, `docs/guides/developer/plugin-guide.md:252`,
+            // (`lib.rs:155`, `docs/guides/developer/plugin-guide.md:262`,
             // `crates/kasirmu-lua/README.md:16`), with `nil` as the way to return nothing, so `None`
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the

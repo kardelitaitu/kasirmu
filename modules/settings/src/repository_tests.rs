@@ -1408,3 +1408,157 @@ fn set_holds_the_write_lock_before_its_capacity_scan() {
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Failure injection (2027-01-01): a storage failure DURING an
+/// overwrite must preserve the prior row whole — value, `updated_at`,
+/// and the origin stamp that decides last-writer-wins against remote
+/// writes — and surface as a storage error, never as success or as a
+/// validation refusal. The insert-side aborts are pinned above
+/// (degrade-arm phrases, fallback failure); the overwrite side is the
+/// atomicity invariant a future split of the UPSERT into
+/// delete-then-insert (or any multi-statement autocommit form) would
+/// break by losing the old row before the failure. A trigger stands
+/// in for the storage layer refusing the update mid-write.
+#[test]
+fn set_overwrite_storage_failure_preserves_the_prior_row() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_terminal_id', 'term-a')",
+        [],
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    repo.set("store.name", "Toko").unwrap();
+    let prior: (String, String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT value, updated_at, origin_created_at, origin_terminal_id \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(prior.0, "Toko");
+    assert_eq!(prior.3.as_deref(), Some("term-a"));
+
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_overwrite BEFORE UPDATE ON settings \
+         WHEN OLD.key = 'store.name' \
+         BEGIN SELECT RAISE(ABORT, 'overwrite refused'); END;",
+    )
+    .unwrap();
+    let err = repo
+        .set("store.name", "Toko Baru")
+        .expect_err("a refused overwrite must surface, not report success");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+    let after: (String, String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT value, updated_at, origin_created_at, origin_terminal_id \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        after, prior,
+        "the prior row must survive a failed overwrite whole"
+    );
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+
+    // The failed write must not poison the connection or leave a
+    // transaction open: once storage accepts writes again, the same
+    // overwrite lands.
+    conn.execute_batch("DROP TRIGGER refuse_overwrite").unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko Baru")
+    );
+}
+
+/// Failure injection (2027-01-01): a commit that cannot land must
+/// surface as a storage error, never as a successful write. The
+/// source pin above (`set_writes_inside_a_transaction`) only proves
+/// the text `tx.commit()?` is present; nothing exercised a commit
+/// actually failing, so swallowing its error (`let _ = tx.commit()`)
+/// would report `Ok` for a write the rollback then discards — a
+/// silently lost settings edit the caller believes landed. A rival
+/// reader holding a SHARED lock in rollback-journal mode lets the
+/// mirror take RESERVED, scan, and UPSERT, but blocks the EXCLUSIVE
+/// lock COMMIT needs: with a zero busy timeout the commit fails
+/// deterministically, no threads or sleeps. The prior row must
+/// survive whole, and the same write must land once the reader
+/// releases.
+#[test]
+fn set_commit_failure_surfaces_and_preserves_the_prior_row() {
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-settings-mirror-commit-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.sqlite");
+    let _ = std::fs::remove_file(&path);
+
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE; \
+         CREATE TABLE settings ( \
+            key TEXT PRIMARY KEY, \
+            value TEXT NOT NULL, \
+            updated_at TEXT NOT NULL, \
+            origin_created_at TEXT, \
+            origin_terminal_id TEXT \
+         ); \
+         INSERT INTO settings (key, value, updated_at) \
+         VALUES ('store.name', 'Toko', '2027-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+
+    // Rival reader: an open read transaction holds SHARED until it
+    // ends, which is exactly what COMMIT's EXCLUSIVE upgrade cannot
+    // pass.
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let seen: String = reader
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seen, "Toko", "reader premise: prior row is readable");
+
+    let repo = SettingsRepository::new(&conn);
+    let err = repo
+        .set("store.name", "Toko Baru")
+        .expect_err("a commit blocked by a reader must surface, not report success");
+    assert!(
+        matches!(err, SettingsError::Db(_)),
+        "expected a storage error from the failed commit, got {err:?}"
+    );
+    drop(repo); // skipcq: RS-E1011 -- not a Copy type; early drop ends the borrow before the reader rolls back
+
+    reader.execute_batch("ROLLBACK").unwrap();
+    drop(reader); // skipcq: RS-E1011 -- rusqlite Connection is not Copy; early drop releases the SHARED lock
+
+    let repo = SettingsRepository::new(&conn);
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko"),
+        "the uncommitted overwrite must not land behind the refusal"
+    );
+
+    // The failed commit must not poison the connection: once the
+    // reader is gone, the same write lands.
+    repo.set("store.name", "Toko Baru").unwrap();
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko Baru")
+    );
+    drop(repo); // skipcq: RS-E1011 -- not a Copy type; early drop ends the borrow before conn closes
+    drop(conn); // skipcq: RS-E1011 -- rusqlite Connection is not Copy; early drop closes it before removing the dir
+    let _ = std::fs::remove_dir_all(&dir);
+}

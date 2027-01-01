@@ -147,7 +147,7 @@ fn forwarder_handle_is_clone() {
 
 #[test]
 fn forwarder_default_impl() {
-    let fwd: LanEventForwarder = Default::default();
+    let fwd: LanEventForwarder = LanEventForwarder::default();
     fwd.broadcast("ping".into());
 }
 
@@ -913,9 +913,9 @@ fn placed_line_id(id: &str, stations: &[&str]) -> String {
         stations: stations.iter().map(|s| s.to_string()).collect(),
         display_number: Some(7),
         table_number: None,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: vec![],
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: "2026-09-13T08:00:00Z".into(),
     }))
@@ -947,14 +947,14 @@ fn snapshot_provider() -> KdsQueueProvider {
                 items_summary: "Steak x2".into(),
                 item_count: 2,
                 display_number: Some(9),
-                ticket_prefix: String::new(),
+                ticket_prefix: String::default(),
                 received_at: "2026-09-13T08:50:00Z".into(),
                 started_at: None,
                 ready_at: None,
                 served_at: None,
                 prep_time_seconds: 300,
                 kitchen_zone: None,
-                notes: String::new(),
+                notes: String::default(),
                 table_number: None,
                 priority: false,
             },
@@ -1557,7 +1557,7 @@ async fn device_peer_reconnect_from_new_port_replays_buffered_events() {
     // Fire events until one hits the failed write and is buffered (the
     // first post-RST send may still be accepted by the kernel — then
     // it is lost to the void and the second one is guaranteed to fail).
-    let mut buffered_id = String::new();
+    let mut buffered_id = String::default();
     for i in 0..10 {
         let id = format!("t-rp-{i}");
         fwd.broadcast(placed_line_id(&id, &["grill"]));
@@ -1655,7 +1655,7 @@ async fn device_less_peer_without_device_id_stays_addr_keyed() {
     let addr1 = l1.addr;
     drop(l1);
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    let mut buffered_id = String::new();
+    let mut buffered_id = String::default();
     for i in 0..10 {
         let id = format!("t-legacy-{i}");
         fwd.broadcast(placed_line_id(&id, &["grill"]));
@@ -1716,7 +1716,7 @@ async fn two_devices_alternating_addresses_do_not_cross_deliver() {
     let addr_a = a1.addr;
     drop(a1);
     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-    let mut a_id = String::new();
+    let mut a_id = String::default();
     for i in 0..10 {
         let id = format!("t-a-{i}");
         fwd.broadcast(placed_line_id(&id, &["grill"]));
@@ -2427,7 +2427,7 @@ async fn oversized_plain_discovery_line_drops_the_peer() {
 /// assertion.
 #[tokio::test]
 async fn forwarder_run_refuses_non_loopback_without_usable_psk() {
-    for psk in [None, Some(String::new()), Some(" \t ".to_string())] {
+    for psk in [None, Some(String::default()), Some(" \t ".to_string())] {
         let forwarder = LanEventForwarder::new("0.0.0.0:0".to_string(), psk);
         tokio::time::timeout(std::time::Duration::from_secs(5), forwarder.run())
             .await

@@ -1745,3 +1745,30 @@ async fn qris_capture_status_is_a_confirmed_success() {
     assert_eq!(result.phase, PaymentPhase::Confirmed);
     assert_eq!(result.amount_charged.minor_units, 50_000);
 }
+
+#[tokio::test]
+async fn qris_capture_refuses_a_settled_body_in_another_currency() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Twin gap: refund (original + echo), receipt, and duplicate-sale
+    // resolution all refuse a non-IDR currency, but capture hardcoded
+    // IDR onto whatever gross_amount settled. A USD 50.00 settlement
+    // therefore booked as a Confirmed IDR 5,000 capture.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-capture-usd/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-cap-usd","order_id":"order-capture-usd","gross_amount":"5000.00","transaction_status":"settlement","currency":"USD"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .capture("order-capture-usd")
+        .await
+        .expect_err("a non-IDR settlement must not book as IDR");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}

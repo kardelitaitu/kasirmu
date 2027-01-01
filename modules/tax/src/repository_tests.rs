@@ -409,3 +409,27 @@ fn non_boolean_is_active_refuses_on_get_and_list_instead_of_hiding_rate() {
     assert_eq!(rates.len(), 1, "archived row stays hidden");
     assert_eq!(rates[0].id, "t-1");
 }
+
+/// Duplicate display names are legal (scoped/windowed variants of
+/// one rate share a name), so name alone cannot order the list:
+/// ties break by id, making the listing deterministic instead of
+/// depending on insertion/rowid order the query never promised.
+/// Seeded in reverse id order so insertion order and the pinned
+/// order disagree; an archived same-name row stays hidden.
+#[test]
+fn list_tax_rates_breaks_name_ties_by_id() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-b", "VAT", 1100, false, true);
+    seed_tax_rate(&conn, "t-a", "VAT", 1000, false, true);
+    seed_tax_rate(&conn, "t-c", "VAT", 1200, false, false);
+    seed_tax_rate(&conn, "t-z", "Alpha", 500, false, true);
+    let repo = TaxRepository::new(&conn);
+
+    let ids: Vec<String> = repo
+        .list_tax_rates()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, vec!["t-z", "t-a", "t-b"]);
+}

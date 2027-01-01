@@ -1147,3 +1147,37 @@ fn eod_hourly_breakdown_orders_by_hour_then_currency() {
         "hour ascending, currency code breaking same-hour ties"
     );
 }
+
+#[test]
+fn eod_empty_day_headlines_the_store_default_currency() {
+    // An empty day carries no money, but the sheet still names a
+    // currency, and consumers format the zero figures (and pick the
+    // minor-unit exponent) from it. Hardcoding USD labelled an IDR
+    // store's empty sheet in a currency it does not trade in; the
+    // store default is the same resolution customer creation uses
+    // (CLI-CUSTOMER-CURRENCY-DEFAULT-01), canonicalised the same way.
+    let conn = temp_conn();
+    kasirmu_core::Settings::set_default_currency(&conn, "idr").unwrap();
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(
+        report.currency, "IDR",
+        "the empty sheet is denominated in the store default"
+    );
+    assert_eq!((report.total_sales, report.total_revenue), (0, 0));
+    assert!(report.totals_by_currency.is_empty());
+    assert!(!report.mixed_currency);
+
+    // A garbage stored default must not denominate the sheet in no
+    // currency: fall back to the historical USD, as customer
+    // creation does, rather than refusing an otherwise empty day.
+    let conn = temp_conn();
+    // Seeded raw: the typed setter now refuses a malformed code, but
+    // a legacy or foreign writer's row can still hold one.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.default', 'not-a-currency')",
+        [],
+    )
+    .unwrap();
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+}

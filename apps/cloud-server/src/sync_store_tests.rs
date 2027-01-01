@@ -170,6 +170,672 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
     Some((pool, db_name))
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES (?1, ?2, '1000', 'Cash', 'asset', 'IDR'), (?3, ?2, '4000', 'Revenue', 'revenue', 'IDR')",
+            rusqlite::params!["cash-a", "tenant-a", "revenue-a"],
+        )
+        .unwrap();
+    }
+    let payload = serde_json::json!({
+        "id": "journal-a",
+        "source_type": "sale",
+        "source_id": "sale-a",
+        "description": "Sale",
+        "currency": "IDR",
+        "lines": [
+            {"id":"line-a","account_id":"cash-a","direction":"debit","amount_minor":100,"currency":"IDR"},
+            {"id":"line-b","account_id":"revenue-a","direction":"credit","amount_minor":100,"currency":"IDR"}
+        ]
+    }).to_string();
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload,
+        ..sample_item("ledger-a")
+    };
+    let store = SyncStore::sqlite(conn.clone());
+    assert!(matches!(
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    assert!(matches!(
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
+        PushOutcome::Rejected { .. }
+    ));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = 'journal-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    drop(db); // skipcq: RS-E1011 -- MutexGuard is not Copy; early drop releases the db lock before push_batch
+
+    // A different journal id cannot claim the same tenant/source identity.
+    let mut source_collision = item;
+    source_collision.id = "ledger-source-collision".into();
+    source_collision.payload = source_collision.payload.replace("journal-a", "journal-b");
+    assert!(
+        store
+            .push_batch(&[source_collision], "tenant-a")
+            .await
+            .is_err()
+    );
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_account_hierarchy_cycle() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    for (id, code) in [("account-cycle-a", "1000"), ("account-cycle-b", "1010")] {
+        let item = OfflineQueueItem {
+            action: "ledger.account.upsert".into(),
+            payload: serde_json::json!({"id": id, "code": code, "name": id, "account_type": "asset", "currency": "IDR", "parent_id": null, "active": true}).to_string(),
+            ..sample_item(&format!("ledger-{id}"))
+        };
+        assert!(matches!(
+            store.push_batch(&[item], "tenant-cycle").await.unwrap()[0],
+            PushOutcome::Accepted
+        ));
+    }
+    let update_a = OfflineQueueItem {
+        action: "ledger.account.upsert".into(),
+        payload: serde_json::json!({"id": "account-cycle-a", "code": "1000", "name": "account-cycle-a", "account_type": "asset", "currency": "IDR", "parent_id": "account-cycle-b", "active": true}).to_string(),
+        ..sample_item("ledger-cycle-update-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[update_a], "tenant-cycle").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let update_b = OfflineQueueItem {
+        action: "ledger.account.upsert".into(),
+        payload: serde_json::json!({"id": "account-cycle-b", "code": "1010", "name": "account-cycle-b", "account_type": "asset", "currency": "IDR", "parent_id": "account-cycle-a", "active": true}).to_string(),
+        ..sample_item("ledger-cycle-update-b")
+    };
+    assert!(store.push_batch(&[update_b], "tenant-cycle").await.is_err());
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_account_code_collision() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let payload = serde_json::json!({
+        "id": "account-a",
+        "code": "1000",
+        "name": "Cash",
+        "account_type": "asset",
+        "currency": "IDR",
+        "parent_id": null,
+        "active": true
+    })
+    .to_string();
+    let item = OfflineQueueItem {
+        action: "ledger.account.upsert".into(),
+        payload,
+        ..sample_item("ledger-account-a")
+    };
+    assert!(matches!(
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let mut collision = item;
+    collision.id = "ledger-account-collision".into();
+    collision.payload = collision.payload.replace("account-a", "account-b");
+    assert!(store.push_batch(&[collision], "tenant-a").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE tenant_id = 'tenant-a' AND code = '1000'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_materializes_ledger_mapping_end_to_end() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-map', 'tenant-map', '1000', 'Cash', 'asset', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-a", "currency": "idr", "purpose": "tender",
+            "method": " CASH ", "account_id": "cash-map", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[item], "tenant-map").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT method FROM ledger_account_mappings WHERE id = 'mapping-a' AND tenant_id = 'tenant-map'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "cash"
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_mapping_key_reassignment() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-key', 'tenant-key', '1000', 'Cash', 'asset', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let first = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-key-a", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-key", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-key-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[first], "tenant-key").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+
+    let second = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-key-b", "currency": "idr", "purpose": "tender",
+            "method": " CASH ", "account_id": "cash-key", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-key-b")
+    };
+    assert!(store.push_batch(&[second], "tenant-key").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT id, COUNT(*) FROM ledger_account_mappings WHERE tenant_id = 'tenant-key' AND currency = 'IDR' AND purpose = 'tender' AND method = 'cash'",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        ).unwrap(),
+        ("mapping-key-a".to_string(), 1)
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_period_window_reassignment() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let first = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-window-a", "currency": "IDR", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-window-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[first], "tenant-window").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let second = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-window-b", "currency": "idr", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-window-b")
+    };
+    assert!(store.push_batch(&[second], "tenant-window").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(db.query_row("SELECT id, COUNT(*) FROM ledger_periods WHERE tenant_id = 'tenant-window' AND currency = 'IDR' AND starts_on = '2027-01-01'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).unwrap(), ("period-window-a".to_string(), 1));
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_materializes_ledger_period_end_to_end() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-a", "currency": "idr", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[item], "tenant-period").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT currency, starts_on, ends_on FROM ledger_periods WHERE id = 'period-a' AND tenant_id = 'tenant-period'",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        )
+        .unwrap(),
+        ("IDR".into(), "2027-01-01".into(), "2027-01-31".into())
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_invalid_ledger_mapping_without_row() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-invalid", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "missing", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-invalid")
+    };
+    assert!(store.push_batch(&[item], "tenant-invalid").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-invalid'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_invalid_ledger_period_without_row() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-invalid", "currency": "IDR", "starts_on": "2027-02-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-invalid")
+    };
+    assert!(store.push_batch(&[item], "tenant-invalid").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_periods WHERE id = 'period-invalid'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_unbalanced_ledger_journal_without_rows() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-bad', 'tenant-bad', '1000', 'Cash', 'asset', 'IDR'), ('revenue-bad', 'tenant-bad', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-unbalanced", "source_type": "sale", "source_id": "sale-unbalanced",
+            "description": "Broken sale", "currency": "IDR",
+            "lines": [
+                {"id":"debit-bad","account_id":"cash-bad","direction":"debit","amount_minor":100,"currency":"IDR"},
+                {"id":"credit-bad","account_id":"revenue-bad","direction":"credit","amount_minor":99,"currency":"IDR"}
+            ]
+        })
+        .to_string(),
+        ..sample_item("ledger-journal-unbalanced")
+    };
+    assert!(store.push_batch(&[item], "tenant-bad").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE id = 'journal-unbalanced'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE id IN ('debit-bad', 'credit-bad')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_cross_tenant_ledger_mapping_account() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-owner', 'tenant-owner', '1000', 'Cash', 'asset', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-cross-tenant", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-owner", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-cross-tenant")
+    };
+    assert!(store.push_batch(&[item], "tenant-other").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-cross-tenant'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_cross_tenant_ledger_period_id() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let first = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-owner", "currency": "IDR", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-owner")
+    };
+    assert!(matches!(
+        store.push_batch(&[first], "tenant-owner").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let second = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-owner", "currency": "IDR", "starts_on": "2027-02-01",
+            "ends_on": "2027-02-28", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-cross-tenant")
+    };
+    assert!(store.push_batch(&[second], "tenant-other").await.is_err());
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_mixed_ledger_items_isolates_invalid_row() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-mixed', 'tenant-mixed', '1000', 'Cash', 'asset', 'IDR'), ('revenue-mixed', 'tenant-mixed', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let valid = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-mixed-valid", "source_type": "sale", "source_id": "sale-mixed-valid",
+            "description": "Valid sale", "currency": "IDR",
+            "lines": [
+                {"id":"debit-mixed","account_id":"cash-mixed","direction":"debit","amount_minor":100,"currency":"IDR"},
+                {"id":"credit-mixed","account_id":"revenue-mixed","direction":"credit","amount_minor":100,"currency":"IDR"}
+            ]
+        }).to_string(),
+        ..sample_item("ledger-mixed-valid")
+    };
+    let invalid = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-mixed-invalid", "source_type": "sale", "source_id": "sale-mixed-invalid",
+            "description": "Invalid sale", "currency": "IDR", "lines": []
+        })
+        .to_string(),
+        ..sample_item("ledger-mixed-invalid")
+    };
+    let store = SyncStore::sqlite(conn.clone());
+    // Ledger materialization is fail-closed at page scope: an invalid
+    // journal must not leave its neighboring accepted row behind.
+    assert!(
+        store
+            .push_batch(&[valid, invalid], "tenant-mixed")
+            .await
+            .is_err()
+    );
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-mixed'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_duplicate_ledger_item_materializes_once() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-dup', 'tenant-dup', '1000', 'Cash', 'asset', 'IDR'), ('revenue-dup', 'tenant-dup', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-duplicate", "source_type": "sale", "source_id": "sale-duplicate",
+            "description": "Duplicate sale", "currency": "IDR",
+            "lines": [
+                {"id":"debit-duplicate","account_id":"cash-dup","direction":"debit","amount_minor":100,"currency":"IDR"},
+                {"id":"credit-duplicate","account_id":"revenue-dup","direction":"credit","amount_minor":100,"currency":"IDR"}
+            ]
+        }).to_string(),
+        ..sample_item("ledger-duplicate")
+    };
+    let store = SyncStore::sqlite(conn.clone());
+    let outcomes = store
+        .push_batch(&[item.clone(), item], "tenant-dup")
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert!(matches!(outcomes[1], PushOutcome::Rejected { .. }));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-dup'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_mapping_currency_mismatch() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-eur', 'tenant-currency', '1000', 'Cash', 'asset', 'EUR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-currency-mismatch", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-eur", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-currency-mismatch")
+    };
+    assert!(store.push_batch(&[item], "tenant-currency").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-currency-mismatch'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_journal_line_currency_mismatch() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-currency', 'tenant-currency', '1000', 'Cash', 'asset', 'IDR'), ('revenue-currency', 'tenant-currency', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-currency-mismatch", "source_type": "sale", "source_id": "sale-currency-mismatch",
+            "description": "Currency mismatch", "currency": "IDR",
+            "lines": [
+                {"id":"debit-currency","account_id":"cash-currency","direction":"debit","amount_minor":100,"currency":"EUR"},
+                {"id":"credit-currency","account_id":"revenue-currency","direction":"credit","amount_minor":100,"currency":"IDR"}
+            ]
+        }).to_string(),
+        ..sample_item("ledger-journal-currency-mismatch")
+    };
+    assert!(store.push_batch(&[item], "tenant-currency").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE id = 'journal-currency-mismatch'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_inactive_ledger_mapping_account() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, active) VALUES ('cash-inactive', 'tenant-inactive', '1000', 'Cash', 'asset', 'IDR', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-inactive", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-inactive", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-inactive")
+    };
+    assert!(store.push_batch(&[item], "tenant-inactive").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-inactive'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
@@ -1191,6 +1857,227 @@ async fn sqlite_push_batch_commits_atomically_and_rejects_dups() {
     let mut ids: Vec<_> = pulled.iter().map(|i| i.id.as_str()).collect();
     ids.sort_unstable();
     assert_eq!(ids, vec!["cs3-a", "cs3-b", "cs3-c", "cs3-d", "cs3-e"]);
+}
+
+/// PostgreSQL must apply the same balanced, idempotent ledger materializer contract
+/// as SQLite. The existing throwaway fixture makes this an opt-in integration test.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG ledger materializer test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let tenant = format!("ledger-tenant-{}", uuid::Uuid::now_v7());
+    let other = format!("ledger-other-{}", uuid::Uuid::now_v7());
+    let journal = crate::sync_store::materialize::LedgerJournalPayload {
+        id: format!("journal-{}", uuid::Uuid::now_v7()),
+        source_type: "sale".into(),
+        source_id: "sale-pg".into(),
+        description: "Sale".into(),
+        currency: "IDR".into(),
+        lines: vec![
+            crate::sync_store::materialize::LedgerJournalLinePayload {
+                id: "debit".into(),
+                account_id: "cash-pg".into(),
+                direction: "debit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+            crate::sync_store::materialize::LedgerJournalLinePayload {
+                id: "credit".into(),
+                account_id: "revenue-pg".into(),
+                direction: "credit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+        ],
+    };
+    let mut client = pool.get().await.unwrap();
+    client.batch_execute(&format!("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash-pg','{tenant}','1000','Cash','asset','IDR'),('revenue-pg','{tenant}','4000','Revenue','revenue','IDR')")).await.unwrap();
+    let store = SyncStore::postgres(pool.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::to_string(&journal).unwrap(),
+        tenant_id: tenant.clone(),
+        ..sample_item("pg-ledger-push")
+    };
+    assert!(matches!(
+        store.push_batch(&[item], &tenant).await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_journal_pg(&tx, &tenant, &journal)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_journal_pg(&tx, &tenant, &journal)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 1);
+
+    let mut source_collision = journal.clone();
+    source_collision.id = format!("journal-collision-{}", uuid::Uuid::now_v7());
+    let tx = client.transaction().await.unwrap();
+    assert!(
+        crate::sync_store::materialize::materialize_ledger_journal_pg(
+            &tx,
+            &tenant,
+            &source_collision
+        )
+        .await
+        .is_err()
+    );
+    tx.rollback().await.unwrap();
+
+    let other_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = $1",
+            &[&other],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(other_count, 0);
+
+    let mapping = crate::sync_store::materialize::LedgerMappingPayload {
+        id: format!("mapping-{}", uuid::Uuid::now_v7()),
+        currency: "idr".into(),
+        purpose: "tender".into(),
+        method: " CASH ".into(),
+        account_id: "cash-pg".into(),
+        active: true,
+    };
+    let mapping_item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::to_string(&mapping).unwrap(),
+        tenant_id: tenant.clone(),
+        ..sample_item("pg-ledger-mapping-push")
+    };
+    assert!(matches!(
+        store.push_batch(&[mapping_item], &tenant).await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_mapping_pg(&tx, &tenant, &mapping)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let method: String = client
+        .query_one(
+            "SELECT method FROM ledger_account_mappings WHERE id = $1",
+            &[&mapping.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(method, "cash");
+
+    let period = crate::sync_store::materialize::LedgerPeriodPayload {
+        id: format!("period-{}", uuid::Uuid::now_v7()),
+        currency: "idr".into(),
+        starts_on: "2027-01-01".into(),
+        ends_on: "2027-01-31".into(),
+        closed_at: None,
+        closed_by: None,
+    };
+    let period_item = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::to_string(&period).unwrap(),
+        tenant_id: tenant.clone(),
+        ..sample_item("pg-ledger-period-push")
+    };
+    assert!(matches!(
+        store.push_batch(&[period_item], &tenant).await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_period_pg(&tx, &tenant, &period)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let stored_currency: String = client
+        .query_one(
+            "SELECT currency FROM ledger_periods WHERE id = $1",
+            &[&period.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_currency, "IDR");
+
+    let invalid_child = crate::sync_store::materialize::LedgerAccountPayload {
+        id: "child-invalid".into(),
+        code: "1001".into(),
+        name: "Child".into(),
+        account_type: "asset".into(),
+        currency: "IDR".into(),
+        parent_id: Some("missing-parent".into()),
+        active: true,
+    };
+    let tx = client.transaction().await.unwrap();
+    assert!(
+        crate::sync_store::materialize::materialize_ledger_account_pg(&tx, &tenant, &invalid_child)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+
+    let parent = crate::sync_store::materialize::LedgerAccountPayload {
+        id: "parent-pg".into(),
+        // Not 1000: cash-pg already holds that code for this tenant,
+        // and a second id claiming it is refused.
+        code: "1100".into(),
+        name: "Parent".into(),
+        account_type: "asset".into(),
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let child = crate::sync_store::materialize::LedgerAccountPayload {
+        id: "child-pg".into(),
+        code: "1101".into(),
+        name: "Child".into(),
+        account_type: "asset".into(),
+        currency: "IDR".into(),
+        parent_id: Some("parent-pg".into()),
+        active: true,
+    };
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_account_pg(&tx, &tenant, &parent)
+        .await
+        .unwrap();
+    crate::sync_store::materialize::materialize_ledger_account_pg(&tx, &tenant, &child)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    drop(client); // skipcq: RS-E1011 -- pooled client is not Copy; early drop returns the connection before DROP DATABASE
+    drop(pool); // skipcq: RS-E1011 -- Pool is not Copy; early drop closes pooled connections before DROP DATABASE
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let conn = admin.get().await.unwrap();
+    conn.batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .unwrap();
 }
 
 // ---------------------------------------------------------------------------

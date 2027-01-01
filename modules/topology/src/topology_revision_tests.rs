@@ -375,6 +375,26 @@ fn a_branch_inside_its_budget_is_untouched() {
 }
 
 #[test]
+fn a_keep_budget_beyond_i64_keeps_everything_instead_of_deflating_all() {
+    // `keep_restorable` is a `usize` bound into SQLite as an `i64` OFFSET.
+    // A budget above `i64::MAX` must mean "keep everything", never wrap
+    // negative: SQLite treats a negative OFFSET as 0, which would make the
+    // newest revision the cutoff and deflate EVERY unpinned snapshot —
+    // the exact inverse of the budget the caller asked for.
+    for keep in [usize::MAX, (i64::MAX as usize).saturating_add(1)] {
+        let conn = fresh_conn();
+        apply_n_times(&conn, 25);
+
+        assert_eq!(
+            sweep(&conn, keep),
+            0,
+            "keep={keep} is an unbounded budget; nothing may be deflated"
+        );
+        assert_eq!(restorable_count(&conn, ""), 25);
+    }
+}
+
+#[test]
 fn pinned_revisions_survive_and_do_not_consume_the_budget() {
     let conn = fresh_conn();
     apply_n_times(&conn, 25);

@@ -1976,8 +1976,9 @@ fn barcode_payload_is_the_hash_prefixed_receipt_number() {
         ..default_config()
     };
     let data = format_sales_receipt(&sample_receipt(), &cfg);
-    let mut command = vec![0x1D, 0x6B, 73, 8];
-    command.extend_from_slice(b"#REC-001");
+    // n=10: the {B code-set selector plus the 8 receipt bytes.
+    let mut command = vec![0x1D, 0x6B, 73, 10];
+    command.extend_from_slice(b"{B#REC-001");
     assert!(
         data.windows(command.len()).any(|w| w == command.as_slice()),
         "GS k must encode #REC-001"

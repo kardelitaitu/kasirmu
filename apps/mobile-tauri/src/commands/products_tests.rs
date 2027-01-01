@@ -927,7 +927,7 @@ async fn the_scoped_read_doors_answer_from_the_session_store() {
             .is_none()
     );
     assert!(matches!(
-        lookup_product_by_sku_scoped("owner-token".into(), String::new(), app.state()).await,
+        lookup_product_by_sku_scoped("owner-token".into(), String::default(), app.state()).await,
         Err(AppError::Invalid(_))
     ));
 }

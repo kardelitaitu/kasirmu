@@ -785,7 +785,7 @@ fn save_refuses_an_empty_node_id() {
     // blank one is refused with the same structured code the semantic gate
     // uses rather than being stored under an id nothing can name.
     let mut n = node("", "store");
-    n.id = String::new();
+    n.id = String::default();
     let error = save_topology_data(&conn, vec![n], vec![]).unwrap_err();
     let rendered = format!("{error:?}");
     assert!(rendered.contains("invalid-identity"), "got {rendered}");
@@ -803,7 +803,7 @@ fn save_refuses_empty_node_id_even_when_unique() {
     // (wire endpoints, apply targets) would share the one blank
     // identity, so uniqueness does not rescue it.
     let mut n = node("", "store");
-    n.id = String::new();
+    n.id = String::default();
     let err = save_topology_data(&conn, vec![n], vec![]).unwrap_err();
     assert!(
         err.to_string().contains("invalid-identity")

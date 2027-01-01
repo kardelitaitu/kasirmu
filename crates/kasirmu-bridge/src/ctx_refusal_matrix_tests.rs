@@ -1158,7 +1158,7 @@ fn s30d_empty_restaurant_pos_id_falls_back_to_session_store() {
             "pos".into(),
             None,
             0,
-            Some(String::new()),
+            Some(String::default()),
         ),
     );
     let (session, conn) = bridge

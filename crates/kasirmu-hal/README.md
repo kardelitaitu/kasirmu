@@ -85,7 +85,7 @@ Business code never imports a specific driver — only traits via `DriverRegistr
 
 All printer drivers share a single ESC/POS module at `drivers::escpos`:
 
-- `escpos::format_receipt(body)` — wraps text in init + font + commands
+- `escpos::format_receipt(body)` — wraps text in init + font + commands `escpos::barcode(BarcodeType, data)` emits a length-prefixed GS k Function B command (`GS k m n d1..dn`) for UPC-A/E, EAN-13/8, Code 39, ITF, and Code 128; Code 128 data is encoded behind a prepended `{B` code-set selector with every literal `{` doubled (`{{`), callers pass raw data (a pre-added selector is escaped and encoded literally, no code-set C compaction), and the 255-byte ceiling applies to that encoded payload — 253 plain bytes at most, less with braces; empty data, or an encoded payload over 255 bytes, emits no command, and symbology-specific data validity and check digits remain the caller's responsibility.
 - `escpos::CUT_FULL` / `CUT_PARTIAL` — cut command bytes
 - `escpos::ALIGN_CENTER`, `BOLD_ON`, `BOLD_OFF` — formatting constants
 - Receipt formatting lives in `drivers::receipt`: `format_sales_receipt()` builds a full ESC/POS buffer from structured `SalesReceipt` + `ReceiptConfig` data. The bold `BALANCE DUE:` marker prints only for a present, strictly positive balance due — a zero or negative `balance_due` (settled or over-tendered) prints no marker. Column truncation to a zero-cell budget yields empty text, not a one-cell ellipsis (one cell still yields `…`).

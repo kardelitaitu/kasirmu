@@ -97,7 +97,7 @@ fn scoped_bridge(
 
 fn make_table(name: &str) -> Table {
     Table {
-        id: String::new(), // DB generates UUID
+        id: String::default(), // DB generates UUID
         name: name.into(),
         capacity: 4,
         pos_x: 50.0,
@@ -110,8 +110,8 @@ fn make_table(name: &str) -> Table {
         section: "Indoor".into(),
         active: true,
         sort_order: 0,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -960,7 +960,7 @@ async fn s25c_inactive_and_unsectioned_tables_stay_off_the_floor_plan() {
     retired.section = "Patio".into();
     let retired = create_table_scoped(&ctx, "tok", retired).await.unwrap();
     let mut unsectioned = make_table("Loose");
-    unsectioned.section = String::new();
+    unsectioned.section = String::default();
     create_table_scoped(&ctx, "tok", unsectioned).await.unwrap();
 
     let listed = list_tables_scoped(&ctx, "tok", None).await.unwrap();
@@ -1149,7 +1149,7 @@ async fn lease_claim_conflicts_with_foreign_holder_and_validates_ids() {
     for (tab_id, table_number) in [
         ("", Some("Table 7".to_string())),
         (" sale-42 ", Some("Table 7".to_string())),
-        ("sale-42", Some(String::new())),
+        ("sale-42", Some(String::default())),
         ("sale-42", Some(" Table 7 ".to_string())),
     ] {
         let err = claim_table_lease_scoped(&ctx, &tracker, "tok", tab_id.into(), table_number)

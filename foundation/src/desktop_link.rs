@@ -90,7 +90,7 @@ pub fn success_page(handoff: BrowserHandoff) -> String {
         BrowserHandoff::DeepLink(url) => {
             format!("<a class=\"btn\" href=\"{url}\">Kembali ke kasir.mu / Return to App</a>")
         }
-        BrowserHandoff::CloseWindow => String::new(),
+        BrowserHandoff::CloseWindow => String::default(),
     };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -433,7 +433,7 @@ pub fn callback_response(
     match outcome {
         Some(LinkCallback::Code(_)) => ("200 OK", success_page(handoff)),
         Some(LinkCallback::Error(reason)) => ("200 OK", failure_page(reason)),
-        None => ("404 Not Found", String::new()),
+        None => ("404 Not Found", String::default()),
     }
 }
 

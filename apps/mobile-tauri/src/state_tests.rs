@@ -953,7 +953,7 @@ fn normalize_terminal_id_trims_padding_and_rejects_blank() {
         "whitespace-only is unpaired"
     );
     assert_eq!(
-        super::normalize_terminal_id(Some(String::new())),
+        super::normalize_terminal_id(Some(String::default())),
         None,
         "empty is unpaired"
     );

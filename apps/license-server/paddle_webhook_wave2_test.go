@@ -359,7 +359,7 @@ func TestPaddleCaptureRevenueAndAdjustmentStates(t *testing.T) {
 	// Completed transaction with embedded-customer email, item-sum
 	// total and a subscription id: one revenue row with tier + notes.
 	ev := paddleEvent{EventID: "evt_rev_001", EventType: "transaction.completed",
-		Data: json.RawMessage(`{"id":"txn_rev_001","status":"completed","subscription_id":"sub_rev_001","customer":{"email":"LC@Example.com"},"items":[{"price":{"id":"pri_test_pro"},"totals":{"total":999}}]}`)}
+		Data: json.RawMessage(`{"id":"txn_rev_001","status":"completed","currency_code":"USD","subscription_id":"sub_rev_001","customer":{"email":"LC@Example.com"},"items":[{"price":{"id":"pri_test_pro"},"totals":{"total":999}}]}`)}
 	paddleCaptureRevenue(app, ev)
 	row, err := app.FindFirstRecordByData("revenue_events", "event_id", "evt_rev_001")
 	if err != nil {
@@ -386,7 +386,7 @@ func TestPaddleCaptureRevenueAndAdjustmentStates(t *testing.T) {
 	// Adjustment: embedded email + positive total records; zero total
 	// and undecodable payloads record nothing.
 	paddleCaptureAdjustment(app, paddleEvent{EventID: "evt_adj_001",
-		Data: json.RawMessage(`{"id":"txn_adj_001","subscription_id":"sub_rev_001","customer":{"email":"lc@example.com"},"totals":{"grand_total":500}}`)}, "refund")
+		Data: json.RawMessage(`{"id":"txn_adj_001","currency_code":"USD","subscription_id":"sub_rev_001","customer":{"email":"lc@example.com"},"totals":{"grand_total":500}}`)}, "refund")
 	adj, err := app.FindFirstRecordByData("revenue_adjustments", "event_id", "evt_adj_001")
 	if err != nil {
 		t.Fatalf("adjustment row not recorded: %v", err)

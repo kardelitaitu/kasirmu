@@ -397,7 +397,7 @@ fn sale_payloads_refuse_whitespace_or_control_bearing_sale_id() {
             total_minor: 50_000,
             currency: "IDR".to_string(),
             reason: "wrong item".to_string(),
-            note: String::new(),
+            note: String::default(),
             processed_by: "user-1".to_string(),
             created_at: "2026-12-25T04:00:00.000Z".to_string(),
             lines: Vec::new(),
@@ -423,7 +423,7 @@ fn sale_payloads_refuse_whitespace_or_control_bearing_sale_id() {
         total_minor: 50_000,
         currency: "IDR".to_string(),
         reason: "wrong item".to_string(),
-        note: String::new(),
+        note: String::default(),
         processed_by: "user-1".to_string(),
         created_at: "2026-12-25T04:00:00.000Z".to_string(),
         lines: Vec::new(),
@@ -465,7 +465,7 @@ fn refund_payload_refuses_whitespace_bearing_refund_and_line_ids() {
             total_minor: 50_000,
             currency: "IDR".to_string(),
             reason: "wrong item".to_string(),
-            note: String::new(),
+            note: String::default(),
             processed_by: "user-1".to_string(),
             created_at: "2026-12-25T04:00:00.000Z".to_string(),
             lines: vec![line("rline-1", "sline-1")],
@@ -538,7 +538,7 @@ fn refund_payload_refuses_garbled_processed_by() {
             total_minor: 50_000,
             currency: "IDR".to_string(),
             reason: "wrong item".to_string(),
-            note: String::new(),
+            note: String::default(),
             processed_by: "user-1".to_string(),
             created_at: "2026-12-25T04:00:00.000Z".to_string(),
             lines: Vec::new(),
@@ -991,6 +991,293 @@ fn location_payload_refuses_out_of_bounds_stamps() {
 }
 
 #[test]
+fn ledger_journal_contract_rejects_invalid_and_accepts_balanced_payload() {
+    let valid = LedgerJournalPayload {
+        id: "j-1".into(),
+        source_type: "sale".into(),
+        source_id: "s-1".into(),
+        description: "Sale".into(),
+        currency: "idr".into(),
+        lines: vec![
+            LedgerJournalLinePayload {
+                id: "l-1".into(),
+                account_id: "cash".into(),
+                direction: "debit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+            LedgerJournalLinePayload {
+                id: "l-2".into(),
+                account_id: "revenue".into(),
+                direction: "credit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+        ],
+    };
+    assert_eq!(validate_ledger_journal(&valid).unwrap(), "IDR");
+    let mut bad = valid.clone();
+    bad.lines[1].amount_minor = 99;
+    assert!(validate_ledger_journal(&bad).is_err());
+    bad.lines[1].amount_minor = 100;
+    bad.lines[0].amount_minor = 0;
+    assert!(validate_ledger_journal(&bad).is_err());
+    let mut duplicate = valid.clone();
+    duplicate.lines[1].id = duplicate.lines[0].id.clone();
+    assert!(validate_ledger_journal(&duplicate).is_err());
+}
+
+#[test]
+fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash','tenant-a','1000','Cash','asset','IDR'),('revenue','tenant-a','4000','Revenue','revenue','IDR')", []).unwrap();
+    let journal = LedgerJournalPayload {
+        id: "j-1".into(),
+        source_type: "sale".into(),
+        source_id: "s-1".into(),
+        description: "Sale".into(),
+        currency: "IDR".into(),
+        lines: vec![
+            LedgerJournalLinePayload {
+                id: "l-1".into(),
+                account_id: "cash".into(),
+                direction: "debit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+            LedgerJournalLinePayload {
+                id: "l-2".into(),
+                account_id: "revenue".into(),
+                direction: "credit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+        ],
+    };
+    let mut mixed_case = journal.clone();
+    mixed_case.currency = "idr".into();
+    mixed_case
+        .lines
+        .iter_mut()
+        .for_each(|line| line.currency = "idr".into());
+    materialize_ledger_journal_sqlite(&conn, "tenant-a", &mixed_case).unwrap();
+    materialize_ledger_journal_sqlite(&conn, "tenant-a", &mixed_case).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let mut conflict = journal.clone();
+    conflict.description = "Changed".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &conflict).is_err());
+    let mut line_conflict = journal.clone();
+    line_conflict.lines[0].amount_minor = 99;
+    line_conflict.lines[1].amount_minor = 99;
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &line_conflict).is_err());
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    let mut other_tenant = journal.clone();
+    other_tenant.source_id = "s-tenant-b".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-b", &other_tenant).is_err());
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let mut source_collision = journal.clone();
+    source_collision.id = "j-source-conflict".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &source_collision).is_err());
+    let mut line_collision = journal.clone();
+    line_collision.id = "j-tenant-b".into();
+    line_collision.source_id = "s-line-tenant-b".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-b", &line_collision).is_err());
+}
+
+#[test]
+fn ledger_account_mapping_and_period_actions_parse_strictly() {
+    let account = parse_ledger_account_item("ledger.account.upsert", &serde_json::json!({"id":"a","code":"1000","name":"Cash","account_type":"asset","currency":"IDR","parent_id":null,"active":true}).to_string()).unwrap().unwrap();
+    assert_eq!(account.code, "1000");
+    let mapping = parse_ledger_mapping_item("ledger.mapping.upsert", &serde_json::json!({"id":"m","currency":"IDR","purpose":"tender","method":"cash","account_id":"a","active":true}).to_string()).unwrap().unwrap();
+    assert_eq!(mapping.method, "cash");
+    let mixed_method = LedgerMappingPayload {
+        id: "m2".into(),
+        currency: "IDR".into(),
+        purpose: "tender".into(),
+        method: " CASH ".into(),
+        account_id: "a".into(),
+        active: true,
+    };
+    assert_eq!(mixed_method.method.trim().to_ascii_lowercase(), "cash");
+    let non_tender_method = LedgerMappingPayload {
+        method: "cash".into(),
+        purpose: "revenue".into(),
+        ..mixed_method.clone()
+    };
+    assert!(validate_ledger_mapping(&non_tender_method).is_err());
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('a','tenant-a','1000','Cash','asset','IDR')", []).unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_ledger_account_mappings.sql"
+    ))
+    .unwrap();
+    materialize_ledger_mapping_sqlite(&conn, "tenant-a", &mixed_method).unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT method FROM ledger_account_mappings WHERE id = 'm2'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "cash"
+    );
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('b','tenant-b','1000','Cash','asset','IDR')", []).unwrap();
+    let mut mapping_collision = mixed_method.clone();
+    mapping_collision.account_id = "b".into();
+    assert!(materialize_ledger_mapping_sqlite(&conn, "tenant-b", &mapping_collision).is_err());
+    let invalid_mapping = LedgerMappingPayload {
+        id: "m".into(),
+        currency: "IDR".into(),
+        purpose: "bogus".into(),
+        method: "".into(),
+        account_id: "a".into(),
+        active: true,
+    };
+    assert!(validate_ledger_mapping(&invalid_mapping).is_err());
+    let missing_method = LedgerMappingPayload {
+        purpose: "tender".into(),
+        ..invalid_mapping
+    };
+    assert!(validate_ledger_mapping(&missing_method).is_err());
+    let period = parse_ledger_period_item("ledger.period.upsert", &serde_json::json!({"id":"p","currency":"IDR","starts_on":"2027-01-01","ends_on":"2027-01-31","closed_at":null,"closed_by":null}).to_string()).unwrap().unwrap();
+    assert_eq!(period.ends_on, "2027-01-31");
+    let anonymous_close = LedgerPeriodPayload {
+        id: "p".into(),
+        currency: "IDR".into(),
+        starts_on: "2027-01-01".into(),
+        ends_on: "2027-01-31".into(),
+        closed_at: Some("2027-01-31T23:00:00Z".into()),
+        closed_by: None,
+    };
+    assert!(validate_ledger_period(&anonymous_close).is_ok());
+    let open_with_closer = LedgerPeriodPayload {
+        closed_at: None,
+        closed_by: Some("operator".into()),
+        ..anonymous_close.clone()
+    };
+    assert!(validate_ledger_period(&open_with_closer).is_err());
+    let malformed_period = LedgerPeriodPayload {
+        id: "p".into(),
+        currency: "IDR".into(),
+        starts_on: "2027-02-30".into(),
+        ends_on: "2027-03-01".into(),
+        closed_at: Some("now".into()),
+        closed_by: None,
+    };
+    assert!(validate_ledger_period(&malformed_period).is_err());
+    let mut bad_timestamp = anonymous_close.clone();
+    bad_timestamp.closed_at = Some("not-a-timestamp".into());
+    assert!(validate_ledger_period(&bad_timestamp).is_err());
+    assert!(
+        parse_ledger_account_item("ledger.account.upsert", "{}")
+            .unwrap()
+            .is_err()
+    );
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261233_ledger_periods.sql"
+    ))
+    .unwrap();
+    materialize_ledger_period_sqlite(&conn, "tenant-a", &anonymous_close).unwrap();
+    let mut period_collision = anonymous_close.clone();
+    period_collision.ends_on = "2027-02-28".into();
+    assert!(materialize_ledger_period_sqlite(&conn, "tenant-b", &period_collision).is_err());
+}
+
+#[test]
+fn ledger_account_materializer_rejects_invalid_type_and_missing_parent() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    let invalid = LedgerAccountPayload {
+        id: "a".into(),
+        code: "1000".into(),
+        name: "Cash".into(),
+        account_type: "bogus".into(),
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &invalid).is_err());
+    let child = LedgerAccountPayload {
+        account_type: "asset".into(),
+        parent_id: Some("missing".into()),
+        ..invalid.clone()
+    };
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &child).is_err());
+    let valid = LedgerAccountPayload {
+        account_type: "asset".into(),
+        ..invalid.clone()
+    };
+    materialize_ledger_account_sqlite(&conn, "tenant-a", &valid).unwrap();
+    let mut code_collision = valid.clone();
+    code_collision.id = "different-id".into();
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &code_collision).is_err());
+    let mut other_tenant = valid.clone();
+    other_tenant.code = "2000".into();
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-b", &other_tenant).is_err());
+    let self_parent = LedgerAccountPayload {
+        parent_id: Some("a".into()),
+        ..invalid
+    };
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &self_parent).is_err());
+}
+
+#[test]
+fn ledger_mapping_rejects_missing_or_cross_tenant_account() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash','tenant-a','1000','Cash','asset','IDR')", []).unwrap();
+    let payload = LedgerMappingPayload {
+        id: "map-1".into(),
+        currency: "IDR".into(),
+        purpose: "tender".into(),
+        method: "cash".into(),
+        account_id: "missing".into(),
+        active: true,
+    };
+    assert!(materialize_ledger_mapping_sqlite(&conn, "tenant-a", &payload).is_err());
+    let mut cross_tenant = payload.clone();
+    cross_tenant.account_id = "cash".into();
+    assert!(materialize_ledger_mapping_sqlite(&conn, "tenant-b", &cross_tenant).is_err());
+}
+
+#[test]
+fn materializer_ignores_unrelated_actions() {
+    assert!(parse_ledger_journal_item("product.created", "{}").is_none());
+    assert!(parse_ledger_account_item("product.created", "{}").is_none());
+    assert!(parse_ledger_mapping_item("product.created", "{}").is_none());
+    assert!(parse_ledger_period_item("product.created", "{}").is_none());
+}
+
+#[test]
 fn materialize_refuses_out_of_bounds_sale_and_refund_stamps() {
     let mut sale: CompleteSalePayload = serde_json::from_value(json!({
         "sale_id": "sale-1", "total_minor": 100, "currency": "IDR",
@@ -1211,11 +1498,18 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
         ("tenant-1", "Cash drawer", "IDR", 0)
     );
 
-    // The same account id under another tenant must not steal the row.
+    // The same account id under another tenant must not steal the
+    // row: it is refused outright (reject cross-tenant ledger config
+    // IDs), never a silent no-op the sender reads as accepted.
     let mut stolen = ledger_account("acct-cash", "9999", "asset");
     stolen.name = "Stolen".into();
-    materialize_ledger_account_sqlite(&conn, "tenant-2", &stolen)
-        .expect("cross-tenant account upsert is a guarded no-op");
+    let err = materialize_ledger_account_sqlite(&conn, "tenant-2", &stolen)
+        .expect_err("cross-tenant account upsert must be refused");
+    assert!(
+        err.to_string()
+            .contains("ledger account ID belongs to another tenant"),
+        "{err}"
+    );
     let (tenant, name): (String, String) = conn
         .query_row(
             "SELECT tenant_id, name FROM ledger_accounts WHERE id = ?1",
@@ -1242,8 +1536,17 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
     }
     assert_eq!(ledger_count(&conn, "ledger_accounts"), 2);
 
+    // Mapping writes require an ACTIVE account; reactivate cash
+    // (deactivated above to pin the account upsert) before mapping to it.
+    let mut cash_active = cash.clone();
+    cash_active.active = true;
+    materialize_ledger_account_sqlite(&conn, "tenant-1", &cash_active)
+        .expect("reactivate cash account");
+
     // Mapping: keyed by (tenant, currency, purpose, method); a re-upsert
-    // repoints the same slot instead of duplicating it.
+    // under the SAME id repoints the same slot instead of duplicating
+    // it, while a different id claiming the slot is refused (preserve
+    // ledger mapping identity).
     let mapping = LedgerMappingPayload {
         id: "map-1".into(),
         currency: "idr".into(),
@@ -1253,8 +1556,17 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
         active: true,
     };
     materialize_ledger_mapping_sqlite(&conn, "tenant-1", &mapping).expect("mapping insert");
+    let mut rival = mapping.clone();
+    rival.id = "map-2".into();
+    rival.account_id = "acct-revenue".into();
+    let err = materialize_ledger_mapping_sqlite(&conn, "tenant-1", &rival)
+        .expect_err("a different mapping id must not claim the slot");
+    assert!(
+        err.to_string()
+            .contains("ledger mapping key already belongs to another ID"),
+        "{err}"
+    );
     let mut repointed = mapping.clone();
-    repointed.id = "map-2".into();
     repointed.account_id = "acct-revenue".into();
     repointed.active = false;
     materialize_ledger_mapping_sqlite(&conn, "tenant-1", &repointed).expect("mapping upsert");
@@ -1268,7 +1580,7 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
         .expect("mapping row");
     assert_eq!(
         (id.as_str(), currency.as_str(), account_id.as_str(), active),
-        ("map-2", "IDR", "acct-revenue", 0)
+        ("map-1", "IDR", "acct-revenue", 0)
     );
 
     for blank in ["id", "currency", "purpose", "account_id"] {
@@ -1315,11 +1627,17 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
     assert_eq!(ends_on, "2026-12-30");
     assert_eq!(closed_by.as_deref(), Some("user-1"));
 
-    // Another tenant cannot close (or reopen) this tenant's period.
+    // Another tenant cannot close (or reopen) this tenant's period:
+    // refused outright, like the account arm above.
     let mut foreign = closed.clone();
     foreign.closed_by = Some("intruder".into());
-    materialize_ledger_period_sqlite(&conn, "tenant-2", &foreign)
-        .expect("cross-tenant period upsert is a guarded no-op");
+    let err = materialize_ledger_period_sqlite(&conn, "tenant-2", &foreign)
+        .expect_err("cross-tenant period upsert must be refused");
+    assert!(
+        err.to_string()
+            .contains("ledger period ID belongs to another tenant"),
+        "{err}"
+    );
     let closed_by: Option<String> = conn
         .query_row(
             "SELECT closed_by FROM ledger_periods WHERE id = ?1",
@@ -1391,13 +1709,26 @@ fn ledger_journal_sqlite_materializes_balanced_and_replay_is_a_noop() {
     assert_eq!(ledger_count(&conn, "ledger_journals"), 1);
     assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
 
-    // Same header, different line ids: still the documented no-op —
-    // the header is the idempotency identity, lines are not compared.
+    // Identical replay with the lines in the opposite order: still a
+    // no-op. Lines are a set keyed by id, not a sequence.
+    let mut reversed = journal.clone();
+    reversed.lines.reverse();
+    materialize_ledger_journal_sqlite(&conn, "tenant-1", &reversed)
+        .expect("replay with reversed lines");
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
+
+    // Same header, different line ids: refused. The lines ARE part
+    // of the replay identity (reject altered ledger replay lines);
+    // accepting fresh ids would let a retry rewrite the journal.
     let mut relined = journal.clone();
     relined.lines[0].id = "line-1-retry".into();
     relined.lines[1].id = "line-2-retry".into();
-    materialize_ledger_journal_sqlite(&conn, "tenant-1", &relined)
-        .expect("replay with fresh line ids");
+    let err = materialize_ledger_journal_sqlite(&conn, "tenant-1", &relined)
+        .expect_err("replay with fresh line ids must be refused");
+    assert!(
+        err.to_string().contains("ledger journal payload mismatch"),
+        "{err}"
+    );
     assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
 
     // Same id, differing header: refused, stored journal untouched.

@@ -177,6 +177,10 @@ fn for_test_creates_valid_state() {
     assert_eq!(state.db_path.to_str(), Some(":memory:"));
     assert!(state.app.is_none());
     assert!(state.plugin_watcher.is_none());
+    assert!(
+        !state.plugin_watcher_failed,
+        "no watcher was attempted in the test state, so none failed"
+    );
     assert_eq!(state.plugin_change_refused.load(Ordering::SeqCst), 0);
 }
 
@@ -245,8 +249,9 @@ async fn plugin_change_is_refused_and_live_set_survives() {
         .content_hash();
 
     let refused = Arc::new(AtomicU64::new(0));
-    let watcher = start_plugin_watcher(refused.clone(), tmp.path().to_path_buf())
-        .expect("watcher starts on an existing plugins directory");
+    let (watcher, watcher_failed) = start_plugin_watcher(refused.clone(), tmp.path().to_path_buf());
+    assert!(!watcher_failed, "a started watcher must not report failure");
+    let watcher = watcher.expect("watcher starts on an existing plugins directory");
 
     // Change the existing script and drop in a brand-new plugin — the exact
     // two shapes the old watcher turned into in-process execution.
@@ -941,7 +946,157 @@ fn resolve_scope_rejects_unknown_and_expired_tokens() {
 fn plugin_watcher_on_missing_dir_is_none_not_panic() {
     let refused = Arc::new(AtomicU64::new(0));
     let missing = Path::new("/nonexistent-kasirmu-state-test/plugins");
-    assert!(start_plugin_watcher(refused, missing.to_path_buf()).is_none());
+    let (watcher, watcher_failed) = start_plugin_watcher(refused.clone(), missing.to_path_buf());
+    assert!(watcher.is_none());
+    // A watcher that failed to start must be distinguishable from a
+    // healthy watcher with no refusals and from no plugins directory
+    // at all: with a dead watcher a plugin change goes unobserved,
+    // so neither the refusal counter nor the absent watcher
+    // alone may be the only signal.
+    assert!(
+        watcher_failed,
+        "watcher-start failure must surface, not read as healthy"
+    );
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        0,
+        "a failed start is not a refused change and must not count as one"
+    );
+}
+
+#[test]
+fn plugin_watcher_on_existing_dir_starts_and_reports_not_failed() {
+    let tmp = kasirmu_test_support::tempdir();
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) = start_plugin_watcher(refused, tmp.path().to_path_buf());
+    assert!(watcher.is_some());
+    assert!(!watcher_failed);
+}
+
+#[test]
+fn plugin_watcher_at_boot_creates_absent_dir_and_refuses_later_drop() {
+    // Fresh install: no plugins/ at boot, so the manager loads the
+    // healthy empty set. If the operator (or anything else) creates
+    // the directory and drops a plugin in mid-session, that change
+    // must be observed and refused like a change to a directory that
+    // existed at boot — otherwise the first plugin install is the
+    // one change that goes entirely uncounted, with no signal that
+    // a restart is what loads it. Nothing may load mid-session
+    // either way; this pins the visibility half of the contract.
+    let tmp = kasirmu_test_support::tempdir();
+    let plugins_dir = tmp.path().join("plugins");
+    assert!(!plugins_dir.exists());
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) =
+        start_plugin_watcher_at_boot(refused.clone(), Some(&plugins_dir));
+    assert!(
+        !watcher_failed,
+        "an absent plugins dir at boot is not a watcher failure"
+    );
+    let watcher = watcher.expect("boot must watch the plugins dir it will load from");
+    assert!(plugins_dir.is_dir(), "boot creates the plugins dir");
+
+    std::fs::write(
+        plugins_dir.join("dropped.lua"),
+        "oz.apply_discount(\"cart\", 99)\n",
+    )
+    .unwrap();
+    let mut observed = 0u64;
+    for _ in 0..100 {
+        observed = refused.load(Ordering::SeqCst);
+        if observed > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        observed > 0,
+        "a plugin dropped into a dir created after boot must be refused, not unobserved"
+    );
+    drop(watcher); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+#[test]
+fn plugin_watcher_at_boot_file_in_place_of_dir_surfaces_failure() {
+    // A regular file where plugins/ belongs can never be watched as
+    // a plugin set, and a plugin dropped "into" it later is
+    // impossible: that is a failed watcher, not the healthy
+    // no-plugins state, and it is not a refused change either.
+    let tmp = kasirmu_test_support::tempdir();
+    let plugins_dir = tmp.path().join("plugins");
+    std::fs::write(&plugins_dir, b"not a directory").unwrap();
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) =
+        start_plugin_watcher_at_boot(refused.clone(), Some(&plugins_dir));
+    assert!(watcher.is_none());
+    assert!(
+        watcher_failed,
+        "an unwatchable plugins path must surface as watcher failure"
+    );
+    assert_eq!(refused.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn plugin_watcher_at_boot_refused_root_watches_nothing_and_did_not_fail() {
+    // None is the refused-root case: the degraded manager already
+    // carries the refusal, so no watcher was attempted and none
+    // failed — the same distinction the field doc records.
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) = start_plugin_watcher_at_boot(refused, None);
+    assert!(watcher.is_none());
+    assert!(!watcher_failed);
+}
+
+#[test]
+fn plugin_watch_errors_and_reads_are_not_refused_changes() {
+    use notify::event::{
+        AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind, RemoveKind,
+    };
+
+    let refused = AtomicU64::new(0);
+    let dir = Path::new("/plugins");
+
+    // A watcher error (queue overflow, vanished directory) is not a
+    // plugin change that was refused: counting it as one claims the
+    // change was seen and held back when it may never have been seen.
+    record_plugin_watch_event(
+        &refused,
+        dir,
+        Err(notify::Error::generic("watch queue overflow")),
+    );
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        0,
+        "watcher error must not count as a refused plugin change"
+    );
+
+    // Reading a plugin file mutates nothing; platforms that report
+    // access events must not trip the refusal counter (or its error
+    // log) for a plain read.
+    for kind in [
+        EventKind::Access(AccessKind::Open(AccessMode::Read)),
+        EventKind::Access(AccessKind::Close(AccessMode::Read)),
+    ] {
+        record_plugin_watch_event(&refused, dir, Ok(notify::Event::new(kind)));
+    }
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        0,
+        "non-mutating access must not count as a refused plugin change"
+    );
+
+    // Anything that may have changed the set still counts, including
+    // the unknown/imprecise kind: an unclassifiable delivery fails
+    // loud rather than passing as no change.
+    for kind in [
+        EventKind::Create(CreateKind::File),
+        EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+        EventKind::Remove(RemoveKind::File),
+        EventKind::Any,
+    ] {
+        record_plugin_watch_event(&refused, dir, Ok(notify::Event::new(kind)));
+    }
+    assert_eq!(refused.load(Ordering::SeqCst), 4);
 }
 
 #[test]
@@ -1168,7 +1323,7 @@ fn startup_device_id_blank_computername_does_not_shadow_hostname() {
     // empty) used to win over HOSTNAME, so the startup terminal
     // lookup never ran and a bound terminal stayed unpinned.
     assert_eq!(
-        startup_device_id(Some(String::new()), Some("pos-host".into())),
+        startup_device_id(Some(String::default()), Some("pos-host".into())),
         Some("pos-host".to_string())
     );
     // Whitespace-only is blank too, and padding on the winning name
@@ -1840,6 +1995,93 @@ fn a_refused_migration_names_both_paths() {
 }
 
 #[test]
+fn prepare_db_path_refuses_a_data_path_that_is_a_file() {
+    // A regular file where the data directory belongs can never hold
+    // kasir.db. Answering Ok here defers the failure to the database
+    // open (and harden_dir chmods the stray file on the way past);
+    // the preparation seam must refuse it by name instead.
+    let base = prepare_scratch("file-dir");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::write(&dir, b"not a directory").expect("plant a file as the data dir");
+
+    let error = prepare_db_path(&dir).expect_err("a file is not a data directory");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("mu.kasir.app"),
+        "the refusal must name the path: {message}"
+    );
+    assert_eq!(
+        std::fs::read(&dir).expect("the stray file survives"),
+        b"not a directory",
+        "refusing must not modify the file that blocked the directory"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_legacy_database_is_refused_before_any_copy() {
+    // migrate_legacy_db copies THROUGH a symlink and only then discovers
+    // secure_delete_file refuses the link: boot fails even though the
+    // canonical copy already landed, and the plaintext target survives
+    // outside the hardened directory. Refuse the link up front, before
+    // anything is copied, so the operator reconciles one clear error
+    // instead of a half-migrated install that boots on the second try.
+    let base = prepare_scratch("legacy-symlink");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    let elsewhere = base.path().join("elsewhere.db");
+    std::fs::write(&elsewhere, b"planted contents").expect("write link target");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    std::os::unix::fs::symlink(&elsewhere, legacy_dir.join("oz-pos.db"))
+        .expect("plant the legacy symlink");
+
+    let error = prepare_db_path(&dir).expect_err("a symlinked legacy db is refused");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("oz-pos.db"),
+        "the refusal must name the legacy path: {message}"
+    );
+    assert!(
+        !dir.join("kasir.db").exists(),
+        "refusing must not leave a copied canonical database behind"
+    );
+    assert_eq!(
+        std::fs::read(&elsewhere).expect("the link target survives"),
+        b"planted contents"
+    );
+}
+
+#[test]
+fn an_existing_canonical_database_wins_and_the_legacy_copy_is_kept() {
+    // Both files present is the recovery shape: the canonical database
+    // is the live one and the legacy file may be the only copy of a
+    // different install. Preparation must touch neither.
+    let base = prepare_scratch("both-present");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    std::fs::write(dir.join("kasir.db"), b"live contents").expect("write canonical db");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy contents").expect("write legacy db");
+
+    let resolved = prepare_db_path(&dir).expect("prepare with both databases present");
+
+    assert_eq!(resolved, dir.join("kasir.db"));
+    assert_eq!(
+        std::fs::read(&resolved).expect("canonical db survives"),
+        b"live contents",
+        "the live database must never be overwritten by the legacy copy"
+    );
+    assert_eq!(
+        std::fs::read(&legacy).expect("legacy db survives"),
+        b"legacy contents",
+        "the legacy copy is kept, not secure-deleted, when canonical exists"
+    );
+}
+
+#[test]
 fn runtime_settings_debug_never_prints_redis_credentials() {
     let runtime = RuntimeSettings {
         redis_url: "redis://user:do-not-print@cache.example:6379/0".into(),
@@ -1890,4 +2132,38 @@ fn startup_terminal_is_resolved_only_for_a_registered_device() {
         None
     );
     assert_eq!(resolve_startup_terminal_id(&conn, None, None), None);
+}
+
+#[test]
+fn startup_terminal_is_not_resolved_for_a_deactivated_terminal() {
+    // An admin deactivating this terminal (bridge update door,
+    // is_active = 0) must retire its identity at the next boot: the
+    // pinned terminal_id drives LAN discovery, table leases, the
+    // hardware profile and inventory pub/sub attribution, so a
+    // deactivated terminal that still resolves keeps acting under an
+    // identity the admin withdrew -- the same refusal the bridge
+    // stock-transfer door already applies to inactive terminals.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut reg = kasirmu_core::FeatureRegistry::default();
+    reg.enable(kasirmu_core::Feature::MultiTerminal);
+    kasirmu_core::Settings::save_features(&conn, &reg).expect("enable multi-terminal");
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, is_active) VALUES ('t-1', 't-1', 'dev-abc', 0)",
+        [],
+    )
+    .expect("register the deactivated terminal");
+
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-abc".to_string()), None),
+        None,
+        "a deactivated terminal must not be pinned at startup"
+    );
+
+    // Reactivation restores the pin: the row, not the device, decides.
+    conn.execute("UPDATE terminals SET is_active = 1 WHERE id = 't-1'", [])
+        .expect("reactivate the terminal");
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-abc".to_string()), None),
+        Some("t-1".to_string())
+    );
 }

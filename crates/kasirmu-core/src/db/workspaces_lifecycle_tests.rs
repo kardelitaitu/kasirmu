@@ -37,7 +37,7 @@ fn sub_for_tier(tier: SubscriptionTier) -> TenantSubscription {
         allowed_types_json: "[]".into(),
         signature: "test-sig".into(),
         signed_payload: "{}".into(),
-        api_key: String::new(),
+        api_key: String::default(),
         updated_at: "2026-01-01T00:00:00Z".into(),
     }
 }
@@ -276,7 +276,7 @@ fn create_workspace_instance_with_purpose_validates_empty_purpose_key() {
         name: "Test Instance".to_string(),
         description: "Description".to_string(),
         colour: None,
-        purpose_key: String::new(),
+        purpose_key: String::default(),
     });
     match result {
         Err(CoreError::Validation { field, .. }) => {
@@ -1023,7 +1023,7 @@ fn create_workspace_instance_refuses_padded_or_control_identities() {
             type_key: type_key.to_string(),
             store_id: store_id.to_string(),
             name: name.to_string(),
-            description: String::new(),
+            description: String::default(),
             colour: None,
             purpose_key: purpose_key.to_string(),
         }

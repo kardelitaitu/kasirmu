@@ -1309,3 +1309,315 @@ fn serializer_refuses_duplicate_and_known_tag_smuggling_like_the_parser() {
         p.additional_data.as_ref().map(|ad| &ad.extra)
     );
 }
+
+#[test]
+fn serializer_refuses_typed_fields_the_parser_refuses() {
+    // Twin of the money-field and tag-identity serializer rules,
+    // for the remaining typed fields: fields are public (and
+    // serde-constructible), so a payload can reach to_qris_string()
+    // without passing parse, the builder or validate(). Those
+    // doors refuse a malformed currency/MCC/country, an overlong
+    // or blank merchant name/city/postal code, a missing or
+    // malformed NMID, a blank provider GUID/PAN/criteria, and a
+    // blank additional-data label; the serializer emitted all of
+    // them with a valid CRC -- a QR denominated in a currency this
+    // crate will not parse back, settling to an NMID no acquirer
+    // can route, under a merchant name the payer app truncates or
+    // reads as absent. Refuse at emission, validate()'s shapes.
+    let base = || QrisPayload::parse(&minimal_payload()).unwrap();
+
+    // No merchant account at all, and a malformed NMID in a
+    // second slot (not just the primary).
+    let mut p = base();
+    p.merchant_accounts.clear();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::NoMerchantAccount)
+    ));
+    let mut p = base();
+    p.merchant_accounts[0].nmid = String::default();
+    assert!(matches!(p.to_qris_string(), Err(QrisError::MissingNmid)));
+    let mut p = base();
+    let mut second = p.merchant_accounts[0].clone();
+    second.tag = 51;
+    second.nmid = "ID1020ABC123".to_string();
+    p.merchant_accounts.push(second);
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::InvalidNmid(ref n)) if n == "ID1020ABC123"
+    ));
+
+    // Blank provider GUID, PAN and criteria identify no acquirer
+    // or account.
+    let mut p = base();
+    p.merchant_accounts[0].guid = " ".to_string();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::InvalidTagValue { tag: 26, .. })
+    ));
+    for blank in ["", "  "] {
+        let mut p = base();
+        p.merchant_accounts[0].merchant_pan = Some(blank.to_string());
+        assert!(matches!(
+            p.to_qris_string(),
+            Err(QrisError::InvalidTagValue { tag: 26, .. })
+        ));
+        let mut p = base();
+        p.merchant_accounts[0].criteria = Some(blank.to_string());
+        assert!(matches!(
+            p.to_qris_string(),
+            Err(QrisError::InvalidTagValue { tag: 26, .. })
+        ));
+    }
+
+    // Mandatory typed fields: empty is missing, malformed is
+    // invalid, each under its own tag.
+    let mut p = base();
+    p.merchant_category_code = "581A".to_string();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::InvalidTagValue { tag: TAG_MCC, .. })
+    ));
+    let mut p = base();
+    p.merchant_category_code = String::default();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::MissingTag(TAG_MCC))
+    ));
+    for bad in ["ABC", "36", "3600"] {
+        let mut p = base();
+        p.currency = bad.to_string();
+        assert!(
+            matches!(
+                p.to_qris_string(),
+                Err(QrisError::InvalidTagValue {
+                    tag: TAG_CURRENCY,
+                    ..
+                })
+            ),
+            "currency {bad:?} must not serialise"
+        );
+    }
+    let mut p = base();
+    p.currency = String::default();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::MissingTag(TAG_CURRENCY))
+    ));
+    for bad in ["id", "IDN", "I1"] {
+        let mut p = base();
+        p.country_code = bad.to_string();
+        assert!(
+            matches!(
+                p.to_qris_string(),
+                Err(QrisError::InvalidTagValue {
+                    tag: TAG_COUNTRY,
+                    ..
+                })
+            ),
+            "country {bad:?} must not serialise"
+        );
+    }
+    let mut p = base();
+    p.country_code = String::default();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::MissingTag(TAG_COUNTRY))
+    ));
+    for bad in ["A".repeat(26), "   ".to_string()] {
+        let mut p = base();
+        p.merchant_name = bad;
+        assert!(matches!(
+            p.to_qris_string(),
+            Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_NAME,
+                ..
+            })
+        ));
+    }
+    let mut p = base();
+    p.merchant_name = String::default();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::MissingTag(TAG_MERCHANT_NAME))
+    ));
+    for bad in ["B".repeat(16), " ".to_string()] {
+        let mut p = base();
+        p.merchant_city = bad;
+        assert!(matches!(
+            p.to_qris_string(),
+            Err(QrisError::InvalidTagValue {
+                tag: TAG_MERCHANT_CITY,
+                ..
+            })
+        ));
+    }
+    let mut p = base();
+    p.merchant_city = String::default();
+    assert!(matches!(
+        p.to_qris_string(),
+        Err(QrisError::MissingTag(TAG_MERCHANT_CITY))
+    ));
+    for bad in ["12345678901", "   "] {
+        let mut p = base();
+        p.postal_code = Some(bad.to_string());
+        assert!(matches!(
+            p.to_qris_string(),
+            Err(QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                ..
+            })
+        ));
+    }
+
+    // Every known additional-data label blank is a missing value
+    // wearing a present sub-tag.
+    for idx in 0..8 {
+        let mut p = base();
+        let mut ad = AdditionalData::default();
+        match idx {
+            0 => ad.bill_number = Some(" ".to_string()),
+            1 => ad.mobile_number = Some(" ".to_string()),
+            2 => ad.store_label = Some(" ".to_string()),
+            3 => ad.loyalty_number = Some(" ".to_string()),
+            4 => ad.reference_label = Some(" ".to_string()),
+            5 => ad.customer_label = Some(" ".to_string()),
+            6 => ad.terminal_label = Some(" ".to_string()),
+            _ => ad.purpose = Some(" ".to_string()),
+        }
+        p.additional_data = Some(ad);
+        assert!(
+            matches!(
+                p.to_qris_string(),
+                Err(QrisError::InvalidTagValue {
+                    tag: TAG_ADDITIONAL_DATA,
+                    ..
+                })
+            ),
+            "blank additional-data label {idx} must not serialise"
+        );
+    }
+
+    // Legitimate boundaries still serialise and re-parse, and the
+    // deliberate empty-template normalisation is preserved: a
+    // constructed Some(empty) additional data drops tag 62 rather
+    // than refusing, exactly as the builder normalises it to None.
+    let mut p = base();
+    p.merchant_name = "A".repeat(25);
+    p.merchant_city = "B".repeat(15);
+    p.postal_code = Some("1234567890".to_string());
+    p.merchant_accounts[0].merchant_pan = Some("936001140000088872".to_string());
+    p.merchant_accounts[0].criteria = Some("UKE".to_string());
+    p.additional_data = Some(AdditionalData {
+        reference_label: Some("REF-1".to_string()),
+        ..AdditionalData::default()
+    });
+    let raw = p.to_qris_string().unwrap();
+    QrisPayload::parse(&raw).unwrap();
+
+    let mut p = base();
+    p.additional_data = Some(AdditionalData::default());
+    assert_eq!(p.to_qris_string().unwrap(), minimal_payload());
+}
+
+#[test]
+fn serializer_and_into_dynamic_refuse_payload_over_total_size_cap_like_the_parser() {
+    // Twin of the parser total-size cap: parse refuses a wire string
+    // over 4096 bytes, but a constructed payload carrying many
+    // distinct unknown extras used to serialise past the cap into a
+    // CRC-valid QR this crate itself refuses to parse back (and no
+    // QR symbol can hold). validate() blessed it too. Every
+    // construction door must refuse the same total the parser does,
+    // while exactly 4096 bytes stays legitimate.
+    let mut partial = minimal_partial();
+    let mut remaining = MAX_QRIS_PAYLOAD_BYTES - 8 - partial.len();
+    for tag in (2..=25u8).chain(64..=99) {
+        if remaining == 0 {
+            break;
+        }
+        let vlen = if remaining <= 103 {
+            remaining - 4
+        } else if remaining - 103 < 4 {
+            99 - (4 - (remaining - 103))
+        } else {
+            99
+        };
+        partial.push_str(&format!("{tag:02}{vlen:02}{}", "A".repeat(vlen)));
+        remaining -= vlen + 4;
+    }
+    assert_eq!(remaining, 0, "padding must land exactly on the cap");
+    let at_cap = QrisPayload::parse(&reforge(&partial)).unwrap();
+    assert!(at_cap.validate().is_ok(), "exactly 4096 bytes validates");
+    assert_eq!(
+        at_cap.to_qris_string().unwrap().len(),
+        MAX_QRIS_PAYLOAD_BYTES,
+        "exactly 4096 bytes serialises"
+    );
+
+    // One byte past the cap refuses at both doors with the exact
+    // would-be wire length.
+    let mut over = at_cap.clone();
+    over.extra
+        .iter_mut()
+        .find(|(_, v)| v.len() < 99)
+        .expect("boundary fixture has a short extra value")
+        .1
+        .push('A');
+    assert!(
+        matches!(
+            over.to_qris_string(),
+            Err(QrisError::TooLong {
+                max: 4096,
+                got: 4097
+            })
+        ),
+        "serializer one byte over the cap must refuse"
+    );
+    assert!(
+        matches!(
+            over.validate(),
+            Err(QrisError::TooLong {
+                max: 4096,
+                got: 4097
+            })
+        ),
+        "validate one byte over the cap must refuse"
+    );
+
+    // Stamping an amount onto an at-cap static payload adds the
+    // 9-byte tag-54 field and must refuse instead of minting a
+    // dynamic payload that no longer re-parses.
+    assert!(
+        matches!(
+            at_cap.into_dynamic("50000"),
+            Err(QrisError::TooLong {
+                max: 4096,
+                got: 4105
+            })
+        ),
+        "into_dynamic past the cap must refuse"
+    );
+
+    // The register shape: many distinct unknown extras at the
+    // 99-byte field ceiling, each individually legitimate.
+    let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+    for tag in (2..=25u8).chain(64..=99) {
+        p.extra.push((tag, "A".repeat(99)));
+    }
+    let expected = minimal_payload().len() + 60 * 103;
+    assert!(expected > MAX_QRIS_PAYLOAD_BYTES);
+    assert!(
+        matches!(
+            p.to_qris_string(),
+            Err(QrisError::TooLong { max: 4096, got }) if got == expected
+        ),
+        "serializer oversize extras must refuse"
+    );
+    assert!(
+        matches!(
+            p.validate(),
+            Err(QrisError::TooLong { max: 4096, got }) if got == expected
+        ),
+        "validate oversize extras must refuse"
+    );
+}

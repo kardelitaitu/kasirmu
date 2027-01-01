@@ -102,6 +102,34 @@ async fn get_first_run_state_command_reports_unprovisioned_fresh_install() {
     assert_eq!(json["state"], "unprovisioned");
 }
 
+#[tokio::test]
+async fn provision_device_command_refuses_an_invalid_fresh_install_payload() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let args = kasirmu_bridge::setup::ProvisionDeviceArgs {
+        terminal_id: "tablet-invalid".into(),
+        location_name: "".into(),
+        currency: "IDR".into(),
+        timezone: "UTC".into(),
+        owner_username: "owner".into(),
+        owner_display_name: "Owner".into(),
+        owner_pin: "1234".into(),
+        preset: "simple-retail".into(),
+        features: Vec::new(),
+        location_kind: kasirmu_core::db::provisioning::LocationKind::Retail,
+        mode: kasirmu_core::db::provisioning::ProvisioningMode::Local,
+        tenant_id: None,
+        device_credential_id: None,
+        seed_sample_products: Some(false),
+        tax_preset: None,
+    };
+    let result = provision_device(app.state(), None, args).await;
+    assert!(result.is_err());
+}
+
 #[test]
 fn get_enabled_features_command_reads_a_fresh_registry() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {

@@ -76,12 +76,25 @@ pub(crate) fn apply_table_lease_event(
 ) -> Option<TableLeaseAnnouncement> {
     match event {
         TableSyncEvent::LockAcquired(lock) => {
-            if !stamp_believable(&lock.acquired_at, now_ms) {
+            // The snapshot arm's gates, on the live frame too: an
+            // unbelievable stamp installs an epoch ordering cannot
+            // judge, and a present-but-blank/padded/control
+            // `held_cart_id` (matched verbatim downstream) squats
+            // uncheckably -- no cart-keyed release names the garbled
+            // spelling, so rivals are refused until TTL expiry.
+            // Refuse either whole; an absent cart stays legitimate.
+            if !stamp_believable(&lock.acquired_at, now_ms)
+                || foundation::identity::validate_optional_identity_exact(
+                    "cart",
+                    lock.held_cart_id.as_deref(),
+                )
+                .is_err()
+            {
                 tracing::warn!(
                     table_id = %lock.table_id,
                     terminal = %lock.terminal_id,
                     acquired_at = %lock.acquired_at,
-                    "refusing a replicated table acquire with an unbelievable stamp"
+                    "refusing a replicated table acquire with an unbelievable stamp or held cart id"
                 );
                 return None;
             }

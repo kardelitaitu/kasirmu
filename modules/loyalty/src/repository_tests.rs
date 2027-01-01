@@ -1292,3 +1292,171 @@ fn invisible_only_identity_never_resolves_a_balance() {
     assert_eq!(card.id, "gc-vis");
     assert_eq!(card.current_balance_minor, 12_300);
 }
+
+// ── Invariant: BLOB-typed spend-decision text is corruption, not a card ──
+//
+// The balance columns already refuse BLOB storage (above), but the text
+// columns that decide spendability were never probed: a gift card's
+// `currency` and an account's `tier_id` (the earning
+// multiplier key). The tables are not STRICT, so sync/import corruption
+// can store BLOB bytes in those TEXT columns — x'494452' is the
+// ASCII bytes of "IDR". (The third spend-decision column, `status`,
+// carries a CHECK vocabulary, so BLOB storage there is refused by the
+// schema itself and needs no pin.) A projection that coerced or
+// defaulted such a value instead of erroring would present a card
+// whose currency was never established as an ordinary card,
+// and an account under a tier it may not hold. Like the balance pins,
+// every such column must surface as an error, never as a value.
+#[test]
+fn blob_stored_spend_decision_text_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-blob-tier", "Blob Tier");
+    // FK enforcement would refuse the corrupt tier reference at insert;
+    // the corruption this pins arrives through paths that bypass it.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+         VALUES ('acct-blob-tier', 'cust-blob-tier', 500, 2000, x'746965722d676f6c64')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob-currency', 'GC-BLOB-CURRENCY', 9000, 9000, x'494452', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as BLOB, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "tier_id", "acct-blob-tier"),
+        ("gift_cards", "currency", "gc-blob-currency"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "blob", "{table}.{column} seed must store BLOB");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-blob-tier"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB tier_id must error, not project an account under a coerced tier"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-BLOB-CURRENCY"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB currency must error, not project a card in a coerced currency"
+    );
+}
+
+// ── Invariant: a BLOB-keyed identity row never resolves or poisons ────
+//
+// The BLOB pins above cover balance and spend-decision columns, but not
+// the identity columns themselves. The tables are not STRICT, so
+// sync/import corruption can store the credential as BLOB bytes
+// (x'637573742d...' is the ASCII spelling of the text identity).
+// SQLite equality is storage-class exact, so today a text probe never
+// matches a blob-keyed row — but UNIQUE(customer_id) /
+// UNIQUE(card_number) also treat the two storage classes as distinct
+// values, so a blob-keyed twin carrying a huge balance can coexist
+// with the legitimate text-keyed row. A lookup refactor that coerced
+// the stored identity (CAST(customer_id AS TEXT) = ?1, the shape a
+// numeric-card-number fix would take) would then match both rows and
+// project whichever the scan hits first — one holder's points or
+// minor units spendable by another, or a corruption error poisoning
+// the legitimate holder's lookup. The text identity must resolve only
+// its own row, and a blob-only identity must resolve nothing.
+#[test]
+fn blob_keyed_identity_never_resolves_or_poisons_the_text_twin() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-blobid", "Text Twin");
+    seed_loyalty_account(&conn, "acct-text", "cust-blobid", 500, 2000);
+    seed_gift_card(&conn, "gc-text", "GC-BLOBID", 50_000, "IDR");
+    // FK enforcement would refuse the blob customer reference at
+    // insert; the corruption this pins arrives through paths that
+    // bypass it, as in the BLOB tier pin above.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    // x'637573742d626c6f626964' is "cust-blobid"; x'47432d424c4f424944'
+    // is "GC-BLOBID"; the blob-only twins spell "cust-blobonly" and
+    // "GC-BLOBONLY".
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-blob', x'637573742d626c6f626964', 999999, 999999)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-blobonly', x'637573742d626c6f626f6e6c79', 888888, 888888)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob', x'47432d424c4f424944', 999999, 999999, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blobonly', x'47432d424c4f424f4e4c59', 888888, 888888, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as BLOB, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "customer_id", "acct-blob"),
+        ("loyalty_accounts", "customer_id", "acct-blobonly"),
+        ("gift_cards", "card_number", "gc-blob"),
+        ("gift_cards", "card_number", "gc-blobonly"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "blob", "{table}.{column} seed must store BLOB");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    // The legitimate text holder resolves exactly its own balance,
+    // unpoisoned by the coexisting blob twin.
+    let acct = repo
+        .get_account_by_customer("cust-blobid")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-text");
+    assert_eq!(acct.points, 500);
+    assert_eq!(acct.lifetime_points, 2000);
+    let card = repo.get_gift_card_by_number("GC-BLOBID").unwrap().unwrap();
+    assert_eq!(card.id, "gc-text");
+    assert_eq!(card.current_balance_minor, 50_000);
+
+    // A blob-only identity is no credential: the text spelling of its
+    // bytes resolves nothing.
+    assert!(
+        repo.get_account_by_customer("cust-blobonly")
+            .unwrap()
+            .is_none(),
+        "blob-keyed account must not resolve to its text spelling"
+    );
+    assert!(
+        repo.get_gift_card_by_number("GC-BLOBONLY")
+            .unwrap()
+            .is_none(),
+        "blob-keyed gift card must not resolve to its text spelling"
+    );
+}

@@ -485,7 +485,7 @@ fn discount_result_serde_roundtrip() {
 ///
 /// `None` (no override at all) is the fail-SAFE answer, and the contract-
 /// conformant one: the documented shape is `{rate_bps, is_inclusive}` or `nil`
-/// (`lib.rs:152`, `docs/guides/developer/plugin-guide.md:252`, `crates/kasirmu-lua/README.md:16`),
+/// (`lib.rs:155`, `docs/guides/developer/plugin-guide.md:262`, `crates/kasirmu-lua/README.md:16`),
 /// with `nil` as the way to return nothing. It also matches the sibling read
 /// two lines above, where an absent `rate_bps` already yields `None`.
 ///
@@ -1906,7 +1906,7 @@ fn validate_order_preserves_error_order_and_empty_entry_still_refuses() {
         .unwrap();
     assert_eq!(
         lua.validate_order(&[], 0, "USD").unwrap(),
-        vec![String::new()],
+        vec![String::default()],
         "an empty-string entry is still a refusal, not a valid order"
     );
 }
@@ -4528,6 +4528,79 @@ fn format_budgets_tostring_conversions_per_call() {
     );
 }
 
+/// Arming twin of the `__tostring` budget above: the scan counts
+/// only arguments that already carry `__tostring`, but a Lua
+/// `__tostring` running on an early conversion can install a host
+/// `__tostring` into a metatable shared by later, initially bare
+/// object arguments -- the mid-sort `__lt` swap one step removed.
+/// Those later conversions then fire the host binding once each
+/// inside the one C call, past both budgets, although the scan
+/// charged a single conversion. When any conversion in the call
+/// can run code, every object conversion must count against the
+/// same budget; bare objects in a call with no `__tostring` at
+/// all stay uncharged (pinned by `probe_bare` above), because no
+/// code runs during such a call to arm them.
+#[test]
+fn format_refuses_tostring_arming_later_bare_object_conversions() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let script = |objects: usize| {
+        format!(
+            "local victim_mt = {{}} \
+             local victim = setmetatable({{}}, victim_mt) \
+             local evil = setmetatable({{}}, {{__tostring = function() \
+               victim_mt.__tostring = host_tostring return 'x' end}}) \
+             local t = {{evil}} for i = 2, {objects} do t[i] = victim end \
+             probe_out = string.format(string.rep('%s', {objects}), table.unpack(t))"
+        )
+    };
+
+    // Over budget: one counted conversion arms 64 uncounted ones.
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("x")
+        })
+        .unwrap();
+    lua.inner().globals().set("host_tostring", sink).unwrap();
+    let result = lua.load_str(&script(65));
+    let err = result.expect_err("arming shape must refuse before converting");
+    assert!(
+        err.to_string().contains("string.format refused"),
+        "refusal must name the format budget, got: {err}"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "refusal must land before the first host __tostring call"
+    );
+
+    // Boundary: eight object conversions in total, the first of
+    // which arms the other seven, stay inside the budget and the
+    // host binding fires exactly for the armed conversions.
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let lua = runtime();
+    let sink_calls = std::sync::Arc::clone(&calls);
+    let sink = lua
+        .inner()
+        .create_function(move |_, _: mlua::Value| {
+            sink_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("x")
+        })
+        .unwrap();
+    lua.inner().globals().set("host_tostring", sink).unwrap();
+    lua.load_str(&script(8)).unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        7,
+        "armed conversions inside the budget must still run"
+    );
+}
+
 /// The numeric twin inside the same C call: every numeric
 /// conversion coerces a string argument through Lua's C number
 /// parser, which scans the whole plugin-sized digit string.
@@ -4906,6 +4979,49 @@ fn huge_plugin_error_strings_are_bounded_at_load_and_hook_doors() {
     assert!(msg.len() <= 4096 + 64, "got {} bytes", msg.len());
     assert!(msg.contains("[truncated]"), "truncation must be marked");
     assert!(!msg.contains('\u{fffd}'), "no lossy replacement chars");
+}
+
+/// Script errors must name a stable chunk, never the host source
+/// file that loaded the script: the default mlua chunk name is the
+/// Rust caller location, so syntax errors, load-time runtime
+/// errors, and hook tracebacks all embedded the crate source path
+/// and a line number in this crate, meaningless to a plugin author
+/// and an info leak in any error string a merchant sees
+/// (LUA-LOAD-STR-CHUNK-PATH-01). Both load doors name the chunk
+/// `plugin`; hooks defined by a load inherit that name.
+#[test]
+fn script_errors_name_a_stable_chunk_not_the_host_source_path() {
+    let lua = runtime();
+
+    let syntax = lua
+        .load_str("function broken(")
+        .expect_err("syntax error must refuse");
+    let runtime_err = lua
+        .load_str("error(\"boom\")")
+        .expect_err("runtime error must refuse");
+
+    let env = lua.inner().create_table().unwrap();
+    let env_err = lua
+        .load_str_in_env("error(\"env boom\")", &env)
+        .expect_err("env runtime error must refuse");
+
+    lua.load_str("function validate_order() error(\"hook boom\") end")
+        .unwrap();
+    let hook_err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("hook error must refuse");
+
+    for err in [&syntax, &runtime_err, &env_err, &hook_err] {
+        let text = err.to_string();
+        assert!(
+            text.contains("plugin:"),
+            "error must name the stable plugin chunk, got: {text}"
+        );
+        assert!(
+            !text.contains(".rs") && !text.contains("kasirmu-lua"),
+            "error must not embed the host source path, got: {text}"
+        );
+    }
 }
 
 // ── Non-string rollback keys, poisoned-guard retry, frontier ──────

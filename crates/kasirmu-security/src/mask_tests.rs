@@ -741,3 +741,48 @@ fn is_valid_pan_unicode_digits_do_not_pass_on_byte_length() {
     assert!(!is_valid_pan(&"\u{0660}".repeat(7)));
     assert!(!is_valid_pan(&"\u{0660}".repeat(9)));
 }
+
+/// The diagnostics bundle is packaged from log text, and log lines carry
+/// more credential shapes than pin/password/session_token: an OAuth or
+/// gateway payload logged as JSON names its credential `api_key`,
+/// `access_token`, `client_secret` and friends (the logging crate's
+/// field redactor already treats these spellings as credentials).
+/// Redacting only the original four keys shipped those values verbatim
+/// in the bundle a user sends to support. Lookalike metadata keys that
+/// merely mention a credential (`token_type`) are not secrets and pass
+/// through, because the needle is the whole quoted key.
+#[test]
+fn sanitize_redacts_json_credential_keys_beyond_session_and_password() {
+    for key in [
+        "api_key",
+        "apiKey",
+        "access_token",
+        "accessToken",
+        "refresh_token",
+        "refreshToken",
+        "client_secret",
+        "clientSecret",
+        "private_key",
+        "privateKey",
+        "authorization",
+        "secret",
+        "token",
+        "passphrase",
+        "psk",
+        "otp",
+        "cookie",
+        "cvv",
+    ] {
+        assert_eq!(
+            sanitize_log_text(&format!(
+                "{{\"{key}\": \"s3cr3t-value\", \"user\": \"u1\"}}"
+            )),
+            format!("{{\"{key}\": \"[REDACTED]\", \"user\": \"u1\"}}\n"),
+            "key {key} must redact"
+        );
+    }
+    assert_eq!(
+        sanitize_log_text(r#"{"token_type": "Bearer", "api_key_id": "key-7"}"#),
+        "{\"token_type\": \"Bearer\", \"api_key_id\": \"key-7\"}\n"
+    );
+}

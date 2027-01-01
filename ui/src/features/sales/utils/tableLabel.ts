@@ -95,8 +95,12 @@ export function matchesTableBill(
   const escapedBare = bare.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const trimmedTable = tableName.trim();
   const escapedTable = trimmedTable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // The boundary refuses a hyphen too, not just a word character: an
+  // unspaced hyphen belongs to the identifier (A-1, 2-1), so the shorter
+  // name (A, 2) must not claim that table's bill. A spaced dash
+  // ("Table 2 - Budi") still passes, because the space comes first.
   const pattern = new RegExp(
-    `^\\s*(?:(?:table|meja)[\\s:-]+)?(?:${escapedTable}|${escapedBare})(?!\\w)`,
+    `^\\s*(?:(?:table|meja)[\\s:-]+)?(?:${escapedTable}|${escapedBare})(?![\\w-])`,
     'i',
   );
 

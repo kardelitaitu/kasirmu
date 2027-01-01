@@ -1035,7 +1035,7 @@ fn skip_ts_ws(cs: &[char], mut i: usize) -> usize {
 fn read_ts_string(cs: &[char], at: usize) -> (String, usize) {
     let quote = cs[at];
     assert!(quote == '\'' || quote == '"');
-    let mut s = String::new();
+    let mut s = String::default();
     let mut i = at + 1;
     while i < cs.len() {
         match cs[i] {

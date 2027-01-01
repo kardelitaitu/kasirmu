@@ -1525,16 +1525,20 @@ impl SyncEngine {
                 break;
             }
             // Forward progress: a server that hands back the cursor it was
-            // given would re-serve the same page on every iteration. Stopping
-            // leaves the cycle complete (the page applied, the anchor is
-            // persisted) and the stall visible in the log, instead of a pull
-            // loop that never returns.
+            // given would re-serve the same page on every iteration. Stop
+            // instead of looping for ever, and surface the stall (HTTP/PG
+            // daemon parity): the page applied and the anchor is persisted,
+            // but reporting a clean cycle would hide that every later cycle
+            // re-pulls this page while rows beyond it never arrive.
             if cursor_stalled(sent_cursor.as_deref(), cursor.as_deref()) {
                 tracing::error!(
                     cursor = ?cursor,
                     "sync engine: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"
                 );
-                break;
+                return Err(SyncError::Transport(
+                    "pull page returned a non-advancing cursor; refusing to report a clean cycle while the pull cannot advance"
+                        .to_string(),
+                ));
             }
         }
 

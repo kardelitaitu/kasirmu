@@ -2112,7 +2112,7 @@ type ArmedGuard = (
 fn armed_guard(running: bool) -> ArmedGuard {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (tx, _rx) = watch::channel(false);
     let own = tx.clone();
@@ -2126,7 +2126,7 @@ fn armed_guard(running: bool) -> ArmedGuard {
 async fn the_running_flag_is_cleared_when_the_owning_task_panics() {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running: true,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (tx, _rx) = watch::channel(false);
     let own = tx.clone();
@@ -2189,7 +2189,7 @@ async fn a_run_that_still_owns_the_slot_clears_on_drop() {
 async fn a_superseded_run_does_not_clear_the_new_runs_flag() {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running: true,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (old_tx, _old_rx) = watch::channel(false);
     let (new_tx, _new_rx) = watch::channel(false);
@@ -2253,7 +2253,7 @@ async fn an_empty_slot_clears_the_flag_on_drop() {
 async fn presence_of_a_sender_is_not_ownership() {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running: true,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (own_tx, _own_rx) = watch::channel(false);
     let (other_tx, _other_rx) = watch::channel(false);
@@ -4085,14 +4085,22 @@ async fn nudge_triggers_a_tick_before_the_interval_elapses() {
 
     // Advance virtual time past the debounce in small steps, yielding
     // so the tick's spawn_blocking phases can complete on their real
-    // threads. Bounded: 300 x 100 ms = 30 s virtual, far inside the
-    // hour-long interval.
-    for _ in 0..300 {
+    // threads. Bounded: 3000 x 10 ms = 30 s virtual, far inside the
+    // hour-long interval. Each step also sleeps 1 ms of REAL time:
+    // virtual steps alone burn the whole 30 s budget in microseconds
+    // of wall clock, so under CI load the blocking threads may not be
+    // scheduled before the budget is gone even though the nudge tick
+    // is already in flight (PR #195 Nextest shard 6 flake). Pacing
+    // virtual time by real time gives those threads up to ~3 s of
+    // wall clock to stamp the status, without moving the virtual
+    // deadline any closer to the interval.
+    for _ in 0..3000 {
         if daemon.status().await.last_sync_at.is_some() {
             break;
         }
-        tokio::time::advance(Duration::from_millis(100)).await;
+        tokio::time::advance(Duration::from_millis(10)).await;
         tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(1));
     }
 
     let status = daemon.status().await;

@@ -40,7 +40,7 @@ fn attribute_capture_excludes_local_only_fields() {
         brand: Some(Some("Acme".to_string())),
         notes: Some(Some("local".to_string())),
         default_supplier_id: Some(None),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     capture_product_attributes_in_tx(&tx, "SKU-A", &pre, &attrs).unwrap();
     tx.commit().unwrap();

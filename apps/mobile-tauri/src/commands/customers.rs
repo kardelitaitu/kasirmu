@@ -396,6 +396,15 @@ fn validate_customer_fields(
     phone: Option<&str>,
 ) -> Result<(), AppError> {
     validate_not_empty("name", name).map_err(|e| AppError::Invalid(e.to_string()))?;
+    // Judge the stored spelling (trimmed): edge padding is paste
+    // noise, but a control character inside it is garble that would
+    // land verbatim in display, search, export and sync — the same
+    // refusal email/phone already apply as header/terminal-unsafe.
+    if name.trim().chars().any(char::is_control) {
+        return Err(AppError::Invalid(
+            "name must not contain control characters".into(),
+        ));
+    }
     if let Some(email) = email {
         foundation::Email::new(email).map_err(|e| AppError::Invalid(e.to_string()))?;
     }

@@ -535,7 +535,37 @@ impl SyncQueue {
             // server-side identity every cycle, never hit the retry bound, and a
             // multi-store delta would re-enqueue under the wrong tenant. Reusing
             // the SAME row id is what keeps the replay idempotent (ADR #6).
-            store.enqueue_offline_preserving_item(&resolved.winner)?;
+            //
+            // The resolver mints a FRESH winner id per resolution, so
+            // id reuse alone does not make presenting the same
+            // conflict twice idempotent: a duplicate push outcome (or
+            // the immediate engine and the background daemon both
+            // applying the conflict each fetched) queued a second
+            // copy of the same union for push, and replaying the
+            // identical resolution object failed on the winner id's
+            // UNIQUE constraint, rolling the whole resolution back.
+            // The union payload is the effect identity here — the
+            // same reasoning the ADR-78 receipt key uses — so a
+            // pending or already-synced row carrying the same
+            // canonical payload for this tenant proves the union is
+            // already queued or landed, and the enqueue is skipped.
+            // A `failed` row proves neither (failed rows are never
+            // re-pushed), so it does not suppress the fresh enqueue
+            // that is the recovery path. Validating first keeps an
+            // unusable winner refusing exactly as the enqueue door
+            // refused it, before anything is skipped.
+            let canonical =
+                validate_offline_enqueue(&resolved.winner.action, &resolved.winner.payload)?;
+            let already_queued: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_queue \
+                 WHERE tenant_id = ?1 AND action = ?2 AND payload = ?3 \
+                 AND status IN ('pending', 'synced'))",
+                rusqlite::params![resolved.winner.tenant_id, resolved.winner.action, canonical],
+                |row| row.get(0),
+            )?;
+            if !already_queued {
+                store.enqueue_offline_preserving_item(&resolved.winner)?;
+            }
         }
         tx.commit()?;
         Ok(())

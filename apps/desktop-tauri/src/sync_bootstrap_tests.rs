@@ -87,7 +87,7 @@ async fn orchestrator_pairs_terminal_and_mints_with_client_credentials() {
         Arc::new(tokio::sync::Mutex::new(None));
     let token_body_server = token_body.clone();
     let task = tokio::spawn(async move {
-        let mut echoed_terminal_id = String::new();
+        let mut echoed_terminal_id = String::default();
         for _ in 0..3 {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;
@@ -1473,8 +1473,14 @@ async fn a_registration_that_does_not_echo_the_terminal_id_is_not_persisted() {
     // device's resolved row id. Persisting a DIFFERENT id the server returns
     // therefore guarantees the next bootstrap discards it and re-registers,
     // rotating the secret every time, while the minted claim names a
-    // terminal no local row answers for. Refuse the pairing whole and fall
-    // back to the open mint, like a rejected registration.
+    // terminal no local row answers for. Refuse the pairing whole.
+    // But a non-echoing 2xx is still an ACCEPTED registration: the server
+    // has created/rotated a device secret, exactly as with garbled
+    // credentials. Falling back to the open mint would persist URL + key
+    // + enabled over that rotation, after which should_auto_provision is
+    // false on every later launch and the pairing is never repaired --
+    // permanent half-configured lock-in. Leave the install unconfigured
+    // so a later launch re-pairs, like a garbled registration.
     // spawn_sync_server with echo_terminal_id=false answers registration
     // with a fixed "server-row" id, never the requested row id.
     let (url, server) = spawn_sync_server(
@@ -1486,13 +1492,22 @@ async fn a_registration_that_does_not_echo_the_terminal_id_is_not_persisted() {
     let db = Arc::new(Mutex::new(migrations::fresh_db()));
 
     auto_provision_local_sync_with_url(db.clone(), &url).await;
-    server.await.unwrap();
+    server.abort();
 
     let conn = db.try_lock().unwrap();
     assert_eq!(
-        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
-        Some("jwt-open"),
-        "the fallback open mint must still provision sync"
+        Settings::get_sync_server_url(&conn).unwrap(),
+        None,
+        "a non-echoing registration must not provision the install via label mint"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap(),
+        None,
+        "no label-minted key may be persisted over an accepted registration"
+    );
+    assert!(
+        !Settings::is_sync_enabled(&conn).unwrap(),
+        "sync must stay disabled until a pairing actually persists"
     );
     assert_eq!(
         Settings::get_sync_terminal_id(&conn).unwrap(),

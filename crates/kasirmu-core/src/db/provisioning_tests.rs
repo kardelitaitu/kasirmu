@@ -309,6 +309,60 @@ fn args_for(terminal_id: &str) -> ProvisionDeviceArgs {
 }
 
 #[test]
+fn linked_onboarding_seeds_ledger_for_tenant_without_default_leakage() {
+    let conn = fresh();
+    let mut args = args_for("dev-ledger-linked");
+    args.mode = ProvisioningMode::Linked;
+    args.tenant_id = Some("tenant-ledger".to_owned());
+    args.device_credential_id = Some("credential-ledger".to_owned());
+
+    provision_device(&conn, &args).unwrap();
+
+    let tenant_accounts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE tenant_id = 'tenant-ledger' AND currency = 'IDR'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let default_accounts: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE tenant_id = 'default' AND currency = 'IDR'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tenant_accounts, 16);
+    assert_eq!(
+        default_accounts, 0,
+        "linked onboarding must not leak a local chart"
+    );
+
+    let mapped_methods: Vec<String> = conn
+        .prepare(
+            "SELECT method FROM ledger_account_mappings
+             WHERE tenant_id = 'tenant-ledger' AND currency = 'IDR' AND purpose = 'tender'
+             ORDER BY method",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(
+        mapped_methods,
+        vec![
+            "bank_transfer",
+            "card",
+            "cash",
+            "credit",
+            "open_bill",
+            "qris"
+        ]
+    );
+}
+
+#[test]
 fn provisioning_with_tax_preset_ppn11_and_sample_products_seeds_starter_catalog() {
     let conn = fresh();
     let mut args = args_for("dev-starter-01");
@@ -1395,7 +1449,7 @@ fn inexact_provision_identities_are_refused_by_name_and_write_nothing() {
             a.device_credential_id = Some("cred 1".into());
         }),
         ("device_credential_id", |a| {
-            a.device_credential_id = Some(String::new());
+            a.device_credential_id = Some(String::default());
         }),
         ("owner_username", |a| a.owner_username = "own\u{1}er".into()),
     ];
@@ -1436,16 +1490,16 @@ fn inexact_provision_preset_tax_and_feature_slugs_are_refused_and_write_nothing(
     let cases: [(&str, Spoiler); 14] = [
         ("preset", |a| a.preset = " cafe".into()),
         ("preset", |a| a.preset = "cafe ".into()),
-        ("preset", |a| a.preset = String::new()),
+        ("preset", |a| a.preset = String::default()),
         ("preset", |a| a.preset = "   ".into()),
         ("preset", |a| a.preset = "caf e".into()),
         ("preset", |a| a.preset = "cafe\u{1}".into()),
         ("tax_preset", |a| a.tax_preset = Some(" ppn11".into())),
-        ("tax_preset", |a| a.tax_preset = Some(String::new())),
+        ("tax_preset", |a| a.tax_preset = Some(String::default())),
         ("tax_preset", |a| a.tax_preset = Some("ppn 11".into())),
         ("tax_preset", |a| a.tax_preset = Some("ppn11\u{1}".into())),
         ("features", |a| a.features = vec![" cash-payment".into()]),
-        ("features", |a| a.features = vec![String::new()]),
+        ("features", |a| a.features = vec![String::default()]),
         ("features", |a| a.features = vec!["cash payment".into()]),
         ("features", |a| {
             a.features = vec!["cash-payment".into(), "barcode\u{1}scanning".into()];

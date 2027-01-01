@@ -36,7 +36,7 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 ## User Management
 
 1. Go to **Admin → Staff**
-2. Click **+ Add Staff** to create a new user. Usernames refuse blank, padded, or control-character spellings; updates also enforce the 100-character cap.
+2. Click **+ Add Staff** to create a new user. Usernames are trimmed and lowercased on create; a blank or control-character result refuses, an interior plain space is kept, and the 100-character cap applies.
 3. Set **role** (owner, admin, manager, staff, auditor — the five preset roles)
 4. Assign a **PIN** (**4–8 digits**) for quick login. The minimum is 4, enforced twice:
    `ui/src/features/auth/CreatePinScreen.tsx:55` (`cleanPin.length < PIN_MIN_LENGTH`) and again

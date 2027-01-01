@@ -126,6 +126,25 @@ impl<'a> TerminalRepository<'a> {
     /// whichever row scans first could present a deactivated
     /// register as active, secret included. The query reads at most
     /// two rows, which is all the ambiguity verdict needs.
+    ///
+    /// The same ambiguity verdict covers the row's `device_id`: it
+    /// is UNIQUE in the schema and is the identity a physical device
+    /// presents to bind to a terminal, so a second row carrying the
+    /// same exact `device_id` (rebuilt/restored material) means two
+    /// registers claim one device and can disagree on the secret
+    /// and active flag — answering either would present a credential
+    /// for a device identity that is not uniquely bound. The check
+    /// is exact-match (`COLLATE BINARY`) like the id lookup: a
+    /// case-variant `device_id` is a distinct identity under the
+    /// schema's unique index and still resolves. At most two rows
+    /// are read, which is all the verdict needs.
+    ///
+    /// A refusal never carries the stored secret: every error this
+    /// door returns names the field, column, or stored flag value
+    /// that refused, never the credential stored beside it, so a
+    /// refusal logged verbatim cannot leak the very secret the
+    /// lookup withholds — the same redaction the `Terminal` Debug
+    /// impl applies on the success path (MSL-9).
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
         validate_terminal_identity("id", id)?;
         let rows: Vec<(Terminal, i64)> = self.ns.own().query(
@@ -169,6 +188,20 @@ impl<'a> TerminalRepository<'a> {
                 format!("terminal is_active must be 0 or 1, got {is_active}"),
             )
         })?;
+        let claimants: Vec<()> = self.ns.own().query(
+            "SELECT id FROM terminals WHERE device_id = ?1 COLLATE BINARY LIMIT 2",
+            rusqlite::params![terminal.device_id],
+            |_row| Ok(()),
+        )?;
+        if claimants.len() > 1 {
+            return Err(TerminalError::validation(
+                "device_id",
+                format!(
+                    "terminal device_id {} matches more than one row; device binding is ambiguous",
+                    terminal.device_id
+                ),
+            ));
+        }
         Ok(Some(terminal))
     }
 }

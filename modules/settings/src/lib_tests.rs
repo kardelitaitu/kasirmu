@@ -109,7 +109,7 @@ impl Module for OtherModule {
 #[allow(clippy::default_constructed_unit_structs)]
 fn settings_module_default_constructs_the_same_module() {
     let mut kernel = Kernel::new();
-    let module: SettingsModule = Default::default();
+    let module: SettingsModule = SettingsModule::default();
     kernel.register(Box::new(module)).unwrap();
     assert!(kernel.is_registered("settings"));
     kernel.load_all().unwrap();

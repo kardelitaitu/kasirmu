@@ -150,7 +150,7 @@ fn gift_card(balance_minor: i64, status: &str, expiry_date: Option<&str>) -> Gif
         current_balance_minor: balance_minor,
         currency: "IDR".into(),
         status: status.into(),
-        issued_to: String::new(),
+        issued_to: String::default(),
         issue_date: "2026-01-01T00:00:00.000Z".into(),
         expiry_date: expiry_date.map(str::to_owned),
         created_by: None,
@@ -1150,7 +1150,7 @@ fn issue_input_door_order_created_by_and_expiry() {
     );
     assert_eq!(
         refusal_field(with(&|i| {
-            i.card_number = String::new();
+            i.card_number = String::default();
             i.currency = "ID".into();
         })),
         "card_number",
@@ -1166,7 +1166,7 @@ fn issue_input_door_order_created_by_and_expiry() {
     );
     assert_eq!(
         refusal_field(with(&|i| {
-            i.created_by = String::new();
+            i.created_by = String::default();
             i.expiry_date = Some("not-a-date".into());
         })),
         "created_by",
@@ -1662,5 +1662,78 @@ fn list_query_filters_narrow_conjunctively_when_executed() {
             "d-nomatch"
         ],
         "unfiltered list is complete and newest-first"
+    );
+}
+
+#[test]
+fn redemption_due_corrupt_negative_components_fail_closed() {
+    // Corrupt stored components in the line-derived ceiling (synced
+    // refund/void lines, a negative tax/tip/service stamp) must fail
+    // closed, never be clamped or ignored: clamping a negative term
+    // to zero, or falling back to the stored total when the parts
+    // sum negative, inflates the amount due above what the sale's
+    // own lines derive and lets stored value pay the difference.
+    // The negative tendered sum is the one documented exception
+    // (counts as nothing tendered); the ceiling terms are not.
+    let mut sale = settlement_row(10_000);
+
+    // Parts sum negative: nothing is due, however large the stored
+    // total -- the refusal is on the sale, not the amount.
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1, &sale, "sale-1", 2, -5_000, 0, 0
+        )),
+        "sale_id",
+        "negative line sum leaves nothing due"
+    );
+    // Parts cancelling to exactly zero likewise leave nothing due.
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            1, &sale, "sale-1", 2, 5_000, -5_000, 0
+        )),
+        "sale_id",
+        "line sum cancelled by negative tax leaves nothing due"
+    );
+
+    // A negative tax term reduces the ceiling exactly: due is
+    // 9000 - 2000, the exact due redeems, one unit more refuses.
+    assert_eq!(
+        models::validate_redemption_due(7_000, &sale, "sale-1", 2, 9_000, -2_000, 0).unwrap(),
+        7_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            7_001, &sale, "sale-1", 2, 9_000, -2_000, 0
+        )),
+        "amount_minor",
+        "negative tax must not be clamped away"
+    );
+
+    // Same for a negative tip stamp and a negative service stamp:
+    // each is a term of the derivation, not noise to discard.
+    sale.tip_minor = -2_000;
+    assert_eq!(
+        models::validate_redemption_due(7_000, &sale, "sale-1", 2, 9_000, 0, 0).unwrap(),
+        7_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            7_001, &sale, "sale-1", 2, 9_000, 0, 0
+        )),
+        "amount_minor",
+        "negative tip must not be clamped away"
+    );
+    sale.tip_minor = 0;
+    sale.service_charge_minor = -2_000;
+    assert_eq!(
+        models::validate_redemption_due(7_000, &sale, "sale-1", 2, 9_000, 0, 0).unwrap(),
+        7_000
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            7_001, &sale, "sale-1", 2, 9_000, 0, 0
+        )),
+        "amount_minor",
+        "negative service charge must not be clamped away"
     );
 }

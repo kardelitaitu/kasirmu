@@ -30,8 +30,8 @@ fn make_profile(id: &str, name: &str) -> LocationProfile {
     LocationProfile {
         id: id.to_owned(),
         name: name.to_owned(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".to_owned(),
         timezone: "UTC".to_owned(),
         is_primary: false,
@@ -80,7 +80,7 @@ async fn list_workspaces_rejects_forged_or_missing_ticket() {
         .unwrap();
 
     for ticket in [
-        String::new(),
+        String::default(),
         "garbage-not-a-ticket".into(),
         picker_ticket::sign_picker_ticket(
             b"attacker-secret",
@@ -424,6 +424,17 @@ async fn resolve_boot_store_tampered_binding_falls_back_to_primary() {
     let db = state.db.lock().await;
     let resolution =
         resolve_boot_store_core(&db, &state.db_manager, "tablet-1", Some(&other)).unwrap();
+    assert!(!resolution.is_bound);
+    assert_eq!(resolution.store_id, "store-main");
+}
+
+#[tokio::test]
+async fn resolve_boot_store_with_a_valid_binding_but_no_keyring_secret_falls_back_to_primary() {
+    let (state, _dir, _keyring) = binding_state();
+    let empty = kasirmu_security::InMemoryKeyring::new();
+    let db = state.db.lock().await;
+    let resolution =
+        resolve_boot_store_core(&db, &state.db_manager, "tablet-1", Some(&empty)).unwrap();
     assert!(!resolution.is_bound);
     assert_eq!(resolution.store_id, "store-main");
 }

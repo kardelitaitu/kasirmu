@@ -222,7 +222,7 @@ async fn one_unusable_entry_does_not_stop_the_rest() {
         terminals: vec![TerminalConfig {
             id: "edc".into(),
             connection: TerminalConnection::Wired {
-                port: String::new(), // unusable
+                port: String::default(), // unusable
                 baud: 9600,
             },
             info: info("x"),
@@ -273,7 +273,7 @@ async fn blank_port_entries_are_skipped_not_registered() {
         terminals: vec![TerminalConfig {
             id: "edc".into(),
             connection: TerminalConnection::Wired {
-                port: String::new(),
+                port: String::default(),
                 baud: 9600,
             },
             info: info("x"),
@@ -669,7 +669,7 @@ async fn directly_constructed_blank_connections_are_skipped() {
             printer(
                 "bt",
                 Connection::Bluetooth {
-                    port: String::new(),
+                    port: String::default(),
                 },
             ),
             printer(
@@ -699,7 +699,7 @@ async fn blank_display_drawer_and_terminal_ids_are_skipped() {
             info: info("pole"),
         }],
         drawers: vec![DrawerConfig {
-            id: String::new(),
+            id: String::default(),
             port: "COM4".into(),
             baud: 9600,
             info: info("till"),
@@ -934,7 +934,7 @@ fn terminal_connection_normalized_trims_and_refuses_blank() {
     );
     assert_eq!(
         normalized_terminal_connection(&TerminalConnection::Loopback {
-            address: String::new(),
+            address: String::default(),
         }),
         None
     );
@@ -1058,7 +1058,7 @@ fn report_ok_is_false_when_anything_was_rejected() {
 async fn wireless_terminal_with_blank_target_is_skipped_not_registered() {
     for target in [
         crate::drivers::edc::WirelessTarget::Bluetooth("  ".into()),
-        crate::drivers::edc::WirelessTarget::Network(String::new()),
+        crate::drivers::edc::WirelessTarget::Network(String::default()),
     ] {
         assert_eq!(
             normalized_terminal_connection(&TerminalConnection::Wireless { target }),
@@ -1097,7 +1097,7 @@ async fn skipped_report_keys_name_the_category() {
         }],
         drawers: vec![DrawerConfig {
             id: "till".into(),
-            port: String::new(),
+            port: String::default(),
             baud: 9600,
             info: info("till"),
         }],

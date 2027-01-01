@@ -1132,7 +1132,7 @@ pub fn rewrap_license_api_key(
     // must say so at once instead of reporting a clean sweep over rows it
     // cannot seal — including an already-current-looking or empty row.
     portable_key_checked(LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static"))?;
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return Ok(None);
     }
     if is_current_license_api_key_seal(value) {
@@ -1606,6 +1606,19 @@ impl AtRestFamily {
     /// and a stored plaintext PEM — which also fails the shape test — is
     /// corruption or a transplant, never a legacy row to seal over.
     fn accepts_legacy_plaintext(self, value: &str) -> bool {
+        // A blank value is a CLEARED credential, never a legacy plaintext
+        // one, in every family: the licence twin
+        // ([`rewrap_license_api_key`]) no-ops on empty, the rekey sweep
+        // filters empty rows out before rewrapping, and the settings
+        // getters read a blank credential as absent. Sealing "" (or
+        // whitespace only) would resurrect a cleared row as a non-empty
+        // envelope — flipping any raw-value "is it configured" probe and
+        // tallying a conversion where nothing was stored. Judging
+        // blankness never trims: a padded real value still migrates
+        // byte-for-byte through the arms below.
+        if value.trim().is_empty() {
+            return false;
+        }
         match self {
             Self::LocalApiSecret => is_legacy_local_api_secret(value),
             Self::WebhookSecret | Self::LanTlsKey => false,

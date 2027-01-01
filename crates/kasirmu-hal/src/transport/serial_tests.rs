@@ -69,7 +69,7 @@ fn serial_port_info_vid_only() {
 fn serial_port_info_empty_description() {
     let info = SerialPortInfo {
         port_name: "/dev/ttyUSB0".into(),
-        description: String::new(),
+        description: String::default(),
         vid: None,
         pid: None,
     };

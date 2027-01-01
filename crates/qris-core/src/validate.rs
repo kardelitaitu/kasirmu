@@ -1,6 +1,10 @@
 //! Structural validation of a [`QrisPayload`].
 
-use crate::{error::QrisError, payload::QrisPayload, tag::*};
+use crate::{
+    error::QrisError,
+    payload::{MAX_QRIS_PAYLOAD_BYTES, QrisPayload, Tip},
+    tag::*,
+};
 
 /// MCC (tag 52) wire format: exactly four decimal digits.
 pub(crate) fn is_valid_mcc(s: &str) -> bool {
@@ -143,6 +147,100 @@ pub(crate) fn nested_overflow_error(outer_tag: u8, fields: &[(u8, &str)]) -> Opt
     })
 }
 
+/// Exact byte length of `payload` as [`QrisPayload::to_qris_string`]
+/// would emit it, CRC tag included, computed without building the
+/// string. Mirrors the serializer's field order and its one
+/// normalisation (a constructed empty additional-data template
+/// drops tag 62). Saturating, so a payload with enormous field
+/// values reports a huge length instead of wrapping under the cap.
+fn serialized_len(payload: &QrisPayload) -> usize {
+    fn field(value: &str) -> usize {
+        value.len().saturating_add(4)
+    }
+    // Tags 00 and 01 (6 bytes each) plus the 8-byte CRC tag.
+    let mut len = 20usize;
+    let mut add = |n: usize| len = len.saturating_add(n);
+    for slot in &payload.merchant_accounts {
+        add(4);
+        add(field(&slot.guid));
+        if let Some(pan) = &slot.merchant_pan {
+            add(field(pan));
+        }
+        add(field(&slot.nmid));
+        if let Some(criteria) = &slot.criteria {
+            add(field(criteria));
+        }
+        for (_, value) in &slot.extra_sub_tags {
+            add(field(value));
+        }
+    }
+    add(field(&payload.merchant_category_code));
+    add(field(&payload.currency));
+    if let Some(amount) = &payload.amount {
+        add(field(amount));
+    }
+    match &payload.tip {
+        Some(Tip::Prompted) => add(6),
+        Some(Tip::Fixed { amount }) => {
+            add(6);
+            add(field(amount));
+        }
+        Some(Tip::Percentage { percent }) => {
+            add(6);
+            add(field(percent));
+        }
+        None => {}
+    }
+    add(field(&payload.country_code));
+    add(field(&payload.merchant_name));
+    add(field(&payload.merchant_city));
+    if let Some(postal_code) = &payload.postal_code {
+        add(field(postal_code));
+    }
+    if let Some(ad) = &payload.additional_data
+        && !ad.is_empty()
+    {
+        add(4);
+        for value in [
+            &ad.bill_number,
+            &ad.mobile_number,
+            &ad.store_label,
+            &ad.loyalty_number,
+            &ad.reference_label,
+            &ad.customer_label,
+            &ad.terminal_label,
+            &ad.purpose,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            add(field(value));
+        }
+        for (_, value) in &ad.extra {
+            add(field(value));
+        }
+    }
+    for (_, value) in &payload.extra {
+        add(field(value));
+    }
+    len
+}
+
+/// The parser's total-size cap as a construction-door refusal,
+/// shared by validation, the serializer, the builder and
+/// `into_dynamic` so the four surfaces cannot drift: a payload
+/// whose wire form exceeds [`MAX_QRIS_PAYLOAD_BYTES`] is one
+/// [`QrisPayload::parse`] refuses and no QR symbol can hold, so no
+/// door may mint or bless it. `None` means within the cap;
+/// exactly the cap is legitimate, matching the parser.
+pub(crate) fn total_size_error(payload: &QrisPayload) -> Option<QrisError> {
+    let len = serialized_len(payload);
+    (len > MAX_QRIS_PAYLOAD_BYTES).then_some(QrisError::TooLong {
+        max: MAX_QRIS_PAYLOAD_BYTES,
+        got: len,
+    })
+}
+
 /// Validate that `payload` satisfies all QRIS structural requirements.
 ///
 /// Returns the first error found. To collect *all* errors at once, use [`validate_all`].
@@ -162,6 +260,14 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     validate_postal_and_additional(payload, &mut errors);
     validate_extra_tags(payload, &mut errors);
     validate_amount_and_tip(payload, &mut errors);
+    // Total-size twin of the parser cap: individually legal fields
+    // (many distinct unknown extras at the 99-byte ceiling) can sum
+    // past the cap parse refuses, and validation must not bless a
+    // payload that cannot re-parse. Last, so a payload with other
+    // defects still reports those first.
+    if let Some(e) = total_size_error(payload) {
+        errors.push(e);
+    }
     errors
 }
 
@@ -252,7 +358,7 @@ fn validate_merchant_slots(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
             if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: slot.tag,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
@@ -260,7 +366,7 @@ fn validate_merchant_slots(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
         if slot.guid.trim().is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: slot.tag,
-                value: String::new(),
+                value: String::default(),
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
         }
@@ -345,7 +451,7 @@ fn validate_postal_and_additional(payload: &QrisPayload, errors: &mut Vec<QrisEr
         if ad.is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: TAG_ADDITIONAL_DATA,
-                value: String::new(),
+                value: String::default(),
                 reason: "additional data template must not be empty when present",
             });
         }
@@ -362,7 +468,7 @@ fn validate_postal_and_additional(payload: &QrisPayload, errors: &mut Vec<QrisEr
             if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: TAG_ADDITIONAL_DATA,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }

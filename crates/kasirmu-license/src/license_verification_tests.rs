@@ -1126,7 +1126,7 @@ fn local_payload_verdict_refuses_not_yet_valid_starts_at() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // A period starting tomorrow grants nothing today, under either
     // grant-carrying status, and is not a debug-forgivable lapse.
@@ -1200,7 +1200,7 @@ fn local_payload_verdict_refuses_future_issued_at() {
         issued_at: issued_at.into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // Issued tomorrow, period already begun: grants nothing today,
     // under either grant-carrying status, and is not a
@@ -1279,7 +1279,7 @@ fn local_payload_verdict_exact_second_expiry_boundaries() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     let at = |rfc3339: &str| {
         chrono::DateTime::parse_from_rfc3339(rfc3339)
@@ -1350,7 +1350,7 @@ fn local_payload_verdict_status_and_malformed_date_refusals() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // Known inactive verdicts: inactive despite future dates, and
     // reported as that status — not as an unrecognised one.
@@ -1414,6 +1414,59 @@ fn local_payload_verdict_status_and_malformed_date_refusals() {
     assert!(!active, "overflowing grace window must fail closed");
     assert_eq!(verdict, LocalPayloadVerdict::Expired);
     assert!(forgivable);
+}
+
+/// Extreme `grace_days` must fail closed, never panic: the ladder
+/// documents an overflowing grace window as a plain lapse at the
+/// expiry instant, but that was only exercised at 1e9 days, where
+/// the duration still constructs and the calendar addition is what
+/// overflows. At the i64 extremes the duration construction itself
+/// is out of range, so a caller handing the verdict an absurd
+/// window (a corrupted tier table, a future caller deriving the
+/// window from stored data) crashed the licence check instead of
+/// answering Expired — a bricked store, not a refusal. Before
+/// expiry the paid window still governs; past it, no grace.
+#[test]
+fn local_payload_verdict_extreme_grace_days_fail_closed_without_panic() {
+    let mk = || SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: "active".into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: "2026-12-01T00:00:00Z".into(),
+        expires_at: "2027-01-30T00:00:00Z".into(),
+        grace_until: "2027-02-13T00:00:00Z".into(),
+        issued_at: "2026-12-29T00:00:00Z".into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: std::collections::HashMap::default(),
+    };
+    let at = |rfc3339: &str| {
+        chrono::DateTime::parse_from_rfc3339(rfc3339)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    for grace_days in [i64::MAX, i64::MIN] {
+        // Inside the paid window the verdict is Valid whatever the
+        // grace window claims.
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(), at("2026-12-30T00:00:00Z"), grace_days);
+        assert!(active, "grace_days {grace_days} before expiry");
+        assert_eq!(verdict, LocalPayloadVerdict::Valid, "{grace_days}");
+        assert!(!forgivable, "{grace_days}");
+        // Past expiry an unrepresentable window grants no grace:
+        // a plain, debug-forgivable lapse, not grace forever and
+        // not a panic.
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(), at("2027-02-01T00:00:00Z"), grace_days);
+        assert!(!active, "grace_days {grace_days} past expiry");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{grace_days}");
+        assert!(forgivable, "{grace_days}");
+    }
 }
 
 /// Quota dual-name precedence (mutation slice 2026-12-30): when a

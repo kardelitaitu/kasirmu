@@ -2455,7 +2455,7 @@ async fn s23d_local_doors_propagate_settings_failure_not_unactivated() {
             "KEY-S23D".into(),
             "owner@example.com".into(),
             "machine-s23d".into(),
-            String::new(),
+            String::default(),
             None,
             None,
             None,
@@ -4156,7 +4156,7 @@ fn local_payload_verdict_fails_closed_on_status_and_malformed_dates() {
         issued_at: "2026-01-01T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     let future = "2027-06-01T00:00:00Z";
     let future_grace = "2027-06-15T00:00:00Z";

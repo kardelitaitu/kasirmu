@@ -5,8 +5,8 @@
   "limit": 1000,
   "files": {
     "crates/kasirmu-core/src/ledger_store.rs": {
-      "limit": 1016,
-      "reason": "Reviewed exception 2027-01-01: foreign ledger posting and period-close lanes grew the single ADR-67 Store db surface beyond 1000; extraction is prohibited by the transaction-sharing contract and remains an owned follow-up for the ledger lane."
+      "limit": 1017,
+      "reason": "Reviewed exception 2027-01-01: foreign ledger lane expanded the single ADR-67 Store db surface; extraction remains an owned follow-up."
     }
   }
 }

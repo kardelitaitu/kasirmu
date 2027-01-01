@@ -1858,7 +1858,7 @@ fn create_sale_tx_refuses_discount_percent_the_total_never_granted() {
         let mut sale = sample_sale();
         sale.discount_percent = percent;
         if subtotal != 1_200 {
-            sale.lines[0].line_total.minor_units += subtotal - 1_200;
+            sale.lines[1].line_total.minor_units += subtotal - 1_200;
             sale.subtotal.minor_units = subtotal;
         }
         sale.total.minor_units = total;
@@ -1876,7 +1876,7 @@ fn create_sale_tx_refuses_discount_percent_the_total_never_granted() {
     let mut conn = fresh();
     let mut sale = sample_sale();
     sale.discount_percent = 10;
-    sale.lines[0].line_total.minor_units += 1;
+    sale.lines[1].line_total.minor_units += 1;
     sale.subtotal.minor_units = 1_201;
     sale.total.minor_units = 1_081;
     let tx = conn.transaction().unwrap();
@@ -1895,4 +1895,77 @@ fn create_sale_tx_refuses_discount_percent_the_total_never_granted() {
         "expected a Validation error on `discount_percent`, got {err:?}"
     );
     assert_eq!(count_rows(&conn, "sales"), 0);
+}
+
+/// Line-total allocation invariant: a sale line's `line_total` is an
+/// effective unit price times `qty` -- the cart producer multiplies
+/// the (possibly overridden) unit price by the quantity, so the
+/// stored total always divides by `qty` exactly. That quotient is
+/// load-bearing downstream: promotion reward pricing and refund
+/// proration recover the per-unit price as `line_total / qty`, so
+/// an indivisible total (701 over 2 units) silently truncates the
+/// unit price every such consumer derives and the missing minor
+/// unit is money no field accounts for. Refuse pre-write; an
+/// override-shaped line whose total differs from
+/// `unit_price * qty` but divides exactly stays legitimate,
+/// because `unit_price` keeps the catalog price while the total
+/// carries the overridden one.
+#[test]
+fn create_sale_tx_refuses_line_total_that_does_not_divide_by_qty() {
+    for (label, qty, line_total, subtotal) in [
+        ("one minor unit over two units", 2, 701, 1_201),
+        ("one minor unit over three units", 3, 1_000, 1_500),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].qty = qty;
+        sale.lines[0].line_total.minor_units = line_total;
+        sale.subtotal.minor_units = subtotal;
+        sale.total.minor_units = subtotal;
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("an indivisible line total must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "line_total",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `line_total`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Control: the price-override shape -- catalog unit_price 350,
+    // charged total 600 over 2 units (effective 300 each) -- divides
+    // exactly and must persist, as must the plain exact total.
+    for (label, line_total, subtotal) in [
+        ("override-shaped divisible total", 600, 1_100),
+        ("plain exact total", 700, 1_200),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].line_total.minor_units = line_total;
+        sale.subtotal.minor_units = subtotal;
+        sale.total.minor_units = subtotal;
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("{label} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fetched.lines[0].line_total.minor_units, line_total,
+            "{label}"
+        );
+        assert_eq!(fetched.lines[0].qty, 2, "{label}");
+    }
 }

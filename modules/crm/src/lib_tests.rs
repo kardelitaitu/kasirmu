@@ -106,7 +106,10 @@ impl Module for OtherModule {
 
 /// Default construction yields the same module identity as `new()`.
 #[test]
+// The point of this test is the Default construction path itself, so
+// constructing the unit struct directly would delete what it pins.
+#[allow(clippy::default_constructed_unit_structs)]
 fn crm_module_default_has_crm_id() {
-    let module: CrmModule = Default::default();
+    let module: CrmModule = CrmModule::default();
     assert_eq!(module.id(), "crm");
 }

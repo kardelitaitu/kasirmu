@@ -491,7 +491,7 @@ pub async fn ping_webhook<S: Sender + 'static>(
         validated: true,
         delivered: outcome.delivered,
         reason: if outcome.delivered {
-            String::new()
+            String::default()
         } else {
             outcome.reason
         },

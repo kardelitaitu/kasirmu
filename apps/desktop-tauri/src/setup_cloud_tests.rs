@@ -112,6 +112,31 @@ fn gated_off_derivation_never_touches_the_database() {
 }
 
 #[test]
+fn attested_origin_derives_over_a_whitespace_only_stored_sync_url() {
+    // Clearing the sync URL in Settings stores the field verbatim, so a
+    // whitespace-only row is a reachable "unconfigured" state, not an
+    // operator choice. It must read as unset here: if derivation treated
+    // any present row as configured, that install would stay pointed at
+    // blanks forever and the attested fallback could never derive -- the
+    // ADR #55 migration silently never reaching sync.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set_sync_server_url(&conn, "   ").unwrap();
+
+    let written =
+        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu"), false)
+            .unwrap();
+
+    assert!(
+        written,
+        "a whitespace-only URL is unset, so derivation must write"
+    );
+    assert_eq!(
+        stored_sync_url(&conn),
+        Some("https://fallback.kasir.mu".to_string())
+    );
+}
+
+#[test]
 fn configure_wires_the_cloud_phases_over_a_mock_runtime() {
     // The whole boot phase is spawn-and-return: the auto-provision, the
     // attestation cascade and both sync daemons are handed to the

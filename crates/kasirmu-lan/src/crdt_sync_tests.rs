@@ -95,7 +95,7 @@ fn a_delta_belongs_only_to_a_store_with_the_same_tenant() {
 fn crdt_tag_event_name_and_handler_type_are_pinned() {
     let event = CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
         batch: vec![],
-        origin_terminal_id: String::new(),
+        origin_terminal_id: String::default(),
         occurred_at: "2026-12-25T00:00:00Z".into(),
     });
     assert_eq!(event.tag(), EVENT_CRDT_DELTA_BROADCAST);

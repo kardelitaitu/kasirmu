@@ -109,8 +109,8 @@ fn terminal_feature_override_empty_timestamps() {
         terminal_id: "t1".into(),
         feature: "kds".into(),
         enabled: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert_eq!(tfo.created_at, "");
     assert_eq!(tfo.updated_at, "");
@@ -123,8 +123,8 @@ fn terminal_feature_override_long_terminal_id() {
         terminal_id: long_id.clone(),
         feature: "kds".into(),
         enabled: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert_eq!(tfo.terminal_id.len(), 100);
 }
@@ -136,8 +136,8 @@ fn terminal_feature_override_long_feature_name() {
         terminal_id: "t1".into(),
         feature: long_feature.clone(),
         enabled: false,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert_eq!(tfo.feature, long_feature);
 }
@@ -148,15 +148,15 @@ fn terminal_feature_override_neq_when_feature_differs() {
         terminal_id: "t1".into(),
         feature: "gift-cards".into(),
         enabled: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let b = TerminalFeatureOverride {
         terminal_id: "t1".into(),
         feature: "kds".into(),
         enabled: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert_ne!(a, b);
 }

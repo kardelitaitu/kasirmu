@@ -95,7 +95,7 @@ impl PlainStub {
                         tokio::spawn(async move {
                             let mut reader = BufReader::new(read_half);
                             loop {
-                                let mut line = String::new();
+                                let mut line = String::default();
                                 match reader.read_line(&mut line).await {
                                     Ok(0) | Err(_) => break,
                                     Ok(_) => {

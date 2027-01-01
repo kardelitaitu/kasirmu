@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:285`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:313`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -65,7 +65,7 @@ invariant itself:
 
 | Layer | Where | What it does |
 |---|---|---|
-| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:319-334` | `checked_add` then `if sum < 0` → `CoreError::InsufficientStockAtLocation` inside `adjust_stock_at_location_with_reason` (overflow is a separate `Validation{field:"qty"}` refusal). The deprecated location-less doors (`products_stock_query.rs:448`, `products_stock_adjust/batch.rs:161`) still run — production callers remain: apps/mobile-tauri/src/commands/products.rs line 81, crates/kasirmu-api/src/routes/products.rs line 489, platform/sync/src/queue/appliers_stock.rs line 120 (`adjust_stock_in_tx`, no-location/no-summary arm), and the CLI (crates/kasirmu-cli/src/commands/catalog.rs line 229, via `adjust_stock_with_reason`) — but since 2026-12-28 they dispatch to this canonical writer at the canonical default location whenever the product has any `stock_summary` row, so the floor holds on those paths too; only no-summary-row legacy products take the old stamp. |
+| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:319-334` | `checked_add` then `if sum < 0` → `CoreError::InsufficientStockAtLocation` inside `adjust_stock_at_location_with_reason` (overflow is a separate `Validation{field:"qty"}` refusal). The deprecated location-less doors (`products_stock_query.rs:448`, `products_stock_adjust/batch.rs:161`) still run — production callers remain: apps/mobile-tauri/src/commands/products.rs line 81, crates/kasirmu-api/src/routes/products.rs line 489, platform/sync/src/queue/appliers_stock.rs line 120 (`adjust_stock_in_tx`, no-location/no-summary arm), and the CLI (crates/kasirmu-cli/src/commands/catalog.rs line 229, via `adjust_stock_with_reason`) — but since 2026-12-28 they dispatch to this canonical writer at the canonical default location whenever the product has any `stock_summary` row, so the floor holds on those paths too; only no-summary-row legacy products take the old stamp. The PostgreSQL twin (`crates/kasirmu-api/src/pg/products.rs` `adjust_stock`) now dispatches the same way: the delta moves only the canonical-default row, `previous_qty`/`new_qty` report the cross-location total, and a draw beyond the default row refuses even when the total covers it — but with no `allow_negative_stock` opt-in, the PG arm always floors the default row at zero, so the arms are not identical; the HTTP 422 body stays the fixed negative-stock string on both arms, overflow included. |
 | **Database (conditional)** | trigger pair `stock_summary_qty_nonnegative_{insert,update}` (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql`) | rejects the `stock_summary` upsert — but **only when that location's binding has NOT opted into `allow_negative_stock`**, so it never fights the opt-in path. `rusqlite::ErrorCode::ConstraintViolation` (primary code 19) is mapped to the same error variant, which also covers a CHECK's 787 (`adjust.rs:370-379`) |
 
 **Measured, not assumed:** relaxing the Rust guard to `v >= i64::MIN` still fails,
@@ -145,7 +145,7 @@ The per-line money bound is cumulative, not per refund: `refund_line_claim_ceili
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
-- `platform/sync/src/queue_tests.rs:6067` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
+- `platform/sync/src/queue_tests.rs:6139` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
 **Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 

@@ -14,7 +14,7 @@ fn card(status: &str, balance: i64, currency: &str) -> GiftCard {
         current_balance_minor: balance,
         currency: currency.into(),
         status: status.into(),
-        issued_to: String::new(),
+        issued_to: String::default(),
         issue_date: "2026-01-01T00:00:00.000Z".into(),
         expiry_date: None,
         created_by: None,

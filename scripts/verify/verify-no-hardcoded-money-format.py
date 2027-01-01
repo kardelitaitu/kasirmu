@@ -18,6 +18,14 @@ the format_minor migration cannot regress:
   1. `minor_units / 100`-style integer/float division (incl. `% 100`),
   2. positional `{}.{:02}` format strings (major.minor padding).
 
+The arithmetic patterns grade the WHOLE construct, not one physical line:
+rustfmt splits a long expression as `minor_units` / `/ 100` (or breaks a
+method chain before `.abs()`), and a line-at-a-time scan read every such
+split as clean (measured 2027-01-01: split-before-operator,
+split-after-operator, split method chain and split `as f64` all passed).
+Contiguous production lines are therefore joined before matching; a test
+block breaks contiguity, so no construct is graded across one.
+
 Deliberate exceptions (checked and intentionally NOT flagged):
   * loyalty/CRM points formulas (e.g. `total_minor / 100` earning
     "1 point per 100 minor units") — business rules that produce an
@@ -60,12 +68,12 @@ EXIT CODES
   * 2  a runtime error occurred, or the walk found no candidate .rs file in a root it
        was asked to police — a clean verdict read off an empty corpus, which proves
        nothing about the tree and is therefore not a verdict.
-  * --self-test exits 0 only when all four of its cases behaved as written; 1 otherwise.
+  * --self-test exits 0 only when all five of its cases behaved as written; 1 otherwise.
 
 SELF-TEST
 =========
 
-    --self-test builds four synthetic trees under the system temp dir and runs THIS FILE
+    --self-test builds five synthetic trees under the system temp dir and runs THIS FILE
     against each as a child process launched inside that tree — so what the cases assert is
     the real CLI path: argv, root resolution, the walk, the exit code an operator sees. The
     fixtures are created with tempfile.mkdtemp() and removed again; nothing is written
@@ -85,8 +93,13 @@ SELF-TEST
          entry from PATTERNS used to leave every case green while the gate's second
          headline pattern policed nothing (measured 2026-12-29: that mutant passed
          3/3 + ladder and printed PASS over a tree carrying exactly that finding).
+      5. all five present, one planted formatter-split finding (`minor_units` on
+         one line, `/ 100` on the next) -> must report that finding, exit 1.
+         Cases 1 and 4 plant single-line shapes only, so grading one physical
+         line at a time used to leave every case green while a rustfmt split
+         evaded the gate entirely (measured 2027-01-01).
 
-    All four cases expect the gate to fail, so the tally's CLEAN half is 0 by construction.
+    All five cases expect the gate to fail, so the tally's CLEAN half is 0 by construction.
     A clean-tree case — "full tree, nothing to find, exit 0" — was considered and NOT kept. It is
     the one verdict no case here watches, but it also reddens under none of the
     mutations named beside the cases below: deleting the refusal, weakening its starved arm
@@ -144,7 +157,7 @@ DEV_ONLY_PATHS = (
 # used to recover the sign. Written as plain (non-raw) strings with
 # explicit escapes to avoid double-escaping pitfalls; \. keeps its regex
 # meaning.
-MINOR_DOT = r"minor_units(?:\.[a-z_]+\(\))?\)?"
+MINOR_DOT = r"minor_units(?:\s*\.[a-z_]+\(\))?\)?"
 MONEY_DIV_RE = re.compile(MINOR_DOT + r"\s*/\s*100(?:\.0)?\b")
 MONEY_MOD_RE = re.compile(MINOR_DOT + r"\s*%\s*100\b")
 MONEY_F64_RE = re.compile(MINOR_DOT + r"\s+as\s+f64\)?\s*/\s*100\b")
@@ -318,15 +331,6 @@ def _advance_skip(skip_stack: list, pending: dict, code: str) -> None:
         pending["test_attr"] = False
 
 
-def _line_findings(path: Path, lineno: int, raw: str,
-                   code: str) -> list[dict]:
-    return [
-        {"path": str(path), "line": lineno, "pattern": label,
-         "text": raw.strip()}
-        for label, pattern in PATTERNS if pattern.search(code)
-    ]
-
-
 def scan_file(path: Path) -> list[dict]:
     """Return finding dicts for hardcoded exp-2 patterns outside test contexts."""
     findings: list[dict] = []
@@ -334,6 +338,7 @@ def scan_file(path: Path) -> list[dict]:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return findings
+    production: list[tuple[int, str, str]] = []
     skip_stack: list[tuple[str, int]] = []
     pending = {"cfg_test": False, "test_attr": False, "mod_tests": False}
     for lineno, raw in enumerate(lines, start=1):
@@ -343,7 +348,63 @@ def scan_file(path: Path) -> list[dict]:
         _advance_skip(skip_stack, pending, code)
         if skip_stack or has_exempt_comment(raw):
             continue
-        findings.extend(_line_findings(path, lineno, raw, code))
+
+        # ── collect production lines for whole-construct grading ─────────
+        production.append((lineno, raw, code))
+
+    findings.extend(_grade_production(path, production))
+    return findings
+
+
+def _grade_production(
+    path: Path, production: list[tuple[int, str, str]]
+) -> list[dict]:
+    """Grade contiguous production lines joined, so a formatter split of one
+    construct (`minor_units` newline `/ 100`) is one match, not two clean
+    lines. A gap in line numbers (a skipped test block) starts a new segment:
+    no construct is graded across code this gate does not police. A
+    `// money-format-ok` comment on any line the match spans exempts it,
+    mirroring the single-line rule."""
+    findings: list[dict] = []
+    segments: list[list[tuple[int, str, str]]] = []
+    for entry in production:
+        if segments and entry[0] == segments[-1][-1][0] + 1:
+            segments[-1].append(entry)
+        else:
+            segments.append([entry])
+
+    for segment in segments:
+        joined = "\n".join(code for _lineno, _raw, code in segment)
+        starts: list[int] = []
+        offset = 0
+        for _lineno, _raw, code in segment:
+            starts.append(offset)
+            offset += len(code) + 1
+
+        def line_index(pos: int) -> int:
+            idx = 0
+            for i, start in enumerate(starts):
+                if start <= pos:
+                    idx = i
+            return idx
+
+        for label, pattern in PATTERNS:
+            for match in pattern.finditer(joined):
+                first = line_index(match.start())
+                last = line_index(max(match.start(), match.end() - 1))
+                spanned = segment[first : last + 1]
+                if any(has_exempt_comment(raw) for _n, raw, _c in spanned):
+                    continue
+                findings.append(
+                    {
+                        "path": str(path),
+                        "line": spanned[0][0],
+                        "pattern": label,
+                        "text": " ".join(raw.strip() for _n, raw, _c in spanned),
+                    }
+                )
+    order = {label: i for i, (label, _p) in enumerate(PATTERNS)}
+    findings.sort(key=lambda f: (f["line"], order[f["pattern"]]))
     return findings
 
 
@@ -363,6 +424,10 @@ _FIXTURE_PLANTED = (
 _FIXTURE_PLANTED_POSITIONAL = (
     "//! self-test fixture\npub fn render(major: i64, cents: i64) -> String {\n"
     '    format!("{}.{:02}", major, cents)\n}\n'
+)
+_FIXTURE_PLANTED_SPLIT = (
+    "//! self-test fixture\npub fn rate(minor_units: i64) -> i64 {\n"
+    "    minor_units\n        / 100\n}\n"
 )
 _PLANTED_NAME = "planted_money.rs"
 
@@ -402,7 +467,7 @@ def _run_gate(cwd: Path) -> tuple[int, str]:
 
 
 def self_test() -> int:
-    """Pin the four cases this gate must catch in temp trees, and print the split.
+    """Pin the five cases this gate must catch in temp trees, and print the split.
 
     CAUGHT = the gate was expected to fail and did.  CLEAN = expected to pass and did.
     Each case names above itself the mutation it was written for and the assertion that
@@ -513,6 +578,29 @@ def self_test() -> int:
             "exit 1 plus the planted file at line 3 and its pattern label",
             f"exit {rc}: {first}",
         )
+        # (5) Full coverage plus one planted formatter-split finding.
+        #     Mutation: grade one physical line at a time (the pre-2027-01-01
+        #     scan). Reddens rc == 1 -- `minor_units` and `/ 100` sit on
+        #     separate lines, so no single line matches and the gate prints
+        #     PASS over exactly the construct it exists to refuse.
+        tree = _build_tree(
+            tmp / "full-with-split-finding",
+            {r: 1 for r in ROOTS},
+            plant="crates",
+            plant_text=_FIXTURE_PLANTED_SPLIT,
+        )
+        rc, out = _run_gate(tree)
+        folded = out.replace("\\", "/")
+        named = f"{_PLANTED_NAME}:3" in folded
+        labelled = "[minor_units / 100]" in out
+        first = out.strip().splitlines()[-1][:76] if out.strip() else "no output"
+        verdict(
+            rc == 1 and named and labelled,
+            f"planted formatter-split minor_units / 100 reported, exit 1 (rc={rc}, "
+            f"file named={named}, pattern labelled={labelled})",
+            "exit 1 plus the planted file at line 3 and its pattern label",
+            f"exit {rc}: {first}",
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -520,7 +608,7 @@ def self_test() -> int:
     print(f"  tally: {caught + clean} green = {caught} CAUGHT + {clean} CLEAN; {red} red; "
           f"exit {rc_out}")
     print(
-        "  CLEAN is 0 by construction: all four cases pin a verdict this gate must NOT "
+        "  CLEAN is 0 by construction: all five cases pin a verdict this gate must NOT "
         "print. The real-tree run is the clean half of the evidence (exit 0, printing its "
         "own .rs count), outside this flag."
     )
@@ -631,9 +719,9 @@ def _parse_args(argv: list[str] | None):
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="build four synthetic trees under the system temp dir (planted findings / "
+        help="build five synthetic trees under the system temp dir (planted findings / "
              "empty corpus / partial coverage), run this gate against each, and print the "
-             "CAUGHT+CLEAN tally; exits 0 only if all four behaved. Nothing is written "
+             "CAUGHT+CLEAN tally; exits 0 only if all five behaved. Nothing is written "
              "inside a repository.",
     )
     return parser.parse_args(argv)

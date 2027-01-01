@@ -609,6 +609,7 @@
     },
     {
       "module": "ledger",
+      "test_modules": {"mobile": "ledger_tests"},
       "doc": ["General-ledger Tauri commands.", "", "Chart of accounts, posting mappings, and the financial statements for the", "session store. Bodies live in kasirmu_bridge::ledger; generated shims delegate", "verbatim. Posting itself stays opt-in per tenant."],
       "reexports": ["CloseLedgerPeriodArgs", "LedgerAccountDto", "LedgerBalanceSheetDto", "LedgerIncomeStatementDto", "LedgerJournalDetailDto", "LedgerJournalDto", "LedgerJournalLineDto", "LedgerMappingDto", "LedgerPeriodDto", "ListLedgerJournalsArgs", "ReopenLedgerPeriodArgs", "ReverseLedgerJournalArgs", "SetLedgerMappingActiveArgs", "TrialBalanceDto", "UpsertLedgerMappingArgs"],
       "commands": [

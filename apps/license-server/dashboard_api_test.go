@@ -31,6 +31,22 @@ func dashboardMux(t *testing.T) (*tests.TestApp, http.Handler) {
 	return app, mux
 }
 
+// futureSeedExpiry returns an expiry one year out, truncated to UTC
+// midnight. Active-seed fixtures must derive their expiry from the run
+// date, never a fixed calendar date: a hardcoded expiry silently turns
+// every "active" seed lapsed the day it passes, and the suite starts
+// failing for a reason unrelated to any code change (the 2027-01-01
+// seed bombed exactly that way). Truncation keeps the value stable
+// across the seed/assert pair within a run.
+func futureSeedExpiry() time.Time {
+	now := time.Now().UTC()
+	return time.Date(now.Year()+1, now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func futureSeedExpiryString() string {
+	return futureSeedExpiry().Format(time.RFC3339)
+}
+
 // futureTestExpiry returns an expiry one year from now, truncated to
 // the second so RFC3339 round-trips are exact. Fixtures that mean
 // "active / not yet expired" must use this instead of a hardcoded

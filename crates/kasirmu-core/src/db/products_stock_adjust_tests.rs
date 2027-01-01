@@ -148,8 +148,8 @@ fn transfer_paths_agree_with_reader() {
     seed_legacy_inventory(&conn, &pid, 50);
 
     let lines = vec![StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: "SKU-TRF".into(),
         product_name: "Widget".into(),
         qty: 10,
@@ -217,8 +217,8 @@ fn transfer_precheck_matches_per_location_reader() {
     adjust_at(&s, "SKU-PRE", 3, "loc-b");
 
     let lines = vec![StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: "SKU-PRE".into(),
         product_name: "Widget".into(),
         qty: 10,
@@ -249,8 +249,8 @@ fn transfer_precheck_matches_per_location_reader() {
 
     // A 5-unit transfer from loc-a succeeds and both surfaces agree.
     let lines5 = vec![StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: "SKU-PRE".into(),
         product_name: "Widget".into(),
         qty: 5,
@@ -297,7 +297,7 @@ fn count_path_agrees_with_reader() {
         count_number: "CNT-CNT-AGREE".into(),
         status: crate::stock_count::StockCountStatus::InProgress,
         count_type: crate::stock_count::CountType::Cyclic,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -312,7 +312,7 @@ fn count_path_agrees_with_reader() {
         expected_qty: 10,
         counted_qty: Some(8),
         difference: -2,
-        notes: String::new(),
+        notes: String::default(),
     })
     .unwrap();
 
@@ -373,7 +373,7 @@ fn count_path_bridges_legacy_inventory_seed() {
         count_number: "CNT-CNT-BRIDGE".into(),
         status: crate::stock_count::StockCountStatus::InProgress,
         count_type: crate::stock_count::CountType::Full,
-        notes: String::new(),
+        notes: String::default(),
         counted_by: None,
         created_at: now.clone(),
         completed_at: None,
@@ -388,7 +388,7 @@ fn count_path_bridges_legacy_inventory_seed() {
         expected_qty: 10,
         counted_qty: Some(8),
         difference: -2,
-        notes: String::new(),
+        notes: String::default(),
     })
     .unwrap();
 

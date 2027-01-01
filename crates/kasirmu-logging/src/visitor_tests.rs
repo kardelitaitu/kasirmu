@@ -17,7 +17,7 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
 
 /// Run a closure with the capture layer and return the formatted string.
 fn capture_event(f: impl FnOnce()) -> String {
-    let buf = Arc::new(Mutex::new(String::new()));
+    let buf = Arc::new(Mutex::new(String::default()));
     let layer = CaptureLayer(buf.clone());
     let subscriber = tracing_subscriber::registry().with(layer);
 
@@ -707,4 +707,55 @@ fn split_compound_and_bearer_product_fields_are_redacted() {
     for visible in ["pass_count=3", "promo-visible", "pro-visible"] {
         assert!(output.contains(visible), "ordinary fields stay: {output:?}");
     }
+}
+
+// ── Unicode separator / bidi log forging (2027-01-01, Agent #3 slice A) ──
+// `push_escaped` escaped only Cc controls, so U+2028/U+2029 (rendered as
+// line breaks by log viewers) and the bidi controls (embeddings/override
+// U+202A..U+202E, isolates U+2066..U+2069, marks U+200E/U+200F/U+061C)
+// passed through raw in a message: a customer or product name formatted
+// into a message could forge a second log line or visually reorder the
+// real one. This was the recorded residual on the earlier redaction
+// entries; the module doc claims a value must not forge extra log lines.
+#[test]
+fn message_unicode_separators_and_bidi_controls_are_escaped() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            message = "a\u{2028}b\u{2029}c\u{202e}d\u{2066}e\u{200f}f\u{61c}g"
+        );
+    });
+    for raw in [
+        '\u{2028}', '\u{2029}', '\u{202e}', '\u{2066}', '\u{200f}', '\u{61c}',
+    ] {
+        assert!(
+            !output.contains(raw),
+            "raw U+{:04X} emitted: {output:?}",
+            raw as u32
+        );
+    }
+    assert_eq!(
+        output,
+        r"a\u{2028}b\u{2029}c\u{202e}d\u{2066}e\u{200f}f\u{61c}g"
+    );
+}
+
+#[test]
+fn str_and_debug_fields_escape_unicode_separators_and_bidi() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            note = "x\u{2028}y\u{202e}z",
+            detail = ?"p\u{2029}q\u{2066}r"
+        );
+    });
+    for raw in ['\u{2028}', '\u{2029}', '\u{202e}', '\u{2066}'] {
+        assert!(
+            !output.contains(raw),
+            "raw U+{:04X} emitted: {output:?}",
+            raw as u32
+        );
+    }
+    assert!(output.contains(r"\u{2028}"), "{output:?}");
+    assert!(output.contains(r"\u{202e}"), "{output:?}");
 }

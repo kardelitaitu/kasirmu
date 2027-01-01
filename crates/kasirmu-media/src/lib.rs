@@ -19,7 +19,7 @@ next: none — storage persistence still planned | perf: decode-once pipeline; N
 //!
 //! The transform functions are **implemented**: thumbnail generation
 //! ([`thumbnail`], aspect-ratio preserving with preset sizes), image compression
-//! ([`compress`], JPEG quality / WebP pass-through / PNG), auto-crop
+//! ([`compress`], JPEG quality / lossless WebP / PNG), auto-crop
 //! ([`crop`], border trim / centre-crop / smart bias), and the product-image
 //! WebP ingest pipeline ([`webp`]: magic-byte sniffing, 512 px resize,
 //! adaptive-quality lossy encoding, 16-hex content hash).

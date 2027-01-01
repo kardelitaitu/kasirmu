@@ -170,7 +170,10 @@ describe('TerminalManagementScreen writes', () => {
     expect(api.list).toHaveBeenCalledWith('tok-2');
 
     // The superseded first load finally answers, carrying the old list.
-    await act(async () => { resolveFirst?.([terminal()]); });
+    await act(async () => {
+      resolveFirst?.([terminal()]);
+      await Promise.resolve();
+    });
 
     expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
     expect(screen.queryByText('Front Counter')).toBeNull();
@@ -197,7 +200,10 @@ describe('TerminalManagementScreen writes', () => {
     result.rerender(screenElement());
     expect(await screen.findByText('New Session Terminal')).toBeInTheDocument();
 
-    await act(async () => { rejectFirst?.(new Error('old session read failed')); });
+    await act(async () => {
+      rejectFirst?.(new Error('old session read failed'));
+      await Promise.resolve();
+    });
 
     expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
     expect(screen.queryByText('Failed to load terminals. Please try again.')).toBeNull();
@@ -481,6 +487,7 @@ describe('TerminalManagementScreen rejected reads and the register limit', () =>
     await act(async () => {
       fireEvent.click(toggle);
       fireEvent.click(toggle);
+      await Promise.resolve();
     });
     await waitFor(() => expect(api.setOverride).toHaveBeenCalledTimes(1));
     // The second dispatch must not send the flipped-back value: the payload is
@@ -536,10 +543,183 @@ describe('TerminalManagementScreen validation and the register latch', () => {
       fireEvent.click(save);
       save.removeAttribute('disabled');
       fireEvent.click(save);
+      await Promise.resolve();
     });
     expect(api.register).toHaveBeenCalledTimes(1);
 
     release?.({ id: 'new-t' });
     await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+  });
+});
+
+// -- Stale write outcomes after a session switch ---------------------------
+//
+// The list READ is sequence-guarded (first cases above), but the write
+// handlers adopted their outcome unconditionally. A write started under
+// session A that resolves after a hot-swap to session B applied A's outcome
+// to B's screen: a late save/delete called the load captured under A,
+// re-reading with A's token and installing A's terminals (whose
+// Edit/Delete/Bind then run under B's token against ids B does not own); a
+// late override/bind/reset outcome overwrote the lists B's own reads had
+// just landed; a late refusal toasted/bannered B with A's error. The write
+// itself already happened server-side under A; only its adoption by B's
+// screen is refused. Same shape as the shifts screen's write guard.
+describe('TerminalManagementScreen stale write outcomes', () => {
+  const listPerSession = () => {
+    api.list.mockImplementation((token: string) =>
+      Promise.resolve(
+        token === 'tok-2'
+          ? [terminal({ id: 't-2', name: 'New Session Terminal', deviceId: 'dev-002' })]
+          : [terminal()],
+      ),
+    );
+  };
+  const switchSession = async (result: ReturnType<typeof renderScreen>) => {
+    workspaceState.token = 'tok-2';
+    result.rerender(screenElement());
+    expect(await screen.findByText('New Session Terminal')).toBeInTheDocument();
+  };
+
+  it('does not reload under the previous session when its save lands late', async () => {
+    listPerSession();
+    let release: ((value: unknown) => void) | undefined;
+    api.register.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    const result = renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    await openModalAndWait();
+    await userEvent.type(nameField(), 'Back Counter');
+    await userEvent.type(deviceField(), 'dev-777');
+    await userEvent.click(screen.getByRole('button', { name: /^register$|^save$/i }));
+    await waitFor(() => expect(api.register).toHaveBeenCalledTimes(1));
+
+    await switchSession(result);
+    await act(async () => {
+      release?.({ id: 'new-t' });
+      await Promise.resolve();
+    });
+
+    // No re-read under the destroyed session, and its list never replaces
+    // the new session's.
+    expect(api.list.mock.calls.filter((c: unknown[]) => c[0] === 'tok-1')).toHaveLength(1);
+    expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
+    expect(screen.queryByText('Front Counter')).toBeNull();
+  });
+
+  it('does not toast the previous session delete refusal after a switch', async () => {
+    listPerSession();
+    let refuse: ((e: Error) => void) | undefined;
+    api.remove.mockImplementation(
+      () => new Promise((_, reject) => { refuse = reject; }),
+    );
+    const result = renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }));
+    const confirm = await screen.findAllByRole('button', { name: /delete/i });
+    await userEvent.click(confirm[confirm.length - 1]!);
+    await waitFor(() => expect(api.remove).toHaveBeenCalledTimes(1));
+
+    await switchSession(result);
+    await act(async () => {
+      refuse?.(new Error('in use'));
+      await Promise.resolve();
+    });
+
+    expect(document.querySelector('.toast')).toBeNull();
+    expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
+  });
+
+  it('does not install the previous session overrides when its toggle lands late', async () => {
+    listPerSession();
+    api.overrides.mockImplementation((token: string) =>
+      Promise.resolve(
+        token === 'tok-2'
+          ? []
+          : [{ feature: 'simple-retail', enabled: true, terminalId: 't-1' }],
+      ),
+    );
+    let release: ((value?: unknown) => void) | undefined;
+    api.setOverride.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    const result = renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
+    const toggle = await screen.findByLabelText(/simple retail/i);
+    await waitFor(() => expect(screen.getByText('overridden')).toBeInTheDocument());
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.setOverride).toHaveBeenCalledTimes(1));
+
+    // The new session's own override read lands empty.
+    await switchSession(result);
+    await waitFor(() => expect(screen.queryByText('overridden')).toBeNull());
+
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('overridden')).toBeNull();
+    expect(
+      api.overrides.mock.calls.filter((c: unknown[]) => c[0] === 'tok-1'),
+    ).toHaveLength(1);
+  });
+
+  it('does not clear the new session binding when the previous clear lands late', async () => {
+    listPerSession();
+    api.getBinding.mockResolvedValue(BOUND);
+    let release: ((value?: unknown) => void) | undefined;
+    api.clearBinding.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    const result = renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
+    await openModalAndWait();
+    await userEvent.click(await screen.findByRole('button', { name: /clear binding/i }));
+    await waitFor(() => expect(api.clearBinding).toHaveBeenCalledTimes(1));
+
+    await switchSession(result);
+    await waitFor(() =>
+      expect((document.querySelector('#bind-store') as HTMLSelectElement).value).toBe('store-1'),
+    );
+
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+
+    // The binding the new session read is still claimed on screen.
+    expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
+    expect((document.querySelector('#bind-store') as HTMLSelectElement).value).toBe('store-1');
+  });
+
+  it('does not banner the previous session override reset failure after a switch', async () => {
+    listPerSession();
+    api.overrides.mockImplementation((token: string) =>
+      Promise.resolve(
+        token === 'tok-2'
+          ? []
+          : [{ feature: 'simple-retail', enabled: true, terminalId: 't-1' }],
+      ),
+    );
+    let refuse: ((e: Error) => void) | undefined;
+    api.deleteOverride.mockImplementation(
+      () => new Promise((_, reject) => { refuse = reject; }),
+    );
+    const result = renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /reset all overrides/i }));
+    await waitFor(() => expect(api.deleteOverride).toHaveBeenCalledTimes(1));
+
+    await switchSession(result);
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /reset all overrides/i })).toBeNull(),
+    );
+
+    await act(async () => {
+      refuse?.(new Error('locked'));
+      await Promise.resolve();
+    });
+
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(screen.queryByText('overridden')).toBeNull();
   });
 });

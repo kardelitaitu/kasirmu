@@ -258,7 +258,7 @@ fn a_blank_vendor_and_model_become_none_not_empty_strings() {
     let store = Store::new(&conn);
     let mut row = input();
     row.vendor = Some("   ".into());
-    row.model = Some(String::new());
+    row.model = Some(String::default());
     let created = store.create_edc_terminal(&row).expect("create");
     assert_eq!(created.vendor, None);
     assert_eq!(created.model, None);
@@ -591,7 +591,7 @@ fn update_edc_refuses_inexact_id_and_control_text_and_keeps_the_row() {
     for bad_id in [
         format!(" {} ", created.id),
         "edc\u{7}1".into(),
-        String::new(),
+        String::default(),
         "   ".into(),
     ] {
         let err = store.update_edc_terminal(&bad_id, &valid).unwrap_err();
@@ -666,7 +666,7 @@ fn update_edc_refuses_inexact_id_and_control_text_and_keeps_the_row() {
     // Blank optional vendor/model still become None, not a refusal.
     let mut blank = valid;
     blank.vendor = Some("   ".into());
-    blank.model = Some(String::new());
+    blank.model = Some(String::default());
     let updated = store
         .update_edc_terminal(&created.id, &blank)
         .expect("blank optionals");

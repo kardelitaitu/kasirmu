@@ -881,3 +881,62 @@ fn get_product_refuses_an_over_ceiling_stored_cost() {
         .expect("the ceiling boundary cost must still read back");
     assert_eq!(p.cost_minor, foundation::money::MAX_MINOR_UNITS);
 }
+
+/// Stored-name twin of the price/cost refusals above: every
+/// producer door (create, update, snapshot sync-apply, PG create)
+/// refuses a blank product name and caps it at 255 chars, but
+/// `products.name` is unconstrained TEXT with no CHECK, so a
+/// restored/imported row can still carry either shape. Forwarding
+/// a blank name hands the operator a sellable but unidentifiable
+/// tile/receipt line (the wrong item, price, and stock can be
+/// rung up under it); forwarding an overlong name breaks the
+/// receipt/grid layout every producer already bounds. Refuse by
+/// field name; the 255-char boundary (counted in chars, not
+/// bytes, like the write doors) stays legitimate.
+#[test]
+fn get_product_refuses_a_blank_or_overlong_stored_name() {
+    let conn = fresh();
+    seed_product(&conn, "p-name", "NAME-1", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in ["", "   ", "\t"] {
+        conn.execute(
+            "UPDATE products SET name = ?1 WHERE id = 'p-name'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-name")
+            .expect_err("a blank stored name must refuse, not read back");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "name"),
+            "the refusal must be a typed Validation naming name, got: {err:?}"
+        );
+    }
+
+    let overlong = "\u{00E9}".repeat(256);
+    conn.execute(
+        "UPDATE products SET name = ?1 WHERE id = 'p-name'",
+        rusqlite::params![overlong],
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-name")
+        .expect_err("an overlong stored name must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "name"),
+        "the refusal must be a typed Validation naming name, got: {err:?}"
+    );
+
+    let at_limit = "\u{00E9}".repeat(255);
+    conn.execute(
+        "UPDATE products SET name = ?1 WHERE id = 'p-name'",
+        rusqlite::params![at_limit],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-name")
+        .unwrap()
+        .expect("a 255-char name must still read back");
+    assert_eq!(p.name.chars().count(), 255);
+}

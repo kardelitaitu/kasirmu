@@ -26,8 +26,13 @@ pub async fn create_user(
     role_id: &str,
 ) -> Result<User, PgError> {
     let username = username.trim().to_lowercase();
-    if username.is_empty() {
-        return Err(PgError::Validation("username must not be empty".into()));
+    // Twin of the SQLite door (`Store::create_user_in_tx`): classify the
+    // stored spelling, so a control character cannot mint an account the
+    // login door refuses and whose row then fails the snapshot import
+    // canonical-identity check for the whole tenant. Interior whitespace
+    // is part of the spelling and stays allowed, as on that door.
+    if let Err(e) = foundation::validate_identity_exact("username", &username) {
+        return Err(PgError::Validation(e.message));
     }
     if username.chars().count() > 100 {
         return Err(PgError::Validation(format!(

@@ -321,6 +321,34 @@ async fn the_local_status_door_refuses_a_no_op_draft_transition() {
 }
 
 #[tokio::test]
+async fn updating_a_completed_count_is_refused_as_no_longer_editable() {
+    let (app, _dir) = counts_state();
+    let state = app.state::<crate::state::AppState>();
+    let token = SHIM_TOKEN.to_string();
+    let count = counts_ok(
+        "create",
+        create_stock_count_scoped(token.clone(), count_args("spot"), state.clone()).await,
+    );
+    counts_ok(
+        "complete",
+        complete_stock_count_scoped(
+            token.clone(),
+            CompleteStockCountArgs {
+                count_id: count.id.clone(),
+            },
+            state.clone(),
+        )
+        .await,
+    );
+    let result =
+        update_stock_count_status_scoped(token, count.id, "in_progress".into(), state).await;
+    assert!(
+        matches!(&result, Err(AppError::Invalid(message)) if message.contains("no longer editable")),
+        "completed counts must refuse edits, got {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
     let (app, _dir) = counts_state();
     let state = app.state::<crate::state::AppState>();
@@ -365,7 +393,7 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
             UpdateCountLineArgs {
                 line_id: exact.id,
                 counted_qty: Some(2),
-                notes: String::new(),
+                notes: String::default(),
             },
             state.clone(),
         )

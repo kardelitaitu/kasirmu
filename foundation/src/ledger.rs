@@ -39,6 +39,19 @@ impl AccountType {
         }
     }
 
+    /// Parse the stable storage key, refusing any other stored value.
+    pub fn from_stored(value: &str) -> Option<Self> {
+        Some(match value {
+            "asset" => Self::Asset,
+            "liability" => Self::Liability,
+            "equity" => Self::Equity,
+            "revenue" => Self::Revenue,
+            "cost_of_goods_sold" => Self::CostOfGoodsSold,
+            "expense" => Self::Expense,
+            _ => return None,
+        })
+    }
+
     /// Return the debit or credit side that normally increases this class.
     pub const fn normal_direction(self) -> EntryDirection {
         match self {
@@ -95,6 +108,25 @@ pub enum EntryDirection {
     Debit,
     /// Increase the credit side.
     Credit,
+}
+
+impl EntryDirection {
+    /// Return the stable storage key.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Debit => "debit",
+            Self::Credit => "credit",
+        }
+    }
+
+    /// Parse the stable storage key, refusing any other stored value.
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "debit" => Some(Self::Debit),
+            "credit" => Some(Self::Credit),
+            _ => None,
+        }
+    }
 }
 
 /// One positive monetary posting.

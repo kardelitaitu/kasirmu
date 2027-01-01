@@ -16,6 +16,7 @@ package main
 // webhook handler, never by admin DB edits).
 
 import (
+	"fmt"
 	"log"
 	"strings"
 
@@ -44,6 +45,12 @@ func saveRevenueAdjustment(app core.App, adj revenueAdjustment) (bool, error) {
 	if err := requireBoundedRevenueAmount(adj.NativeAmountMinor); err != nil {
 		return false, err
 	}
+	// Mirror saveRevenueEvent: unknown currency refuses instead of
+	// booking a zero-amount adjustment under the dedup key.
+	adj.NativeCurrency = strings.ToUpper(strings.TrimSpace(adj.NativeCurrency))
+	if adj.NativeCurrency != "USD" && adj.NativeCurrency != "IDR" {
+		return false, fmt.Errorf("revenue currency %q is not USD or IDR", adj.NativeCurrency)
+	}
 
 	// Idempotency: skip if already recorded (webhook retry).
 	if revenueAlreadyRecorded(app, "revenue_adjustments", adj.EventID) {
@@ -60,7 +67,7 @@ func saveRevenueAdjustment(app core.App, adj revenueAdjustment) (bool, error) {
 	rec.Set("event_id", adj.EventID)
 	rec.Set("provider", adj.Provider)
 	rec.Set("kind", adj.Kind)
-	rec.Set("currency", strings.ToUpper(adj.NativeCurrency))
+	rec.Set("currency", adj.NativeCurrency)
 	rec.Set("amount_usd", round2(amountUsd))
 	rec.Set("amount_idr", int64(amountIdr))
 	setRevenueFieldIfPresent(rec, "tenant_id", adj.TenantID)

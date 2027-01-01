@@ -69,7 +69,7 @@ fn null_coordinates_load_as_zero_but_a_string_coordinate_is_refused() {
 #[test]
 fn wire_direction_absent_or_null_defaults_but_unknown_stays_unknown() {
     let wire = |direction: Option<&str>| -> TopologyWirePayload {
-        let field = direction.map_or(String::new(), |d| format!(r#","direction":{d}"#));
+        let field = direction.map_or(String::default(), |d| format!(r#","direction":{d}"#));
         serde_json::from_str(&format!(
             r#"{{"id":"w1","from_node_id":"a","to_node_id":"b"{field}}}"#
         ))

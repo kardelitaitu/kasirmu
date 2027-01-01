@@ -19,7 +19,7 @@ Implemented — three report engines live in `src/`:
   sale slice (fully discounted/free) does not headline over receivable
   collections in another currency, a negative-total slice does, and only
   when no slice qualifies does the largest collection currency (or, with
-  no collections, the largest slice) headline; stored currency codes are trimmed and uppercased before headline selection, per-currency totals, and void/collection filtering, and the hourly body folds to one row per (hour, currency) with checked sums — spelling variants of one currency never read as a mixed-currency day; a blank/garbage stored currency code on any money door — sales, voids, collections, or the hourly body — refuses the whole report `Validation` on `currency` (`EOD report row carries invalid stored currency code …`) before any fold keys on it, rather than denominating money in no currency, headlining the sheet, flipping `mixed_currency`, or filtering a collection off the receivable block. Pinned by `eod_refuses_stored_garbage_sale_currency`, `eod_refuses_stored_garbage_void_currency`, and `eod_refuses_stored_garbage_collection_currency`
+  no collections, the largest slice) headline; stored currency codes are trimmed and uppercased before headline selection, per-currency totals, and void/collection filtering, and the hourly body folds to one row per (hour, currency) with checked sums — spelling variants of one currency never read as a mixed-currency day; a blank/garbage stored currency code on any money door — sales, voids, collections, or the hourly body — refuses the whole report `Validation` on `currency` (`EOD report row carries invalid stored currency code …`) before any fold keys on it, rather than denominating money in no currency, headlining the sheet, flipping `mixed_currency`, or filtering a collection off the receivable block. Pinned by `eod_refuses_stored_garbage_sale_currency`, `eod_refuses_stored_garbage_void_currency`, and `eod_refuses_stored_garbage_collection_currency`; a wholly empty day (nothing traded, voided, or collected) headlines in the store's configured default currency (`currency.default`, canonicalised), falling back to USD only when that setting is unset or unparseable — never a hardcoded USD labelling an IDR store's empty sheet, and never a refusal over the label. Pinned by `eod_empty_day_headlines_the_store_default_currency`
 - `history.rs` — sales-history list/detail DTOs and sale mapping (same move); history DTO money canonicalises parseable currency spellings (`idr` → `IDR`, fixing the minor exponent) on totals and line amounts, amounts untouched, while garbage codes pass through verbatim and refuse at serialization
 
 `ReportingError` is defined in `error.rs`.
@@ -41,7 +41,7 @@ only by tests (`ReportingError::Io` at `crates/kasirmu-reporting/src/error_tests
 found two analysis engines and no export path.
 
 **Where the CSV export lives.** `write_analytics_bundle_csv` at
-`crates/kasirmu-export/src/lib.rs:414`, and the report screens' own writer in
+`crates/kasirmu-export/src/lib.rs:336`, and the report screens' own writer in
 `ui/src/features/reports/csv.ts` (`buildCsv` / `downloadCsv`, called from
 `ui/src/features/reports/CustomReportScreen.tsx:265`). The crate that owns the analysis is not the
 crate that owns the file.

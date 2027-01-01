@@ -552,9 +552,15 @@ pub fn verify_remote_topology_revision<'a>(
         .key_id
         .as_deref()
         .ok_or(TopologyReplicationError::MissingKeyId(item.revision))?;
+    // Empty key material is not a key: HMAC accepts b"" and anyone
+    // can sign with it, so a registry entry holding empty bytes
+    // (an unset secret loaded as empty, a rotation overwriting a
+    // good key with nothing) must fail closed as untrusted rather
+    // than authenticate forged revisions.
     let trusted_key = config
         .trusted_keys
         .get(key_id)
+        .filter(|key| !key.is_empty())
         .ok_or_else(|| TopologyReplicationError::UntrustedKeyId(key_id.to_string()))?;
 
     // 6. Signature verification (ADR-66 D4 & T4)

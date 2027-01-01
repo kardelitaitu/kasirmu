@@ -1188,7 +1188,7 @@ fn stale_ledger_does_not_freeze_grace_at_last_sale() {
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
         signed_payload: String::default(),
-        api_key: String::new(),
+        api_key: String::default(),
         updated_at: String::default(),
     };
     let last_sale = (expiry - chrono::Duration::days(1)).to_rfc3339();

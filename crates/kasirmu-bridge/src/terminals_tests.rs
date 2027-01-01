@@ -1846,9 +1846,9 @@ async fn s20a_update_terminal_noop_and_empty_metadata_preserve_identity() {
             id: terminal.id.clone(),
             name: None,
             device_id: None,
-            terminal_secret: Some(String::new()),
+            terminal_secret: Some(String::default()),
             is_active: None,
-            metadata: Some(String::new()),
+            metadata: Some(String::default()),
         },
     )
     .await

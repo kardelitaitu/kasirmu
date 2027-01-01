@@ -113,6 +113,20 @@ describe('matchesTableBill', () => {
     expect(matchesTableBill({ label: '20 · Res: Budi (19:30) [6p]' }, 'Table 20')).toBe(true);
   });
 
+  it('does not claim a hyphen-suffixed table bill for the shorter table name', () => {
+    // A-1 and 2-1 are distinct tables from A and 2 (the extractor already
+    // treats an unspaced hyphen as part of the identifier). The boundary
+    // check only refused a following word character, so '-' let the
+    // shorter name claim the longer table's bill -- Print Bill / seat
+    // reserved guests would then act on the wrong table's money.
+    expect(matchesTableBill({ label: 'Table A-1 (Ana)' }, 'A')).toBe(false);
+    expect(matchesTableBill({ label: 'Table 2-1 (Ana)' }, 'Table 2')).toBe(false);
+    expect(matchesTableBill({ label: 'A-1 \u00b7 Res: Ana (19:30) [2p]' }, 'A')).toBe(false);
+    // The hyphenated table itself, and the spaced-dash customer form, still match.
+    expect(matchesTableBill({ label: 'Table A-1 (Ana)' }, 'A-1')).toBe(true);
+    expect(matchesTableBill({ label: 'Table 2 - Budi' }, 'Table 2')).toBe(true);
+  });
+
   it('matches customer_name if tab label is custom but customer is table-tagged', () => {
     expect(matchesTableBill({ label: 'Bill #101', customer_name: 'Table 2' }, 'Table 2')).toBe(true);
   });

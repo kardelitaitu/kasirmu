@@ -40,8 +40,8 @@ fn make_profile(id: &str, name: &str) -> LocationProfile {
     LocationProfile {
         id: id.to_owned(),
         name: name.to_owned(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".to_owned(),
         timezone: "UTC".to_owned(),
         is_primary: false,

@@ -53,8 +53,16 @@ fn check_os_date_budget(format: &[u8]) -> mlua::Result<()> {
 /// per-call deadline check -- it is looked up fresh per
 /// conversion, so a swap would shed the wrapper -- so the door
 /// budgets the conversion count instead, refusing before the
-/// first conversion runs. Eight objects in one format string is
-/// far beyond receipt-line formatting; more belong in a Lua
+/// first conversion runs. The count is over object conversions,
+/// not only arguments already carrying `__tostring` when the
+/// scan runs: a Lua `__tostring` on an early conversion can
+/// install a host `__tostring` into a metatable shared by later,
+/// initially bare object arguments (the mid-sort `__lt` swap one
+/// step removed), arming every later conversion the scan charged
+/// nothing for. Bare objects in a call with no `__tostring`
+/// conversion at all stay uncharged, because no code runs during
+/// such a call to arm them. Eight objects in one format string
+/// is far beyond receipt-line formatting; more belong in a Lua
 /// loop, where each `tostring` is instruction-counted.
 const MAX_FORMAT_TOSTRING_CONVERSIONS: usize = 8;
 
@@ -191,6 +199,7 @@ fn has_tostring_metamethod(value: &mlua::Value) -> bool {
 /// so delegating stays inside the budgets.
 fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> {
     let mut tostring_conversions = 0usize;
+    let mut object_conversions = 0usize;
     let mut coerced_bytes = 0usize;
     let mut arg_index = 0usize;
     let mut i = 0usize;
@@ -240,12 +249,17 @@ fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> 
         };
         arg_index += 1;
         match specifier {
-            b's' if has_tostring_metamethod(arg) => {
-                tostring_conversions += 1;
-                if tostring_conversions > MAX_FORMAT_TOSTRING_CONVERSIONS {
-                    return Err(mlua::Error::RuntimeError(format!(
-                        "string.format refused: more than {MAX_FORMAT_TOSTRING_CONVERSIONS} __tostring conversions in one call exceeds the sandbox budget; format fewer objects per call"
-                    )));
+            b's' => {
+                if matches!(arg, mlua::Value::Table(_) | mlua::Value::UserData(_)) {
+                    object_conversions += 1;
+                }
+                if has_tostring_metamethod(arg) {
+                    tostring_conversions += 1;
+                    if tostring_conversions > MAX_FORMAT_TOSTRING_CONVERSIONS {
+                        return Err(mlua::Error::RuntimeError(format!(
+                            "string.format refused: more than {MAX_FORMAT_TOSTRING_CONVERSIONS} __tostring conversions in one call exceeds the sandbox budget; format fewer objects per call"
+                        )));
+                    }
                 }
             }
             b'a' | b'A' | b'c' | b'd' | b'e' | b'E' | b'f' | b'g' | b'G' | b'i' | b'o' | b'u'
@@ -259,6 +273,17 @@ fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> 
             }
             _ => {}
         }
+    }
+    // Arming check (see MAX_FORMAT_TOSTRING_CONVERSIONS): once
+    // any conversion in the call can run code, every object
+    // conversion counts, because that code can install a host
+    // `__tostring` on objects the scan saw as bare. Conversions
+    // past an invalid specifier or missing argument never run,
+    // so only the scanned prefix is charged here.
+    if tostring_conversions > 0 && object_conversions > MAX_FORMAT_TOSTRING_CONVERSIONS {
+        return Err(mlua::Error::RuntimeError(format!(
+            "string.format refused: more than {MAX_FORMAT_TOSTRING_CONVERSIONS} object conversions in one call with a __tostring conversion exceeds the sandbox budget; format fewer objects per call"
+        )));
     }
     Ok(())
 }

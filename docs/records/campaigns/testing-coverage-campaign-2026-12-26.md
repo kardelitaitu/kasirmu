@@ -20966,3 +20966,154 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose fr
 Added `get_enabled_features_command_reads_a_fresh_registry` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The registered command now runs through the tablet shell against a fresh migrated database and confirms the empty feature registry response. The focused test passed 1/1.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **30/55 = 54.55%** to **39/55 = 70.91%**, identical denominators and nine newly covered lines. Commit `e3a10a41c` contains the test.
+
+### Round 464 — tablet provisioning refusal command
+
+Added `provision_device_command_refuses_an_invalid_fresh_install_payload` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The tablet command now executes through the provisioning boundary on a fresh migrated database and proves an invalid empty location is refused without relying on native runtime state. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **39/55 = 70.91%** to **50/55 = 90.91%**, identical denominators and eleven newly covered lines. Commit `d2c50157e` contains the test.
+
+### Round 465 — tablet subscription capability command
+
+Added [1m[0m`subscription_capabilities_command_returns_fail_closed_caps_on_a_fresh_db` to `apps/mobile-tauri/src/commands/subscription_tests.rs`. The command-level test mounts `AppState` in a Tauri mock runtime and calls the real tablet `get_subscription_capabilities` door; a fresh database returns the fail-closed `free` tier with `unavailable` state. The focused test passed 1/1.
+
+A clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` rose from **15/66 = 22.73%** to **24/66 = 36.36%**, with identical denominators and nine newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/sub464-before.json` and `/Volumes/External/kasirmu-tmp/sub464-after.json`.
+
+### Round 466 — tablet scale command refusal
+
+Added `scale_commands_reject_an_unknown_session_before_hardware_access` to `apps/mobile-tauri/src/commands/scale_tests.rs`. The test mounts a headless tablet AppState and drives both registered scale commands with a ghost token, proving the session gate returns InvalidSession before hardware access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/scale.rs` rose from **0/22 = 0.00%** to **20/22 = 90.91%**, with identical denominators and twenty newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/scale465-before.json` and `/Volumes/External/kasirmu-tmp/scale465-after.json`.
+
+### Round 467 — tablet daily staff analytics command
+
+Added `owner_views_daily_staff_analytics` to `apps/mobile-tauri/src/commands/analytics_tests.rs`. The test mounts the tablet AppState, authenticates an owner session, calls `get_staff_analytics_daily_scoped`, and verifies the daily row and sale count from the seeded staff sales.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/analytics.rs` rose from **12/33 = 36.36%** to **31/33 = 93.94%**, with identical denominators and nineteen newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/analytics466-before.json` and `/Volumes/External/kasirmu-tmp/analytics466-after.json`.
+
+### Round 468 — tablet ledger session refusal doors
+
+Added the new sibling suite `apps/mobile-tauri/src/commands/ledger_tests.rs` and mounted it from `ledger.rs`. The test drives four registered read doors with an unknown session token and proves each returns InvalidSession before store access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/ledger.rs` rose from **0/169 = 0.00%** to **40/169 = 23.67%**, with identical denominators and forty newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/ledger467-before.json` and `/Volumes/External/kasirmu-tmp/ledger467-after.json`.
+
+### Round 469 — tablet product image session gates
+
+Added `apps/mobile-tauri/src/commands/products_images_tests.rs` and mounted it from `products_images.rs`. The test drives set, clear, and list image commands with an unknown token and proves the session boundary is reached before media access; the set door reports its headless media-root refusal while clear/list return InvalidSession.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/products_images.rs` rose from **0/51 = 0.00%** to **38/51 = 74.51%**, with identical denominators and thirty-eight newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/pi468-before.json` and `/Volumes/External/kasirmu-tmp/pi468-after.json`.
+
+### Round 470 — tablet subscription scoped session gates
+
+Added `subscription_scoped_doors_reject_an_unknown_session` to `apps/mobile-tauri/src/commands/subscription_tests.rs`. The test drives the feature-verdict and both over-quota scoped command doors with a ghost token and proves they fail closed before database access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` rose from **24/66 = 36.36%** to **46/66 = 69.70%**, with identical denominators and twenty-two newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/sub469-before.json` and `/Volumes/External/kasirmu-tmp/sub469-after.json`.
+
+### Round 471 — tablet browser session gate
+
+Added `open_product_images_rejects_an_unknown_session_before_opening_browser` to `apps/mobile-tauri/src/commands/browser_tests.rs`. The command-level test mounts a headless AppState and proves an unknown token is rejected before product lookup or native opener access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/browser.rs` rose from **0/37 = 0.00%** to **8/37 = 21.62%**, with identical denominators and eight newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser470-before.json` and `/Volumes/External/kasirmu-tmp/browser470-after.json`.
+
+### Round 472 — tablet payment gateway session gates
+
+Added `gateway_wrappers_reject_an_unknown_session_before_credential_access` to `apps/mobile-tauri/src/commands/local_payment_tests.rs`. The test drives get, list, set, and delete gateway wrappers with a ghost token and proves all four fail before credential access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/local_payment.rs` rose from **32/89 = 35.96%** to **83/89 = 93.26%**, with identical denominators and fifty-one newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/lp472-before.json` and `/Volumes/External/kasirmu-tmp/lp472-after.json`.
+
+### Round 473 — tablet branding setter round-trip
+
+Added `scoped_colour_and_store_name_round_trip_through_the_store` to `apps/mobile-tauri/src/commands/branding_tests.rs`. The test drives the scoped primary-colour and store-name setters, then reads the scoped DTO back from the store database and verifies both values.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/branding.rs` rose from **66/95 = 69.47%** to **78/95 = 82.11%**, with identical denominators and twelve newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/brand474-before.json` and `/Volumes/External/kasirmu-tmp/brand474-after.json`.
+
+### Round 474 — tablet customer validation adapter
+
+Added `customer_field_adapter_validates_name_email_and_phone` to `apps/mobile-tauri/src/commands/customers_tests.rs`. The test executes the shell adapter directly, proving invalid email and phone values are rejected and a valid name/email/phone triple passes.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/customers.rs` rose from **197/218 = 90.37%** to **201/218 = 92.20%**, with identical denominators and four newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/cust474-before.json` and `/Volumes/External/kasirmu-tmp/cust474-after.json`.
+
+### Round 477 — tablet regional market profile command
+
+Added get_active_market_profile_scoped_returns_the_seeded_default_profile to apps/mobile-tauri/src/commands/regional_tests.rs. The test drives the previously untested scoped command against the provisioned default location and verifies the returned location, USD currency, UTC timezone, and legal entity.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/regional.rs rose from 23/37 = 62.16% to 34/37 = 91.89%, with identical denominators and eleven newly covered lines. Reports: /Volumes/External/kasirmu-tmp/regional477-before.json and /Volumes/External/kasirmu-tmp/regional477-after.json.
+
+### Round 478 — tablet ledger wrapper session gates
+
+Added ledger_write_and_statement_doors_reject_an_unknown_session to apps/mobile-tauri/src/commands/ledger_tests.rs. The test drives the seven previously uncalled ledger write and statement wrappers with a ghost token and verifies each returns InvalidSession before store access.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose from 40/169 = 23.67% to 122/169 = 72.19%, with identical denominators and 82 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/ledger478-before.json and /Volumes/External/kasirmu-tmp/ledger478-after.json.
+
+### Round 480 — tablet workspace empty-keyring fallback
+
+Added resolve_boot_store_with_a_valid_binding_but_no_keyring_secret_falls_back_to_primary to apps/mobile-tauri/src/commands/workspaces_tests.rs. The test exercises a valid binding whose keyring has no secret and verifies boot safely resolves to the primary store.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/workspaces.rs rose from 149/162 = 91.98% to 150/162 = 92.59%, with identical denominators and one newly covered line. Reports: /Volumes/External/kasirmu-tmp/work480-before.json and /Volumes/External/kasirmu-tmp/work480-after.json.
+
+### Round 481 — tablet tax read wrapper gates
+
+Added tax_scoped_read_wrappers_reject_an_unknown_session to apps/mobile-tauri/src/commands/tax_tests.rs. The test drives dependency-count, category-rate, and rounding-mode scoped reads with a ghost token and verifies all three refuse before store access.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 67/118 = 56.78% to 99/118 = 83.90%, with identical denominators and 32 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/tax481-before.json and /Volumes/External/kasirmu-tmp/tax481-after.json.
+
+### Round 482 — tablet completed inventory count refusal
+
+Added updating_a_completed_count_is_refused_as_no_longer_editable to apps/mobile-tauri/src/commands/inventory_counts_tests.rs. The test completes a stock count, then verifies the status command refuses the now-immutable count with the explicit no-longer-editable error.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/inventory_counts.rs rose from 157/172 = 91.28% to 161/172 = 93.60%, with identical denominators and four newly covered lines. Reports: /Volumes/External/kasirmu-tmp/invcounts482-before.json and /Volumes/External/kasirmu-tmp/invcounts482-after.json.
+
+### Round 485 — tablet BridgeError to AppError mapping
+
+Added bridge_error_variants_map_to_the_tablet_wire_shapes to apps/mobile-tauri/src/commands/authz_tests.rs. The test pins Core, Invalid, PermissionDenied, InvalidSession, and Internal bridge errors at the tablet AppError boundary.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 13/82 = 15.85% to 23/82 = 28.05%, with identical denominators and ten newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz485-before.json and /Volumes/External/kasirmu-tmp/authz485-after.json.
+
+### Round 486 — tablet authz scope and fallback helpers
+
+Added focused tests for the scope-aware permission helper and BridgeError fallback/hardware mapping in apps/mobile-tauri/src/commands/authz_tests.rs. The tests pin global-assignment permission behavior and preserve hardware errors while degrading topology validation to Internal.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 23/82 = 28.05% to 37/82 = 45.12%, with identical denominators and fourteen newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz486-before.json and /Volumes/External/kasirmu-tmp/authz486-after.json.
+
+### Round 487 — tablet authz session and resource gates
+
+Added session_and_resource_helpers_apply_permission_and_resource_gates to apps/mobile-tauri/src/commands/authz_tests.rs. The test covers session permission success and denial, then exercises the hierarchical resource gate for an organization scope.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 37/82 = 45.12% to 72/82 = 87.80%, with identical denominators and 35 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz487-before.json and /Volumes/External/kasirmu-tmp/authz487-after.json.
+
+### Round 488 — tablet authz database failure mapping
+
+Added gate_database_failures_map_to_core_errors to apps/mobile-tauri/src/commands/authz_tests.rs. The test drops the roles table and verifies a database failure remains a typed Core error through the authorization helper.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 72/82 = 87.80% to 73/82 = 89.02%, with identical denominators and one newly covered line. Reports: /Volumes/External/kasirmu-tmp/authz488-before.json and /Volumes/External/kasirmu-tmp/authz488-after.json. The remaining dark lines are the native AppHandle event sink boundary.
+
+### Round 489 — tablet ledger period and reversal gates
+
+Extended ledger_write_and_statement_doors_reject_an_unknown_session in apps/mobile-tauri/src/commands/ledger_tests.rs to cover reverse-journal, close-period, and reopen-period wrappers with a ghost token.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose from 122/169 = 72.19% to 155/169 = 91.72%, with identical denominators and 33 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/ledger489-before.json and /Volumes/External/kasirmu-tmp/ledger489-after.json.
+
+### Round 491 — tablet tax category setter gate
+
+Extended tax_scoped_read_wrappers_reject_an_unknown_session in apps/mobile-tauri/src/commands/tax_tests.rs to cover the category tax-rate setter with a ghost token.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 99/118 = 83.90% to 110/118 = 93.22%, with identical denominators and eleven newly covered lines. Reports: /Volumes/External/kasirmu-tmp/tax491-before.json and /Volumes/External/kasirmu-tmp/tax491-after.json.
+
+### Round 494 — tablet staff read wrapper gates
+
+Added staff_read_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The test drives staff, role, permission-key, and trash read wrappers with a ghost token.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from 42/192 = 21.88% to 72/192 = 37.50%, with identical denominators and 30 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/staff494-before.json and /Volumes/External/kasirmu-tmp/staff494-after.json.
+
+### Round 495 — tablet staff grants JSON helper
+
+Added grants_json_encodes_permission_keys_for_role_authoring to apps/mobile-tauri/src/commands/staff_tests.rs. The test pins the shim’s permission-key serialization used by role create/update wrappers.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from 72/192 = 37.50% to 75/192 = 39.06%, with identical denominators and three newly covered lines. Reports: /Volumes/External/kasirmu-tmp/staff495-before.json and /Volumes/External/kasirmu-tmp/staff495-after.json.
+
+
+## Round 496 — staff write wrapper gates
+
+Added staff_write_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The ghost token exercises create_role_scoped, update_role_scoped, delete_role_scoped, list_role_holders_scoped, delete_staff_scoped, restore_staff_scoped, restore_role_scoped, and list_role_trash_scoped; every wrapper rejects with InvalidSession before store access.
+
+Focused test: 1 passed. A valid same-filter llvm-cov pair kept the 192-line denominator and raised apps/mobile-tauri/src/commands/staff.rs from 75/192 (39.06%) to 164/192 (85.42%), closing 89 lines with no denominator drift. Reports: /Volumes/External/kasirmu-tmp/staff496-before.json and /Volumes/External/kasirmu-tmp/staff496-after.json.

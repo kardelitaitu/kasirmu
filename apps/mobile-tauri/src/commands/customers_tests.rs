@@ -429,6 +429,41 @@ fn seed_customer_in_store(store_db: &rusqlite::Connection, id: &str, name: &str)
         .unwrap();
 }
 
+#[test]
+fn customer_field_adapter_validates_name_email_and_phone() {
+    assert!(matches!(
+        validate_customer_fields("Alice", Some("not-an-email"), Some("+1-555-0102")),
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        validate_customer_fields("Alice", Some("alice@example.com"), Some("not-a-phone")),
+        Err(AppError::Invalid(_))
+    ));
+    validate_customer_fields("Alice", Some("alice@example.com"), Some("+1-555-0102"))
+        .expect("valid customer fields pass the shell adapter");
+}
+
+#[test]
+fn control_bearing_customer_name_is_refused_at_the_door() {
+    // The name is stored (trimmed) and then displayed, searched,
+    // exported and synced verbatim; email/phone already refuse
+    // control characters as header/terminal-unsafe, and the name was
+    // the remaining field in this validator that let them land.
+    for name in ["Alice\u{1b}[31m", "Alice\u{7}", "Alice\tBob", "Alice\nBob"] {
+        assert!(
+            matches!(
+                validate_customer_fields(name, None, None),
+                Err(AppError::Invalid(_))
+            ),
+            "control-bearing name {name:?} must refuse"
+        );
+    }
+    // Paste padding stays tolerated: the stored spelling is the
+    // trimmed one, so edge whitespace (tab included) is not garble.
+    validate_customer_fields(" \tAlice Bob\n", None, None)
+        .expect("padded clean name passes; it is stored trimmed");
+}
+
 #[tokio::test]
 async fn search_customers_scoped_rejects_invalid_session() {
     let app = tauri::test::mock_builder()

@@ -124,7 +124,9 @@ arrays through JSON `invoke` would violate rule 1 on the very path that
 mandates against it):
 
 1. **Sniff, don't trust:** validate magic bytes (WebP `RIFF….WEBP`, JPEG
-   `FFD8FF`, PNG `89504E47`) — extension is ignored.
+   `FFD8FF`, PNG `89504E47`) — extension is ignored. Trailing non-whitespace
+   payload after the image end (structural walk, every format) refuses at
+   the media decode door.
 2. **Caps:** ≤ 5 MB raw input, decoded dimensions ≤ 4096² (denial-of-heap
    guard — `image` crate `ImageReader::with_guessed_format().limits()`).
 3. **Transcode & resize:** decode via the `image` crate (webp feature —
@@ -210,7 +212,7 @@ mandates against it):
   file type cannot be read, or a referenced cached file that cannot be read (metadata/open/read
   error other than NotFound) — the whole cycle aborts with a warning and retries next cycle,
   downloading and evicting nothing on partial proof of presence; only NotFound counts as an empty
-  cache. The seed scan is all-or-nothing the same way: a mid-scan entry error, or a hash-named file whose metadata or mtime cannot be read (other than proven absent), applies nothing — no seeding and no seed-time eviction on a subset — warns, and retries next cycle; only proven-foreign entries (non-hash names, non-regular files) and vanished files are skipped in a complete scan. A cached file with a readable pre-epoch mtime ranks oldest in the seed LRU (clamped to 0) and counts toward the budget. Unreadable is not corrupt: such a file is left in place, never deleted as poisoned. A failed eviction delete (seed-time or cycle-end, other than NotFound) likewise keeps the victim tracked at its LRU rank with a warning, so its bytes stay counted and the next eviction retries it first instead of leaking outside the budget. The cycle's store reads fail the same way: a failed sync-config or referenced-images read warns and sits the cycle out for retry — only a genuinely absent config is the quiet no-op, and an actually-read empty catalog stays empty. Only a
+  cache. The seed scan is all-or-nothing the same way: a mid-scan entry error, or a hash-named file whose metadata or mtime cannot be read (other than proven absent), applies nothing — no seeding and no seed-time eviction on a subset — warns, and retries next cycle; only proven-foreign entries (non-hash names, non-regular files) and vanished files are skipped in a complete scan. A cached file with a readable pre-epoch mtime ranks oldest in the seed LRU (clamped to 0) and counts toward the budget. Unreadable is not corrupt: such a file is left in place, never deleted as poisoned. A failed eviction delete (seed-time or cycle-end, other than NotFound) likewise keeps the victim tracked at its LRU rank with a warning, so its bytes stay counted and the next eviction retries it first instead of leaking outside the budget. The cycle's store reads fail the same way: housekeeping is local and gated only on the referenced-images read: a failed referenced-images read warns and aborts the cycle (failure is never read as an empty catalog), while an absent config (sync disabled/unconfigured), a failed config read, an unusable config, or no timed HTTP client only disables downloads — LRU seeding and budget eviction still run, protecting referenced hashes, and an actually-read empty catalog still evicts over-budget orphans rather than sitting out. Only a
   file proven not to verify — absent, non-regular, out of the size cap, or failing hash/WebP
   verification — is removed and re-downloaded. Offline-first holds: missing image degrades to the
   existing colored-initial tile. POS tiles only ever need slot 1; the

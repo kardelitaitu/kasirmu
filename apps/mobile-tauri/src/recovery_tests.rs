@@ -634,3 +634,84 @@ fn refuses_a_symlinked_candidate_carrying_an_unpinned_wal_sidecar() {
         "the live database must be byte-identical after the refusal"
     );
 }
+
+/// The hash pin binds only the candidate's main file, but a `-journal`
+/// rollback-journal sidecar means the candidate is not a single
+/// self-contained file: a writer is mid-transaction on it, or a crash
+/// left it torn with the pre-transaction pages only in the journal.
+/// Read-only opens then either ignore the journal, fail with a bare
+/// "attempt to write a readonly database" that reads as corruption, or
+/// read the rolled-back view the pin never covered — and a writer that
+/// commits between the pin check and the staged copy promotes a
+/// database nobody confirmed. Like the `-wal` twin, a candidate
+/// carrying a non-empty journal must refuse until the transaction
+/// finishes or rolls back and the restore is re-prepared.
+#[test]
+fn refuses_a_candidate_carrying_an_unpinned_journal_sidecar() {
+    let dir = scratch("journal_sidecar");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    // Post-prepare writer mid-transaction in rollback-journal mode: the
+    // journal beside the candidate is the only record of the pages the
+    // transaction is replacing.
+    let journal_conn = Connection::open(&candidate).expect("open candidate");
+    journal_conn
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE; \
+             INSERT INTO settings (key, value) VALUES ('restore.journal_probe', 'unconfirmed');",
+        )
+        .expect("open uncommitted transaction on candidate");
+    let journal = with_suffix(&candidate, "-journal");
+    assert!(
+        std::fs::metadata(&journal).map(|m| m.len()).unwrap_or(0) > 0,
+        "fixture must carry a non-empty journal sidecar"
+    );
+
+    let outcome = consume_pending_restore(&db);
+    drop(journal_conn); // skipcq: RS-E1011 -- rusqlite Connection is not Copy; early drop closes the mid-transaction writer
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("-journal"),
+            "refusal must name the journal sidecar, got: {reason}"
+        ),
+        other => panic!("expected Refused for an unpinned journal, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}
+
+/// The journal refusal is about content the pin does not cover, not
+/// about sidecar filenames: an empty `-journal` holds no pages to roll
+/// back, and a stray `-shm` without a `-wal` is only a wal index
+/// SQLite rebuilds, so neither changes the database the pin proves.
+/// Refusing either would wedge a valid restore on inert debris.
+#[test]
+fn an_empty_journal_and_stray_shm_do_not_refuse_a_pinned_candidate() {
+    let dir = scratch("empty_journal_shm");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    std::fs::write(with_suffix(&candidate, "-journal"), b"").expect("write empty journal");
+    std::fs::write(with_suffix(&candidate, "-shm"), vec![0u8; 32 * 1024]).expect("write stray shm");
+    write_request(&db, &candidate);
+
+    assert!(
+        matches!(consume_pending_restore(&db), Outcome::Restored { .. }),
+        "inert sidecar debris must not refuse a hash-pinned candidate"
+    );
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+}

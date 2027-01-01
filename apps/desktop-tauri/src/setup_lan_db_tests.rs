@@ -602,8 +602,8 @@ fn an_unparseable_frame_is_rebroadcast_and_announces_nothing() {
 fn a_table_claim_is_rebroadcast_only_when_it_is_plausible() {
     let probe = UplinkProbe::new();
     let implausible = TableSyncEvent::ClaimRequested(TableClaimRequested {
-        table_id: String::new(),
-        requester_terminal_id: String::new(),
+        table_id: String::default(),
+        requester_terminal_id: String::default(),
         requested_at: "whenever".to_string(),
     });
     probe.run(&serde_json::to_string(&implausible).expect("wire form"));
@@ -634,9 +634,9 @@ fn a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open() {
         stations: Vec::new(),
         display_number: None,
         table_number: None,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: Vec::new(),
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: now(),
     });
@@ -666,9 +666,9 @@ fn a_kds_frame_with_an_open_store_rebuilds_the_snapshot_without_announcing() {
         stations: Vec::new(),
         display_number: None,
         table_number: None,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: Vec::new(),
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: now(),
     });
@@ -812,7 +812,7 @@ fn a_remote_table_status_is_applied_and_announced_once() {
                 height: 80.0,
                 status: "available".to_string(),
                 active_sale_id: None,
-                section: String::new(),
+                section: String::default(),
                 active: true,
                 sort_order: 0,
                 created_at: now(),
@@ -882,7 +882,7 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
                 height: 80.0,
                 status: "occupied".to_string(),
                 active_sale_id: None,
-                section: String::new(),
+                section: String::default(),
                 active: true,
                 sort_order: 1,
                 created_at: now(),

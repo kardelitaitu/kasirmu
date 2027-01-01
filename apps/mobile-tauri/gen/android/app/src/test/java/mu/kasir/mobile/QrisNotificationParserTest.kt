@@ -662,7 +662,14 @@ class QrisNotificationParserTest {
             "id.dana" to "Anda melakukan pembayaran QRIS Rp 50.000 berhasil",
             "id.dana" to "Kamu baru saja membayar Rp 50.000, pembayaran berhasil",
             "com.bca" to "Anda sudah mentransfer Rp 50.000, transaksi berhasil",
-            "id.dana" to "Kamu sudah berhasil mengirim Rp 50.000, pembayaran berhasil"
+            "id.dana" to "Kamu sudah berhasil mengirim Rp 50.000, pembayaran berhasil",
+            // "baru" without "saja" is the same just-paid auxiliary,
+            // and a three-auxiliary English chain ("have just
+            // successfully paid") is the same owner-paid form: both
+            // evaded the subject pattern and read as money arriving.
+            "id.dana" to "Kamu baru membayar Rp 50.000 via QRIS",
+            "com.bca" to "Anda baru bayar Rp 50.000, pembayaran berhasil",
+            "id.dana" to "You have just successfully paid Rp 50.000 via QRIS"
         )) {
             assertNull(QrisNotificationParser.parse(
                 packageName = pkg,
@@ -678,7 +685,9 @@ class QrisNotificationParserTest {
             "BUDI membayar Rp 50.000, dana masuk diterima",
             "Anda menerima pembayaran Rp 50.000 berhasil",
             "Saldo masuk Rp 50.000, anda sudah menerima pembayaran",
-            "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu"
+            "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu",
+            "Anda baru menerima pembayaran Rp 50.000 berhasil",
+            "You have just successfully received Rp 50.000 via QRIS payment"
         )) {
             val incoming = QrisNotificationParser.parse(
                 packageName = "id.dana",
@@ -1641,7 +1650,53 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(text, settled)
-            assertEquals(text, 50000L, settled!!.amountMinor)
+            assertEquals(text, 50000L, requireNotNull(settled) { text }.amountMinor)
+        }
+    }
+
+    // The outgoing-direction window must span the date, time and
+    // reference number bank texts put between the verb and the
+    // destination: at the old 80-character bound this long form
+    // evaded the refusal, matched only the pembayaran/berhasil
+    // payment keywords, and read money the owner paid a merchant
+    // as money arriving -- auto-confirming a pending sale of that
+    // amount. The settled long form naming the owner account as
+    // destination, and a destination in the next sentence, still
+    // parse: widening the window only widens refusal within the
+    // clause, never acceptance.
+    @Test
+    fun outgoingDestinationBeyondShortWindowStillRefuses() {
+        for (text in listOf(
+            "Pembayaran QRIS sebesar Rp 50.000 pada 01/01/2027 " +
+                "pukul 13.00 dengan nomor referensi 123456789012 " +
+                "ke TOKO MAJU berhasil",
+            "Transfer Rp 1.500.000 pada 01 Januari 2027 pukul " +
+                "13:00:45 WIB dari rekening 1234567890 dengan " +
+                "nomor referensi FT27001123456789 ke BUDI " +
+                "SANTOSO berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 diterima dari BUDI pada " +
+                "01/01/2027 pukul 13.00 dengan nomor referensi " +
+                "123456789012, dana masuk ke rekening anda",
+            "Pembayaran QRIS Rp 50.000 diterima dari BUDI. " +
+                "Dana diteruskan ke BUDI untuk belanja."
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, requireNotNull(settled) { text }.amountMinor)
         }
     }
 

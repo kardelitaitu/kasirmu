@@ -961,7 +961,7 @@ fn slice22d_capacity_cap_closes_excess_and_wait_survives() {
         )
         .as_bytes(),
     );
-    let mut buf = String::new();
+    let mut buf = String::default();
     let _ = excess.read_to_string(&mut buf);
     assert!(
         !buf.contains("200"),
@@ -1121,7 +1121,7 @@ fn slice22d_serve_and_write_response_doors() {
             Duration::from_secs(5),
             EXPECTED_STATE,
         );
-        let mut response = String::new();
+        let mut response = String::default();
         let _ = client.read_to_string(&mut response);
         (outcome, response)
     }
@@ -2057,7 +2057,7 @@ fn s30a_serve_preparation_faults_answer_nothing() {
             ),
         };
         assert_eq!(outcome, None, "{fault}: a preparation fault ends nothing");
-        let mut response = String::new();
+        let mut response = String::default();
         let _ = peer.read_to_string(&mut response);
         assert!(
             response.is_empty(),
@@ -2284,11 +2284,11 @@ fn s31a_wait_setup_fault_refuses_even_with_a_callback_queued() {
                 )
                 .as_bytes(),
             );
-            let mut response = String::new();
+            let mut response = String::default();
             let _ = stream.read_to_string(&mut response);
             response
         } else {
-            String::new()
+            String::default()
         }
     });
 
@@ -2315,7 +2315,7 @@ fn s31a_wait_setup_fault_refuses_even_with_a_callback_queued() {
         "the setup fault refuses promptly, not at the deadline"
     );
     // Neither the queued callback nor the retry was served a page.
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = peer.read_to_string(&mut response);
     assert!(
         !response.contains("200 OK"),

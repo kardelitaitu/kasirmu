@@ -965,6 +965,70 @@ async fn audit_retention_tick_survives_a_poisoned_store_lock() {
 }
 
 #[tokio::test]
+async fn audit_retention_tick_sweeps_stores_when_the_global_sweep_fails() {
+    // The global database and each open store fail independently: a
+    // global sweep that errors (a corrupt page, a constraint the
+    // delete trips) must not block the per-store purges, or every
+    // store would retain audit rows past the tier schedule for as
+    // long as the global delete stays broken. The abort trigger
+    // fails only the DELETE: reads still work, so the tier resolves
+    // from the subscription row exactly as in production. (Dropping
+    // the table instead would also break the ledger-time read the
+    // tier resolution depends on, and skipping that tick is the
+    // deliberate fail-closed answer, not this one.)
+    let db = tokio::sync::Mutex::new(provisioned_db());
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["a-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired global audit row");
+        conn.execute_batch(
+            "CREATE TRIGGER audit_delete_aborts BEFORE DELETE ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'delete blocked'); END;",
+        )
+        .expect("arm the failing global delete");
+    }
+    let (manager, _dir) = daemon_store_manager("audit-tick-global-broken");
+    let store_conn = manager.open_store("store-audit").expect("open a store");
+    {
+        let conn = store_conn.lock().expect("lock the store");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["s-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired store audit row");
+    }
+
+    let (global, stores) = audit_retention_tick(&db, &manager, NOW)
+        .await
+        .expect("a trusted tier sweeps");
+    assert_eq!(global, 0, "the broken global table deletes nothing");
+    assert_eq!(
+        stores, 1,
+        "the store purge must not be blocked by the global failure"
+    );
+
+    {
+        let conn = store_conn.lock().expect("lock the store");
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(remaining, 0, "the store audit row was purged on schedule");
+    }
+
+    let conn = db.lock().await;
+    let global_remaining: i64 = conn
+        .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(
+        global_remaining, 1,
+        "the failed global delete left its row for the next tick"
+    );
+}
+
+#[tokio::test]
 async fn audit_chain_verify_tick_reports_what_it_actually_checked() {
     // An empty install: nothing to check and nothing broken.
     let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());

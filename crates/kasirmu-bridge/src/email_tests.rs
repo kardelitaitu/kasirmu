@@ -42,13 +42,13 @@ async fn seed_test_report(tb: &TestBridge, recipients: Vec<String>) -> String {
             host: "127.0.0.1".into(),
             port: 2525,
             from: "sender@example.com".into(),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
     store
         .save_report_schedule(&kasirmu_core::export::ReportScheduleConfig {
             recipients,
-            ..Default::default()
+            ..kasirmu_core::export::ReportScheduleConfig::default()
         })
         .unwrap();
     token
@@ -218,7 +218,7 @@ async fn low15_seed_report(
     store
         .save_report_schedule(&kasirmu_core::export::ReportScheduleConfig {
             recipients,
-            ..Default::default()
+            ..kasirmu_core::export::ReportScheduleConfig::default()
         })
         .unwrap();
     kasirmu_core::Settings::set(&conn, "store.name", "Low15 Store").unwrap();
@@ -232,7 +232,7 @@ fn low15_smtp(port: u16, from: &str) -> kasirmu_core::export::email_report::Smtp
         from: from.into(),
         // Plaintext loopback stub: the config default is TLS-on.
         use_tls: false,
-        ..Default::default()
+        ..kasirmu_core::export::email_report::SmtpConfig::default()
     }
 }
 
@@ -380,7 +380,7 @@ fn low15_serve_smtp(
         return;
     }
     let mut current = Low15CapturedMail::default();
-    let mut line = String::new();
+    let mut line = String::default();
     loop {
         line.clear();
         match reader.read_line(&mut line) {
@@ -408,9 +408,9 @@ fn low15_serve_smtp(
             if !reply("354 End data with <CR><LF>.<CR><LF>\r\n") {
                 return;
             }
-            let mut data = String::new();
+            let mut data = String::default();
             loop {
-                let mut data_line = String::new();
+                let mut data_line = String::default();
                 match reader.read_line(&mut data_line) {
                     Ok(0) | Err(_) => return,
                     Ok(_) => {}
@@ -700,7 +700,7 @@ async fn s33a_save_schedule_write_fault_preserves_stored_schedule() {
     let weekly = kasirmu_core::export::ReportScheduleConfig {
         enabled: true,
         cadence: "weekly".into(),
-        ..Default::default()
+        ..kasirmu_core::export::ReportScheduleConfig::default()
     };
     save_report_schedule(&ctx, &token, weekly.clone())
         .await

@@ -998,6 +998,14 @@ func paddleCaptureRevenue(app core.App, ev paddleEvent) {
 	if txn.Status != "completed" {
 		return
 	}
+	// Totals are minor units of currency_code (Paddle localizes
+	// pricing); only USD may book as USD cents. A non-USD or
+	// currency-less transaction records nothing and does not
+	// consume the event_id dedup key.
+	if cur := strings.ToUpper(strings.TrimSpace(txn.CurrencyCode)); cur != "USD" {
+		log.Printf("paddle revenue: refusing non-USD currency %q for transaction=%s event=%s", cur, txn.ID, ev.EventID)
+		return
+	}
 	// Resolve the buyer email (custom_data > customer entity).
 	email := ""
 	if e := strings.TrimSpace(strings.ToLower(txn.CustomData["email"])); e != "" {
@@ -1042,6 +1050,10 @@ func paddleCaptureAdjustment(app core.App, ev paddleEvent, kind string) {
 	txn, err := parsePaddleTransaction(ev)
 	if err != nil {
 		log.Printf("paddle adjustment: failed to parse transaction: %v", err)
+		return
+	}
+	if cur := strings.ToUpper(strings.TrimSpace(txn.CurrencyCode)); cur != "USD" {
+		log.Printf("paddle adjustment: refusing non-USD currency %q for transaction=%s event=%s", cur, txn.ID, ev.EventID)
 		return
 	}
 	// Resolve the buyer email (custom_data > customer entity).

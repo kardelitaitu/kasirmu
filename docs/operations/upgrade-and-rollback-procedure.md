@@ -53,11 +53,11 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
 ### Step 1: Pre-Upgrade State & Database Snapshot
 1. Locate the active store database:
    - **Windows Desktop:** `%APPDATA%\mu.kasir.app\kasir.db` (or custom path set via `--db`) —
-     resolved by `apps/desktop-tauri/src/state.rs:1198` (`resolve_db_path` =
+     resolved by `apps/desktop-tauri/src/state.rs:1295` (`resolve_db_path` =
      Tauri `app_data_dir()` + `kasir.db`; `app_data_dir()` is `data_dir()`, which on
      Windows is the ROAMING AppData folder). The one directory migration is from the
      pre-identifier-change `%APPDATA%\com.ozpos.app\oz-pos.db`, copied to the new
-     location on first boot when the new database is absent (in `prepare_db_path`, called by `resolve_db_path`).
+     location on first boot when the new database is absent (in `prepare_db_path`, called by `resolve_db_path`). A non-directory app-data path, or a non-regular legacy `oz-pos.db` while `kasir.db` is absent, refuses by name before any copy — fix the path shape rather than retrying the boot.
    - **Android Tablet:** `/data/user/0/mu.kasir.mobile/kasir.db` (Tauri `app_data_dir()`
      resolves to Android's `getDataDir`, which is the package directory itself, not
      its `files/` child).
@@ -202,7 +202,7 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
      candidate's carried store name exactly, including any surrounding
      whitespace — it is never trimmed before comparison; blank means
      none recorded and skips the check.
-     On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`), creates `<db>.pre-restore.db` as a safety net, swaps the candidate in place, and archives the request as `<db>.restore-request.json.done`.
+     On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`); on desktop it then archives the request (`.restore-request.json.done`, or a unique `.done-<pid>-<nanos>` sibling) **before** creating `<db>.pre-restore.db` and swapping the candidate in, refusing without swapping if the request cannot be retired.
 3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
    lock held on an open handle, so the kernel releases it when the process exits and a lock
    file left by an interrupted boot is inert. Do not delete it to "unblock" a restore: a

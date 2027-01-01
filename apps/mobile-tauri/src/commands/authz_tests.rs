@@ -83,6 +83,125 @@ fn inactive_user_is_denied_even_with_granted_permission() {
 }
 
 #[test]
+fn bridge_error_variants_map_to_the_tablet_wire_shapes() {
+    let core = kasirmu_bridge::error::BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Validation,
+        message: "bad".into(),
+    };
+    assert!(
+        matches!(AppError::from(core), AppError::Core { sub_kind: kasirmu_core::CoreErrorKind::Validation, message } if message == "bad")
+    );
+    assert!(
+        matches!(AppError::from(kasirmu_bridge::error::BridgeError::Invalid("x".into())), AppError::Invalid(message) if message == "x")
+    );
+    assert!(
+        matches!(AppError::from(kasirmu_bridge::error::BridgeError::PermissionDenied("x".into())), AppError::PermissionDenied(message) if message == "x")
+    );
+    assert!(matches!(
+        AppError::from(kasirmu_bridge::error::BridgeError::InvalidSession),
+        AppError::InvalidSession
+    ));
+    assert!(
+        matches!(AppError::from(kasirmu_bridge::error::BridgeError::Internal("x".into())), AppError::Internal(message) if message == "x")
+    );
+}
+
+#[test]
+fn scoped_permission_helper_accepts_a_global_assignment_and_denies_unknown_grants() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    assert!(
+        require_permission_for_user_scoped(
+            &store,
+            "user-cashier",
+            permissions::LOYALTY_VIEW,
+            Some("store-a"),
+            Some("pos"),
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        require_permission_for_user_scoped(
+            &store,
+            "user-cashier",
+            permissions::LOYALTY_MANAGE,
+            Some("store-a"),
+            Some("pos"),
+        ),
+        Err(AppError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn unmapped_bridge_errors_degrade_to_internal_without_losing_hardware_shape() {
+    let hardware = kasirmu_bridge::error::BridgeError::Hardware {
+        sub_kind: kasirmu_hal::HalErrorKind::NotFound,
+        message: "scanner missing".into(),
+    };
+    assert!(
+        matches!(AppError::from(hardware), AppError::Hardware { sub_kind: kasirmu_hal::HalErrorKind::NotFound, message } if message == "scanner missing")
+    );
+    let topology = kasirmu_bridge::error::BridgeError::TopologyValidation {
+        code: "bad-node".into(),
+        node_id: None,
+        wire_id: None,
+        port_id: None,
+        message: "invalid topology".into(),
+    };
+    assert!(
+        matches!(AppError::from(topology), AppError::Internal(message) if message.contains("invalid topology"))
+    );
+}
+
+#[tokio::test]
+async fn session_and_resource_helpers_apply_permission_and_resource_gates() {
+    let state = AppState::for_test_with_conn(seeded_store());
+    let session = SessionContext::new(
+        "user-cashier".into(),
+        "role-lite".into(),
+        "terminal-1".into(),
+        "store-a".into(),
+        "instance-1".into(),
+        "pos".into(),
+        None,
+        0,
+    );
+    assert!(
+        require_permission_for_session(&state, &session, permissions::LOYALTY_VIEW)
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        require_permission_for_session(&state, &session, permissions::LOYALTY_MANAGE).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        require_permission_for_session_resource(
+            &state,
+            &session,
+            permissions::LOYALTY_VIEW,
+            ScopeType::Organization,
+            "org-1",
+        )
+        .await
+        .is_ok()
+    );
+}
+
+#[test]
+fn gate_database_failures_map_to_core_errors() {
+    let conn = seeded_store();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE roles;")
+        .unwrap();
+    let store = Store::new(&conn);
+    let result = require_permission_for_user(&store, "user-cashier", permissions::LOYALTY_VIEW);
+    assert!(
+        matches!(result, Err(AppError::Core { .. })),
+        "database failure must remain a Core error: {result:?}"
+    );
+}
+
+#[test]
 fn owner_role_grants_loyalty_management() {
     let conn = seeded_store();
     conn.execute(

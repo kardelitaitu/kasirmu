@@ -798,6 +798,19 @@ impl PgSyncDaemon {
                                         cursor = ?pull_cursor,
                                         "pg sync daemon: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"
                                     );
+                                    // HTTP-daemon parity: stopping alone
+                                    // reported a clean cycle while every
+                                    // later tick re-pulled this page and
+                                    // rows beyond it never arrived. The
+                                    // page applied and its anchor/cursor
+                                    // persisted above; an earlier anchor
+                                    // error keeps precedence.
+                                    if sync_error.is_none() {
+                                        sync_error = Some(
+                                            "pull page returned a non-advancing cursor; refusing to report a clean cycle while the pull cannot advance"
+                                                .into(),
+                                        );
+                                    }
                                     break;
                                 }
                             }

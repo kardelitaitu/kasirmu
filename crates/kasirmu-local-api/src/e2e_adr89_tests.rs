@@ -317,7 +317,7 @@ impl Fixture {
                 None,
                 &kasirmu_core::db::CreateProductAttributes {
                     cost_minor: 777_001,
-                    ..Default::default()
+                    ..kasirmu_core::db::CreateProductAttributes::default()
                 },
             )
             .unwrap()

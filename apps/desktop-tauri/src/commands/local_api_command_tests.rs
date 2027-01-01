@@ -15,7 +15,7 @@ use tauri::Manager as _;
 /// and must neither overwrite nor consume each other's injection.
 static FAIL_NEXT_START_PORTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<u16>>,
-> = std::sync::LazyLock::new(Default::default);
+> = std::sync::LazyLock::new(std::sync::Mutex::default);
 
 fn arm_fail_next_start(port: u16) {
     FAIL_NEXT_START_PORTS.lock().unwrap().insert(port);
@@ -841,7 +841,7 @@ async fn set_store_to_serving_store_aligns_persisted_without_restart() {
     let db = state.db.lock().await;
     assert_eq!(
         kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
-        Some(String::new()),
+        Some(String::default()),
         "persisted store must align to the serving store"
     );
 }

@@ -778,3 +778,119 @@ fn map_products_to_dtos_refuses_duplicate_barcode_identity() {
     assert_eq!(dtos.len(), 2);
     assert!(dtos.iter().all(|d| d.barcode.is_none()));
 }
+
+/// Stored-name twin of the price/cost refusals above: every
+/// producer door (create, update, snapshot sync-apply, PG create)
+/// refuses a blank product name and caps it at 255 chars, but
+/// `products.name` is unconstrained TEXT with no CHECK, so a
+/// restored/imported row (or a caller-constructed input) can
+/// still carry either shape. Forwarding a blank name puts a
+/// sellable but unidentifiable tile/receipt line on the wire
+/// (the wrong item, price, and stock can be rung up under it);
+/// an overlong name breaks the receipt/grid layout every
+/// producer already bounds. Refuse by field name on both
+/// mapping paths; the 255-char boundary (chars, not bytes,
+/// like the write doors) stays legitimate.
+#[test]
+fn map_dto_refuses_a_blank_or_overlong_product_name() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["", "   ", "\t"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.name = bad.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a blank product name must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "the refusal must be a typed Validation naming name, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a blank name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "the batch refusal must name name, got: {err:?}"
+        );
+    }
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "\u{00E9}".repeat(256);
+    let err = map_pwd_to_dto(&store, Some(pwd))
+        .expect_err("an overlong product name must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+        "the refusal must be a typed Validation naming name, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "\u{00E9}".repeat(255);
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a 255-char name must still map");
+    assert_eq!(dto.name.chars().count(), 255);
+}
+
+/// Duplicate tax-assignment laundering through the DTO mappers:
+/// `product_taxes` carries `PRIMARY KEY (product_sku, tax_rate_id)`,
+/// so an intact table cannot assign one rate to a product twice,
+/// but a restored/imported table rebuilt without the PK can. The
+/// sale-tax resolver (`resolve_best_tax_rates_for_sku_at`) pushes
+/// one resolved rate per junction row and `compute_sale_tax` sums
+/// every rate, so a duplicated assignment charges that tax twice.
+/// The catalog DTO is the door the operator loads before selling:
+/// forwarding the duplicate verbatim lets the double-taxed catalog
+/// reach the till unremarked. Refuse by field name on both mapping
+/// paths, same fail-closed shape as the duplicate-identity and
+/// image-slot guards; distinct assigned rates stay legitimate.
+#[test]
+fn map_dto_refuses_a_duplicate_tax_rate_assignment() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch(
+        "INSERT INTO tax_rates (id, name, rate_bps) VALUES
+            ('r-vat', 'VAT', 1100), ('r-city', 'City', 500);
+         DROP TABLE product_taxes;
+         CREATE TABLE product_taxes (
+            product_sku TEXT NOT NULL,
+            tax_rate_id TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT '2025-01-01T00:00:00.000Z'
+         );
+         INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES
+            ('LATTE', 'r-vat'), ('LATTE', 'r-vat');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a duplicated tax assignment must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "tax_rate_ids"),
+        "the refusal must be a typed Validation naming tax_rate_ids, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse a duplicated tax assignment too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "tax_rate_ids"),
+        "the batch refusal must name tax_rate_ids, got: {err:?}"
+    );
+
+    // Distinct assigned rates stay legitimate and map verbatim.
+    conn.execute_batch(
+        "DELETE FROM product_taxes;
+         INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES
+            ('LATTE', 'r-vat'), ('LATTE', 'r-city');",
+    )
+    .unwrap();
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("distinct tax assignments must still map");
+    let mut tax_rate_ids = dto.tax_rate_ids.clone();
+    tax_rate_ids.sort();
+    assert_eq!(
+        tax_rate_ids,
+        vec!["r-city".to_string(), "r-vat".to_string()]
+    );
+}

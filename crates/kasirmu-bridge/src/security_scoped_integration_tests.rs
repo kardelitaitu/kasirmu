@@ -202,8 +202,8 @@ async fn categories_scoped_denies_staff_without_permission() {
         &categories::CreateCategoryArgs {
             id: "test".into(),
             name: "Test".into(),
-            colour: String::new(),
-            icon: String::new(),
+            colour: String::default(),
+            icon: String::default(),
         },
     )
     .await;

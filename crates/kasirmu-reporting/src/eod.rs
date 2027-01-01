@@ -259,8 +259,8 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
     });
     // A day can settle piutang without ringing a single sale. The headline is
     // the currency carrying the day's money, and on a sales-free day that is
-    // the collections' currency — otherwise the fallback would pick USD and
-    // then filter the very collections the sheet exists to show. A void-only
+    // the collections' currency — otherwise the fallback would pick
+    // the store default and then filter the very collections the sheet exists to show. A void-only
     // slice does not carry the day's money either: it headlines only when
     // there are no collections, or when it shares their currency, so a
     // voided USD sale cannot filter an IDR collection off the sheet.
@@ -304,7 +304,16 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
         });
     let currency = match &headline {
         Some(slice) => slice.currency.clone(),
-        None => collection_currency.clone().unwrap_or_else(|| "USD".into()),
+        None => match collection_currency.clone() {
+            Some(currency) => currency,
+            // Nothing traded, voided or collected: the sheet still
+            // names a currency and consumers format the zero figures
+            // (and pick the minor-unit exponent) from it, so it must
+            // be the store's own default, not a hardcoded USD that
+            // labels an IDR store's empty sheet in a currency it does
+            // not trade in.
+            None => store_default_currency(db)?,
+        },
     };
     // The sheet is mixed when the day's money — takings, voids or
     // collections — spans more than one currency, so a consumer never
@@ -384,6 +393,24 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
         receivable_breakdown,
         totals_by_currency: slices,
         mixed_currency,
+    })
+}
+
+/// The currency an empty day's sheet is denominated in: the store's
+/// configured default (`currency.default`), canonicalised, with the
+/// historical USD when the setting is unset or unparseable — the
+/// same resolution customer creation uses
+/// (CLI-CUSTOMER-CURRENCY-DEFAULT-01), so a garbage stored default
+/// denominates the sheet in a real currency instead of none, and an
+/// empty day is not refused over a label.
+fn store_default_currency(db: &rusqlite::Connection) -> Result<String, EodError> {
+    Ok(match kasirmu_core::Settings::get_default_currency(db)? {
+        Some(code) => code
+            .trim()
+            .parse::<kasirmu_core::Currency>()
+            .map(|parsed| parsed.to_string())
+            .unwrap_or_else(|_| "USD".to_owned()),
+        None => "USD".to_owned(),
     })
 }
 

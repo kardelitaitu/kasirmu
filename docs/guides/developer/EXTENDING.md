@@ -163,7 +163,7 @@ subset when it is wired):
 | GET | `/api/v1/products` | `products:read` | — |
 | POST | `/api/v1/products` | — | scoped: `products:create` (+ `inventory:adjust` when `initial_stock > 0`) (§5.2) |
 | GET | `/api/v1/products/{sku}` | `products:read` | — (returns JSON `null` body when unknown) |
-| PATCH | `/api/v1/products/{sku}/stock` | — | scoped: `inventory:adjust` (`{"delta": <i64>}`) (§5.2) |
+| PATCH | `/api/v1/products/{sku}/stock` | — | scoped: `inventory:adjust` (`{"delta": <i64>}`) (§5.2); a location-less adjust moves only the canonical default location, reports cross-location totals in `previous_qty`/`new_qty`, and refuses 422 when the draw exceeds the default row (even if the total suffices) or overflows |
 | GET | `/api/v1/categories` | `categories:read` | — |
 | POST | `/api/v1/tax-rates` | — | scoped: `reference:write` (§5.2) |
 | GET | `/api/v1/exchange-rates` | `reference:read` | — |
@@ -172,7 +172,7 @@ subset when it is wired):
 | GET | `/api/v1/exchange-rates/latest/{from}/{to}` | `reference:read` | — |
 | DELETE | `/api/v1/exchange-rates/{id}` | — | scoped: `reference:write` (§5.2) |
 | GET | `/api/v1/tenants/me/plan` | `plan:read` | — |
-| POST | `/api/v1/users` | — | **operator** (admin-only for scoped tokens, §5.2) |
+| POST | `/api/v1/users` | — | **operator** (admin-only for scoped tokens, §5.2); usernames trim and lowercase, then a blank or control-character result refuses 400 (an interior plain space is kept), 100-character cap |
 | POST | `/api/v1/sales` | — | scoped: `sales:process` + `sales:override_price` (§5.2) |
 | GET | `/api/v1/sales` | `sales:view` (PII-marked) | — keyset list, §6 |
 | GET | `/api/v1/sales/{id}` | `sales:view` (PII-marked) | — |

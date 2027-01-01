@@ -495,8 +495,11 @@ pub async fn patch_stock(
             };
             Json(response).into_response()
         }
-        Err(CoreError::Validation { .. }) => {
-            // Oversell or overflow -> 422 with details.
+        Err(CoreError::Validation { .. } | CoreError::InsufficientStockAtLocation { .. }) => {
+            // Oversell or overflow -> 422 with details. The multi-location
+            // dispatch refuses a draw beyond the canonical default row as
+            // InsufficientStockAtLocation; that is the same client-correctable
+            // oversell the PG arm answers 422, never a 500.
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 Json(serde_json::json!({

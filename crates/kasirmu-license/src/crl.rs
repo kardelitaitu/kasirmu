@@ -399,7 +399,7 @@ pub fn merge_crl_payloads(base: &CrlPayload, other: &CrlPayload) -> CrlPayload {
             use sha2::Digest;
             hex::encode(Sha256::digest(entry.key.as_bytes()))
         } else {
-            String::new()
+            String::default()
         }
     }
     let mut merged = base.clone();

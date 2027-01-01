@@ -1,5 +1,19 @@
 use super::*;
 
+#[tokio::test]
+async fn open_product_images_rejects_an_unknown_session_before_opening_browser() {
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let result = open_product_images("ghost".into(), "SKU-1".into(), app.state()).await;
+    assert!(matches!(
+        result,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+}
+
 #[test]
 fn urlencoding_encodes_query() {
     assert_eq!(urlencoding("Coca Cola"), "Coca+Cola");

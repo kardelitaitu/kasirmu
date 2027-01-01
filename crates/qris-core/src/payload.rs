@@ -9,13 +9,18 @@ use crate::{
     tlv,
 };
 
-/// Largest QRIS payload [`QrisPayload::parse`] will look at, in bytes.
+/// Largest QRIS payload, in bytes, that [`QrisPayload::parse`] will
+/// look at — and that any construction door (serializer, builder,
+/// [`QrisPayload::validate`], [`QrisPayload::into_dynamic`]) will
+/// emit or bless.
 ///
 /// A real QRIS string is a few hundred bytes, and even the densest QR
 /// symbol (version 40, lowest error correction) holds under 3,000
 /// bytes — so nothing scannable is refused. The cap exists so an
 /// untrusted multi-megabyte string is refused by length alone, before
-/// CRC verification or TLV parsing spend work proportional to it.
+/// CRC verification or TLV parsing spend work proportional to it;
+/// the construction doors refuse the same total so this crate never
+/// mints a CRC-valid payload it would itself refuse to parse back.
 pub const MAX_QRIS_PAYLOAD_BYTES: usize = 4096;
 
 /// A convenience-fee block embedded in tags 55–57.
@@ -239,6 +244,8 @@ impl QrisPayload {
     ///
     /// # Errors
     /// [`QrisError::InvalidAmount`] if `amount` is not a valid decimal string.
+    /// [`QrisError::TooLong`] if stamping the amount pushes the wire
+    /// form past [`MAX_QRIS_PAYLOAD_BYTES`].
     pub fn into_dynamic(mut self, amount: impl Into<String>) -> Result<Self, QrisError> {
         let a = amount.into();
         // Same wire rule as the parser, so the stamped payload re-parses.
@@ -247,6 +254,12 @@ impl QrisPayload {
         }
         self.amount = Some(a);
         self.initiation = InitiationMethod::Dynamic;
+        // Same total-size rule as the parser: stamping an amount
+        // onto a near-cap static payload must not mint a dynamic
+        // payload that no longer re-parses.
+        if let Some(e) = crate::validate::total_size_error(&self) {
+            return Err(e);
+        }
         Ok(self)
     }
 
@@ -273,7 +286,8 @@ impl QrisPayload {
     /// 99-byte length limit. This used to be an `assert!` inside
     /// `encode_field` (QRIS-B), so an over-long merchant name panicked here
     /// even though neither this signature nor `QrisBuilder::build` warned the
-    /// caller.
+    /// caller. [`QrisError::TooLong`] when the whole wire form would
+    /// exceed [`MAX_QRIS_PAYLOAD_BYTES`], the total the parser refuses.
     pub fn to_qris_string(&self) -> Result<String, QrisError> {
         // Money-field twin of the parser rule, like the display-
         // control and unemittable-tag twins in encode_field: fields
@@ -362,7 +376,134 @@ impl QrisPayload {
             seen_extra_tags.push(*tag);
         }
 
-        let mut out = String::new();
+        // Typed-field twin of the same rule, for the fields the
+        // money and identity checks above do not cover: a payload
+        // with no merchant account, a malformed NMID, a blank
+        // provider GUID/PAN/criteria, a malformed currency/MCC/
+        // country, an overlong or blank merchant name/city/postal
+        // code, or a blank additional-data label serialised with a
+        // valid CRC into a QR this crate itself refuses to parse
+        // back -- denominated in a currency no reader agrees on,
+        // settling to an NMID no acquirer can route, under a name
+        // the payer app truncates or reads as absent. Parse,
+        // validate() and the builder all refuse these shapes with
+        // the error forms mirrored here. A constructed empty
+        // additional-data template stays the one deliberate
+        // exception: it drops tag 62 below, as the builder
+        // normalises it to None, rather than refusing.
+        if self.merchant_accounts.is_empty() {
+            return Err(QrisError::NoMerchantAccount);
+        }
+        for slot in &self.merchant_accounts {
+            if slot.nmid.is_empty() {
+                return Err(QrisError::MissingNmid);
+            }
+            crate::nmid::NmidInfo::parse(&slot.nmid)?;
+            if slot.guid.trim().is_empty() {
+                return Err(QrisError::InvalidTagValue {
+                    tag: slot.tag,
+                    value: String::default(),
+                    reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+                });
+            }
+            for optional in [&slot.merchant_pan, &slot.criteria] {
+                if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                    return Err(QrisError::InvalidTagValue {
+                        tag: slot.tag,
+                        value: String::default(),
+                        reason: "optional field must not be empty or whitespace-only when set",
+                    });
+                }
+            }
+        }
+        fn require_typed(
+            value: &str,
+            tag: u8,
+            valid: impl Fn(&str) -> bool,
+            reason: &'static str,
+        ) -> Result<(), QrisError> {
+            if value.is_empty() {
+                Err(QrisError::MissingTag(tag))
+            } else if valid(value) {
+                Ok(())
+            } else {
+                Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: value.to_owned(),
+                    reason,
+                })
+            }
+        }
+        require_typed(
+            &self.merchant_category_code,
+            TAG_MCC,
+            crate::validate::is_valid_mcc,
+            "merchant category code must be four decimal digits",
+        )?;
+        require_typed(
+            &self.currency,
+            TAG_CURRENCY,
+            crate::validate::is_valid_currency,
+            "currency must be the three-digit ISO 4217 numeric code",
+        )?;
+        require_typed(
+            &self.country_code,
+            TAG_COUNTRY,
+            crate::validate::is_valid_country,
+            "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+        )?;
+        require_typed(
+            &self.merchant_name,
+            TAG_MERCHANT_NAME,
+            crate::validate::is_valid_merchant_name,
+            "merchant name must carry visible text and be at most 25 characters",
+        )?;
+        require_typed(
+            &self.merchant_city,
+            TAG_MERCHANT_CITY,
+            crate::validate::is_valid_merchant_city,
+            "merchant city must carry visible text and be at most 15 characters",
+        )?;
+        if let Some(pc) = &self.postal_code
+            && !crate::validate::is_valid_postal_code(pc)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                value: pc.clone(),
+                reason: "postal code must be 1-10 visible characters",
+            });
+        }
+        if let Some(ad) = &self.additional_data {
+            for field in [
+                &ad.bill_number,
+                &ad.mobile_number,
+                &ad.store_label,
+                &ad.loyalty_number,
+                &ad.reference_label,
+                &ad.customer_label,
+                &ad.terminal_label,
+                &ad.purpose,
+            ] {
+                if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                    return Err(QrisError::InvalidTagValue {
+                        tag: TAG_ADDITIONAL_DATA,
+                        value: String::default(),
+                        reason: "optional field must not be empty or whitespace-only when set",
+                    });
+                }
+            }
+        }
+
+        // Total-size twin of the parser cap, checked before
+        // building the string: many distinct unknown extras are
+        // each field-legal yet sum past the cap, and emitting them
+        // minted a CRC-valid QR this crate refuses to parse back
+        // and no QR symbol can hold.
+        if let Some(e) = crate::validate::total_size_error(self) {
+            return Err(e);
+        }
+
+        let mut out = String::default();
 
         // 00: Payload Format Indicator
         out.push_str(&tlv::encode_field(TAG_PAYLOAD_FORMAT, "01")?);
@@ -498,7 +639,7 @@ impl QrisPayload {
             _ if tlvs.iter().any(|t| t.tag == TAG_PAYLOAD_FORMAT) => {
                 return Err(QrisError::InvalidTagValue {
                     tag: TAG_PAYLOAD_FORMAT,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "payload format indicator must be the first tag",
                 });
             }
@@ -514,7 +655,7 @@ impl QrisPayload {
             _ if tlvs.iter().any(|t| t.tag == TAG_INITIATION_METHOD) => {
                 return Err(QrisError::InvalidTagValue {
                     tag: TAG_INITIATION_METHOD,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "initiation method must be the second tag",
                 });
             }

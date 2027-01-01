@@ -190,8 +190,28 @@ export default function TerminalManagementScreen() {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
 
-  const overridesState = useTerminalOverrides(sessionToken, editingId, l10n);
-  const bindingState = useDeviceBinding(sessionToken, editingId, l10n);
+  // Identity of the session currently on screen, for the write handlers
+  // below and in the override/binding hooks -- same shape as the shifts
+  // screen's session-identity ref. The READ is sequence-guarded in
+  // useTerminalList, but a write started under session A that resolves
+  // after a hot-swap to session B used to apply A's outcome to B's
+  // screen: a late save/delete called the load captured under A,
+  // re-reading with A's token and installing A's terminals, whose
+  // Edit/Delete/Bind actions would then run under B's token against ids B
+  // does not own; a late override/bind/reset outcome overwrote the lists
+  // B's own reads had just landed; a late refusal toasted/bannered B with
+  // A's error. The write itself already happened server-side under A; only
+  // its adoption by B's screen is refused. The pending/saving flags still
+  // clear in `finally` either way, so B's buttons re-arm.
+  const sessionTokenRef = useRef(sessionToken);
+  sessionTokenRef.current = sessionToken;
+  const writeSuperseded = useCallback(
+    (token: string) => sessionTokenRef.current !== token,
+    [],
+  );
+
+  const overridesState = useTerminalOverrides(sessionToken, editingId, l10n, writeSuperseded);
+  const bindingState = useDeviceBinding(sessionToken, editingId, l10n, writeSuperseded);
   const { resetOverrides } = overridesState;
   const { resetBinding } = bindingState;
 
@@ -241,21 +261,14 @@ export default function TerminalManagementScreen() {
 
   // ── Save / Update ──────────────────────────────────────────────
 
-  // Validation runs BEFORE setSaving(true) to avoid calling setSaving(false)
-  // twice (once in try, once in finally) and a visible loading flicker.
+  // No blank-name/deviceId refusal here: the modal's saveDisabled
+  // gate uses the same two trimmed predicates, so Save cannot be
+  // dispatched with either blank and a refusal arm would be
+  // unreachable (it sat uncovered behind the disabled button).
   // No useCallback needed — only used as onClick on a single button.
   const handleSave = async () => {
     const name = form.name.trim();
     const deviceId = form.deviceId.trim();
-
-    if (!name) {
-      setError(l10n.getString('terminal-error-name-required'));
-      return;
-    }
-    if (!deviceId) {
-      setError(l10n.getString('terminal-error-device-id-required'));
-      return;
-    }
 
     // Re-entry guard, after the two validations. REGISTER mints a new terminal row bound to
     // `deviceId`, refused only by device_id UNIQUE -- and that refusal lands in the catch as
@@ -266,9 +279,11 @@ export default function TerminalManagementScreen() {
     setError(null);
     try {
       await saveTerminal(sessionToken, editingId, form, name, deviceId);
+      if (writeSuperseded(sessionToken)) return;
       closeModal();
       await load();
     } catch (err) {
+      if (writeSuperseded(sessionToken)) return;
       setError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
     } finally {
       savingRef.current = false;
@@ -286,9 +301,11 @@ export default function TerminalManagementScreen() {
     setDeleting(true);
     try {
       await deleteTerminalScoped(sessionToken, deleteTarget.id);
+      if (writeSuperseded(sessionToken)) return;
       closeDelete();
       await load();
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       addToast({ message: l10n.getString('terminal-error-save'), type: 'error' });
     } finally {
       deletingRef.current = false;
@@ -430,7 +447,7 @@ function useTerminalList(sessionToken: string, l10n: L10n) {
 }
 
 /** Feature overrides for the terminal being edited: load, toggle, reset. */
-function useTerminalOverrides(sessionToken: string, editingId: string | null, l10n: L10n) {
+function useTerminalOverrides(sessionToken: string, editingId: string | null, l10n: L10n, writeSuperseded: (token: string) => boolean) {
   // Feature overrides
   const [overrides, setOverrides] = useState<TerminalFeatureOverride[]>([]);
   const [overridesLoading, setOverridesLoading] = useState(false);
@@ -515,9 +532,12 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
     setOverrideSaving(true);
     try {
       await setTerminalOverrideScoped(sessionToken, editingId, featureKey, nextEnabled);
+      if (writeSuperseded(sessionToken)) return;
       const data = await listTerminalOverridesScoped(sessionToken, editingId);
+      if (writeSuperseded(sessionToken)) return;
       setOverrides(asArray<typeof data[number]>(data));
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       // The write or the refetch failed: undo the optimistic flip, or the
       // switch keeps advertising a state the backend never stored.
       setOverrides(previous);
@@ -546,17 +566,21 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
           deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
         ),
       );
+      if (writeSuperseded(sessionToken)) return;
       if (results.some((r) => r.status === 'rejected')) {
         try {
           const data = await listTerminalOverridesScoped(sessionToken, editingId);
+          if (writeSuperseded(sessionToken)) return;
           setOverrides(asArray<typeof data[number]>(data));
         } catch {
+          if (writeSuperseded(sessionToken)) return;
           // The re-read failed too: at least drop the rows whose delete
           // was confirmed, so a retry only re-attempts the rest.
           setOverrides(
             overrides.filter((_, i) => results[i]?.status !== 'fulfilled'),
           );
         }
+        if (writeSuperseded(sessionToken)) return;
         setOverridesError(l10n.getString('terminal-error-override-reset'));
       } else {
         setOverrides([]);
@@ -583,7 +607,7 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
 type TerminalOverridesState = ReturnType<typeof useTerminalOverrides>;
 
 /** Device binding for the terminal being edited (ADR #4 Phase 3). */
-function useDeviceBinding(sessionToken: string, editingId: string | null, l10n: L10n) {
+function useDeviceBinding(sessionToken: string, editingId: string | null, l10n: L10n, writeSuperseded: (token: string) => boolean) {
   // Device binding (ADR #4 Phase 3)
   const [binding, setBinding] = useState<DeviceBindingDto | null>(null);
   const [bindingLoading, setBindingLoading] = useState(false);
@@ -716,9 +740,12 @@ function useDeviceBinding(sessionToken: string, editingId: string | null, l10n: 
     setBindingError(null);
     try {
       await setDeviceBindingScoped(sessionToken, editingId, selectedStoreId, selectedInstanceId);
+      if (writeSuperseded(sessionToken)) return;
       const b = await getDeviceBindingScoped(sessionToken, editingId);
+      if (writeSuperseded(sessionToken)) return;
       setBinding(b);
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       setBindingError(l10n.getString('terminal-error-binding-save'));
     } finally {
       bindingSavingRef.current = false;
@@ -737,10 +764,12 @@ function useDeviceBinding(sessionToken: string, editingId: string | null, l10n: 
     setBindingError(null);
     try {
       await clearDeviceBindingScoped(sessionToken, editingId);
+      if (writeSuperseded(sessionToken)) return;
       setBinding({ bounded: false, boundStoreId: null, boundInstanceId: null, signatureValid: false });
       setSelectedStoreId('');
       setSelectedInstanceId('');
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       setBindingError(l10n.getString('terminal-error-binding-clear'));
     } finally {
       bindingSavingRef.current = false;
@@ -1028,7 +1057,7 @@ function FeatureOverridesPanel({ l10n, overridesState }: {
                               id={toggleId}
                               className="terminal-mgmt-toggle-input"
                               checked={checked}
-                              disabled={overrideSaving || overridesLoading}
+                              disabled={overrideSaving || overridesResetting || overridesLoading}
                               onChange={() =>
                                 handleToggleOverride(
                                   featureKey,
@@ -1064,7 +1093,7 @@ function FeatureOverridesPanel({ l10n, overridesState }: {
         {overrides.length > 0 && (
           <div className="terminal-mgmt-reset-overrides">
             <Localized id="terminal-reset-overrides">
-              <Button variant="ghost" size="sm" disabled={overridesResetting} onClick={handleResetOverrides}>
+              <Button variant="ghost" size="sm" disabled={overridesResetting || overrideSaving} onClick={handleResetOverrides}>
                 Reset all overrides
               </Button>
             </Localized>

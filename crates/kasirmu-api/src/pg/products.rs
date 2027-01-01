@@ -878,23 +878,63 @@ pub async fn adjust_stock(
         None => return Err(PgError::NotFound),
     };
 
-    let previous_qty: i64 = tx
-        .query_opt(
-            "SELECT qty FROM inventory WHERE product_id = $1",
-            &[&product_id],
+    // Multi-location dispatch, mirroring the SQLite twin
+    // (`adjust_stock_with_reason`): when per-location summary rows exist,
+    // the delta moves ONLY the canonical default location's row, the
+    // legacy `inventory` aggregate is recomputed as the summary sum, and
+    // previous/new report the cross-location total the route contract
+    // carries. The legacy stamp below (aggregate over the default row)
+    // double-counts every unit held at other locations — measured
+    // 5 default + 45 branch, +1 read back 96 — and lets a draw beyond
+    // the default row spend branch stock the canonical writer refuses.
+    // With no summary rows the install is legacy: `inventory.qty` is the
+    // whole stock and the stamp creates the default row, as before.
+    let summary = tx
+        .query_one(
+            "SELECT COUNT(*), COALESCE(SUM(qty), 0)::bigint, \
+             COALESCE(SUM(qty) FILTER (WHERE location_id = $2), 0)::bigint \
+             FROM stock_summary WHERE item_id = $1",
+            &[&product_id, &CANONICAL_DEFAULT_LOCATION_UUID],
         )
         .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
-        .map_or(0, |r| r.get::<_, i64>(0));
-
-    let new_qty = previous_qty
-        .checked_add(delta)
-        .filter(|&v| v >= 0)
-        .ok_or_else(|| {
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let location_rows: i64 = summary.get(0);
+    let checked = |previous: i64| -> Result<i64, PgError> {
+        match previous.checked_add(delta) {
+            None => Err(PgError::Validation(format!(
+                "adjustment would overflow the 64-bit stock quantity \
+                 (previous: {previous}, delta: {delta})"
+            ))),
+            Some(v) if v < 0 => Err(PgError::Validation(format!(
+                "adjustment would cause negative stock \
+                 (previous: {previous}, delta: {delta})"
+            ))),
+            Some(v) => Ok(v),
+        }
+    };
+    let (previous_qty, new_qty, summary_qty) = if location_rows > 0 {
+        let previous_total: i64 = summary.get(1);
+        let default_qty: i64 = summary.get(2);
+        let new_default = checked(default_qty)?;
+        let new_total = previous_total.checked_add(delta).ok_or_else(|| {
             PgError::Validation(format!(
-                "adjustment would cause negative stock (previous: {previous_qty}, delta: {delta})"
+                "adjustment would overflow the 64-bit stock quantity \
+                 (previous: {previous_total}, delta: {delta})"
             ))
         })?;
+        (previous_total, new_total, new_default)
+    } else {
+        let previous_qty: i64 = tx
+            .query_opt(
+                "SELECT qty FROM inventory WHERE product_id = $1",
+                &[&product_id],
+            )
+            .await
+            .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?
+            .map_or(0, |r| r.get::<_, i64>(0));
+        let new_qty = checked(previous_qty)?;
+        (previous_qty, new_qty, new_qty)
+    };
 
     let now = now_rfc3339();
     tx.execute(
@@ -914,7 +954,7 @@ pub async fn adjust_stock(
     tx.execute(
         "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES ($1, $2, $3, $4)
          ON CONFLICT (item_id, location_id) DO UPDATE SET qty = excluded.qty, updated_at = excluded.updated_at",
-        &[&product_id, &CANONICAL_DEFAULT_LOCATION_UUID, &new_qty, &now],
+        &[&product_id, &CANONICAL_DEFAULT_LOCATION_UUID, &summary_qty, &now],
     )
     .await
     .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;

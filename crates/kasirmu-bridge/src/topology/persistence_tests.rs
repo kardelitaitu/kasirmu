@@ -890,7 +890,7 @@ async fn topo15_compensate_deletes_creations_and_restores_snapshots() {
     let vanished = WorkspaceApplySnapshot {
         id: "already-gone".into(),
         name: "Gone".into(),
-        description: String::new(),
+        description: String::default(),
         colour: None,
         purpose_key: "general".into(),
         status: "active".into(),

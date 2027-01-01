@@ -184,7 +184,7 @@ async fn the_drawer_and_the_text_receipt_reach_their_drivers() {
     // An empty body prints nothing and must still answer 0, not 1.
     let empty = print_receipt_scoped(
         PrintReceiptArgs {
-            body: String::new(),
+            body: String::default(),
         },
         t.clone(),
         app.state(),

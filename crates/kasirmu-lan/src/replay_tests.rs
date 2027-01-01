@@ -550,7 +550,7 @@ async fn replay_after_eviction_reports_exactly_the_survivors() {
 #[tokio::test]
 async fn empty_device_id_peers_do_not_share_a_queue() {
     let empty = PeerSubscription {
-        device_id: Some(String::new()),
+        device_id: Some(String::default()),
         station_ids: vec![],
     };
     let key_a = ReplayKey::from_subscription(Some(&empty), "10.0.0.1:1000");

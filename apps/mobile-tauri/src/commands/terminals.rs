@@ -13,7 +13,6 @@ use kasirmu_core::{Store, Terminal, TerminalFeatureOverride};
 use foundation::identity::{
     trimmed_identity_strict_control, validate_identity, validate_identity_exact,
 };
-use foundation::validate_not_empty;
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
@@ -552,6 +551,14 @@ pub async fn register_terminal_scoped(
 }
 
 /// Update an existing terminal resolved from a session token. ADR #7.
+///
+/// Malformed `name`/`device_id` refuse Invalid before the session gate,
+/// the register door's shape: register strict-checks both fields, but
+/// update checked the name with `validate_not_empty` alone after the
+/// gate and the store read, so a padded/control rename answered with
+/// the session/permission result or the core store's validation error
+/// instead of the door's Invalid. The core store remains the backstop
+/// for direct writers.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -561,6 +568,13 @@ pub async fn update_terminal_scoped(
     state: State<'_, AppState>,
 ) -> Result<UpdateTerminalResult, AppError> {
     validate_identity("id", &args.id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    if let Some(name) = &args.name {
+        validate_identity_exact("name", name).map_err(|e| AppError::Invalid(e.to_string()))?;
+    }
+    if let Some(device_id) = &args.device_id {
+        validate_identity_exact("device_id", device_id)
+            .map_err(|e| AppError::Invalid(e.to_string()))?;
+    }
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;
@@ -582,12 +596,9 @@ pub async fn update_terminal_scoped(
         .ok_or_else(|| AppError::Invalid(format!("terminal '{}' not found", args.id)))?;
 
     if let Some(name) = args.name {
-        validate_not_empty("name", &name).map_err(|e| AppError::Invalid(e.to_string()))?;
         terminal.name = name;
     }
     if let Some(device_id) = args.device_id {
-        validate_identity_exact("device_id", &device_id)
-            .map_err(|e| AppError::Invalid(e.to_string()))?;
         terminal.device_id = device_id;
     }
     if let Some(secret) = args.terminal_secret {

@@ -597,11 +597,29 @@ fn with_suffix_appends_to_the_file_name_and_survives_a_parentless_path() {
     );
 }
 
-/// Archiving is best effort: when the .done path cannot take the request (a
-/// directory sits there), the request is REMOVED instead, and the completed
-/// restore is still reported as a restore.
+/// Every archived request beside `db`: the `.done` file and any
+/// uniquely-named siblings a later consumption archived beside it.
+fn archived_requests(db: &Path) -> Vec<PathBuf> {
+    let mut archived: Vec<PathBuf> = std::fs::read_dir(db.parent().expect("db has a parent"))
+        .expect("list the database directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .contains(".restore-request.json.done")
+            })
+        })
+        .collect();
+    archived.sort();
+    archived
+}
+
+/// When the plain `.done` path cannot take the request (a directory
+/// sits there), the request is archived under a unique sibling name
+/// instead of being deleted: the operator's record of what was
+/// consumed survives, and no later boot can replay it.
 #[test]
-fn an_unarchivable_request_is_removed_and_the_restore_still_counts() {
+fn a_blocked_archive_path_archives_under_a_unique_name_instead_of_deleting() {
     let dir = scratch("archive_fallback");
     let db = dir.path().join("kasir.db");
     let candidate = dir.path().join("kasir.db.backup.db");
@@ -623,12 +641,125 @@ fn an_unarchivable_request_is_removed_and_the_restore_still_counts() {
     assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
     assert!(
         !request.exists(),
-        "the fallback removes the request when it cannot be archived"
+        "the consumed request must not be left for the next boot to replay"
     );
     assert!(
         archive_target.is_dir(),
         "the directory that blocked the rename is untouched"
     );
+    let archived = archived_requests(&db);
+    assert_eq!(
+        archived.len(),
+        2,
+        "the blocking directory plus one archived request file: {archived:?}"
+    );
+    assert!(
+        archived.iter().any(|path| path.is_file()),
+        "the request is preserved as an archived file, never deleted: {archived:?}"
+    );
+}
+
+/// A second restore in the install's lifetime must not clobber the
+/// first restore's archived request: the plain `.done` name is taken,
+/// so the second consumption archives beside it. Overwriting would
+/// destroy the only record of the first restore.
+#[test]
+fn a_second_restore_preserves_the_first_archived_request() {
+    let dir = scratch("archive_second");
+    let db = dir.path().join("kasir.db");
+    let first = dir.path().join("first.backup.db");
+    let second = dir.path().join("second.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&first, "First Backup");
+    migrated_db(&second, "Second Backup");
+
+    write_request(&db, &first);
+    match consume_pending_restore(&db) {
+        Outcome::Restored { .. } => {}
+        other => panic!("expected the first restore, got {other:?}"),
+    }
+    let after_first = archived_requests(&db);
+    assert_eq!(
+        after_first.len(),
+        1,
+        "one archived request: {after_first:?}"
+    );
+    let first_record = std::fs::read(&after_first[0]).expect("read the first archived request");
+
+    write_request(&db, &second);
+    match consume_pending_restore(&db) {
+        Outcome::Restored { .. } => {}
+        other => panic!("expected the second restore, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Second Backup"));
+    let after_second = archived_requests(&db);
+    assert_eq!(
+        after_second.len(),
+        2,
+        "both archived requests survive: {after_second:?}"
+    );
+    assert!(
+        after_second
+            .iter()
+            .any(|path| std::fs::read(path).is_ok_and(|bytes| bytes == first_record)),
+        "the first archived request is byte-identical, never overwritten"
+    );
+}
+
+/// If the request cannot be moved aside at all, the restore must
+/// refuse BEFORE the swap. Archiving after the swap and failing
+/// there leaves the request pending, and the next boot replays the
+/// same restore over whatever the store wrote since -- the replay
+/// is not idempotent once the restored database has been opened,
+/// and it clobbers the pre-restore snapshot with the replayed
+/// state. Refusing first keeps the live database byte-identical
+/// and the request retryable once the directory is writable again.
+#[cfg(unix)]
+#[test]
+fn an_unarchivable_request_refuses_before_the_swap_and_stays_retryable() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("blocked_move");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    // The boot lock file must already exist and stay writable, so
+    // the claim succeeds and only the archive rename is impossible.
+    std::fs::write(lock_path_for(&db), b"").expect("pre-create the boot lock file");
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
+        .expect("make the database directory read-only");
+    let outcome = consume_pending_restore(&db);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("restore directory permissions");
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("could not archive"),
+            "the refusal must name the failed archive, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "no swap may happen when the request cannot be archived"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+
+    // Retryable: once the directory is writable the same request
+    // restores normally, exactly once.
+    match consume_pending_restore(&db) {
+        Outcome::Restored { .. } => {}
+        other => panic!("expected the retried restore, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+    assert_eq!(consume_pending_restore(&db), Outcome::NothingPending);
 }
 
 /// A store name may legitimately carry surrounding whitespace: setting one
@@ -860,4 +991,135 @@ fn refuses_a_symlinked_candidate_carrying_an_unpinned_wal_sidecar() {
         live_before,
         "the live database must be byte-identical after the refusal"
     );
+}
+
+/// The pin check hashes the candidate before `validate_candidate` ever
+/// sees it, and hashing opens the path: a request naming a FIFO (or a
+/// device such as `/dev/zero`) would block that open/read forever and
+/// wedge the boot, breaking this module's invariant that a failed
+/// recovery never becomes a failure to start. A candidate that is not
+/// a regular file must refuse before anything opens it.
+#[cfg(unix)]
+#[test]
+fn refuses_a_candidate_that_is_not_a_regular_file() {
+    let dir = scratch("fifo_candidate");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("candidate.db");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&candidate)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "fixture must create a FIFO candidate");
+    // Hand-written request: the usual helper hashes the candidate,
+    // which is exactly the open that must never happen here.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "",
+        "candidate_sha256": "0".repeat(64),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec_pretty(&request).expect("encode request"),
+    )
+    .expect("write request");
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("not a regular file"),
+            "refusal must name the non-regular candidate, got: {reason}"
+        ),
+        other => panic!("expected Refused for a FIFO candidate, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}
+
+/// The hash pin binds only the candidate's main file, but a `-journal`
+/// rollback-journal sidecar means the candidate is not a single
+/// self-contained file: a writer is mid-transaction on it, or a crash
+/// left it torn with the pre-transaction pages only in the journal.
+/// Read-only opens then either ignore the journal, fail with a bare
+/// "attempt to write a readonly database" that reads as corruption, or
+/// read the rolled-back view the pin never covered — and a writer that
+/// commits between the pin check and the staged copy promotes a
+/// database nobody confirmed. Like the `-wal` twin, a candidate
+/// carrying a non-empty journal must refuse until the transaction
+/// finishes or rolls back and the restore is re-prepared.
+#[test]
+fn refuses_a_candidate_carrying_an_unpinned_journal_sidecar() {
+    let dir = scratch("journal_sidecar");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    // Post-prepare writer mid-transaction in rollback-journal mode: the
+    // journal beside the candidate is the only record of the pages the
+    // transaction is replacing.
+    let journal_conn = Connection::open(&candidate).expect("open candidate");
+    journal_conn
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE; \
+             INSERT INTO settings (key, value) VALUES ('restore.journal_probe', 'unconfirmed');",
+        )
+        .expect("open uncommitted transaction on candidate");
+    let journal = with_suffix(&candidate, "-journal");
+    assert!(
+        std::fs::metadata(&journal).map(|m| m.len()).unwrap_or(0) > 0,
+        "fixture must carry a non-empty journal sidecar"
+    );
+
+    let outcome = consume_pending_restore(&db);
+    drop(journal_conn); // skipcq: RS-E1011 -- rusqlite Connection is not Copy; early drop closes the mid-transaction writer
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("-journal"),
+            "refusal must name the journal sidecar, got: {reason}"
+        ),
+        other => panic!("expected Refused for an unpinned journal, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}
+
+/// The journal refusal is about content the pin does not cover, not
+/// about sidecar filenames: an empty `-journal` holds no pages to roll
+/// back, and a stray `-shm` without a `-wal` is only a wal index
+/// SQLite rebuilds, so neither changes the database the pin proves.
+/// Refusing either would wedge a valid restore on inert debris.
+#[test]
+fn an_empty_journal_and_stray_shm_do_not_refuse_a_pinned_candidate() {
+    let dir = scratch("empty_journal_shm");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    std::fs::write(with_suffix(&candidate, "-journal"), b"").expect("write empty journal");
+    std::fs::write(with_suffix(&candidate, "-shm"), vec![0u8; 32 * 1024]).expect("write stray shm");
+    write_request(&db, &candidate);
+
+    assert!(
+        matches!(consume_pending_restore(&db), Outcome::Restored { .. }),
+        "inert sidecar debris must not refuse a hash-pinned candidate"
+    );
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
 }

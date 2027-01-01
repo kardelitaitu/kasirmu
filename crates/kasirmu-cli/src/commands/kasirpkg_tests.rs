@@ -816,7 +816,7 @@ fn profile_with_pii() -> kasirmu_core::db::profile::UserProfile {
         monthly_take_home_minor: Some(PII_MONTHLY_PAY_MINOR),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..kasirmu_core::db::profile::UserProfile::default()
     }
 }
 

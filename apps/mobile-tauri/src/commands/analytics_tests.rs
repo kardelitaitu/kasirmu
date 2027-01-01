@@ -116,6 +116,35 @@ async fn owner_views_staff_analytics_with_display_names() {
 }
 
 #[tokio::test]
+async fn owner_views_daily_staff_analytics() {
+    let (mut state, _dir) = analytics_state();
+    mint_session(
+        &mut state,
+        "owner-token",
+        "user-owner",
+        "role-owner",
+        "store-a",
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let rows = get_staff_analytics_daily_scoped(
+        "owner-token".into(),
+        "user-staff".into(),
+        "2026-07-01".into(),
+        "2026-07-31".into(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].day, "2026-07-10");
+    assert_eq!(rows[0].sale_count, 2);
+}
+
+#[tokio::test]
 async fn analytics_rejects_invalid_session() {
     let state = AppState::for_test();
     let app = tauri::test::mock_builder()

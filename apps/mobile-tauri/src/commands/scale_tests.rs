@@ -26,11 +26,27 @@ fn scale_device_info_serialize() {
 #[test]
 fn scale_device_info_empty_fields() {
     let info = ScaleDeviceInfo {
-        vendor_id: String::new(),
-        product_id: String::new(),
-        device_path: String::new(),
+        vendor_id: String::default(),
+        product_id: String::default(),
+        device_path: String::default(),
     };
     assert_eq!(info.vendor_id, "");
+}
+
+#[test]
+fn scale_commands_reject_an_unknown_session_before_hardware_access() {
+    use tauri::Manager as _;
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let app = tauri::test::mock_builder()
+            .manage(AppState::for_test())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+
+        let read = read_scale_weight_scoped("ghost-token".into(), app.state()).await;
+        assert!(matches!(read, Err(AppError::InvalidSession)));
+        let list = list_scale_devices_scoped("ghost-token".into(), app.state()).await;
+        assert!(matches!(list, Err(AppError::InvalidSession)));
+    });
 }
 
 #[test]

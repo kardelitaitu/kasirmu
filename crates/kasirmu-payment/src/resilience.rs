@@ -128,7 +128,7 @@ impl ResilientProcessorConfig {
 
     /// The retry budget actually in force, clamped to [`MAX_RETRIES`].
     ///
-    /// A config built by struct literal or by `..Default::default()` can still
+    /// A config built by struct literal or by `..ResilientProcessorConfig::default()` can still
     /// carry a raw `max_retries` (the field is public and a `Debug`/`Clone`
     /// config can round-trip through serde or a caller's own struct), so the
     /// retry loop reads its budget through here rather than through the field.
