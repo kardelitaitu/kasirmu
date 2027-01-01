@@ -1096,6 +1096,26 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
         active: true,
     };
     assert_eq!(mixed_method.method.trim().to_ascii_lowercase(), "cash");
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('a','tenant-a','1000','Cash','asset','IDR')", []).unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_ledger_account_mappings.sql"
+    ))
+    .unwrap();
+    materialize_ledger_mapping_sqlite(&conn, "tenant-a", &mixed_method).unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT method FROM ledger_account_mappings WHERE id = 'm2'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "cash"
+    );
     let invalid_mapping = LedgerMappingPayload {
         id: "m".into(),
         currency: "IDR".into(),
