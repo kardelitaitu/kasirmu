@@ -840,9 +840,7 @@ fn release_tracked_lease(
         lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
             && lease.terminal_id == rel.terminal_id
     });
-    let Some(held) = matches.next() else {
-        return None;
-    };
+    let held = matches.next()?;
     if matches.next().is_some() {
         tracing::warn!(
             cart_id = %rel.table_id,
