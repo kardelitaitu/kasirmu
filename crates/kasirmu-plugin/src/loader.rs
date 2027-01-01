@@ -14,6 +14,22 @@ use crate::package::sanitise_entry_name;
 /// Maximum allowable script file size (1 MiB) to guard against runaway allocations.
 pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
 
+/// Maximum plugins in one loaded set. The per-script cap above and
+/// the per-manifest declaration caps (64 scripts) bound one plugin,
+/// never the set: every script buffer is retained in memory and
+/// signature verification runs only after the whole set is read, so
+/// an unbounded plugin directory exhausts startup memory before any
+/// authenticity gate can refuse it. 128 is far above any plausible
+/// merchant rule set while keeping load/hook work bounded.
+pub const MAX_PLUGINS: usize = 128;
+
+/// Maximum aggregate script bytes retained across the loaded set,
+/// mirroring the `.kasirpkg` total-uncompressed cap. Past it the
+/// load refuses whole (degraded manager, checkout validation
+/// closed) rather than silently dropping the excess plugins and
+/// disarming their rules.
+pub const MAX_TOTAL_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// One plugin script, read from disk exactly once.
 ///
 /// The loader reads each declared script into `contents` at resolve
@@ -267,7 +283,18 @@ fn read_script_once(canonical: &Path, script: &str) -> Result<Vec<u8>, PluginErr
 
 /// Scan a directory for plugin manifests and load them.
 pub fn load_plugins(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> {
+    load_plugins_capped(plugins_dir, MAX_PLUGINS, MAX_TOTAL_SCRIPT_BYTES)
+}
+
+/// [`load_plugins`] with the aggregate caps injected, so the byte
+/// boundary is testable without writing 64 MiB of scripts.
+fn load_plugins_capped(
+    plugins_dir: &Path,
+    max_plugins: usize,
+    max_total_script_bytes: u64,
+) -> Result<PluginRegistry, PluginError> {
     let mut registry = PluginRegistry::new();
+    let mut total_script_bytes: u64 = 0;
 
     // Absent root is a healthy no-plugin install; a dangling-symlink
     // root is a broken install and must not read as absent (see
@@ -321,10 +348,32 @@ pub fn load_plugins(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> {
         if !path_entry_present(&manifest_path)? {
             continue;
         }
+        // Aggregate count cap (see MAX_PLUGINS): checked before
+        // parsing/reading the excess plugin, and refusing the whole
+        // load — silently skipping it would disarm its rules while
+        // the rest of the set looks healthy.
+        if registry.plugins.len() >= max_plugins {
+            return Err(PluginError::Manifest(format!(
+                "plugin set exceeds the maximum of {max_plugins} plugins — refused"
+            )));
+        }
 
         match PluginManifest::load(&manifest_path) {
             Ok(manifest) => match resolve_plugin_scripts(&path, &manifest.capabilities.scripts) {
                 Ok(scripts) => {
+                    // Aggregate retained-bytes cap (see
+                    // MAX_TOTAL_SCRIPT_BYTES), same whole-load
+                    // refusal as the count cap.
+                    let plugin_bytes: u64 = scripts.iter().map(|s| s.contents.len() as u64).sum();
+                    total_script_bytes = total_script_bytes
+                        .checked_add(plugin_bytes)
+                        .filter(|total| *total <= max_total_script_bytes)
+                        .ok_or_else(|| {
+                            PluginError::Manifest(format!(
+                                "plugin set script bytes exceed the maximum of \
+                                 {max_total_script_bytes} bytes — refused"
+                            ))
+                        })?;
                     let plugin = LoadedPlugin {
                         manifest,
                         directory: path,

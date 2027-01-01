@@ -720,3 +720,80 @@ fn fingerprint_ignores_permission_order_and_duplicates() {
         "a reordered/duplicated permission declaration is the same granted set"
     );
 }
+
+/// Aggregate bounds: per-script (1 MiB) and per-manifest (64 scripts)
+/// caps do not bound the SET. `load_plugins` retains every script
+/// buffer in memory and the manager verifies signatures only after
+/// the whole set is read, so an unbounded plugin directory (many
+/// plugins, each with many near-cap scripts) is retained whole
+/// before any authenticity gate can refuse it — startup memory
+/// exhaustion from the plugin root alone. The set must refuse
+/// loudly past a plugin-count cap instead of loading without bound.
+#[test]
+fn plugin_count_over_cap_refuses_loudly() {
+    let dir = kasirmu_test_support::tempdir();
+    for i in 0..129 {
+        let plugin_dir = dir.path().join(format!("plugin-{i}"));
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"plugin-{i}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = []\n"
+            ),
+        )
+        .unwrap();
+    }
+    let err = load_plugins(dir.path())
+        .expect_err("129 plugins must refuse past the aggregate cap, not load unbounded");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
+
+/// The count cap boundary itself stays legal: exactly MAX_PLUGINS
+/// plugins load (kills an off-by-one tightening of the cap).
+#[test]
+fn plugin_count_at_cap_still_loads() {
+    let dir = kasirmu_test_support::tempdir();
+    for i in 0..MAX_PLUGINS {
+        let plugin_dir = dir.path().join(format!("plugin-{i}"));
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"plugin-{i}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = []\n"
+            ),
+        )
+        .unwrap();
+    }
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), MAX_PLUGINS);
+}
+
+/// Aggregate script-bytes cap: two plugins whose retained scripts
+/// sum past the cap refuse the whole load; exactly at the cap loads.
+#[test]
+fn total_script_bytes_over_cap_refuses_at_cap_loads() {
+    let dir = kasirmu_test_support::tempdir();
+    for name in ["alpha", "beta"] {
+        let plugin_dir = dir.path().join(name);
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("plugin.toml"),
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"main.lua\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(plugin_dir.join("main.lua"), "0123456789").unwrap();
+    }
+    let err = load_plugins_capped(dir.path(), MAX_PLUGINS, 19)
+        .expect_err("20 retained script bytes must refuse past a 19-byte cap");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+    let registry = load_plugins_capped(dir.path(), MAX_PLUGINS, 20).unwrap();
+    assert_eq!(registry.len(), 2, "exactly at the byte cap stays legal");
+}
