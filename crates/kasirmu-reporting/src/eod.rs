@@ -61,11 +61,12 @@ pub struct EodReport {
     /// Breakdown of receivable collections by tender method (e.g. cash, bank_transfer).
     #[serde(default)]
     pub receivable_breakdown: Vec<PaymentBreakdown>,
-    /// One slice per currency traded on the business day, largest first.
+    /// One slice per currency traded on the business day, largest
+    /// amount first (by magnitude; a negative total carries money).
     ///
     /// `total_sales`, `total_revenue`, `payment_breakdown` and both discount
     /// figures describe [`Self::currency`] ONLY — the slice that carries the
-    /// day's largest amount. A store that traded in two currencies that day
+    /// day's largest amount by magnitude. A store that traded in two currencies that day
     /// finds the other slices here; the figures are never added together,
     /// because a sum of different currencies is a number true in none of them
     /// (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
@@ -250,11 +251,18 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
             }),
         }
     }
-    // Largest takings first; the code breaks ties so two runs on the same day
+    // Largest amount first, by magnitude: a negative total carries
+    // money too, so ranking by signed total would headline a +100
+    // slice over a -1_000_000 one (and -100 over -1_000_000 on an
+    // all-negative day), denominating the sheet in the currency
+    // with the least money moving and filtering the payment and
+    // receivable blocks to it. `unsigned_abs` keeps `i64::MIN`
+    // rankable. The code breaks ties so two runs on the same day
     // always pick the same headline.
     slices.sort_by(|a, b| {
         b.total_minor
-            .cmp(&a.total_minor)
+            .unsigned_abs()
+            .cmp(&a.total_minor.unsigned_abs())
             .then_with(|| a.currency.cmp(&b.currency))
     });
     // A day can settle piutang without ringing a single sale. The headline is
