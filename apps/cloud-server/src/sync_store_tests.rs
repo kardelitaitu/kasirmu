@@ -1435,6 +1435,21 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         .unwrap()
         .get(0);
     assert_eq!(count, 1);
+
+    let mut source_collision = journal.clone();
+    source_collision.id = format!("journal-collision-{}", uuid::Uuid::now_v7());
+    let tx = client.transaction().await.unwrap();
+    assert!(
+        crate::sync_store::materialize::materialize_ledger_journal_pg(
+            &tx,
+            &tenant,
+            &source_collision
+        )
+        .await
+        .is_err()
+    );
+    tx.rollback().await.unwrap();
+
     let other_count: i64 = client
         .query_one(
             "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = $1",
