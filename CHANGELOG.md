@@ -198,6 +198,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Cloud ledger mirror receiver**: the sync receiver materializes ledger account/mapping/period/journal upserts with journal balance/account validation and header-identical replay as a no-op. Receiver only — no terminal producer enqueues these actions yet, so ledgers do not sync end to end.
 
+- **Padded stored table section names normalise on read**: a section stored with surrounding whitespace (e.g. `" Patio "`) now reads as the same section as its trimmed name instead of rendering a duplicate chip that matches no table row and that the add-section duplicate guard would let the operator add again; blank entries still drop, and the stored setting is not rewritten.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
