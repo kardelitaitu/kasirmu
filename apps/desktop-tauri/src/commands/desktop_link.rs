@@ -308,6 +308,12 @@ pub async fn poll_device_pairing(
         // tenant_id to provisioning, where the padded spelling
         // would never match the trimmed recorded binding.
         resp.tenant_id = foundation::identity::trimmed_identity(resp.tenant_id.take());
+        // The email is judged the same way: it is the only account
+        // identity the wizard shows before provisioning, and its
+        // generic fallback fires only on an absent field, so a
+        // blank-after-trim spelling must read as absent rather than
+        // as an account, and a padded one as the address itself.
+        resp.email = foundation::identity::trimmed_identity(resp.email.take());
         kasirmu_bridge::desktop_link_guard::store_earned_credential(
             &state.bridge_ctx(),
             resp.tenant_id.as_deref(),
