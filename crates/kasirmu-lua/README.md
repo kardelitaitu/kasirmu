@@ -105,12 +105,12 @@ builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
 (`mlua` at `Cargo.toml:180`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
-`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:910`, applied via
-`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1036`; the instruction cap is still
-`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:181`, applied through
-`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:269`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1375`, and the signature table still matches the
-`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:152`; the seven example
+`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:919`, applied via
+`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1045`; the instruction cap is still
+`INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:190`, applied through
+`lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:278`; the three hook names are still
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1400`, and the signature table still matches the
+`apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:163`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
 `loyalty_bonus.lua`, `min_order.lua`, `tax_overrides.lua`, `validate_order.lua`) beside the nested

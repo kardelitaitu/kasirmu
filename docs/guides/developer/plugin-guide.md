@@ -197,6 +197,13 @@ Lua scripts run in a hardened sandbox:
 
 - **No filesystem or network access**: `os.execute`, `os.remove`, `os.rename`,
   and `os.exit` are `nil`; read-only `os.date`/`os.time`/`os.clock` remain
+- **Removed library functions**: `string.dump` and `math.randomseed` are
+  `nil`. With `load` removed, dumped bytecode cannot be loaded back inside
+  the sandbox; the RNG behind the shared `math` table is VM-global, so
+  reseeding would rig or freeze every other plugin's `math.random` sequence.
+  `math.random` itself remains available — a plugin needing deterministic
+  randomness runs its own PRNG in Lua. Pinned by
+  `sandbox_removes_string_dump_and_math_randomseed`.
 - **Per-invocation budget**: every invocation — hook call or script
   load — runs under a fresh budget of 100 000 Lua instructions **and**
   a wall-clock deadline (250 ms per hook invocation, 2 s per script
