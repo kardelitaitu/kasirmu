@@ -271,17 +271,17 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 7 call site(s) run it with no transaction open (platform/sync/src/daemon_tick.rs:306, platform/sync/src/daemon_tick.rs:1067, platform/sync/src/lib.rs:905, platform/sync/src/lib.rs:1004 and 3 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO sync_pull_state (id, since, cursor) VALUES (1, ?1, ?2) ON "
     },
-    "crates/kasirmu-core/src/db/offline/enqueue.rs:272:.execute": {
+    "crates/kasirmu-core/src/db/offline/enqueue.rs:319:.execute": {
       "fn": "fn enqueue_offline_preserving_item",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (platform/sync/src/queue.rs:180), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO offline_queue (id, action, payload, status, retry_count, l"
     },
-    "crates/kasirmu-core/src/db/offline/enqueue.rs:351:.execute": {
+    "crates/kasirmu-core/src/db/offline/enqueue.rs:398:.execute": {
       "fn": "fn enqueue_settings_update_superseding",
       "note": "single-statement autocommit, measured 2026-12-25: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/settings.rs:460, crates/kasirmu-bridge/src/settings/core.rs:388), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer. Fn-level context the census cannot grade: this best-effort origin-stamp UPDATE (G3.3, enqueue.rs:346-356, result discarded) sits inside the documented enqueue-then-supersede sequence (enqueue.rs:317-327) - an enqueue failure leaves older pending items intact and a supersede failure degrades to a duplicate pair the replay-safe apply side handles, so the sequence is deliberately non-atomic and this row accepts the stamp statement, not a claim that the sequence is transactional.",
       "sql": "UPDATE settings SET origin_created_at = ?1, origin_terminal_id = ?2 WH"
     },
-    "crates/kasirmu-core/src/db/offline/enqueue.rs:390:.execute": {
+    "crates/kasirmu-core/src/db/offline/enqueue.rs:437:.execute": {
       "fn": "fn enqueue_offline_inner",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 3 call site(s) run it with no transaction open (crates/kasirmu-core/src/db/offline/enqueue.rs:159, crates/kasirmu-core/src/db/offline/enqueue.rs:169, crates/kasirmu-core/src/db/offline/enqueue.rs:184), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO offline_queue (id, action, payload, status, retry_count, l"
