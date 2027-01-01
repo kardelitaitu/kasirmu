@@ -2151,3 +2151,53 @@ fn extract_to_over_existing_longer_file_truncates_exactly() {
         b"-- new"
     );
 }
+
+/// A symlinked intermediate directory must be judged BEFORE anything
+/// is created beneath it: `write_contained` used to `create_dir_all`
+/// the whole parent first and canonicalise afterwards, so an entry
+/// `link/sub/evil.lua` with `link` pointing outside dest created
+/// `outside/sub` on disk and only then refused -- the refusal was
+/// correct, but the containment boundary had already been crossed
+/// by the directory creation. A symlink resolving back inside dest
+/// stays traversable.
+#[cfg(unix)]
+#[test]
+fn extract_to_creates_nothing_beneath_an_escaping_symlink() {
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+    let outside = kasirmu_test_support::tempdir();
+    let dest = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("link")).unwrap();
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("link/sub/evil.lua", b"-- escaped"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let err = archive
+        .extract_to(dest.path())
+        .expect_err("extract beneath an escaping symlink must refuse");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "expected Archive refusal, got {err:?}"
+    );
+    assert!(
+        !outside.path().join("sub").exists(),
+        "no directory may be created outside the destination before refusing"
+    );
+
+    // Positive control: a symlink resolving inside dest still extracts.
+    let dest2 = kasirmu_test_support::tempdir();
+    std::fs::create_dir(dest2.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(dest2.path().join("real"), dest2.path().join("alias")).unwrap();
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("alias/sub/ok.lua", b"-- inside"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    archive
+        .extract_to(dest2.path())
+        .expect("symlink resolving inside dest must stay traversable");
+    assert_eq!(
+        std::fs::read(dest2.path().join("real/sub/ok.lua")).unwrap(),
+        b"-- inside"
+    );
+}
