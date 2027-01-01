@@ -177,16 +177,18 @@ HTTP API surface have not.
   there is no auto-update in that build.
   Unsigned desktop and Android debug test builds may appear on the
   rolling `dev-builds` prerelease; they are not pilot builds.
-- **Ledger posting is opt-in, accounting still partial:**
+- **Ledger posting is mapping-gated, seeded on for new installs; accounting still partial:**
   revenue, COGS, gross profit, shift cash tracking, purchase history,
   and receivables/payables exist, and Phase 8's core foundation is in
   (tenant-scoped chart of accounts, atomic balanced journal posting
   with idempotent source keys, reversals, trial balance, signed
   account balances and statements, account hierarchy, income statement,
   balance sheet and cash flow queries,
-  SQLite + Postgres-mirrored schema). Nothing posts until the merchant
-  activates the relevant mappings in Settings →
-  General Ledger (revenue for sales, expense+cash for cash payouts,
+  SQLite + Postgres-mirrored schema). First-run provisioning seeds the
+  mappings active, so a newly provisioned store posts from its first
+  transaction; existing installs are not backfilled and post only once
+  the relevant mappings are activated in Settings → General Ledger
+  (revenue for sales, expense+cash for cash payouts,
   receivable/payable control for settlements, COGS+inventory as a pair
   and tax for the sale split); refunds and voids do not
   post automatically yet, the income statement and balance sheet have a

@@ -55,7 +55,7 @@
     },
     "capabilities": {
       "type": "array",
-      "description": "Capabilities this module requires (namespace:action, e.g. 'read:inventory'). The kernel fails boot when a required capability was not explicitly granted (Phase 2).",
+      "description": "Capabilities this module requires (namespace:action, e.g. 'read:inventory'). The kernel fails boot when a required capability was not explicitly granted (Phase 2). Empty is tolerated at runtime (legacy path), but every production modules/<name>/manifest.json must declare at least one (test gate every_manifest_declares_at_least_one_capability).",
       "items": {
         "type": "string",
         "pattern": "^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$"
