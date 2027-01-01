@@ -21169,3 +21169,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held
 Added subscription_over_quota_doors_reach_the_authenticated_report to apps/mobile-tauri/src/commands/subscription_tests.rs. An owner session now calls both registered over-quota doors and compares their stable report fields; timestamp markers are intentionally excluded because each call stamps independently.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held 66 lines constant and improved 54/66 (81.82%) to 62/66 (93.94%). Focused suites passed 12 before and 13 after.
+
+## Round 515 — sync conflict wrapper gates
+
+Added conflict_wrappers_reject_an_unknown_session_before_network_access to apps/mobile-tauri/src/commands/sync_tests.rs. It drives list_sync_conflicts_scoped and resolve_sync_conflict_scoped with a ghost session and asserts both refuse before the bridge body or network path.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lines constant and improved 93/134 (69.40%) to 115/134 (85.82%). Focused suites passed 34 before and 35 after.

@@ -1126,6 +1126,35 @@ async fn pin_sync_pull_scoped_refuses_the_session_before_consent() {
 }
 
 #[tokio::test]
+async fn conflict_wrappers_reject_an_unknown_session_before_network_access() {
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let listed = list_sync_conflicts_scoped(
+        "ghost-conflict".into(),
+        app.state(),
+        ListSyncConflictsArgs {
+            status: None,
+            severity: None,
+        },
+    )
+    .await;
+    assert!(matches!(listed, Err(AppError::InvalidSession)));
+    let resolved = resolve_sync_conflict_scoped(
+        "ghost-conflict".into(),
+        app.state(),
+        ResolveSyncConflictArgs {
+            id: "missing".into(),
+            resolution: "keep_local".into(),
+        },
+    )
+    .await;
+    assert!(matches!(resolved, Err(AppError::InvalidSession)));
+}
+
+#[tokio::test]
 async fn scoped_sync_wrappers_reject_an_unknown_session_before_the_body() {
     use crate::state::AppState;
     use tauri::Manager as _;
