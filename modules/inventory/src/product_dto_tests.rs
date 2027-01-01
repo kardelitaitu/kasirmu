@@ -115,7 +115,7 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     conn.execute_batch(
         "UPDATE products SET cost_minor = 321, brand = 'BrandX', rack_location = 'A-01',
              notes = 'Some notes', unit = 'pcs', is_active = 1, popularity_score = 42.5,
-             image_hash = 'hash-primary', price_updated_at = '2025-03-04T05:06:07.000Z'
+             image_hash = '0123456789abcdef', price_updated_at = '2025-03-04T05:06:07.000Z'
          WHERE id = 'p1';
          UPDATE products SET product_type = 'restaurant' WHERE id = 'p2';
          INSERT INTO tax_rates (id, name, rate_bps) VALUES
@@ -123,7 +123,7 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
          INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES
              ('LATTE', 'r-vat'), ('LATTE', 'r-city'), ('BAGEL', 'r-other');
          INSERT INTO product_images (product_id, slot, hash, position) VALUES
-             ('p1', 1, 'hash-primary', 7), ('p1', 2, 'hash-alt', 3);",
+             ('p1', 1, '0123456789abcdef', 7), ('p1', 2, 'fedcba9876543210', 3);",
     )
     .unwrap();
     let store = Store::new(&conn);
@@ -140,7 +140,7 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     assert_eq!(latte.unit.as_deref(), Some("pcs"));
     assert!(latte.is_active);
     assert_eq!(latte.popularity_score, 42.5);
-    assert_eq!(latte.image_hash.as_deref(), Some("hash-primary"));
+    assert_eq!(latte.image_hash.as_deref(), Some("0123456789abcdef"));
     assert_eq!(latte.created_at, "2025-01-01T00:00:00.000Z");
     assert_eq!(latte.price_updated_at, "2025-03-04T05:06:07.000Z");
     assert_eq!(latte.product_type, "retail");
@@ -149,10 +149,16 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     // Order is part of the contract (slot ASC, primary first): a
     // reversed vec would promote the alternative image to primary.
     let image_order: Vec<&str> = images.iter().map(|i| i.hash.as_str()).collect();
-    assert_eq!(image_order, vec!["hash-primary", "hash-alt"]);
-    let primary = images.iter().find(|i| i.hash == "hash-primary").unwrap();
+    assert_eq!(image_order, vec!["0123456789abcdef", "fedcba9876543210"]);
+    let primary = images
+        .iter()
+        .find(|i| i.hash == "0123456789abcdef")
+        .unwrap();
     assert_eq!((primary.slot, primary.position), (1, 7));
-    let alt = images.iter().find(|i| i.hash == "hash-alt").unwrap();
+    let alt = images
+        .iter()
+        .find(|i| i.hash == "fedcba9876543210")
+        .unwrap();
     assert_eq!((alt.slot, alt.position), (2, 3));
 
     let bagel = dtos.iter().find(|p| p.sku == "BAGEL").unwrap();
@@ -554,7 +560,7 @@ fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
     // restored-without-CHECK row or caller construction presents it.
     conn.execute(
         "INSERT INTO product_images (product_id, slot, hash, position) VALUES (?1, 1, ?2, 0)",
-        rusqlite::params!["p1", "hash-stored"],
+        rusqlite::params!["p1", "aaaaaaaaaaaaaaaa"],
     )
     .unwrap();
     let store = Store::new(&conn);
@@ -567,9 +573,9 @@ fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
     };
 
     for bad in [
-        vec![img(0, "hash-zero")],
-        vec![img(6, "hash-six")],
-        vec![img(-1, "hash-neg")],
+        vec![img(0, "0000000000000000")],
+        vec![img(6, "6666666666666666")],
+        vec![img(-1, "eeeeeeeeeeeeeeee")],
     ] {
         let mut pwd = store.get_product("LATTE").unwrap().unwrap();
         pwd.images = bad;
@@ -589,7 +595,7 @@ fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
 
     // Two images claiming the primary slot: one shadows the other.
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
-    pwd.images = vec![img(1, "hash-first"), img(1, "hash-second")];
+    pwd.images = vec![img(1, "1111111111111111"), img(1, "2222222222222222")];
     let err = map_pwd_to_dto(&store, Some(pwd))
         .expect_err("a duplicate image slot must refuse, not shadow an image");
     assert!(
@@ -599,8 +605,8 @@ fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
 
     // Boundary slots 1 and 5 stay legitimate and map verbatim.
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
-    pwd.product.image_hash = Some("hash-primary".to_string());
-    pwd.images = vec![img(1, "hash-primary"), img(5, "hash-last")];
+    pwd.product.image_hash = Some("0123456789abcdef".to_string());
+    pwd.images = vec![img(1, "0123456789abcdef"), img(5, "5555555555555555")];
     let dto = map_pwd_to_dto(&store, Some(pwd))
         .unwrap()
         .expect("boundary slots must still map");
@@ -916,8 +922,8 @@ fn map_dto_refuses_an_image_hash_mirror_that_disagrees_with_slot_one() {
     seed(&conn);
     conn.execute_batch(
         "INSERT INTO product_images (product_id, slot, hash, position) VALUES
-            ('p1', 1, 'hash-primary', 0), ('p1', 2, 'hash-alt', 1);
-         UPDATE products SET image_hash = 'hash-primary' WHERE id = 'p1';",
+            ('p1', 1, '0123456789abcdef', 0), ('p1', 2, 'fedcba9876543210', 1);
+         UPDATE products SET image_hash = '0123456789abcdef' WHERE id = 'p1';",
     )
     .unwrap();
     let store = Store::new(&conn);
@@ -932,13 +938,13 @@ fn map_dto_refuses_an_image_hash_mirror_that_disagrees_with_slot_one() {
     for (mirror, images) in [
         // Mirror names a different primary than slot 1.
         (
-            Some("hash-stale"),
-            vec![img(1, "hash-primary"), img(2, "hash-alt")],
+            Some("deadbeefdeadbeef"),
+            vec![img(1, "0123456789abcdef"), img(2, "fedcba9876543210")],
         ),
         // Mirror claims a primary no slot-1 assignment backs.
-        (Some("hash-primary"), vec![img(2, "hash-alt")]),
+        (Some("0123456789abcdef"), vec![img(2, "fedcba9876543210")]),
         // Slot 1 assigned but the grid mirror never landed.
-        (None, vec![img(1, "hash-primary")]),
+        (None, vec![img(1, "0123456789abcdef")]),
     ] {
         let mut pwd = store.get_product("LATTE").unwrap().unwrap();
         pwd.product.image_hash = mirror.map(str::to_string);
@@ -962,12 +968,12 @@ fn map_dto_refuses_an_image_hash_mirror_that_disagrees_with_slot_one() {
     let dto = map_pwd_to_dto(&store, Some(pwd))
         .unwrap()
         .expect("an agreeing image mirror must still map");
-    assert_eq!(dto.image_hash.as_deref(), Some("hash-primary"));
-    assert_eq!(dto.images.unwrap()[0].hash, "hash-primary");
+    assert_eq!(dto.image_hash.as_deref(), Some("0123456789abcdef"));
+    assert_eq!(dto.images.unwrap()[0].hash, "0123456789abcdef");
 
     // Alternatives without a primary, and no images at all, stay
     // legitimate: neither claims a slot-1 mirror.
-    for images in [vec![img(2, "hash-alt")], vec![]] {
+    for images in [vec![img(2, "fedcba9876543210")], vec![]] {
         let mut pwd = store.get_product("LATTE").unwrap().unwrap();
         pwd.product.image_hash = None;
         pwd.images = images;
@@ -1081,4 +1087,85 @@ fn map_dto_refuses_a_noncanonical_tax_rate_assignment() {
         .unwrap()
         .expect("a canonical tax assignment must still map");
     assert_eq!(dto.tax_rate_ids, vec!["r-vat".to_string()]);
+}
+
+/// Image-hash grammar twin of the slot/mirror refusals above: the
+/// only writer (`set_product_image`) parses every hash through
+/// `Hash16` (exactly 16 lowercase hex) because consumers
+/// interpolate it into `{hash}.webp` filesystem paths and image
+/// URLs — the POS grid builds `${cacheDir}/images/${hash}.webp`
+/// from the DTO `image_hash`, and the detail view does the same
+/// per slot. But `product_images.hash` / `products.image_hash`
+/// are unconstrained TEXT with no CHECK, so a restored/imported
+/// row (or caller-constructed input) can carry a
+/// traversal-shaped, uppercase, or truncated hash that this
+/// mapper forwarded verbatim onto the wire, where it becomes a
+/// path outside the image cache. Refuse by field name on both
+/// mapping paths; a grammar-valid hash stays legitimate.
+#[test]
+fn map_dto_refuses_an_image_hash_outside_the_hash16_grammar() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute(
+        "INSERT INTO product_images (product_id, slot, hash, position) VALUES (?1, 1, ?2, 0)",
+        rusqlite::params!["p1", "0123456789abcdef"],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let template = store.get_product("LATTE").unwrap().unwrap().images[0].clone();
+    let img = |slot: i32, hash: &str| {
+        let mut image = template.clone();
+        image.slot = slot;
+        image.hash = hash.to_string();
+        image
+    };
+
+    // Traversal, uppercase, truncated, and blank primary hashes,
+    // each with an agreeing mirror so only the grammar can refuse.
+    for bad in [
+        "../../secret",
+        "0123456789ABCDEF",
+        "0123456789abcde",
+        "0123456789abcdef0",
+        "",
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.image_hash = Some(bad.to_string());
+        pwd.images = vec![img(1, bad)];
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an out-of-grammar image hash must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+            "the refusal must be a typed Validation naming images, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse an out-of-grammar image hash too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+            "the batch refusal must name images, got: {err:?}"
+        );
+    }
+
+    // An alternative slot is interpolated into the same path shape.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.image_hash = Some("0123456789abcdef".to_string());
+    pwd.images = vec![img(1, "0123456789abcdef"), img(2, "../escape")];
+    let err = map_pwd_to_dto(&store, Some(pwd))
+        .expect_err("an out-of-grammar alternative hash must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+        "the alternative refusal must name images, got: {err:?}"
+    );
+
+    // A grammar-valid primary/alternative pair maps verbatim.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.image_hash = Some("0123456789abcdef".to_string());
+    pwd.images = vec![img(1, "0123456789abcdef"), img(5, "fedcba9876543210")];
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("grammar-valid image hashes must still map");
+    assert_eq!(dto.image_hash.as_deref(), Some("0123456789abcdef"));
+    let images = dto.images.unwrap();
+    let hashes: Vec<&str> = images.iter().map(|image| image.hash.as_str()).collect();
+    assert_eq!(hashes, vec!["0123456789abcdef", "fedcba9876543210"]);
 }

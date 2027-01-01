@@ -35,7 +35,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// and a blank or overlong name, a negative or
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
-/// outside 1..=5 / claimed twice, or an `image_hash` mirror
+/// outside 1..=5 / claimed twice / carrying a hash outside
+/// the 16-lowercase-hex grammar, or an `image_hash` mirror
 /// disagreeing with the slot-1 image, rather than laundering
 /// any of them onto the wire (see [`product_dto`]), a list
 /// carrying two products under one id, one SKU, or one barcode
@@ -123,7 +124,8 @@ pub fn map_products_to_dtos(
 /// a negative or over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, an out-of-range /
-/// duplicate image slot, an `image_hash` mirror disagreeing
+/// duplicate image slot or an out-of-grammar image hash, an
+/// `image_hash` mirror disagreeing
 /// with the slot-1 image, or one tax rate assigned twice
 /// or under a noncanonical id the same way.
 pub fn map_pwd_to_dto(
@@ -148,8 +150,9 @@ pub fn map_pwd_to_dto(
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
-/// `images` when an image slot is outside 1..=5 or claimed
-/// twice, naming `image_hash` when the mirror disagrees with
+/// `images` when an image slot is outside 1..=5, claimed
+/// twice, or carrying a hash outside the 16-lowercase-hex
+/// grammar, naming `image_hash` when the mirror disagrees with
 /// the slot-1 image assignment, naming `tax_rate_ids` when one
 /// tax rate is assigned more than once or under a
 /// blank/padded/control-bearing id, and naming `currency`
@@ -316,6 +319,27 @@ fn product_dto(
             });
         }
         seen_slots[image.slot as usize] = true;
+        // Hash-grammar guard, twin of the slot guard above: the
+        // only writer parses every hash through `Hash16` (exactly
+        // 16 lowercase hex) because consumers interpolate it into
+        // `{hash}.webp` filesystem paths and image URLs -- the POS
+        // grid builds its tile path from the DTO `image_hash` and
+        // the detail view from each slot hash. `product_images.hash`
+        // is unconstrained TEXT with no CHECK, so a restored or
+        // imported row (or a caller-constructed input) can carry a
+        // traversal-shaped, uppercase, or truncated hash; forwarding
+        // it puts a path outside the image cache on the wire. The
+        // mirror needs no separate check: it must equal the slot-1
+        // hash (guard below) or be absent. The hash itself is not
+        // echoed: it is caller-controlled and may carry control
+        // characters into logs and the wire.
+        if !kasirmu_core::db::Hash16::is_valid(&image.hash) {
+            return Err(CoreError::Validation {
+                field: "images",
+                message: "product image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths"
+                    .to_string(),
+            });
+        }
     }
     // Mirror-agreement guard, twin of the slot guard above:
     // `products.image_hash` is a denormalized mirror of the slot-1
