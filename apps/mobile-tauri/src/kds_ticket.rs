@@ -31,7 +31,14 @@ use rusqlite::OptionalExtension as _;
 /// at creation from rows it just minted; a line claiming a later or
 /// unknown status under this pending header would be stored
 /// verbatim and the forward-only bump machine could never progress
-/// it, so the dish would never be cooked), or a non-positive
+/// it, so the dish would never be cooked), or a whitespace-only,
+/// padded, or ASCII-lowercase `ticket_prefix` (the producer
+/// stamps it through core normalization -- trimmed,
+/// ASCII-uppercased, blank stamped as the empty no-prefix
+/// sentinel -- so any other spelling is wire drift; ingest
+/// upserts it verbatim, so a re-place carrying one relabelled a
+/// resident ticket, a blank spelling blanking its branch
+/// identity), or a non-positive
 /// `display_number` (the producer mints it from a daily counter
 /// starting at 1 and legacy tickets carry `None`; ingest upserts it
 /// verbatim, so a re-place carrying zero or negative would relabel
@@ -74,7 +81,8 @@ use rusqlite::OptionalExtension as _;
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
     let mut line_positions = std::collections::HashSet::with_capacity(placed.items.len());
-    if placed.display_number.is_some_and(|n| n < 1)
+    if !ticket_prefix_believable(&placed.ticket_prefix)
+        || placed.display_number.is_some_and(|n| n < 1)
         || placed.items.iter().any(|i| {
             i.kds_order_id != placed.kds_order_id
                 || i.item_status != "pending"
@@ -473,7 +481,12 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// `i64`, and header/line statuses in the kitchen vocabulary (an
 /// unknown status would be stored verbatim and never surface on
 /// the queue, which only shows pending/preparing/ready, while its
-/// lines stay resident), a non-positive `display_number` (daily
+/// lines stay resident), a whitespace-only, padded, or
+/// ASCII-lowercase `ticket_prefix` (stamped through core
+/// normalization -- trimmed, ASCII-uppercased, blank as the
+/// empty sentinel -- as on the placed door; ingested verbatim it
+/// would relabel or blank a resident ticket's branch identity),
+/// a non-positive `display_number` (daily
 /// counter from 1, or `None` legacy), a negative
 /// `prep_time_seconds` (only ever 0 or a clamped duration), a
 /// negative or duplicated `line_position` (producer-enumerated
@@ -521,6 +534,7 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
                 stamp.trim().is_empty() || foundation::timestamp::bounded_stamp(stamp).is_ok()
             })
         })
+        && ticket_prefix_believable(&order.ticket_prefix)
         && order.display_number.is_none_or(|n| n >= 1)
         && order.prep_time_seconds >= 0
         && kds_status_known(&order.status)
@@ -561,6 +575,19 @@ fn line_course_believable(line: &KdsLineItem) -> bool {
 fn line_display_name_believable(line: &KdsLineItem) -> bool {
     let name = &line.display_name;
     !name.trim().is_empty() && name.trim() == name && name.chars().count() <= 255
+}
+
+/// Whether a ticket's `ticket_prefix` is a shape the producer can
+/// mint: it stamps the location config through core
+/// `normalize_ticket_prefix`, which trims surrounding whitespace,
+/// ASCII-uppercases, and stamps a blank config as the empty
+/// no-prefix sentinel -- so a believable prefix is a fixed point
+/// of that normalization. The vocabulary, length, and non-ASCII
+/// case are not judged: normalization bounds none of them, so an
+/// internal-space or non-ASCII-lowercase prefix can be
+/// producer-minted and must still land.
+fn ticket_prefix_believable(prefix: &str) -> bool {
+    prefix.trim() == prefix && prefix.to_ascii_uppercase() == prefix
 }
 
 /// Whether a line's own stamps can be believed: `created_at` is

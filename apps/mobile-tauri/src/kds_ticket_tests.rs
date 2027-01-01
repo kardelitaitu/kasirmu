@@ -1304,3 +1304,65 @@ fn lines_without_a_believable_course_refuse_the_whole_ticket() {
     let stored = store.get_kds_order_lines("kds-1").unwrap();
     assert_eq!(stored[0].course.as_deref(), Some("appetizer"));
 }
+
+#[test]
+fn tickets_without_a_believable_ticket_prefix_refuse_the_whole_ticket() {
+    // The producer stamps a ticket's prefix from the location config
+    // through core `normalize_ticket_prefix` (reader and writer share
+    // it): surrounding whitespace is trimmed, the value is
+    // ASCII-uppercased, and a blank config stamps the empty
+    // no-prefix sentinel. A whitespace-only, padded, or
+    // ASCII-lowercase prefix is therefore a shape no producer
+    // emits: ingest upserts it verbatim, so a re-place carrying one
+    // relabelled a resident ticket (a blank spelling blanking its
+    // branch identity, a padded/lowercase spelling forking the
+    // canonical label the chit prints). Refuse the ticket whole on
+    // both doors, like the other header gates.
+    for prefix in ["   ", " KDS-A", "KDS-A ", "kds-a", "Kds-A"] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.ticket_prefix = prefix.into();
+        assert!(
+            order_from_placed(&event).is_none(),
+            "placed ticket_prefix {prefix:?} must refuse the ticket whole"
+        );
+        let mut order = discovered(1);
+        order.ticket_prefix = prefix.into();
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered ticket_prefix {prefix:?} must refuse the ticket whole"
+        );
+    }
+    // The vocabulary, length, and non-ASCII case are not judged:
+    // normalization bounds only trim and ASCII case, so the empty
+    // sentinel, a canonical prefix, an internal-space prefix, and
+    // a non-ASCII lowercase letter (ASCII-uppercasing leaves it)
+    // are all producer-mintable and still land.
+    for prefix in ["", "KDS-A", "KDS A", "KDS-\u{e9}"] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.ticket_prefix = prefix.into();
+        assert!(
+            order_from_placed(&event).is_some(),
+            "placed ticket_prefix {prefix:?} is producer-mintable and lands"
+        );
+        let mut order = discovered(1);
+        order.ticket_prefix = prefix.into();
+        assert!(
+            discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered ticket_prefix {prefix:?} is producer-mintable and lands"
+        );
+    }
+    // And a refused re-place leaves the resident ticket's prefix
+    // untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut resident = placed(vec![line("l-1", 2)]);
+    resident.ticket_prefix = "KDS-A".into();
+    assert!(apply_placed(&db, &resident));
+    let mut blanked = placed(vec![line("l-1", 2)]);
+    blanked.ticket_prefix = "   ".into();
+    assert!(!apply_placed(&db, &blanked));
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store.get_kds_order("kds-1").unwrap().unwrap().ticket_prefix,
+        "KDS-A"
+    );
+}
