@@ -131,61 +131,12 @@ func parseGenerateCodeRequest(e *core.RequestEvent) (code, email, prospect strin
 			"error": "invalid JSON body",
 		})
 	}
-	if trimmed := strings.TrimSpace(string(raw)); trimmed != "" {
-		// An empty body, {} or an explicit empty custom_code is
-		// the deliberate all-optional shape: mint a random code.
-		// A body carrying an instruction the struct cannot see
-		// must refuse instead of decoding to the zero value and
-		// minting anyway: a misspelled custom_code used to mint
-		// a random code instead of the agreed one, a null or
-		// whitespace-only email/prospect_name dropped the
-		// tracking attribution, an unknown field (e.g. days)
-		// was ignored while the operator believed the code
-		// constrained, and a null body minted a random code.
-		// Each code is a bearer credential for a 30-day
-		// Enterprise trial, so an unintended mint is a live
-		// entitlement. Presence is checked on the raw object
-		// because null and absent decode identically.
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	if strings.TrimSpace(string(raw)) != "" {
+		decoded, bodyHandled, bodyErr := decodeGenerateCodeBody(e, raw)
+		if bodyHandled {
+			return "", "", "", true, bodyErr
 		}
-		names := make([]string, 0, len(fields))
-		for name := range fields {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			switch name {
-			case "email", "prospect_name", "custom_code":
-			default:
-				return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{
-					"error": "unknown field " + name + " in enterprise code body (use email, prospect_name or custom_code)",
-				})
-			}
-			if string(fields[name]) == "null" {
-				return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
-			}
-		}
-		if dup := duplicateJSONKey(raw); dup != "" {
-			return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "duplicate field " + dup + " in enterprise code body",
-			})
-		}
-		dec := json.NewDecoder(strings.NewReader(string(raw)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-		for _, field := range []struct{ name, value string }{
-			{"email", req.Email},
-			{"prospect_name", req.ProspectName},
-			{"custom_code", req.CustomCode},
-		} {
-			if field.value != "" && strings.TrimSpace(field.value) == "" {
-				return "", "", "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": field.name + " must not be blank"})
-			}
-		}
+		req = decoded
 	}
 
 	// ── Generate or validate code ──────────────────────────
@@ -203,6 +154,87 @@ func parseGenerateCodeRequest(e *core.RequestEvent) (code, email, prospect strin
 	}
 
 	return code, email, prospect, false, nil
+}
+
+// decodeGenerateCodeBody decodes a non-empty enterprise code body.
+// When handled is true the refusal response has already been
+// written and err is that write's result.
+func decodeGenerateCodeBody(e *core.RequestEvent, raw []byte) (req GenerateCodeRequest, handled bool, err error) {
+	// An empty body, {} or an explicit empty custom_code is
+	// the deliberate all-optional shape: mint a random code.
+	// A body carrying an instruction the struct cannot see
+	// must refuse instead of decoding to the zero value and
+	// minting anyway: a misspelled custom_code used to mint
+	// a random code instead of the agreed one, a null or
+	// whitespace-only email/prospect_name dropped the
+	// tracking attribution, an unknown field (e.g. days)
+	// was ignored while the operator believed the code
+	// constrained, and a null body minted a random code.
+	// Each code is a bearer <redacted> for a 30-day
+	// Enterprise trial, so an unintended mint is a live
+	// entitlement. Presence is checked on the raw object
+	// because null and absent decode identically.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if fieldsHandled, fieldsErr := validateGenerateCodeFields(e, fields, raw); fieldsHandled {
+		return req, true, fieldsErr
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if msg := blankGenerateCodeField(req); msg != "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": msg})
+	}
+	return req, false, nil
+}
+
+// validateGenerateCodeFields refuses unknown, null and duplicate
+// fields in an enterprise code body, in sorted field order so the
+// refusal is deterministic. When handled is true the refusal
+// response has already been written.
+func validateGenerateCodeFields(e *core.RequestEvent, fields map[string]json.RawMessage, raw []byte) (handled bool, err error) {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "email", "prospect_name", "custom_code":
+		default:
+			return true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "unknown field " + name + " in enterprise code body (use email, prospect_name or custom_code)",
+			})
+		}
+		if string(fields[name]) == "null" {
+			return true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+		}
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "duplicate field " + dup + " in enterprise code body",
+		})
+	}
+	return false, nil
+}
+
+// blankGenerateCodeField returns the refusal message for the
+// first whitespace-only (but non-empty) field, or "" when none.
+func blankGenerateCodeField(req GenerateCodeRequest) string {
+	for _, field := range []struct{ name, value string }{
+		{"email", req.Email},
+		{"prospect_name", req.ProspectName},
+		{"custom_code", req.CustomCode},
+	} {
+		if field.value != "" && strings.TrimSpace(field.value) == "" {
+			return field.name + " must not be blank"
+		}
+	}
+	return ""
 }
 
 // validateCustomCode checks a custom approval code's length and
