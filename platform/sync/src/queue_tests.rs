@@ -2917,7 +2917,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
 /// crates/kasirmu-core/src/sync_auth.rs:697 and platform/sync/src/daemon_tick.rs:392,
 /// none of which calls Store::enqueue_settings_update_superseding
-/// (crates/kasirmu-core/src/db/offline/enqueue.rs:373). That is what makes this set safe to
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:287). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
 #[test]
 fn remote_settings_update_refuses_the_named_hazard_set() {
