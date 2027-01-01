@@ -31,6 +31,22 @@ func dashboardMux(t *testing.T) (*tests.TestApp, http.Handler) {
 	return app, mux
 }
 
+// futureSeedExpiry returns an expiry one year out, truncated to UTC
+// midnight. Active-seed fixtures must derive their expiry from the run
+// date, never a fixed calendar date: a hardcoded expiry silently turns
+// every "active" seed lapsed the day it passes, and the suite starts
+// failing for a reason unrelated to any code change (the 2027-01-01
+// seed bombed exactly that way). Truncation keeps the value stable
+// across the seed/assert pair within a run.
+func futureSeedExpiry() time.Time {
+	now := time.Now().UTC()
+	return time.Date(now.Year()+1, now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+func futureSeedExpiryString() string {
+	return futureSeedExpiry().Format(time.RFC3339)
+}
+
 // seedDashboardTenant creates a tenant + active subscription + machine and
 // issues a session token for the tenant.
 func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenantID string, token string) {
@@ -59,7 +75,7 @@ func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenant
 	sub.Set("max_stores", 3)
 	sub.Set("max_pos_instances", 5)
 	sub.Set("starts_at", "2026-01-01T00:00:00Z")
-	sub.Set("expires_at", "2027-01-01T00:00:00Z")
+	sub.Set("expires_at", futureSeedExpiryString())
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")
 	if err := app.Save(sub); err != nil {
@@ -431,7 +447,7 @@ func TestMeContract_FullShape(t *testing.T) {
 
 	tenantID, token := seedDashboardTenant(t, app, "contract-me@test.com")
 	// Seed an activated license key so licenseSummary returns a non-nil block.
-	seedLicenseKey(t, app, "OZ-CONTRACT-KEY-001", "pro", "activated", "2027-01-01T00:00:00Z")
+	seedLicenseKey(t, app, "OZ-CONTRACT-KEY-001", "pro", "activated", futureSeedExpiryString())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-CONTRACT-KEY-001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded license key not found: %v", err)

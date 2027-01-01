@@ -247,7 +247,7 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	sliceMSeedSub(t, app, real.Id, "plus", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, -1, 0))
 	seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PLUS-SLICEM-ORPHAN-0001", "tier_key": "plus", "status": "activated",
-		"expires_at": "2027-01-01T00:00:00Z", "activated_by": real.Id,
+		"expires_at": futureSeedExpiryString(), "activated_by": real.Id,
 	})
 	noKey := seedLifecycleTenant(t, app, "orphan-nokey@test.com", "active")
 	sliceMSeedSub(t, app, noKey.Id, "plus", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, -2, 0))
@@ -260,7 +260,7 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	orphanExpired := sliceMSeedSub(t, app, real.Id, "pro", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, 0, -5))
 	orphanKey := seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-SLICEM-ORPHAN-0002", "tier_key": "pro", "status": "activated",
-		"expires_at": "2027-01-01T00:00:00Z", "activated_by": real.Id,
+		"expires_at": futureSeedExpiryString(), "activated_by": real.Id,
 	})
 	for _, sub := range []*core.Record{orphanActive, orphanGrace, orphanExpired} {
 		sliceMRaw(t, app, "UPDATE subscriptions SET tenant_id = 'orphan000000001' WHERE id = {:id}",
@@ -376,7 +376,7 @@ func TestSliceM_StatsAttentionCapKeepsSeverityOrder(t *testing.T) {
 	sliceMSeedSub(t, app, expired.Id, "pro", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, 0, -5))
 	seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-SLICEM-CAP-0001", "tier_key": "pro", "status": "activated",
-		"expires_at": "2027-01-01T00:00:00Z", "activated_by": expired.Id,
+		"expires_at": futureSeedExpiryString(), "activated_by": expired.Id,
 	})
 	seedErasureRecord(t, app, "revenue_adjustments", map[string]any{
 		"tenant_id": grace.Id, "event_id": "adj-slicem-cap", "provider": "paddle",
@@ -556,6 +556,7 @@ func TestSliceM_RenewDefaultDaysExtendsByYear(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "renewdefault@test.com")
+	seededExpiry := findSubFor(t, app, tenantID).GetDateTime("expires_at").Time()
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 	rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", sliceMAdmin, `{}`)
 	if rec.Code != http.StatusOK {
@@ -563,8 +564,9 @@ func TestSliceM_RenewDefaultDaysExtendsByYear(t *testing.T) {
 	}
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	if body["expires_at"] != "2028-01-01T00:00:00Z" {
-		t.Errorf("expires_at = %v, want 2028-01-01T00:00:00Z (seeded expiry + 365d)", body["expires_at"])
+	wantExpiry := seededExpiry.Add(365 * 24 * time.Hour).Format(time.RFC3339)
+	if body["expires_at"] != wantExpiry {
+		t.Errorf("expires_at = %v, want %s (seeded expiry + 365d)", body["expires_at"], wantExpiry)
 	}
 }
 
@@ -1121,7 +1123,7 @@ func TestSliceM_DeleteTenantFaultMatrixRollsBack(t *testing.T) {
 		}, func(t *testing.T, app core.App, tenantID string) {
 			seedErasureRecord(t, app, "license_keys", map[string]any{
 				"key": "OZ-PRO-SLICEM-ERASE-01", "tier_key": "pro", "status": "activated",
-				"expires_at": "2027-01-01T00:00:00Z", "activated_by": tenantID,
+				"expires_at": futureSeedExpiryString(), "activated_by": tenantID,
 			})
 		}},
 		{"revenue events collection lookup", func(app core.App) *sliceMFaultApp {
@@ -1200,6 +1202,7 @@ func TestSliceM_BrokenSigningKeyIs500NotUnsignedSuccess(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "signfail@test.com")
+	seededExpiry := formatDateField(findSubFor(t, app, tenantID), "expires_at")
 	bare := seedLifecycleTenant(t, app, "signfail-grant@test.com", "revoked")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 	t.Setenv("OZ_ADMIN_EMAIL", lifecycleNonAdminEmail)
@@ -1228,7 +1231,7 @@ func TestSliceM_BrokenSigningKeyIs500NotUnsignedSuccess(t *testing.T) {
 		t.Errorf("grant persisted a subscription despite the signing failure: %s", sub.Id)
 	}
 	if sub := findSubFor(t, app, tenantID); sub.GetString("tier_key") != "pro" ||
-		formatDateField(sub, "expires_at") != "2027-01-01T00:00:00Z" {
+		formatDateField(sub, "expires_at") != seededExpiry {
 		t.Errorf("renew/tier-override mutated the subscription despite the signing failure: tier=%q expires=%q",
 			sub.GetString("tier_key"), formatDateField(sub, "expires_at"))
 	}
