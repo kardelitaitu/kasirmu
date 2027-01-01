@@ -88,9 +88,11 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **CRM mirror canonicalises or refuses stored currency**: a lowercase/padded stored code reads back canonical, and a blank or garbage stored code refuses `Validation` instead of projecting beside the balance.
 
-- **Desktop sync bootstrap re-pairs once when the server refuses the stored pairing**: a 401/403 mint refusal against reused stored credentials re-registers under the same terminal identity, rotating the secret, and mints again, instead of retrying a dead secret every launch; transient mint failures never rotate the pairing, and a pairing registered in the same attempt is not re-registered.
+- **Desktop sync bootstrap re-pairs once when the server refuses the stored pairing**: a 401/403 mint refusal against reused stored credentials re-registers under the same terminal identity, rotating the secret, and mints again, instead of retrying a dead secret every launch; transient mint failures never rotate the pairing, and a pairing registered earlier in the same bootstrap run is never re-registered, even when a later attempt reads it back as stored — registration happens at most once per run, fresh or repair.
 
 - **Desktop sync bootstrap never label-mints over a failed pairing persist**: if a server-accepted pairing cannot be persisted locally, bootstrap stops with the install unconfigured and retryable instead of provisioning via label mint, which would have marked the install configured and stranded the stale pairing forever.
+
+- **Desktop sync bootstrap never label-mints over garbled registration credentials**: a registration the server accepted but whose credentials are blank/padded/control-bearing, or whose body does not parse, leaves the install unconfigured and retryable instead of provisioning via label mint over the rotated secret; a server that rejects registration keeps the label-mint fallback.
 
 - **Tablet KDS announces nothing for tickets ingest refuses whole**: placed-event plausibility now also judges the carried identities (optional store, station targets, line id/sku, line's parent ticket), so a garbled one no longer announces a board change that never landed; absent store and broadcast stations stay legitimate, and ingest still runs either way.
 
