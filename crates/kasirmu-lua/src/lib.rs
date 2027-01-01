@@ -103,8 +103,11 @@ next: none — crate stable | perf: N/A
 //!   string through `table.unpack` ran thousands of host calls
 //!   (about 2.5 s) or about a gigabyte of parsing (about 1.45 s)
 //!   inside a single call past a 50 ms budget; over-budget calls
-//!   refuse before the first conversion. The other variadic
-//!   doors that coerce every argument the same way
+//!   refuse before the first conversion, counting every object
+//!   conversion in a call that carries any `__tostring`, since
+//!   that conversion's code can arm initially bare objects
+//!   sharing a metatable with a host `__tostring` mid-call.
+//!   The other variadic doors that coerce every argument the same way
 //!   (`string.char`, `utf8.char`, `math.max`/`min`, and
 //!   `string.pack`'s numeric options) carry the same summed
 //!   coerced-bytes budget.
