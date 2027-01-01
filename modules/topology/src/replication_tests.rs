@@ -2278,3 +2278,62 @@ fn revision_below_one_refuses_at_apply_and_verify_doors() {
     );
     assert!(verify_remote_topology_revision(&genuine, &config).is_ok());
 }
+
+// Empty key_id is the absent sentinel, not an identity: every
+// revision-row reader maps a stored "" key_id to None (non_empty),
+// so a revision applied under Some("") persists with no recorded
+// provenance, and the deflated-row divergence proof -- which needs
+// a non-empty stored key_id to compare signatures -- is disabled
+// for it. Yet verify only refused a missing (None) key_id and
+// empty key *material*: a registry holding the secret under ""
+// (an unset key-id config value loaded beside a real secret)
+// authenticated a revision citing "", the twin of the empty-key
+// hole. Empty must refuse as MissingKeyId at both doors, whole,
+// before anything is stored.
+#[test]
+fn empty_key_id_refuses_at_apply_and_verify_doors() {
+    let registry = TrustedKeyRegistry::new().with_key("", TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    // Signed correctly under the secret registered to "", so only
+    // the empty identity is wrong.
+    let signed =
+        create_signed_remote_revision("branch-main", "tenant-1", "org-hq", 1, None, "", TEST_KEY);
+    match verify_remote_topology_revision(&signed, &config) {
+        Err(TopologyReplicationError::MissingKeyId(revision)) => assert_eq!(revision, 1),
+        other => panic!("verify must refuse empty key_id as MissingKeyId, got {other:?}"),
+    }
+
+    let mut conn = fresh_conn();
+    match apply_single_replicated_revision(&mut conn, &signed, &config) {
+        Err(TopologyReplicationError::MissingKeyId(revision)) => assert_eq!(revision, 1),
+        other => panic!("apply must refuse empty key_id as MissingKeyId, got {other:?}"),
+    }
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refused empty-key_id revision must not move the watermark"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "refused empty-key_id revision wrote a row");
+
+    // Positive control: the same secret under a real key_id still
+    // verifies and applies, so the refusal is about the empty
+    // identity, not the secret or the fixture.
+    let genuine = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let config = test_config("branch-main", "tenant-1");
+    assert!(verify_remote_topology_revision(&genuine, &config).is_ok());
+    assert!(matches!(
+        apply_single_replicated_revision(&mut conn, &genuine, &config),
+        Ok(RevisionApplyOutcome::Applied { revision: 1 })
+    ));
+}

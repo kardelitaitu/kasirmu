@@ -571,9 +571,18 @@ pub fn verify_remote_topology_revision<'a>(
         })?;
 
     // 5. Key trust check (ADR-66 D4 & T10)
+    // An empty key_id is the absent sentinel, not an identity:
+    // every revision-row reader maps a stored "" to None, so a
+    // revision applied under Some("") would persist with no
+    // recorded provenance and lose the deflated-row divergence
+    // proof that needs a non-empty stored key_id. A registry
+    // holding a secret under "" (an unset key-id config value
+    // loaded beside a real secret) must not authenticate it --
+    // the identity twin of the empty-material refusal below.
     let key_id = item
         .key_id
         .as_deref()
+        .filter(|key_id| !key_id.is_empty())
         .ok_or(TopologyReplicationError::MissingKeyId(item.revision))?;
     // Empty key material is not a key: HMAC accepts b"" and anyone
     // can sign with it, so a registry entry holding empty bytes
