@@ -306,6 +306,37 @@ async fn scoped_category_lifecycle_create_list_update_delete() {
 }
 
 #[tokio::test]
+async fn scoped_category_create_refuses_a_padded_or_control_id() {
+    // The id is stored and matched verbatim (products carry it as
+    // `category_id`), but core only refuses a blank id: a padded or
+    // control-bearing spelling landed as a category no canonical
+    // reference names, beside a clean-id twin the unique keys cannot
+    // see as the same category.
+    let (app, _dir) = full_category_app();
+    for bad_id in [" cat-drinks ", "cat-drinks\u{7}"] {
+        let result = create_category_scoped(
+            "token-a".into(),
+            CreateCategoryArgs {
+                id: bad_id.into(),
+                name: "Drinks".into(),
+                colour: "#06b6d4".into(),
+                icon: "coffee".into(),
+            },
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::Invalid(_))),
+            "id {bad_id:?} must refuse, got {result:?}"
+        );
+    }
+    let listed = list_categories_scoped("token-a".into(), app.state())
+        .await
+        .unwrap();
+    assert!(listed.is_empty(), "a refused id writes no category row");
+}
+
+#[tokio::test]
 async fn scoped_category_delete_unlinks_products_and_reports_count() {
     let (app, _dir) = full_category_app();
     create_category_scoped("token-a".into(), create_args("cat-drinks"), app.state())

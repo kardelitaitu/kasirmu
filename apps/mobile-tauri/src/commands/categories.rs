@@ -126,6 +126,14 @@ pub async fn create_category_scoped(
     // Permission is checked against the GLOBAL identity DB (ADR #4/#7);
     // the store-scoped DB has no user rows.
     require_permission_for_session(&state, &session, permissions::PRODUCTS_CREATE).await?;
+    // The id is stored and matched verbatim (`products.category_id`
+    // names it exactly), and core refuses only a blank one: a padded
+    // or control-bearing spelling would land as a category no
+    // canonical reference names. Interior whitespace stays part of
+    // the spelling, matching the optional-reference judgement on the
+    // product side (`validate_optional_identity_exact`).
+    foundation::identity::validate_identity_exact("id", &args.id)
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
     let conn = state.resolve_store(&session_token)?;
     let db = conn
         .lock()
