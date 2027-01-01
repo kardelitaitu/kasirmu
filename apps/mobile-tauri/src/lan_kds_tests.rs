@@ -139,3 +139,46 @@ fn implausible_placed_is_not_announced() {
         );
     }
 }
+
+/// Ingest exact-matches every identity a placed ticket carries --
+/// the optional store, each station target, and each line's id,
+/// parent ticket, and sku -- and refuses the whole ticket when one
+/// is blank, padded, or control-bearing (or a line names another
+/// ticket). Plausibility judged only the header identities, so
+/// such a ticket announced a board change ingest had refused
+/// whole. Absent store and no stations stay legitimate (legacy /
+/// broadcast), as ingest treats them.
+#[test]
+fn placed_with_garbled_carried_identity_is_not_announced() {
+    let mut blank_store = placed();
+    blank_store.store_id = Some("  ".into());
+    let mut padded_station = placed();
+    padded_station.stations = vec![" kitchen-1 ".into()];
+    let mut blank_line_id = placed();
+    blank_line_id.items[0].id = String::new();
+    let mut control_sku = placed();
+    control_sku.items[0].sku = "SO\u{7}UP".into();
+    let mut foreign_line = placed();
+    foreign_line.items[0].kds_order_id = "kds-2".into();
+    for implausible in [
+        blank_store,
+        padded_station,
+        blank_line_id,
+        control_sku,
+        foreign_line,
+    ] {
+        let outcome = KdsEventOutcome::from_placed_plausibility(&implausible);
+        assert!(matches!(outcome, KdsEventOutcome::NotApplied));
+        assert!(
+            !outcome.should_announce(),
+            "a placed ticket ingest refuses whole must announce nothing: {implausible:?}"
+        );
+    }
+    let mut broadcast = placed();
+    broadcast.store_id = None;
+    broadcast.stations = vec![];
+    assert!(
+        KdsEventOutcome::from_placed_plausibility(&broadcast).should_announce(),
+        "absent store and broadcast stations are legitimate and must announce"
+    );
+}
