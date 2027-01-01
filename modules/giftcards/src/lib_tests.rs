@@ -2188,3 +2188,62 @@ fn replay_door_has_no_denomination_guard_so_card_door_order_is_load_bearing() {
         "non-exact replay still refuses"
     );
 }
+
+#[test]
+fn top_up_doors_never_bound_the_cumulative_balance_against_the_money_ceiling() {
+    // Hazard pin, cumulative twin of the per-amount ceiling: issue
+    // and top-up amounts are each capped at the money ceiling
+    // (1e12 minor units, pinned above) because stored value minted
+    // above it poisons balance aggregates. But no top-up door ever
+    // sees balance and amount together -- the amount door bounds
+    // only the amount, the card door takes no amount at all -- so
+    // a card already AT the ceiling accepts another full-ceiling
+    // top-up, and repeats mint stored value without bound short
+    // of i64. Core's guarded UPDATE is the only remaining check
+    // and it guards i64 overflow only (`MAX(balance, 0) <=
+    // i64::MAX - amount`), not the ceiling. The durable fix gives
+    // the card door the amount (refuse when balance + amount
+    // exceeds the ceiling, checked) or adds the ceiling to core's
+    // UPDATE predicate; when it lands, the Ok assertions below
+    // must flip deliberately.
+    let ceiling = 1_000_000_000_000_i64;
+    for status in ["active", "frozen"] {
+        let at_ceiling = gift_card(ceiling, status, None);
+        assert!(
+            models::validate_top_up_amount(ceiling).is_ok(),
+            "amount door admits a full-ceiling top-up ({status})"
+        );
+        assert!(
+            models::validate_card_for_top_up(&at_ceiling, Some("IDR")).is_ok(),
+            "card door admits a card already at the ceiling ({status})"
+        );
+        // Even one minor unit past the ceiling is admitted by both
+        // doors, so the gap is the unread sum, not a boundary
+        // rounding choice.
+        assert!(models::validate_top_up_amount(1).is_ok());
+    }
+
+    // The doors are not blanket Ok: an amount one unit over the
+    // ceiling and a terminal status still refuse, so the
+    // admission above is specifically the cumulative sum.
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(ceiling + 1)),
+        "amount_minor"
+    );
+    let redeemed_at_ceiling = gift_card(ceiling, "redeemed", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_top_up(
+            &redeemed_at_ceiling,
+            Some("IDR")
+        )),
+        "status"
+    );
+
+    // Control: a zero-balance card taking a full-ceiling top-up
+    // lands exactly at the ceiling and passes both doors, so the
+    // hazard is topping up an already-funded card, not the
+    // ceiling amount itself.
+    let empty = gift_card(0, "active", None);
+    assert!(models::validate_card_for_top_up(&empty, Some("IDR")).is_ok());
+    assert!(models::validate_top_up_amount(ceiling).is_ok());
+}
