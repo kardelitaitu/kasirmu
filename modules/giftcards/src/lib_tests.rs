@@ -630,6 +630,72 @@ fn sale_for_redemption_scope_doors() {
 }
 
 #[test]
+fn sale_for_redemption_door_order_multi_fault() {
+    // Door order is tenant -> store -> open status -> denomination.
+    // Single-fault pins cannot kill a door-reorder mutant, so stack
+    // every fault at once and peel them off one at a time: the
+    // refusal must name the first remaining fault at each step, and
+    // no step may fall through to a later door (or to Ok) while an
+    // earlier scope fault stands.
+    let mut sale = settlement_row(10_000);
+    sale.tenant_id = "other-tenant".into();
+    sale.store_id = Some("store-2".into());
+    sale.status = "completed".into();
+    // Card currency "USD" also mismatches the sale's "IDR".
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale,
+            "sale-1",
+            "USD",
+            Some("store-1")
+        )),
+        "tenant_id",
+        "tenant scope is reported before store, status, and currency"
+    );
+
+    sale.tenant_id = models::LOCAL_TENANT_ID.into();
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale,
+            "sale-1",
+            "USD",
+            Some("store-1")
+        )),
+        "store_id",
+        "store scope is reported before status and currency"
+    );
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale, "sale-1", "USD", None
+        )),
+        "store_id",
+        "unverifiable store stamp still wins over status and currency"
+    );
+
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale,
+            "sale-1",
+            "USD",
+            Some("store-2")
+        )),
+        "sale_id",
+        "closed status is reported before currency"
+    );
+
+    sale.status = "pending".into();
+    assert_eq!(
+        models::validate_sale_for_redemption(&sale, "sale-1", "USD", Some("store-2")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("USD".into(), "IDR".into()),
+        "denomination is the last door"
+    );
+    assert!(
+        models::validate_sale_for_redemption(&sale, "sale-1", "IDR", Some("store-2")).is_ok(),
+        "peeling every fault admits the sale"
+    );
+}
+
+#[test]
 fn currency_and_expiry_refusal_doors() {
     assert!(models::refuse_currency_mismatch(None, "IDR").is_ok());
     assert!(models::refuse_currency_mismatch(Some("IDR"), "IDR").is_ok());
