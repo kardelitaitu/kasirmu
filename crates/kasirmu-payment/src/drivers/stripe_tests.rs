@@ -207,6 +207,7 @@ fn stripe_intent_result_succeeded() {
         amount_received: Some(1000),
         currency: "usd".into(),
         status: "succeeded".into(),
+        latest_charge: None,
     };
     let (success, money) =
         StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
@@ -222,6 +223,7 @@ fn stripe_intent_result_requires_capture() {
         amount_received: None,
         currency: "usd".into(),
         status: "requires_capture".into(),
+        latest_charge: None,
     };
     let (success, money) =
         StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
@@ -237,6 +239,7 @@ fn stripe_intent_result_canceled() {
         amount_received: None,
         currency: "usd".into(),
         status: "canceled".into(),
+        latest_charge: None,
     };
     let (success, _) = StripePaymentProcessor::intent_result(&intent, IntentOp::Authorize).unwrap();
     assert!(!success);
@@ -843,6 +846,7 @@ fn stripe_non_success_intent_statuses_never_report_success() {
                 amount_received: Some(0),
                 currency: "usd".into(),
                 status: status.into(),
+                latest_charge: None,
             };
             let (success, _) = StripePaymentProcessor::intent_result(&intent, op).unwrap();
             assert!(!success, "{op:?} {status} is not success");
@@ -854,6 +858,7 @@ fn stripe_non_success_intent_statuses_never_report_success() {
         amount_received: Some(3000),
         currency: "usd".into(),
         status: "succeeded".into(),
+        latest_charge: None,
     };
     let (success, amount) =
         StripePaymentProcessor::intent_result(&partial, IntentOp::Capture).unwrap();
@@ -1430,5 +1435,133 @@ async fn stripe_void_crafted_transaction_id_cannot_become_a_capture() {
             server.received_requests().await.unwrap().is_empty(),
             "{blank:?}: no gateway request may be sent for a blank id"
         );
+    }
+}
+
+// ── Refund remainder after a partial refund (Square twin) ──────
+// Square 24975a7f0: the refundable ceiling is gross minus
+// `refunded_money`, not the gross. Stripe's intent shape carries
+// no refunded figure until `latest_charge` is expanded, so the
+// stated-amount ceiling here was the captured gross: after a
+// partial refund, a stated amount above the remaining balance
+// (but below gross) was submitted for Stripe to reject as a
+// transient Network error, and a full-refund echo up to the gross
+// booked money already returned.
+
+async fn stripe_refund_remainder_case(
+    intent_body: &str,
+    refund_body: &str,
+) -> (wiremock::MockServer, StripePaymentProcessor) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payment_intents/pi_remainder"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(intent_body.to_string()))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(refund_body.to_string()))
+        .mount(&server)
+        .await;
+    let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+    (server, proc)
+}
+
+fn stripe_usd(minor_units: i64) -> Money {
+    Money {
+        minor_units,
+        currency: "USD".parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn stripe_refund_above_the_remaining_balance_is_refused_before_submitting() {
+    // Captured 5000, 4000 already refunded: only 1000 remains.
+    let intent = r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_1","amount":5000,"amount_refunded":4000,"currency":"usd","payment_intent":"pi_remainder"}}"#;
+    let refund = r#"{"id":"re_1","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_remainder"}"#;
+    let (server, proc) = stripe_refund_remainder_case(intent, refund).await;
+    let err = proc
+        .refund("pi_remainder", Some(stripe_usd(2000)), None)
+        .await
+        .expect_err("2000 exceeds the 1000 remaining balance");
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "only the original-charge lookup may run");
+    assert!(
+        reqs[0]
+            .url
+            .query()
+            .is_some_and(|q| q.contains("expand") && q.contains("latest_charge")),
+        "lookup must expand latest_charge to read amount_refunded, got {:?}",
+        reqs[0].url.query()
+    );
+
+    // Refunding exactly the remaining balance still goes through.
+    let result = proc
+        .refund("pi_remainder", Some(stripe_usd(1000)), None)
+        .await
+        .unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 1000);
+}
+
+#[tokio::test]
+async fn stripe_full_refund_echo_above_the_remaining_balance_is_not_booked() {
+    // A full refund (None) refunds the remaining balance at Stripe;
+    // an echo above that remainder books money already returned.
+    let intent = r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_1","amount":5000,"amount_refunded":4000,"currency":"usd","payment_intent":"pi_remainder"}}"#;
+    let refund = r#"{"id":"re_1","amount":5000,"currency":"usd","status":"succeeded","payment_intent":"pi_remainder"}"#;
+    let (_server, proc) = stripe_refund_remainder_case(intent, refund).await;
+    let err = proc
+        .refund("pi_remainder", None, None)
+        .await
+        .expect_err("full-refund echo 5000 exceeds the 1000 remainder");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn stripe_refund_with_no_remaining_balance_or_unreadable_remainder_refuses() {
+    for (label, intent) in [
+        (
+            "fully refunded",
+            r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_1","amount":5000,"amount_refunded":5000,"currency":"usd","payment_intent":"pi_remainder"}}"#,
+        ),
+        (
+            "latest_charge not expanded",
+            r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":"ch_1"}"#,
+        ),
+        (
+            "refunded above captured",
+            r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_1","amount":5000,"amount_refunded":5001,"currency":"usd","payment_intent":"pi_remainder"}}"#,
+        ),
+        (
+            "refunded in another currency",
+            r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_1","amount":5000,"amount_refunded":4000,"currency":"eur","payment_intent":"pi_remainder"}}"#,
+        ),
+        (
+            "negative refunded",
+            r#"{"id":"pi_remainder","amount":5000,"amount_received":5000,"currency":"usd","status":"succeeded","latest_charge":{"id":"ch_1","amount":5000,"amount_refunded":-1,"currency":"usd","payment_intent":"pi_remainder"}}"#,
+        ),
+    ] {
+        let refund = r#"{"id":"re_1","amount":1000,"currency":"usd","status":"succeeded","payment_intent":"pi_remainder"}"#;
+        let (server, proc) = stripe_refund_remainder_case(intent, refund).await;
+        let err = proc
+            .refund("pi_remainder", None, None)
+            .await
+            .expect_err(&format!("{label}: refund must refuse locally"));
+        assert!(
+            matches!(
+                err,
+                PaymentError::InvalidAmount(_) | PaymentError::InvalidResponse(_)
+            ),
+            "{label}: got {err:?}"
+        );
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 1, "{label}: no refund may be submitted");
     }
 }
