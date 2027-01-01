@@ -569,6 +569,49 @@ async fn sqlite_push_batch_mixed_ledger_items_isolates_invalid_row() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_duplicate_ledger_item_materializes_once() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-dup', 'tenant-dup', '1000', 'Cash', 'asset', 'IDR'), ('revenue-dup', 'tenant-dup', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-duplicate", "source_type": "sale", "source_id": "sale-duplicate",
+            "description": "Duplicate sale", "currency": "IDR",
+            "lines": [
+                {"id":"debit-duplicate","account_id":"cash-dup","direction":"debit","amount_minor":100,"currency":"IDR"},
+                {"id":"credit-duplicate","account_id":"revenue-dup","direction":"credit","amount_minor":100,"currency":"IDR"}
+            ]
+        }).to_string(),
+        ..sample_item("ledger-duplicate")
+    };
+    let store = SyncStore::sqlite(conn.clone());
+    let outcomes = store
+        .push_batch(&[item.clone(), item], "tenant-dup")
+        .await
+        .unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(matches!(outcomes[0], PushOutcome::Accepted));
+    assert!(matches!(outcomes[1], PushOutcome::Rejected { .. }));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-dup'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
