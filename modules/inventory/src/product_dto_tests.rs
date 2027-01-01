@@ -977,3 +977,44 @@ fn map_dto_refuses_an_image_hash_mirror_that_disagrees_with_slot_one() {
         assert_eq!(dto.image_hash, None);
     }
 }
+
+/// Stored-SKU twin of the stored-name refusal above: every
+/// producer door caps the SKU at 50 chars (core create, PG
+/// create, snapshot sync-apply in both engines), but
+/// `products.sku` is unconstrained TEXT with no CHECK and the
+/// `Sku` newtype carries no length cap, so a restored/imported
+/// row (or a caller-constructed input) can still carry a longer
+/// identity. Forwarding it puts a sellable catalog entry on the
+/// wire whose sales and stock deductions can never propagate:
+/// the snapshot door on every other terminal refuses the same
+/// SKU, so money and stock diverge between terminals. Refuse
+/// by field name on both mapping paths; the 50-char boundary
+/// (chars, not bytes, like the write doors) stays legitimate.
+#[test]
+fn map_dto_refuses_an_overlong_product_sku() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.sku = foundation::Sku::new("\u{00E9}".repeat(51));
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an overlong product SKU must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sku"),
+        "the refusal must be a typed Validation naming sku, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse an overlong SKU too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sku"),
+        "the batch refusal must name sku, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.sku = foundation::Sku::new("\u{00E9}".repeat(50));
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a 50-char SKU must still map");
+    assert_eq!(dto.sku.chars().count(), 50);
+}

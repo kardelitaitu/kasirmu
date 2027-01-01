@@ -31,8 +31,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// read fails; a failed read must not degrade into empty
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
-/// code rather than relabelling the price, and a blank or
-/// overlong name, a negative or
+/// code rather than relabelling the price, an overlong SKU,
+/// and a blank or overlong name, a negative or
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, or an `image_hash` mirror
@@ -117,8 +117,8 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency, a blank or overlong name, a negative or
-/// over-ceiling price, a
+/// price currency, an overlong SKU, a blank or overlong name,
+/// a negative or over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, an out-of-range /
 /// duplicate image slot, an `image_hash` mirror disagreeing
@@ -140,8 +140,9 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `name` when it
-/// is blank or over 255 chars, naming `price` when it is
+/// Refuses with [`CoreError::Validation`] naming `sku` when it
+/// is over 50 chars, naming `name` when it is blank or over
+/// 255 chars, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
@@ -161,6 +162,29 @@ fn product_dto(
     pwd: ProductWithDetails,
     tax_rate_ids: Vec<String>,
 ) -> Result<ProductDto, CoreError> {
+    // Stored-SKU guard, twin of the stored-name guard below:
+    // every producer door caps the SKU at 50 chars (core create,
+    // PG create, snapshot sync-apply in both engines), but
+    // `products.sku` is unconstrained TEXT with no CHECK and the
+    // `Sku` newtype carries no length cap, so a restored or
+    // imported row (or a caller-constructed input) can still
+    // carry a longer identity. Forwarding it puts a sellable
+    // catalog entry on the wire whose sales and stock deductions
+    // can never propagate: the snapshot door on every other
+    // terminal refuses the same SKU, so money and stock diverge
+    // between terminals. The 50-char boundary (chars, not bytes,
+    // like the write doors) stays legitimate. The SKU itself is
+    // not echoed: it is caller-controlled and the error reaches
+    // logs and the wire.
+    if pwd.product.sku.as_str().chars().count() > 50 {
+        return Err(CoreError::Validation {
+            field: "sku",
+            message: format!(
+                "product SKU must not exceed 50 characters, got {}",
+                pwd.product.sku.as_str().chars().count()
+            ),
+        });
+    }
     // Stored-name guard, same fail-closed shape as the money
     // guards below: every producer door (create, update,
     // snapshot sync-apply, PG create) refuses a blank name and
