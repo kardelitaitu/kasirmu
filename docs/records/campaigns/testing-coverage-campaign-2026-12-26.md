@@ -20910,3 +20910,13 @@ The remaining 20 dark lines are command decorators and thin signature/continuati
 lines (`settings.rs`:77, 92, 130, 158, 171, 185, 198, 212, 228, 242, 255, 271,
 288, 319, 333, 349, 365, 379, 397, 415); the command bodies and gates are now
 exercised.
+
+### Round 455 — updater manifest failure arms
+
+The tablet updater already had strong helper coverage and a loopback success case, but its command-level non-success HTTP branch and manifest size guard were uncalled. Three loopback cases were added to `apps/mobile-tauri/src/commands/updater_tests.rs`:
+
+- HTTP 503 returns `AppError::Internal` naming `HTTP 503` before JSON parsing.
+- HTTP 404 returns the same fail-closed result for a missing manifest.
+- A declared body over `MAX_MANIFEST_BYTES` is refused before parsing.
+
+The same-filter pair for `apps/mobile-tauri/src/commands/updater.rs` was **463/750 = 61.73%** before and **467/750 = 62.27%** after. The focused suite passed 103 tests before and 106 after. Commit `8644ffe91` contains the test slice; the remaining dark lines are primarily the concrete `AppHandle` download/install bodies and decorator or continuation lines.
