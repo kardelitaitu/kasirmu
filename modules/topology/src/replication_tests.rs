@@ -1901,3 +1901,80 @@ fn remotely_pinned_revision_survives_local_retention_sweep() {
     );
     assert!(unpinned_diagram.is_none(), "unpinned diagram deflated");
 }
+
+// The transport contract promises revisions strictly greater than the
+// watermark; it does not promise delivery order (the pull endpoint
+// orders today, a proxy or a future transport may not). Applying in
+// arrival order turns a permuted-but-complete batch into a permanent
+// stall: the first item gaps against the watermark, the cycle refuses
+// whole, and every retry fetches the same permutation and refuses
+// again while the terminal stays on a stale topology forever. The
+// cycle must apply in revision order (I4 is the client's invariant,
+// not the transport's), while a batch with a genuinely missing
+// revision still gaps at the missing number.
+#[tokio::test]
+async fn permuted_pull_batch_applies_in_revision_order_and_true_gap_still_refuses() {
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    let permuted = S21dTransport {
+        revisions: vec![
+            s21d_rev(3, Some(2)),
+            s21d_rev(1, None),
+            s21d_rev(2, Some(1)),
+        ],
+        unauthorized: false,
+    };
+    let report = run_topology_replication(&mut conn, &permuted, &config)
+        .await
+        .expect("a permuted but complete batch must apply in revision order");
+    assert_eq!(report.pulled_count, 3);
+    assert_eq!(report.applied_count, 3);
+    assert_eq!(report.skipped_count, 0);
+    assert_eq!(report.initial_watermark, 0);
+    assert_eq!(report.final_watermark, 3);
+
+    // A duplicate inside a permuted batch still skips idempotently:
+    // ordering must not turn a replay into a second apply or a refusal.
+    let mut conn = fresh_conn();
+    let with_duplicate = S21dTransport {
+        revisions: vec![
+            s21d_rev(2, Some(1)),
+            s21d_rev(1, None),
+            s21d_rev(2, Some(1)),
+        ],
+        unauthorized: false,
+    };
+    let report = run_topology_replication(&mut conn, &with_duplicate, &config)
+        .await
+        .expect("a permuted batch with a duplicate must complete");
+    assert_eq!(report.applied_count, 2);
+    assert_eq!(report.skipped_count, 1);
+    assert_eq!(report.final_watermark, 2);
+
+    // Sorting must not mask a genuinely missing revision: revision 2
+    // is absent, so the cycle applies the prefix it can prove and
+    // gaps at exactly the missing number.
+    let mut conn = fresh_conn();
+    let gapped = S21dTransport {
+        revisions: vec![s21d_rev(3, Some(2)), s21d_rev(1, None)],
+        unauthorized: false,
+    };
+    let err = run_topology_replication(&mut conn, &gapped, &config)
+        .await
+        .expect_err("a batch missing revision 2 must refuse");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::ConcurrencyGap {
+                expected: 2,
+                received: 3
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        1,
+        "the provable prefix stays applied, the gap stops the cycle"
+    );
+}

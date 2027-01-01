@@ -892,9 +892,21 @@ pub async fn run_topology_replication<T: TopologyReplicationTransport>(
     config: &TopologyReplicationConfig,
 ) -> Result<TopologyReplicationReport, TopologyReplicationError> {
     let initial_watermark = get_local_topology_watermark(conn, &config.branch_id)?;
-    let revisions = transport
+    let mut revisions = transport
         .fetch_revisions(&config.branch_id, initial_watermark)
         .await?;
+
+    // Apply in revision order, never arrival order (I4): the transport
+    // contract promises revisions past the watermark, not their
+    // delivery order, and a permuted-but-complete batch applied as
+    // delivered gaps on its first item and refuses whole -- then
+    // every retry fetches the same permutation and refuses again,
+    // stalling this terminal on a stale topology forever. The sort
+    // is stable, so same-revision items keep arrival order and a
+    // divergent duplicate still meets the stored-row check in the
+    // order it was delivered; a genuinely missing revision still
+    // gaps at the missing number.
+    revisions.sort_by_key(|rev| rev.revision);
 
     let pulled_count = revisions.len();
     let mut applied_count = 0;
