@@ -292,7 +292,7 @@ fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> 
 /// plugin-controlled input size — the constructors
 /// (`string.format`, `string.rep`), the string
 /// transforms and codecs (`upper`/`lower`/`reverse`/`sub`/
-/// `byte`/`pack`/`packsize`/`unpack`/`dump`), the `utf8` scans
+/// `byte`/`pack`/`packsize`/`unpack`), the `utf8` scans
 /// (`len`/`codepoint`/`offset`), and `os.date` (expands its
 /// format directive by directive) — with the deadline check
 /// alone, in the real library tables before the read-only
@@ -352,7 +352,6 @@ pub(crate) fn install_deadline_guards(
         ("string", "pack"),
         ("string", "packsize"),
         ("string", "unpack"),
-        ("string", "dump"),
         ("string", "char"),
         ("utf8", "len"),
         ("utf8", "codepoint"),
@@ -380,7 +379,6 @@ pub(crate) fn install_deadline_guards(
             "modf",
             "rad",
             "random",
-            "randomseed",
             "sin",
             "sqrt",
             "tan",
