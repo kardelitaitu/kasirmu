@@ -182,6 +182,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Android QRIS parser treats every Unicode format character as invisible**: keyword-scan normalisation, the amount guards, and the attached-sign check now use the full category-Cf set (LRM/RLM, bidi embeddings/isolates, Arabic letter mark included) instead of an enumerated zero-width list, so a reject/outgoing phrase or a signed figure hidden behind any invisible format character falls back to manual confirmation. Android parser only: the Rust twin and the dedupe identity still enumerate the six zero-width/soft-hyphen/BOM characters.
 
+- **Accounting periods close and reopen**: a new `ledger_periods` table (migration `20261233`) backs inclusive close/reopen windows per tenant/currency; posting dated inside a closed window refuses and rolls the mutation back (posting date is today, UTC), re-closing the same start updates the window, and reopening an already-open period returns `false`.
+
+- **Provisioning bootstraps the ledger**: first-run provisioning now seeds the 16-account chart and six active tender mappings (cash/card/qris/bank_transfer/credit/open_bill) inside the provisioning transaction; existing installs are not backfilled and posting stays off until a revenue mapping is activated.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.

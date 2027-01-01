@@ -83,8 +83,11 @@ Navigate to **Admin → Reports** for:
 
 ### General ledger (opt-in)
 
-**Settings → General Ledger** seeds a standard 16-account chart of accounts
-and wires posting mappings (revenue, returns, one tender mapping per
+First-run provisioning seeds the standard 16-account chart of accounts
+and six active tender mappings (cash, card, qris, bank_transfer, credit,
+open_bill) automatically; existing installs are not backfilled.
+**Settings → General Ledger** re-seeds the same chart on demand
+and wires the remaining posting mappings (revenue, returns, one tender mapping per
 payment method, payout expense, payout cash, receivable control,
 payable control, COGS, inventory and tax payable). Seeding is idempotent and never overwrites an existing
 account. Posting stays off — checkout behaves exactly as before — until an
@@ -105,7 +108,14 @@ control / credit tender) only when that control mapping is active — and
 then a payment method with no active tender mapping is refused and rolled
 back, so configure every tender method before enabling a control mapping.
 Raising or writing off a receivable/payable does not post. Refunds and
-voids do not post journals automatically yet. The screen also lists
+voids do not post journals automatically yet. Accounting periods can be
+closed and reopened over IPC (`settings:read` to list, `settings:edit` to
+close/reopen; no Settings screen yet): closing an inclusive window
+refuses new journal postings dated inside it — the posting date is today
+(UTC), so closing a window containing today refuses sale, payout,
+settlement, and reversal journals and rolls those mutations back, while
+closing last month alone changes nothing; reopening an already-open
+period returns `false`. The screen also lists
 committed journals: inspect one to see its lines, or post a reversal
 (optional reason; the original journal stays readable and a reversal
 cannot itself be reversed). The screen shows the chart,

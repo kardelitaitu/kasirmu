@@ -146,8 +146,10 @@ zero-compute cloud. Phase 8, the financial ledger, has started: the
 general-ledger foundation (chart of accounts, balanced double-entry
 journals, reversals, trial balance, account balances, statements incl.
 opening balances, account hierarchy, and income statement / balance sheet /
-cash flow queries in `kasirmu-core`), a seedable standard 16-account
-chart, persisted account mappings, a Settings → General Ledger screen
+cash flow queries in `kasirmu-core`), a standard 16-account
+chart seeded at first-run provisioning with six tender mappings (posting
+still opt-in until a revenue mapping is activated), persisted account
+mappings, accounting-period close/reopen over IPC, a Settings → General Ledger screen
 (seed, mappings, trial balance, income statement, balance sheet, and
 journal list/detail/reversal), and opt-in automated sale posting have
 landed. Posting is off until an active revenue mapping exists; then a
@@ -183,7 +185,7 @@ HTTP API surface have not.
   account balances and statements, account hierarchy, income statement,
   balance sheet and cash flow queries,
   SQLite + Postgres-mirrored schema). Nothing posts until the merchant
-  seeds the chart and activates the relevant mappings in Settings →
+  activates the relevant mappings in Settings →
   General Ledger (revenue for sales, expense+cash for cash payouts,
   receivable/payable control for settlements, COGS+inventory as a pair
   and tax for the sale split); refunds and voids do not

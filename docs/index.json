@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 169,
+   "lines": 179,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2840,7 +2840,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping method open opname owner pajak payable payout pengguna pos post refused report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping method open opname pajak payable payout pengguna pos post refused report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {
