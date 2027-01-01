@@ -1068,7 +1068,30 @@ pub(crate) fn materialize_ledger_account_sqlite(
             "invalid ledger account".into(),
         ));
     }
-    conn.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET code=excluded.code,name=excluded.name,account_type=excluded.account_type,currency=excluded.currency,parent_id=excluded.parent_id,active=excluded.active WHERE ledger_accounts.tenant_id=excluded.tenant_id", params![p.id, tenant_id, p.code, p.name, p.account_type, p.currency.trim().to_ascii_uppercase(), p.parent_id, p.active as i64])?;
+    if !matches!(
+        p.account_type.as_str(),
+        "asset" | "liability" | "equity" | "revenue" | "cost_of_goods_sold" | "expense"
+    ) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "invalid ledger account type".into(),
+        ));
+    }
+    let currency = p.currency.trim().to_ascii_uppercase();
+    if let Some(parent_id) = &p.parent_id {
+        let parent_ok: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3",
+                params![parent_id, tenant_id, currency],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if parent_ok.is_none() {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "ledger parent missing or mismatched".into(),
+            ));
+        }
+    }
+    conn.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET code=excluded.code,name=excluded.name,account_type=excluded.account_type,currency=excluded.currency,parent_id=excluded.parent_id,active=excluded.active WHERE ledger_accounts.tenant_id=excluded.tenant_id", params![p.id, tenant_id, p.code, p.name, p.account_type, currency, p.parent_id, p.active as i64])?;
     Ok(())
 }
 

@@ -1094,6 +1094,31 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
 }
 
 #[test]
+fn ledger_account_materializer_rejects_invalid_type_and_missing_parent() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    let invalid = LedgerAccountPayload {
+        id: "a".into(),
+        code: "1000".into(),
+        name: "Cash".into(),
+        account_type: "bogus".into(),
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &invalid).is_err());
+    let child = LedgerAccountPayload {
+        account_type: "asset".into(),
+        parent_id: Some("missing".into()),
+        ..invalid
+    };
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &child).is_err());
+}
+
+#[test]
 fn ledger_mapping_rejects_missing_or_cross_tenant_account() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!(
