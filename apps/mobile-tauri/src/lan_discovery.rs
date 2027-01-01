@@ -191,12 +191,27 @@ impl<E> DiscoveredTablesOutcome<E> {
 /// (`table_status_may_apply`); the snapshot is the same wire from
 /// the same peer, so its rows are judged the same way here, before
 /// the store. An absent sale link (a free table) stays legitimate.
+///
+/// The stamps are judged the same way the desktop producer judges
+/// them before publishing (`table_discovery_plausible`): core stores
+/// a present `updated_at` verbatim as the row's freshness and falls
+/// back to text order when it does not parse, so a garbled stamp
+/// sorting after every RFC-3339 year ("zzzz..."), or a far-future
+/// one, applied and then beat every legitimate later edit and
+/// status transition, freezing the floor plan on that frame's
+/// status and sale link. Blank stamps stay the legacy spelling of
+/// absent, which core treats as create-only.
 pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
     foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
         && foundation::identity::validate_optional_identity_exact(
             "active_sale_id",
             table.active_sale_id.as_deref(),
         )
+        .is_ok()
+        && foundation::timestamp::bounded_stamps(&[
+            ("created_at", Some(table.created_at.as_str())),
+            ("updated_at", Some(table.updated_at.as_str())),
+        ])
         .is_ok()
 }
 

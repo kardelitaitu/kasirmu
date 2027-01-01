@@ -499,3 +499,76 @@ fn garbled_snapshot_table_rows_are_refused_per_row() {
         "a free table carries no sale link and stays legitimate"
     );
 }
+
+/// Core's snapshot apply stores a present `updated_at` verbatim and
+/// judges freshness by it, falling back to text order when it does
+/// not parse: a garbled stamp that sorts after every RFC-3339 year
+/// ("zzzz...") or a far-future one applied, parked the row's
+/// freshness beyond every legitimate later edit and status
+/// transition, and froze the tablet floor plan on the garbled
+/// frame's status and sale link. The desktop producer already
+/// withholds such rows from discovery; the receiver is the same
+/// wire from any peer, so it refuses them per row here, clean rows
+/// beside them still landing. A blank stamp stays the legacy
+/// spelling of absent, which core treats as create-only.
+#[test]
+fn snapshot_table_rows_with_unbelievable_stamps_are_refused_per_row() {
+    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_core::Table)>)> = vec![
+        (
+            "garbled updated_at",
+            Box::new(|t| t.updated_at = "zzzzzzzz".into()),
+        ),
+        (
+            "padded updated_at",
+            Box::new(|t| t.updated_at = " 2027-01-01T00:00:00.000Z".into()),
+        ),
+        (
+            "naive updated_at",
+            Box::new(|t| t.updated_at = "2027-01-01T00:00:00".into()),
+        ),
+        (
+            "far-future updated_at",
+            Box::new(|t| t.updated_at = "9999-01-01T00:00:00.000Z".into()),
+        ),
+        (
+            "pre-floor updated_at",
+            Box::new(|t| {
+                t.created_at = "1999-01-01T00:00:00.000Z".into();
+                t.updated_at = "1999-06-01T00:00:00.000Z".into();
+            }),
+        ),
+        (
+            "garbled created_at",
+            Box::new(|t| t.created_at = "zzzzzzzz".into()),
+        ),
+        (
+            "created after updated",
+            Box::new(|t| t.created_at = "2027-06-01T00:00:00.000Z".into()),
+        ),
+    ];
+    for (label, poison) in &poisons {
+        let mut garbled = snapshot_table();
+        poison(&mut garbled);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "{label} must be refused before the store"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "{label}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    for blank in ["", "   "] {
+        let mut unstamped = snapshot_table();
+        unstamped.updated_at = blank.into();
+        assert!(
+            discovered_table_may_apply(&unstamped),
+            "a blank updated_at is the legacy absent spelling and stays create-only in core"
+        );
+    }
+}
