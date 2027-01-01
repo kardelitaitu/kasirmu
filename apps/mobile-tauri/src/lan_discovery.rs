@@ -235,12 +235,37 @@ pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
 /// The snapshot rows that may reach the store, in snapshot order.
 /// Refusal is per row, like the KDS queue snapshot: one garbled
 /// row must not block the rest of the floor plan from landing.
+///
+/// A table id carried twice among the applyable rows refuses
+/// every copy, the KDS queue snapshot's duplicate verdict: the
+/// snapshot is one capture of a primary-keyed table, so a repeat
+/// is wire drift or a forged batch, and core -- applying rows
+/// sequentially against the evolving local row -- has no sound
+/// winner for it. Equal-stamp copies are first-wins, so occupied
+/// with a sale link vs free would be decided by wire order
+/// alone, and an unstamped first copy creates the row stamped
+/// "now", after which its stamped twin loses the freshness
+/// comparison. Refusing every copy keeps whatever the floor
+/// plan already holds; unambiguous rows still land. A copy
+/// already refused per row does not incriminate its clean twin:
+/// duplication is judged among applyable rows only.
 pub(crate) fn applyable_discovered_tables(
     tables: &[kasirmu_core::Table],
 ) -> Vec<kasirmu_core::Table> {
-    tables
+    let applyable: Vec<&kasirmu_core::Table> = tables
         .iter()
         .filter(|table| discovered_table_may_apply(table))
+        .collect();
+    let mut seen = std::collections::HashSet::with_capacity(applyable.len());
+    let mut duplicated = std::collections::HashSet::new();
+    for table in &applyable {
+        if !seen.insert(table.id.as_str()) {
+            duplicated.insert(table.id.as_str());
+        }
+    }
+    applyable
+        .into_iter()
+        .filter(|table| !duplicated.contains(table.id.as_str()))
         .cloned()
         .collect()
 }

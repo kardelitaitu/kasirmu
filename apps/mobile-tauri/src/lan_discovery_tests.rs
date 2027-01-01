@@ -624,3 +624,57 @@ fn core_invalid_snapshot_table_rows_are_refused_per_row() {
         "core-accepted boundary geometry and capacity stay legitimate"
     );
 }
+
+/// Core applies snapshot rows sequentially against the evolving
+/// local row, so a table id carried twice in one snapshot has no
+/// sound winner: equal-stamp copies are first-wins (occupied with
+/// a sale link vs free is decided by wire order alone), and an
+/// unstamped first copy creates the row stamped "now", after
+/// which its stamped twin loses the freshness comparison. The
+/// snapshot is one capture of a primary-keyed table, so a repeat
+/// is wire drift or a forged batch -- the same verdict the KDS
+/// queue snapshot reaches: refuse every copy of a duplicated id,
+/// keep whatever the floor plan already holds, and let the
+/// unambiguous rows beside them land. A copy already refused
+/// per row does not incriminate its clean twin: that twin is
+/// the only applyable row for the id and lands.
+#[test]
+fn duplicated_snapshot_table_ids_are_refused_per_id() {
+    let occupied = snapshot_table();
+    let mut free = snapshot_table();
+    free.status = "available".into();
+    free.active_sale_id = None;
+    let mut clean = snapshot_table();
+    clean.id = "table-2".into();
+    for batch in [
+        vec![occupied.clone(), free.clone(), clean.clone()],
+        vec![free.clone(), occupied.clone(), clean.clone()],
+        // Even byte-identical copies: one capture cannot carry a
+        // primary key twice, so neither copy is trustworthy.
+        vec![occupied.clone(), occupied.clone(), clean.clone()],
+        vec![
+            occupied.clone(),
+            free.clone(),
+            occupied.clone(),
+            clean.clone(),
+        ],
+    ] {
+        let landed = applyable_discovered_tables(&batch);
+        assert_eq!(
+            landed.len(),
+            1,
+            "every copy of a duplicated id must be refused, clean rows land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    let mut garbled = snapshot_table();
+    garbled.name = "   ".into();
+    let landed = applyable_discovered_tables(&[garbled, occupied]);
+    assert_eq!(
+        landed.len(),
+        1,
+        "a per-row-refused copy must not incriminate its clean twin"
+    );
+    assert_eq!(landed[0].id, "table-1");
+    assert_eq!(landed[0].status, "occupied");
+}
