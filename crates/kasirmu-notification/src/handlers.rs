@@ -197,16 +197,22 @@ impl EventDedupe {
     /// Token-scoped like [`Self::release`]: a stale acceptance must
     /// not extend a newer claim for the same key, and a claim that
     /// is already gone (released or evicted) is never resurrected
-    /// into the bounded set.
+    /// into the bounded set. The refreshed claim also becomes the
+    /// most recent entry: capacity eviction drops from the front,
+    /// so leaving a just-accepted claim at its original position
+    /// would evict it ahead of older claims and let the next
+    /// redelivery duplicate the accepted message.
     fn refresh(&self, key: &str, claim: u64, now: Instant) {
         // INVARIANT: lock poison is a bug in this crate, not input.
         let mut state = self.state.lock().unwrap();
-        if let Some(entry) = state
+        if let Some(pos) = state
             .seen
-            .iter_mut()
-            .find(|(k, _, c)| k == key && *c == claim)
+            .iter()
+            .position(|(k, _, c)| k == key && *c == claim)
+            && let Some(mut entry) = state.seen.remove(pos)
         {
             entry.1 = now;
+            state.seen.push_back(entry);
         }
     }
 }

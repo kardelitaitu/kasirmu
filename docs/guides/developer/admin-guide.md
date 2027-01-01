@@ -85,12 +85,16 @@ Navigate to **Admin → Reports** for:
 
 **Settings → General Ledger** seeds a standard 16-account chart of accounts
 and wires posting mappings (revenue, returns, one tender mapping per
-payment method, payout expense, payout cash, receivable control and
-payable control). Seeding is idempotent and never overwrites an existing
+payment method, payout expense, payout cash, receivable control,
+payable control, COGS, inventory and tax payable). Seeding is idempotent and never overwrites an existing
 account. Posting stays off — checkout behaves exactly as before — until an
 **active revenue mapping** exists. From then on, every completed sale writes
 a balanced journal (debit each tender account, credit revenue for the gross
-total; tax and cost of goods are not split out yet), and a sale paid by a
+total — or total minus recorded tax, with the tax credited to tax payable,
+when the tax mapping is active). Cost of goods posts only when **both**
+the COGS and inventory mappings are active (debit COGS, credit inventory);
+with neither, no cost lines post, but with exactly one active the sale is
+refused and rolled back, so enable or disable that pair together. A sale paid by a
 method with no active tender mapping is refused and stays pending until the
 mapping is added — configure every tender method you accept before enabling
 the revenue mapping. Cash payouts post a balanced journal (debit payout
@@ -101,7 +105,10 @@ control / credit tender) only when that control mapping is active — and
 then a payment method with no active tender mapping is refused and rolled
 back, so configure every tender method before enabling a control mapping.
 Raising or writing off a receivable/payable does not post. Refunds and
-voids do not post journals automatically yet. The screen shows the chart,
+voids do not post journals automatically yet. The screen also lists
+committed journals: inspect one to see its lines, or post a reversal
+(optional reason; the original journal stays readable and a reversal
+cannot itself be reversed). The screen shows the chart,
 mappings, trial balance, and a Financial statements card: an income
 statement for a chosen period (defaulting to the current month to date)
 and a balance sheet as of a chosen date (defaulting to today), each with

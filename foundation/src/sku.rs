@@ -10,7 +10,7 @@ next: none | perf: N/A
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// A SKU string. Trimmed, must be non-empty.
+/// A SKU string. Trimmed, must be non-empty, no control characters.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, specta::Type)]
 #[serde(transparent)]
 pub struct Sku(String);
@@ -18,8 +18,11 @@ pub struct Sku(String);
 impl<'de> Deserialize<'de> for Sku {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
         let s = String::deserialize(de)?;
-        Sku::try_new(s)
-            .ok_or_else(|| serde::de::Error::custom("SKU must not be empty or whitespace-only"))
+        Sku::try_new(s).ok_or_else(|| {
+            serde::de::Error::custom(
+                "SKU must not be empty, whitespace-only, or contain control characters",
+            )
+        })
     }
 }
 
@@ -32,6 +35,10 @@ impl Sku {
     pub fn new(s: impl Into<String>) -> Self {
         let trimmed = s.into().trim().to_owned();
         assert!(!trimmed.is_empty(), "SKU cannot be empty");
+        assert!(
+            !trimmed.chars().any(char::is_control),
+            "SKU cannot contain control characters"
+        );
         Self(trimmed)
     }
 
@@ -39,7 +46,7 @@ impl Sku {
     #[must_use]
     pub fn try_new(s: impl Into<String>) -> Option<Self> {
         let trimmed = s.into().trim().to_owned();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
             None
         } else {
             Some(Self(trimmed))

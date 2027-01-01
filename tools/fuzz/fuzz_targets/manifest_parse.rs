@@ -64,6 +64,21 @@
 //! and array declaration forms on every run; the count pin forces a
 //! new permission to extend the valid-all-permissions seed.
 //!
+//! The reference verdict only bites on inputs that reach it. A
+//! foreign-claim or alias regression — a `database_namespace` field
+//! borrowed from the kernel module manifest, kebab/camel spellings
+//! of the underscore fields, a kernel-shaped `permissions` array, a
+//! foreign permission such as `sales:void` or a wildcard — is
+//! refused by the reference, but blind mutation of a seed is
+//! unlikely to synthesise the exact foreign spelling inside an
+//! otherwise-valid manifest, so the regression would pass corpus
+//! replay untouched (the same hole the permission completeness
+//! check closes for allowlisted names). Fixed door probes therefore
+//! assert refusal of each foreign/alias spelling on every run, and
+//! acceptance of a CRLF manifest (a Windows-authored `plugin.toml`
+//! is a real input shape no seed spelled; the corpus carries one
+//! now, byte-exact under the corpus-local `-text` attribute).
+//!
 //! Deliberately NOT asserted: script/driver path shape. `validate()`
 //! does not check declared script paths — the loader's
 //! `resolve_plugin_scripts` rejects absolute/traversal paths when it
@@ -431,9 +446,127 @@ fn assert_permission_allowlist_complete() {
     );
 }
 
+/// Foreign-claim and alias door probes (see module docs): spellings
+/// from the kernel module manifest (`database_namespace`, `id`,
+/// `dependencies`, array-shaped `capabilities`/`permissions`,
+/// foreign permissions), kebab/camel aliases of the underscore
+/// fields, case-variant keys, and host-version claims must all
+/// refuse — never be silently ignored or mapped onto a real field.
+/// Each probe is an otherwise-valid manifest, so acceptance can
+/// only mean the foreign spelling itself was honoured. The CRLF
+/// probe pins the other direction: line-ending shape alone must
+/// not refuse a valid manifest.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn assert_manifest_door_probes() {
+    const BASE: &str = "[plugin]\nname = \"x\"\nversion = \"1.0.0\"\n";
+    let refused: &[(&str, String)] = &[
+        (
+            "top database_namespace",
+            format!("database_namespace = \"plugin_x_\"\n{BASE}"),
+        ),
+        (
+            "plugin database_namespace",
+            format!("{BASE}database_namespace = \"plugin_x_\"\n"),
+        ),
+        (
+            "capabilities database_namespace",
+            format!("{BASE}[capabilities]\ndatabase_namespace = \"plugin_x_\"\n"),
+        ),
+        (
+            "permissions database_namespace",
+            format!("{BASE}[permissions]\ndatabase_namespace = \"plugin_x_\"\n"),
+        ),
+        ("top id", format!("id = \"x\"\n{BASE}")),
+        (
+            "top dependencies",
+            format!("dependencies = [\"sales\"]\n{BASE}"),
+        ),
+        (
+            "kernel capabilities array",
+            format!("capabilities = [\"read:inventory\"]\n{BASE}"),
+        ),
+        (
+            "kernel permissions array",
+            format!("permissions = [\"sales:void\"]\n{BASE}"),
+        ),
+        (
+            "foreign permission",
+            format!("{BASE}[permissions]\nrequired_permissions = [\"sales:void\"]\n"),
+        ),
+        (
+            "foreign permission single",
+            format!("{BASE}[permissions]\nrequired_permissions = \"sales:void\"\n"),
+        ),
+        (
+            "wildcard permission",
+            format!("{BASE}[permissions]\nrequired_permissions = [\"cart:*\"]\n"),
+        ),
+        (
+            "star permission",
+            format!("{BASE}[permissions]\nrequired_permissions = [\"*\"]\n"),
+        ),
+        (
+            "kebab required-permissions",
+            format!("{BASE}[permissions]\nrequired-permissions = [\"cart:read\"]\n"),
+        ),
+        (
+            "camel requiredPermissions",
+            format!("{BASE}[permissions]\nrequiredPermissions = [\"cart:read\"]\n"),
+        ),
+        (
+            "kebab allow-network",
+            format!("{BASE}[permissions]\nallow-network = false\n"),
+        ),
+        (
+            "camel allowNetwork",
+            format!("{BASE}[permissions]\nallowNetwork = false\n"),
+        ),
+        (
+            "kebab allow-filesystem",
+            format!("{BASE}[permissions]\nallow-filesystem = false\n"),
+        ),
+        (
+            "kebab allow-http",
+            format!("{BASE}[permissions]\nallow-http = false\n"),
+        ),
+        (
+            "case-variant section",
+            "[Plugin]\nname = \"x\"\nversion = \"1.0.0\"\n".to_owned(),
+        ),
+        (
+            "case-variant name key",
+            "[plugin]\nName = \"x\"\nversion = \"1.0.0\"\n".to_owned(),
+        ),
+        (
+            "case-variant allow flag",
+            format!("{BASE}[permissions]\nALLOW_NETWORK = true\n"),
+        ),
+        ("api_version claim", format!("{BASE}api_version = 1\n")),
+        (
+            "min_host_version claim",
+            format!("{BASE}min_host_version = \"1.0.0\"\n"),
+        ),
+    ];
+    for (label, text) in refused {
+        assert!(
+            !reference_accepts(text),
+            "reference accepts foreign/alias probe {label}: {text:?}"
+        );
+        let accepted = toml::from_str::<PluginManifest>(text)
+            .is_ok_and(|manifest| manifest.validate().is_ok());
+        assert!(!accepted, "foreign/alias probe accepted: {label}: {text:?}");
+    }
+    let crlf = BASE.replace('\n', "\r\n");
+    assert!(reference_accepts(&crlf), "reference refuses CRLF manifest");
+    let manifest = toml::from_str::<PluginManifest>(&crlf).expect("CRLF manifest must parse");
+    manifest.validate().expect("CRLF manifest must validate");
+    assert_eq!(manifest.plugin.name, "x");
+}
+
 #[cfg(feature = "kasirmu-plugin-fuzz")]
 fuzz_target!(|data: &[u8]| {
     assert_permission_allowlist_complete();
+    assert_manifest_door_probes();
     if data.len() > 256 * 1024 {
         return;
     }

@@ -72,8 +72,19 @@ kernel.start_all()?;
   "id": "reporting",
   "name": "Reporting",
   "version": "1.0.0",
-  "dependencies": ["inventory", "sales"],
-  "permissions": ["reports:view", "reports:export"]
+  "description": "Reporting module shell: registered vertical with no event handlers; sales, inventory, and financial aggregates are computed directly from the live tables by kasirmu_core::db::reports.",
+  "dependencies": [
+    "inventory",
+    "sales"
+  ],
+  "permissions": [
+    "reports:view",
+    "reports:export"
+  ],
+  "capabilities": [
+    "read:inventory",
+    "read:sales"
+  ]
 }
 ```
 

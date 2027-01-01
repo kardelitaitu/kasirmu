@@ -149,7 +149,16 @@
 //! coerce alike): money numerics replaced by string/float/bool/
 //! null, required keys renamed to a case variant, currency
 //! replaced by a number/bool/null, and `lines` replaced by an
-//! object/string/null or a bare line object. A case-variant of a
+//! object/string/null or a bare line object. Container and
+//! identity coercions refuse the same way (added 2026-12-31):
+//! `unit_price` / `overridden_price` replaced by a scalar, string,
+//! bool, empty array, or empty object (a dropped override would
+//! silently charge full price), a `lines` element replaced by
+//! null/scalar/empty array (a dropped line moves stock and money),
+//! and `id` / `sku` / `discount_label` replaced by a number,
+//! bool, array, or object
+//! (identity and audit metadata must never be fabricated by
+//! coercion). A case-variant of a
 //! defaulted money key added beside the real key must refuse or
 //! leave the cart identical (never override the declared value;
 //! plain unknown-field refusal is not asserted, see below). The
@@ -1225,6 +1234,84 @@ fn check_mutation_doors(cart: &Cart) {
     }
 }
 
+/// A mutated serialised cart must refuse at both serde doors: the
+/// text and `Value` deserializers need not coerce alike, so a
+/// widening at either door is a crash here.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_container_refused_both_doors(value: &serde_json::Value, cell: &str) {
+    assert!(
+        serde_json::from_value::<Cart>(value.clone()).is_err(),
+        "mutated {cell} must refuse via the Value door: {value}"
+    );
+    assert!(
+        serde_json::from_str::<Cart>(&value.to_string()).is_err(),
+        "mutated {cell} must refuse via the text door: {value}"
+    );
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn container_mutated(
+    base: &serde_json::Value,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) -> serde_json::Value {
+    let mut value = base.clone();
+    mutate(&mut value);
+    value
+}
+
+/// Container and identity coercion refusals (added 2026-12-31 on the
+/// branch, kept beside the extracted metamorphic oracle in
+/// `cart_deser/metamorphic.rs`): identity and audit metadata must
+/// never be fabricated by coercion, a scalar/container price must
+/// never drop to no-override or a default amount, and a
+/// null/scalar line element must never drop the line.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_container_identity_refusals(cart: &Cart) {
+    let base = serde_json::to_value(cart).expect("cart serialises to a value");
+    use serde_json::json;
+
+    // Identity and audit label refuse every non-string spelling: a
+    // coercing parser must not fabricate a cart id or discount
+    // label from a number/bool/container (null label stays valid).
+    let bad_containers = json!([123, true, [], {}, null]);
+    let bc = bad_containers.as_array().expect("array");
+    let refuse_cart_key = |k: &str, bs: &[serde_json::Value]| {
+        for b in bs {
+            assert_container_refused_both_doors(&container_mutated(&base, |v| v[k] = b.clone()), k);
+        }
+    };
+    refuse_cart_key("id", bc);
+    refuse_cart_key("discount_label", &bc[..4]);
+
+    if cart.line_count() > 0 {
+        // Container coercions: a scalar/string/bool/empty-container
+        // price must refuse, never drop to no-override (full price)
+        // or a zero/default amount; a null/scalar line element must
+        // refuse, never drop the line. Line identity refuses
+        // non-string spellings.
+        let refuse_line_key = |k: &str, bs: &[serde_json::Value]| {
+            for b in bs {
+                assert_container_refused_both_doors(
+                    &container_mutated(&base, |v| v["lines"][0][k] = b.clone()),
+                    k,
+                );
+            }
+        };
+        let bad_prices = json!([15000, "15000", true, [], {}]);
+        let bp = bad_prices.as_array().expect("array");
+        refuse_line_key("unit_price", bp);
+        refuse_line_key("overridden_price", bp);
+        refuse_line_key("id", bc);
+        refuse_line_key("sku", bc);
+        for b in json!([null, "x", 123, true, []]).as_array().expect("array") {
+            assert_container_refused_both_doors(
+                &container_mutated(&base, |v| v["lines"][0] = b.clone()),
+                "line element",
+            );
+        }
+    }
+}
+
 #[cfg(feature = "kasirmu-core-fuzz")]
 fn check_cart(cart: &Cart) {
     for line in cart.lines() {
@@ -1242,6 +1329,7 @@ fn check_cart(cart: &Cart) {
     assert_totals_exact(cart);
     check_mutation_doors(cart);
     check_metamorphic_refusals(cart);
+    check_container_identity_refusals(cart);
 
     // Serde must not silently drop or rewrite any stored field: a
     // persisted cart that reloads as a different cart has lost money

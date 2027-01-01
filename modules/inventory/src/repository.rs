@@ -80,7 +80,24 @@ impl<'a> InventoryRepository<'a> {
         let currency: Currency = currency_str
             .parse()
             .map_err(|_| InventoryError::validation("currency", "invalid currency code"))?;
-        let price_minor: i64 = row.get(3)?;
+        // A stored negative price is corrupt data: every write door
+        // refuses one and the column carries `CHECK (price_minor
+        // >= 0)`, but a restored/imported table rebuilt without
+        // the CHECK can still carry it — the same reason the
+        // boolean flags below are guarded despite their own
+        // CHECKs. Forwarding it would hand the caller a sellable
+        // product priced below zero; the DTO mapper in this crate
+        // already refuses this shape by field name. Zero (free
+        // item) stays legitimate.
+        let price_minor: i64 = match row.get::<_, i64>(3)? {
+            price if price < 0 => {
+                return Err(InventoryError::validation(
+                    "price_minor",
+                    format!("price must be non-negative, got {price}"),
+                ));
+            }
+            price => price,
+        };
         let sku_str: String = row.get(1)?;
         let sku = Sku::try_new(sku_str)
             .ok_or_else(|| InventoryError::validation("sku", "invalid SKU"))?;
@@ -169,8 +186,7 @@ impl<'a> InventoryRepository<'a> {
             // negative is corrupt data; forwarding it would read as
             // inflated margin downstream. Refuse by field name like
             // the currency/SKU arms above. Zero (unknown cost) is
-            // legitimate. `price_minor` needs no twin guard here:
-            // its column carries CHECK (price_minor >= 0).
+            // legitimate.
             cost_minor: match row.get::<_, i64>(13)? {
                 cost if cost < 0 => {
                     return Err(InventoryError::validation(

@@ -7,13 +7,19 @@
 
 // Wave F: the bodies moved to kasirmu_bridge::tables. The three read commands
 // gate on sales:process|sales:view in the bridge; the six write commands keep
-// their TABLES_* gates in the bridge fn. The cross-terminal lease doors and
-// the LAN table-sync publish seam moved to the bridge too (the shell passes
-// its lease tracker in), leaving this file as the tauri shim layer only.
+// their TABLES_* gates in the bridge fn. The lease claim door and the LAN
+// table-sync publish seam moved to the bridge too (the shell passes its lease
+// tracker in). The lease RELEASE door stays in the shell for now: its
+// exactly-one-own-lease refusal (below) is stricter than the bridge copy's
+// first-match-any-holder resolution, and a shim-side pre-check could not
+// stop the bridge from resolving a foreign lease first, so the strict body
+// is kept whole here until it is ported into the bridge.
 
+use foundation::{identity::trimmed_identity, validate_identity};
 use kasirmu_core::Table;
 use tauri::State;
 
+use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -166,6 +172,22 @@ pub async fn release_table_scoped(
 
 // ── Cross-terminal edit leases ───────────────────────────────────────
 
+/// This terminal's identity for lease ownership checks, in the trimmed
+/// shape the tracker keys on: a blank/padded cached id names no holder, so
+/// blank is absent and falls back like the bridge claim door does.
+async fn local_terminal_id(state: &AppState) -> String {
+    trimmed_identity(state.terminal_id.lock().await.clone())
+        .unwrap_or_else(|| "local-terminal".to_string())
+}
+
+/// Publish one table-sync event on the kernel bus, best-effort.
+async fn publish_table_lease_event(state: &AppState, event: &kasirmu_lan::TableSyncEvent) {
+    let kernel = state.kernel.lock().await;
+    if let Err(e) = kernel.event_bus().publish(event) {
+        tracing::warn!(error = %e, "table lease publish failed");
+    }
+}
+
 /// Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
 ///
 /// The LAN bridge forwards the `LockAcquired` event to every peer terminal,
@@ -200,15 +222,70 @@ pub async fn release_table_lease_scoped(
     tab_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::tables::release_table_lease_scoped(
-        &ctx,
-        &state.table_lease_tracker,
-        &session_token,
-        tab_id,
-    )
-    .await
-    .map_err(Into::into)
+    // DESKTOP-TABLE-LEASE-UNGATED-01, release half: this door cleared ANY held
+    // lease and broadcast `LockReleased` to every peer, with the same ungated read
+    // as its gate. A low-privilege session could cancel a manager's tab-conflict
+    // warning — the warning that stops two waiters overwriting one bill. Same gate
+    // as the claim and as the tablet door (apps/mobile-tauri/src/commands/tables.rs:221).
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
+        .await?;
+    validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
+
+    let terminal_id = local_terminal_id(&state).await;
+    // A claim is keyed by the table id while release only carries the cart id
+    // (`tab_id`), so resolve the lease by either key before removing it —
+    // otherwise a release leaves a phantom conflict behind until TTL expiry.
+    // Recover a poisoned guard here too: falling back to the cart id as
+    // the key published a LockReleased no peer could match to the table,
+    // and skipping the write below left the lease in place until TTL.
+    // Resolution must name exactly one lease held by THIS terminal (the
+    // mobile twin, ca75d38c0): first-match over every holder freed an
+    // arbitrary table when one cart was held against two, and a release
+    // naming a foreign lease's cart broadcast LockReleased for that
+    // foreign table under this terminal's id. Ambiguous or foreign
+    // matches clear and publish nothing; the leases linger to a
+    // table-keyed release or TTL expiry, the safe side. No match at all
+    // still publishes the cart key: peers may hold the replica of a
+    // lease this tracker lost (restart/expiry) and resolve it there.
+    let active = state
+        .table_lease_tracker
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .active_leases(kasirmu_bridge::tables::now_epoch_ms());
+    let matches_tab = |l: &kasirmu_lan::TableLease| {
+        l.table_id == tab_id || l.held_cart_id.as_deref() == Some(tab_id.as_str())
+    };
+    let mut own = active
+        .iter()
+        .filter(|l| l.terminal_id == terminal_id && matches_tab(l));
+    let held_table_id = match (own.next(), own.next()) {
+        (Some(lease), None) => lease.table_id.clone(),
+        (None, _) if !active.iter().any(matches_tab) => tab_id.clone(),
+        _ => {
+            tracing::warn!(
+                tab_id = %tab_id,
+                terminal = %terminal_id,
+                "refusing an ambiguous or foreign cart-keyed table lease release"
+            );
+            return Ok(());
+        }
+    };
+    let released = kasirmu_lan::TableLockReleased {
+        table_id: held_table_id,
+        terminal_id: terminal_id.clone(),
+        released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    };
+    {
+        let mut tracker = state.table_lease_tracker.write().unwrap_or_else(|p| {
+            tracing::warn!("table lease tracker poisoned; recovering guard to release");
+            p.into_inner()
+        });
+        tracker.release(&released);
+    }
+    let event = kasirmu_lan::TableSyncEvent::LockReleased(released);
+    publish_table_lease_event(&state, &event).await;
+    Ok(())
 }
 
 #[cfg(test)]

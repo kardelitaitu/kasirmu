@@ -223,7 +223,9 @@ impl<S: MediaStorage> MediaPipeline<S> {
 /// its configured limits and the byte-level transform entry points
 /// ([`crate::thumbnail::generate_thumbnail`], [`crate::crop::auto_crop`],
 /// [`crate::compress::compress`]) pass [`MediaLimits::default`], so no
-/// public entry point decodes untrusted bytes unguarded.
+/// public entry point decodes untrusted bytes unguarded. The EXIF
+/// orientation tag is applied to the decoded frame, because the
+/// re-encode in every stage strips the metadata that carries it.
 ///
 /// # Errors
 ///
@@ -259,7 +261,31 @@ pub(crate) fn decode_within_limits(
             limits.max_pixels
         )));
     }
-    image::load_from_memory(bytes).map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))
+    // Decode through the decoder directly, not `load_from_memory`:
+    // neither that nor `ImageReader::decode` applies the EXIF
+    // orientation tag, and every stage re-encodes (stripping EXIF),
+    // so ignoring the tag here would bake phone-camera portrait
+    // photos in sideways permanently and report stored dimensions
+    // instead of displayed ones. The guardrails above already bound
+    // the frame before this allocation; rotation preserves the
+    // pixel count and swaps the sides, so it cannot exceed them.
+    // A corrupt orientation value reads as no transform in the
+    // decoder, so metadata damage never refuses a valid image.
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| MediaError::InvalidImage(format!("reading format: {e}")))?
+        .into_decoder()
+        .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
+    let orientation = {
+        use image::ImageDecoder as _;
+        decoder
+            .orientation()
+            .map_err(|e| MediaError::InvalidImage(format!("reading orientation: {e}")))?
+    };
+    let mut img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
+    img.apply_orientation(orientation);
+    Ok(img)
 }
 
 /// Map a preset to its file-name suffix.

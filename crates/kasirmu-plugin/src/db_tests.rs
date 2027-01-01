@@ -1369,3 +1369,230 @@ fn mutation_survivor_shapes_are_decided_correctly() {
             .unwrap_or_else(|e| panic!("VALUES subquery must pass: {sql} -> {e:?}"));
     }
 }
+
+// ── Mutation survivors 2026-12-31 22:08: lexical-surface pins ──────
+
+/// Shapes a 28-mutant sweep of the SQL validator found unpinned. Each
+/// statement below is decided correctly by the intact validator and
+/// wrongly by exactly one weakened check: the DDL token scan is the
+/// only guard for lowercase DROP INDEX/VIEW/TRIGGER and CREATE TEMP
+/// INDEX (no blocked-keyword entry names them), the keyword regexes
+/// need BOTH word boundaries, multi-word blocked keywords rely on
+/// whitespace normalisation, the prefix must anchor at the start of
+/// the table name, and the comma-join / REFERENCES lexical scans must
+/// recognise their keywords in any case (SQLite keywords are
+/// case-insensitive, so a lowercase `from ..., sales` reaches the
+/// same core table as the uppercase form).
+#[test]
+fn mutation_survivor_lexical_shapes_are_decided_correctly() {
+    let prefix = "plugin_test_";
+    for sql in [
+        // Lowercase/mixed-case DDL the token scan alone refuses.
+        "drop index idx_sales_total",
+        "DrOp ViEw sales_view",
+        "drop trigger trg_sales_audit",
+        "create temp index plugin_test_idx on plugin_test_items (id)",
+        "CREATE TEMPORARY INDEX plugin_test_idx ON plugin_test_items (id)",
+        // Multi-word blocked keywords across whitespace runs.
+        "ALTER  SYSTEM SET x = 1",
+        "ALTER\nROLE admin",
+        "ALTER\tDATABASE main",
+        // The prefix anchors at the start: a name merely CONTAINING
+        // it is a different, unprefixed table.
+        "SELECT * FROM xplugin_test_items",
+        "SELECT * FROM aplugin_test_items",
+        "INSERT INTO xplugin_test_items VALUES (1)",
+        // Lowercase comma-join operands name core tables too.
+        "select * from plugin_test_items i, sales",
+        "select * from plugin_test_items join (sales) on 1 = 1",
+        "SeLeCt * FrOm plugin_test_items i, SaLeS",
+        // Lowercase REFERENCES binds a foreign parent too.
+        "create table plugin_test_items (a integer references sales(id))",
+        "CREATE TABLE plugin_test_items (a INTEGER ReFeReNcEs sales(id))",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "must refuse as PermissionDenied: {sql} -> {err:?}"
+        );
+    }
+    for sql in [
+        // A blocked keyword as the tail of a longer identifier is a
+        // column name, not the keyword (leading word boundary).
+        "SELECT xpragma, xattach, xvacuum FROM plugin_test_items",
+        // Prefixed controls for the anchored-prefix shapes above.
+        "SELECT * FROM plugin_test_items",
+        "select * from plugin_test_items i, plugin_test_tags",
+        "create table plugin_test_items (a integer references plugin_test_tags(id))",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
+    }
+}
+
+// ── Transaction control is host state, not plugin SQL ──────────────
+
+/// `PluginDb` runs on a connection the host owns, so a plugin that can
+/// issue BEGIN/COMMIT/ROLLBACK/SAVEPOINT controls the host's
+/// transaction: COMMIT publishes a half-finished host write, ROLLBACK
+/// discards it, and a bare BEGIN leaves every later host write
+/// uncommitted inside the plugin's transaction. None of these verbs
+/// name a table, so the prefix scan cannot see them; they must refuse
+/// as statement-initial verbs in any case, stacked or alone, while
+/// the same words as column names, CASE...END, or literal text stay
+/// legitimate.
+#[test]
+fn validate_sql_refuses_transaction_control_verbs() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "BEGIN",
+        "begin immediate",
+        "BEGIN EXCLUSIVE TRANSACTION",
+        "COMMIT",
+        "commit transaction",
+        "END",
+        "ROLLBACK",
+        "rollback to savepoint sp1",
+        "SAVEPOINT sp1",
+        "RELEASE sp1",
+        "release savepoint sp1",
+        "/* c */ BEGIN",
+        "-- c\nROLLBACK",
+        "INSERT INTO plugin_test_items VALUES (1); ROLLBACK",
+        "INSERT INTO plugin_test_items VALUES (1); COMMIT",
+        "SELECT * FROM plugin_test_items; BEGIN",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "transaction control must refuse as PermissionDenied: {sql} -> {err:?}"
+        );
+    }
+    for sql in [
+        "SELECT begin, commit, rollback, savepoint FROM plugin_test_items",
+        "SELECT CASE WHEN id = 1 THEN 'a' ELSE 'b' END FROM plugin_test_items",
+        "INSERT INTO plugin_test_items VALUES ('BEGIN')",
+        "INSERT INTO plugin_test_items VALUES ('x; ROLLBACK')",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
+    }
+
+    // End to end: the stacked form must not run its first statement
+    // either — validation refuses the batch before the engine.
+    let conn = Connection::open_in_memory().unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_test_items (id INTEGER)")
+        .unwrap();
+    let err = db
+        .execute("INSERT INTO plugin_test_items VALUES (1); ROLLBACK")
+        .unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)));
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_test_items")
+            .unwrap(),
+        "[{\"n\":0}]"
+    );
+}
+
+// ── String-literal content is data, not SQL ────────────────────────
+
+/// The keyword, DDL-token and table-extraction scans must not read
+/// the inside of a string literal as SQL: a plugin storing the note
+/// 'PRAGMA', 'create index' or 'FROM sales' in its own table is
+/// legitimate, and refusing it is a false positive with no workaround
+/// short of mangling the value. The same shapes OUTSIDE a literal —
+/// including stacked after one — must still refuse, and an escaped
+/// quote (`''`) must not end the literal early and expose its tail.
+#[test]
+fn validate_sql_treats_string_literal_content_as_data() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "INSERT INTO plugin_test_items VALUES ('PRAGMA')",
+        "INSERT INTO plugin_test_items VALUES ('create index')",
+        "INSERT INTO plugin_test_items VALUES ('alter table')",
+        "INSERT INTO plugin_test_items VALUES ('drop stuff')",
+        "INSERT INTO plugin_test_items VALUES ('FROM sales')",
+        "SELECT 'JOIN sales' FROM plugin_test_items",
+        "INSERT INTO plugin_test_items VALUES ('x; DROP TABLE sales')",
+        "INSERT INTO plugin_test_items VALUES ('it''s FROM sales')",
+        "INSERT INTO plugin_test_items VALUES ('ATTACH DATABASE x')",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("literal content is data, must pass: {sql} -> {e:?}"));
+    }
+    for sql in [
+        "INSERT INTO plugin_test_items VALUES ('x'); DROP TABLE sales",
+        "INSERT INTO plugin_test_items VALUES ('x'); PRAGMA user_version",
+        "SELECT * FROM plugin_test_items WHERE note = 'x' AND id IN (SELECT id FROM sales)",
+        "INSERT INTO plugin_test_items VALUES ('it''s'); DELETE FROM sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "real SQL after a literal must still refuse: {sql} -> {err:?}"
+        );
+    }
+}
+
+// ── Table-name case is not namespace escape ────────────────────────
+
+/// SQLite identifiers are case-insensitive: `PLUGIN_TEST_ITEMS` is
+/// the plugin's own table written loudly, not a foreign table, and
+/// must validate. The converse must hold too — an uppercase core
+/// table is still core, and a mixed-case name that only resembles
+/// the prefix (`Plugin_TestX_Items`) is still foreign.
+#[test]
+fn validate_sql_prefix_check_is_case_insensitive() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "SELECT * FROM PLUGIN_TEST_ITEMS",
+        "Select * From Plugin_Test_Items",
+        "INSERT INTO PLUGIN_TEST_ITEMS VALUES (1)",
+        "CREATE TABLE PLUGIN_TEST_ITEMS (id INTEGER)",
+        "UPDATE PLUGIN_TEST_ITEMS SET id = 1",
+        "DELETE FROM PLUGIN_TEST_ITEMS",
+        "SELECT * FROM plugin_test_items JOIN PLUGIN_TEST_TAGS ON 1 = 1",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("own table in any case must pass: {sql} -> {e:?}"));
+    }
+    for sql in [
+        "SELECT * FROM SALES",
+        "SELECT * FROM Plugin_TestX_Items",
+        "SELECT * FROM PLUGIN_TEST",
+        "INSERT INTO PLUGIN_TESTX_ITEMS VALUES (1)",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "foreign table in any case must refuse: {sql} -> {err:?}"
+        );
+    }
+}
+
+// ── UPDATE OR <conflict> names its table after the clause ──────────
+
+/// SQLite allows `UPDATE OR IGNORE|REPLACE|ABORT|FAIL|ROLLBACK
+/// <table> SET ...`. The conflict clause is not the table: the
+/// prefixed form is legitimate plugin SQL, and the core form must
+/// refuse for naming the core table — not slip through because the
+/// extractor read `OR` as the table name and stopped there.
+#[test]
+fn validate_sql_update_or_conflict_clause_names_the_real_table() {
+    let prefix = "plugin_test_";
+    for clause in ["IGNORE", "REPLACE", "ABORT", "FAIL", "ROLLBACK"] {
+        let sql = format!("UPDATE OR {clause} plugin_test_items SET id = 1");
+        validate_sql(&sql, prefix)
+            .unwrap_or_else(|e| panic!("prefixed UPDATE OR {clause} must pass: {e:?}"));
+        let sql = format!("update or {} sales set id = 1", clause.to_lowercase());
+        let err = validate_sql(&sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "core UPDATE OR {clause} must refuse: {err:?}"
+        );
+    }
+    // A table actually named like a clause word stays prefix-checked.
+    let err = validate_sql("UPDATE OR IGNORE ignore SET id = 1", prefix).unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)));
+}

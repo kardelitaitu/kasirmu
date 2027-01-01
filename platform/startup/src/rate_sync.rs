@@ -204,6 +204,13 @@ impl RateSyncDaemon {
         }
 
         let (tx, rx) = watch::channel(false);
+        // The worker holds its own sender clone, like the sync daemons:
+        // the shells start this daemon through `init_rate_sync_at`, which
+        // discards the handle, so a sender living only in the handle
+        // would drop at once and `changed()` would read as shutdown
+        // after the first tick. `stop()` still ends the worker by
+        // sending `true` on this same channel through the slot.
+        let own_shutdown = tx.clone();
         *self.shutdown_tx.lock().await = Some(tx);
 
         let daemon_status = Arc::clone(&self.status);
@@ -237,6 +244,7 @@ impl RateSyncDaemon {
         let fallback_interval = self.interval;
 
         tokio::spawn(async move {
+            let _own_shutdown = own_shutdown;
             let mut rx = rx;
 
             tracing::info!("rate sync daemon started");

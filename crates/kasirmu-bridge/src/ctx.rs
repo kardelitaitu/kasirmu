@@ -189,7 +189,9 @@ pub(crate) fn map_gate_error(e: kasirmu_core::CoreError) -> BridgeError {
 /// Open a store connection by id, naming a failed open as the Internal
 /// fault it is. The one bridge spelling of the `db_manager.open_store`
 /// plus `opening store db: {e}` pair every scoped door used to
-/// inline (some modules still carry local copies).
+/// inline or copy locally. Doors that open or lock twice (a quota
+/// re-open, a second-phase lock) fault through this same spelling, so
+/// the race-only second arm is the body the first arm's pins fault.
 pub(crate) fn open_store_conn(
     ctx: &BridgeCtx<'_>,
     store_id: &str,
@@ -202,7 +204,7 @@ pub(crate) fn open_store_conn(
 /// Lock an opened store connection, naming a poisoned lock as the
 /// Internal fault it is — the lock twin of [`open_store_conn`].
 pub(crate) fn lock_store_db(
-    conn: &Arc<StdMutex<Connection>>,
+    conn: &StdMutex<Connection>,
 ) -> Result<std::sync::MutexGuard<'_, Connection>, BridgeError> {
     conn.lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))

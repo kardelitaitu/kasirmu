@@ -237,6 +237,10 @@ async fn a_new_download_retires_the_previous_apks_and_nothing_else() {
     // Not written by this module: an operator file and a foreign download.
     std::fs::write(dir.path().join("notes.txt"), b"keep me").expect("seed a note");
     std::fs::write(dir.path().join("other-app.apk"), b"keep me too").expect("seed a foreign apk");
+    // Empty identity segment: not a download this module wrote (the renderer
+    // always names a version), so the pruner may not retire it either.
+    std::fs::write(dir.path().join("kasirmu-.apk"), b"keep me as well").expect("seed empty apk");
+    std::fs::write(dir.path().join("kasirmu-.apk.part"), b"and me").expect("seed empty part");
 
     prune_other_apks(dir.path(), &current, &dir.path().join("unused.part")).await;
 
@@ -244,6 +248,8 @@ async fn a_new_download_retires_the_previous_apks_and_nothing_else() {
     assert_eq!(
         names,
         vec![
+            "kasirmu-.apk".to_string(),
+            "kasirmu-.apk.part".to_string(),
             "kasirmu-0.0.42-android-arm64-v8a.apk".to_string(),
             "notes.txt".to_string(),
             "other-app.apk".to_string(),
@@ -593,6 +599,35 @@ async fn an_unparseable_stamp_is_never_deleted() {
     );
 }
 
+/// The writer always stamps its own version into the snapshot name, so an
+/// empty or missing version segment is a file this module did not write.
+/// Counting it as a snapshot both lets the pruner delete a foreign file and
+/// lets it consume a retention slot, retiring a genuine recovery point early.
+#[tokio::test]
+async fn an_empty_version_snapshot_is_never_pruned_nor_counted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    for name in [
+        "pre_update__20260101_115958.db",
+        "pre_update_20260101_115959.db",
+        "pre_update_0.0.41_20260101_120000.db",
+        "pre_update_0.0.41_20260101_120001.db",
+    ] {
+        std::fs::write(dir.path().join(name), b"snapshot").expect("seed a snapshot");
+    }
+
+    prune_pre_update_backups(dir.path(), 1).await;
+
+    assert_eq!(
+        snapshot_names(dir.path()),
+        vec![
+            "pre_update_0.0.41_20260101_120001.db".to_string(),
+            "pre_update_20260101_115959.db".to_string(),
+            "pre_update__20260101_115958.db".to_string(),
+        ],
+        "only the genuine snapshots are bounded; empty-version names are not owned"
+    );
+}
+
 #[tokio::test]
 async fn pruning_leaves_unrelated_files_alone() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -697,6 +732,32 @@ fn an_existing_snapshot_is_reused_only_when_it_still_validates() {
     assert!(
         refused.to_string().contains("safety backup"),
         "must name the failed safety backup, got: {refused}"
+    );
+}
+
+/// No snapshot and no writer error is still no recovery point. The caller
+/// derives the error from the same `VACUUM INTO` result that decides
+/// `written`, so this pairing should be unreachable today -- but the helper
+/// is the fail-closed door, and it must not report `ready` with
+/// `backup_path: None` (leaving the previous-version marker naming whatever
+/// stale backup path an earlier attempt left) if that derivation ever drifts.
+#[test]
+fn an_attempt_with_no_snapshot_and_no_writer_error_still_refuses() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let missing = dir.path().join("pre_update_0.0.42_20260101_120000.db");
+    let refused = backup_path_for_attempt(None, &missing, None)
+        .expect_err("no written or reusable snapshot must refuse, error string or not");
+    let message = refused.to_string();
+    assert!(
+        message.contains("safety backup") && message.contains("recovery point"),
+        "the refusal must name the missing safety backup, got: {message}"
+    );
+
+    // Same door, invalid file at the target: not reusable, still refused.
+    std::fs::write(&missing, b"not a sqlite database").expect("seed garbage");
+    assert!(
+        backup_path_for_attempt(None, &missing, None).is_err(),
+        "an invalid snapshot with no writer error must not be reported ready"
     );
 }
 
@@ -1331,6 +1392,10 @@ fn a_renderer_supplied_apk_name_must_be_a_clean_download_name() {
         "sub/kasirmu-0.0.42.apk",
         "other-app.apk",
         "kasirmu-0.0.42.apk.part",
+        // Empty identity: every release would share one `.part` resume file.
+        "kasirmu-.apk",
+        "kasirmu--universal.apk",
+        "kasirmu-...apk",
         nul_name.as_str(),
     ] {
         let error = safe_apk_file_name(rejected)
@@ -2844,4 +2909,61 @@ mod doors {
         );
         ensure_storage_for_download(&absent, 1024).expect("1 KiB fits any runner");
     }
+}
+
+#[test]
+fn the_download_door_claims_the_single_download_slot_before_touching_files() {
+    // Two concurrent calls for the same version share one `.part` path:
+    // both read its length, both append/truncate it, and either can rename
+    // or delete the other's partial mid-stream. A call for a DIFFERENT
+    // version is no safer -- its success prune deletes every other owned
+    // APK and `.part`, including the one still being written. The door
+    // must therefore claim the single download slot before it creates,
+    // reads, truncates, renames or prunes anything in the updates dir.
+    // Behavioural session tests are impractical here (AppHandle + network),
+    // so the wiring is source-pinned, as elsewhere in this file; the claim
+    // itself is behaviour-tested below.
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let start = live
+        .find("pub async fn start_apk_download(")
+        .expect("download door must exist");
+    let end = live[start..]
+        .find("const PRE_UPDATE_BACKUP_PREFIX")
+        .map(|offset| start + offset)
+        .expect("download door end must exist");
+    let door = &live[start..end];
+    let claim = door
+        .find("claim_apk_download()")
+        .expect("start_apk_download must claim the single download slot");
+    let first_touch = door
+        .find("tokio::fs::create_dir_all")
+        .expect("the updates-dir creation must exist");
+    assert!(
+        claim < first_touch,
+        "the download claim must be taken before the updates directory is touched"
+    );
+}
+
+#[test]
+fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
+    // The claim is the whole concurrency fix, so pin its contract directly:
+    // exactly one holder at a time, and dropping the holder (every exit
+    // path of the door, cancellation included) frees the slot -- a claim
+    // that never released would brick the updater until restart, and one
+    // that admitted two holders would reopen the shared-`.part` race.
+    let first = claim_apk_download().expect("the first download claims the slot");
+    assert!(
+        claim_apk_download().is_none(),
+        "a second concurrent download must be refused, not share the .part file"
+    );
+    drop(first); // skipcq: RS-E1011 -- ApkDownloadClaim is not Copy (it implements Drop); early drop releases the download slot
+    assert!(
+        claim_apk_download().is_some(),
+        "releasing the claim must let the next download start"
+    );
 }

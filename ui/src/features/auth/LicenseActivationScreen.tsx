@@ -694,9 +694,9 @@ function LicenseKeyView({ l10n, errorMsg, handleActivate, email, setEmail, phone
       </div>
     </div>
 
-    <button 
-      type="submit" 
-      className="license-submit-btn" 
+    <button
+      type="submit"
+      className="license-submit-btn"
       disabled={loading || !key || !email || !phone.trim()}
     >
       {loading ? (
@@ -1057,9 +1057,9 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
     } catch (err: unknown) {
       console.error('Failed to read clipboard', err);
       const errMsg = plainErrorMessage(err);
-      addToast({ 
-        message: `${l10n.getString('auth-error-title')}: ${l10n.getString('auth-clipboard-error', { message: errMsg })}`, 
-        type: 'error' 
+      addToast({
+        message: `${l10n.getString('auth-error-title')}: ${l10n.getString('auth-clipboard-error', { message: errMsg })}`,
+        type: 'error'
       });
     }
     setContextMenu(null);
@@ -1067,8 +1067,8 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
 
   return (
     /* eslint-disable-next-line jsx-a11y/no-static-element-interactions, jsx-a11y/click-events-have-key-events */
-    <div 
-      className="license-activation-container" 
+    <div
+      className="license-activation-container"
       onContextMenu={handleGlobalContextMenu}
       onClick={() => setContextMenu(null)}
     >
@@ -1079,7 +1079,7 @@ export default function LicenseActivationScreen({ initialError, onActivated }: L
         <div className="license-activation-hero">
           <img src="/256x256.png" alt={l10n.getString('license-activation-logo-alt')} className="license-activation-logo" />
         </div>
-        
+
         <div className="license-activation-card">
           <div className="license-activation-header">
             <Localized id="auth-activate-title">

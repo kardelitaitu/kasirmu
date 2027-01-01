@@ -647,7 +647,7 @@ function VoidOrdersDetailView({ l10n, backToList, detailLoading, detailError, de
               </select>
 
               {voidReason === 'other' && (
-                 
+
                 <Localized id="void-orders-reason-placeholder" attrs={{ placeholder: true }}>
                   <input
                     type="text"

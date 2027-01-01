@@ -4,8 +4,8 @@
 //! Wave E (e): the bodies moved to kasirmu_bridge::topology::commands, the last
 //! leaf of the kasirmu_bridge::topology mirror; this module keeps every
 //! #[tauri::command] with its byte-identical signature and delegates through
-//! the bridge_ctx seam. authorize_topology_write stays as an AppError-typed
-//! adapter because the mounted tests call it through the root glob, and the
+//! the bridge_ctx seam. authorize_topology_write stays only as a
+//! #[cfg(test)] AppError-typed adapter for the mounted tests, and the
 //! #[cfg(test)] save_topology helper stays verbatim: a dependency is compiled
 //! without cfg(test), so a test-only item can never move.
 
@@ -27,6 +27,31 @@ pub use kasirmu_bridge::topology::commands::{TopologyApplyResult, TopologyRevisi
 #[cfg(test)]
 use super::persistence::test_adapters::{save_topology_json_at_key, topology_setting_key};
 
+// Test-seam adapter: topology_command_tests.rs is its only caller, so it
+// lives in a cfg(test) module instead of the production shell count (a
+// lone cfg(test) fn still counts); production doors reach the bridge
+// directly.
+#[cfg(test)]
+pub(crate) mod test_seams {
+    use super::*;
+
+    /// Author a topology write and resolve the branch's topology key.
+    ///
+    /// Desktop adapter over
+    /// [kasirmu_bridge::topology::commands::authorize_topology_write] on
+    /// the AppError signature the mounted tests assert.
+    pub(crate) async fn authorize_topology_write(
+        session_token: &str,
+        state: &State<'_, AppState>,
+        branch_id: Option<&str>,
+    ) -> Result<String, AppError> {
+        let ctx = state.bridge_ctx();
+        kasirmu_bridge::topology::commands::authorize_topology_write(&ctx, session_token, branch_id)
+            .await
+            .map_err(Into::into)
+    }
+}
+
 // ── Commands ───────────────────────────────────────────────────────
 
 /// Return whether the authenticated session can save topology changes.
@@ -47,22 +72,6 @@ pub async fn can_save_topology(
 }
 
 // ── Diagram templates (ADR #45 §4.2) ─────────────────────────────
-
-/// Author a topology write and resolve the branch's topology key.
-///
-/// Desktop adapter over [kasirmu_bridge::topology::commands::authorize_topology_write]:
-/// the mounted tests call it through the root glob, so it stays AppError-typed.
-#[allow(dead_code)] // AppError-typed adapter retained for the mounted tests
-pub(crate) async fn authorize_topology_write(
-    session_token: &str,
-    state: &State<'_, AppState>,
-    branch_id: Option<&str>,
-) -> Result<String, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::topology::commands::authorize_topology_write(&ctx, session_token, branch_id)
-        .await
-        .map_err(Into::into)
-}
 
 /// Save a diagram template under a branch, replacing any template of that name.
 #[tauri::command]

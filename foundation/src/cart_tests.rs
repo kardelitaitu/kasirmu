@@ -400,6 +400,16 @@ fn cart_line_total_fails_closed_on_negative_price_from_serde() {
         "negative unit price must fail closed"
     );
 
+    // The boundary itself: -1 minor unit is already money creation
+    // (a guard relaxed to `< -1` survived the -101 case above), while
+    // zero stays a legitimate comped line.
+    let json_minus_one = r#"{"id":"00000000-0000-0000-0000-000000000016","sku":"TEA","qty":1,"unit_price":{"minor_units":-1,"currency":"USD"},"overridden_price":null}"#;
+    let line: CartLine = serde_json::from_str(json_minus_one).unwrap();
+    assert!(
+        line.total().is_none(),
+        "unit price of -1 minor unit must fail closed"
+    );
+
     let json_override = r#"{"id":"00000000-0000-0000-0000-000000000012","sku":"TEA","qty":1,"unit_price":{"minor_units":500,"currency":"USD"},"overridden_price":{"minor_units":-1,"currency":"USD"}}"#;
     let line: CartLine = serde_json::from_str(json_override).unwrap();
     assert!(

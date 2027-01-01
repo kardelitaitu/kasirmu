@@ -2660,7 +2660,7 @@ def main(argv: list[str] | None = None) -> int:
         # A no-tx terminal and a root terminal are DIFFERENT findings and used to
         # print the same sentence, which made the second one read like a
         # self-referential gap: 'prepare_and_launch_update reaches
-        # prepare_and_launch_update (commands/updater.rs:990) with no transaction
+        # prepare_and_launch_update (commands/updater.rs:1320) with no transaction
         # anywhere on the chain' is a frame with NO RUST CALLER (it is a Tauri
         # command the WebView invokes), not a frame whose caller forgot a
         # transaction. A reader who believes the old sentence greps a name that is
@@ -4873,7 +4873,7 @@ fn apply_it(db: &rusqlite::Connection) {
         # A #[tauri::command] has NO Rust caller: the WebView invokes it over
         # IPC. The walk reported
         #   prepare_and_launch_update reaches prepare_and_launch_update
-        #   (apps/mobile-tauri/src/commands/updater.rs:990) with no transaction
+        #   (apps/mobile-tauri/src/commands/updater.rs:1320) with no transaction
         #   anywhere on the chain
         # which reads as self-recursion. The fix is a WORDING fix plus a
         # measured flag, and these directions pin both halves: the flag exists

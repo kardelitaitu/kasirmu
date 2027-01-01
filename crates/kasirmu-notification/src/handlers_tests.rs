@@ -1923,3 +1923,38 @@ fn dedupe_claim_after_acceptance_refresh_does_not_panic_on_earlier_now() {
         "an unrelated key still claims"
     );
 }
+
+#[test]
+fn accepted_refresh_makes_claim_most_recent_for_capacity_eviction() {
+    // Acceptance refresh restarts the suppression window, so the
+    // refreshed claim is the most recently active one: capacity
+    // eviction must drop the oldest *other* claim, not the claim
+    // whose send was just accepted. Evicting the refreshed claim
+    // would let the next redelivery duplicate a message the
+    // provider already took, defeating the refresh.
+    let dedupe = Arc::new(EventDedupe::default());
+    let t0 = Instant::now();
+    let claim = dedupe.claim_at("accepted", t0).expect("first claim");
+    let mut guard = ClaimGuard::new(Arc::clone(&dedupe), "accepted".to_string(), claim);
+    for i in 0..DEDUPE_CAPACITY - 1 {
+        dedupe
+            .claim_at(&format!("filler-{i}"), t0)
+            .expect("filler claim");
+    }
+    guard.disarm_at(t0 + Duration::from_secs(60));
+    dedupe
+        .claim_at("newcomer", t0 + Duration::from_secs(61))
+        .expect("newcomer claim evicts one entry");
+    assert!(
+        dedupe
+            .claim_at("accepted", t0 + Duration::from_secs(62))
+            .is_none(),
+        "just-accepted claim was evicted ahead of older filler claims"
+    );
+    assert!(
+        dedupe
+            .claim_at("filler-0", t0 + Duration::from_secs(62))
+            .is_some(),
+        "oldest filler claim should have been the eviction victim"
+    );
+}

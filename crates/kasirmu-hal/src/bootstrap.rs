@@ -471,9 +471,10 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
     for display in &config.displays {
         let Some((id, port, baud)) = serial_registration(&display.id, &display.port, display.baud)
         else {
-            report
-                .skipped
-                .push(format!("display:{}", display.id.trim()));
+            report.skipped.push(format!(
+                "display:{}",
+                normalized_id(&display.id).unwrap_or_default()
+            ));
             continue;
         };
         let key = format!("display:{id}");
@@ -486,7 +487,10 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
     for drawer in &config.drawers {
         let Some((id, port, baud)) = serial_registration(&drawer.id, &drawer.port, drawer.baud)
         else {
-            report.skipped.push(format!("drawer:{}", drawer.id.trim()));
+            report.skipped.push(format!(
+                "drawer:{}",
+                normalized_id(&drawer.id).unwrap_or_default()
+            ));
             continue;
         };
         let key = format!("drawer:{id}");

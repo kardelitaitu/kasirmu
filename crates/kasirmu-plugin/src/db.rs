@@ -280,8 +280,10 @@ const FROM_PATTERN: &str =
 const JOIN_PATTERN: &str = r"(?i)\bJOIN\s+([A-Za-z_][A-Za-z0-9_]*)";
 /// `INTO <table>` (INSERT INTO).
 const INTO_PATTERN: &str = r"(?i)\bINTO\s+([A-Za-z_][A-Za-z0-9_]*)";
-/// `UPDATE <table>`.
-const UPDATE_PATTERN: &str = r"(?i)\bUPDATE\s+([A-Za-z_][A-Za-z0-9_]*)";
+/// `UPDATE [OR <conflict>] <table>` — the optional conflict clause
+/// (OR IGNORE/REPLACE/ABORT/FAIL/ROLLBACK) is not the table name.
+const UPDATE_PATTERN: &str =
+    r"(?i)\bUPDATE\s+(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\s+)?([A-Za-z_][A-Za-z0-9_]*)";
 /// `TABLE <table>` (CREATE TABLE / DROP TABLE), skipping `IF [NOT] EXISTS`.
 const TABLE_PATTERN: &str = r"(?i)\bTABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
 /// `INSERT INTO <table>`.
@@ -325,7 +327,14 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // otherwise exfiltrate NEW.* rows into a prefixed table without ever
     // naming the core table after FROM/JOIN/INTO.
     let stripped = strip_sql_comments(sql);
-    let sql_upper = stripped
+    // Literal content is data, not SQL: blank it (length-preserving)
+    // before every keyword/DDL/extraction scan, or a plugin storing
+    // the note 'PRAGMA' or 'FROM sales' in its own table is refused
+    // for SQL it never wrote. The quoted-identifier and
+    // transaction-control scans below still read `stripped`, whose
+    // literals are intact for their own lexical rules.
+    let blanked = blank_string_literals(&stripped);
+    let sql_upper = blanked
         .to_uppercase()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -381,6 +390,12 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
         }
     }
 
+    // 3c. Transaction control names no table, so the prefix scan below
+    // can never see it, but it operates on the host-owned connection:
+    // COMMIT/ROLLBACK publish or discard host work, and a bare BEGIN
+    // leaves later host writes inside the plugin's transaction.
+    ensure_no_transaction_control(&stripped)?;
+
     // 4. Fail-closed: reject quoted identifiers (PLG-11) — on the
     // comment-stripped text, never the raw statement. A single quote inside
     // a comment is comment text, but scanning raw SQL read it as a string
@@ -399,10 +414,17 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // had nothing to reject and the statement reached the core schema.
     // Removing comments first — rather than teaching every regex the
     // comment grammar — keeps one place that knows what a comment is.
-    let table_names = extract_table_references(&stripped);
+    let table_names = extract_table_references(&blanked);
     for tbl in &table_names {
-        // Skip CTE names (they start with the CTE, no prefix enforcement)
-        if !tbl.starts_with(prefix) {
+        // SQLite identifiers are case-insensitive, so the prefix
+        // anchors case-insensitively too: PLUGIN_TEST_ITEMS is the
+        // plugin's own table, while SALES stays core in any case.
+        // `get` fails closed when the prefix length would split a
+        // multi-byte character in a foreign name.
+        let has_prefix = tbl
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix));
+        if !has_prefix {
             return Err(PluginError::PermissionDenied(format!(
                 "table '{tbl}' does not have required prefix '{prefix}'"
             )));
@@ -456,6 +478,87 @@ pub fn ensure_no_quoted_identifiers(sql: &str) -> Result<(), PluginError> {
         return Err(PluginError::PermissionDenied(
             "unterminated string literal in plugin SQL".into(),
         ));
+    }
+    Ok(())
+}
+
+/// Replace every byte inside a single-quoted string literal with a
+/// space, keeping the delimiting quotes and the exact byte length,
+/// so offsets in the blanked text still align with the original.
+/// `''` inside a literal is an escaped quote and does not end it;
+/// an unterminated literal blanks to the end of the text (the
+/// quoted-identifier scan rejects it separately, fail-closed).
+fn blank_string_literals(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            let end = skip_string_literal(bytes, i);
+            // Blank the interior; keep both delimiting quotes when the
+            // literal terminated (end - 1 is the closing quote).
+            let interior_end = if end > i + 1 && bytes[end - 1] == b'\'' {
+                end - 1
+            } else {
+                end
+            };
+            for slot in &mut out[i + 1..interior_end] {
+                *slot = b' ';
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    // INVARIANT: only ASCII bytes were replaced with ASCII spaces, so
+    // the result is still valid UTF-8 wherever the input was.
+    String::from_utf8(out).expect("blanking ASCII bytes preserves UTF-8")
+}
+
+/// Reject statement-initial transaction-control verbs (BEGIN, COMMIT,
+/// END, ROLLBACK, SAVEPOINT, RELEASE) in any statement of the batch.
+///
+/// Only the first identifier of each `;`-separated statement counts:
+/// the same words are legitimate column names (`SELECT commit FROM
+/// ...`), expression syntax (`CASE ... END`), and literal text, so a
+/// word-boundary blocklist would false-reject all three. String
+/// literals are skipped lexically, so a `;` or verb inside a value
+/// neither starts a statement nor names one. Comments are already
+/// stripped by the caller, so a verb behind a comment is still the
+/// first identifier of its statement.
+fn ensure_no_transaction_control(sql: &str) -> Result<(), PluginError> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut at_statement_start = true;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => {
+                i = skip_string_literal(bytes, i);
+                at_statement_start = false;
+            }
+            b';' => {
+                at_statement_start = true;
+                i += 1;
+            }
+            b if is_ident_start(b) => {
+                let end = ident_end(bytes, i);
+                if at_statement_start {
+                    let verb = &sql[i..end];
+                    if ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"]
+                        .iter()
+                        .any(|kw| verb.eq_ignore_ascii_case(kw))
+                    {
+                        return Err(PluginError::PermissionDenied(format!(
+                            "transaction control ({}) is not allowed for plugins",
+                            verb.to_uppercase()
+                        )));
+                    }
+                }
+                at_statement_start = false;
+                i = end;
+            }
+            _ => i += 1,
+        }
     }
     Ok(())
 }

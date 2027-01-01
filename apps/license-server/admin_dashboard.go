@@ -710,8 +710,11 @@ func parseTierOverrideRequest(e *core.RequestEvent) (req tierOverrideRequest, ha
 	// used to drop the audit trail silently, an unknown
 	// field (e.g. months) was ignored while the operator
 	// believed the override constrained, a whitespace-only
-	// reason recorded an audit entry that says nothing, and
-	// a null tier_key decoded to the empty string. Presence
+	// reason recorded an audit entry that says nothing, a
+	// null tier_key decoded to the empty string, and
+	// duplicate keys silently resolved last-wins (tier_key
+	// plus then enterprise granted enterprise, a duplicated
+	// reason kept only the second audit entry). Presence
 	// is checked on the raw object because null and absent
 	// decode identically into the struct. Mirrors the admin
 	// renew / enterprise-code field refusals.
@@ -721,6 +724,11 @@ func parseTierOverrideRequest(e *core.RequestEvent) (req tierOverrideRequest, ha
 	}
 	if handled, err := validateTierOverrideFields(e, fields); handled {
 		return req, true, err
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "duplicate field " + dup + " in tier-override body",
+		})
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()

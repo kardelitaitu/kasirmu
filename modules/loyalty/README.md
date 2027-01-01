@@ -34,7 +34,7 @@ round-half-up so no float ever touches the points.
 
 - **Models** — `LoyaltyTier`, `LoyaltyAccount`, `LoyaltyTransaction`,
   `LoyaltyAccountWithDetails` — **re-exported** from `foundation::loyalty` via `src/models.rs` (`pub use foundation::loyalty::*;`), where the definitions live since ADR-61 moved them on 2026-09-28
-- **Repository** — account and transaction queries (`src/repository.rs`)
+- **Repository** — account and transaction queries (`src/repository.rs`); lookups key on the credential only — `get_account_by_customer` on `customer_id`, `get_gift_card_by_number` on `card_number` (the bearer secret) — so a row id presented as either resolves nothing
 - **Service** — earn/redeem orchestration (`src/service.rs`)
 - **Errors** — `LoyaltyError` (`src/error.rs`)
 - **Event handler** — `LoyaltyEarnHandler` is wired on `sale.completed` in

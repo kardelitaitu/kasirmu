@@ -156,3 +156,21 @@ fn serde_rejects_whitespace_only() {
     let result: Result<Barcode, _> = serde_json::from_str("\"   \"");
     assert!(result.is_err());
 }
+
+#[test]
+fn rejects_interior_control_characters() {
+    // A barcode is printed on receipts and matched verbatim as product
+    // identity; an embedded ESC/newline is printer/log injection
+    // material, never a scannable code. Twin of the contact refusals.
+    for bad in [
+        "5901\u{1b}234",
+        "5901\n234",
+        "5901\u{0}234",
+        "5901\u{7f}234",
+    ] {
+        let err = Barcode::new(bad).unwrap_err();
+        assert_eq!(err.field, "barcode", "input {bad:?}");
+    }
+    let result: Result<Barcode, _> = serde_json::from_str("\"5901\\u001b234\"");
+    assert!(result.is_err());
+}

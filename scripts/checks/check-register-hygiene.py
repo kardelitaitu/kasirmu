@@ -36,7 +36,9 @@ commit. Full normalization was rejected: containers and narrative H3s
 have no single status and forcing one manufactures precision.
 
 Exit 0 = the round log is well-formed. Exit 1 = at least one finding.
-Exit 2 = REFUSED (the register file itself is missing). Exit 2 is also the
+Exit 2 = REFUSED (the register file itself is missing, or an unrecognised
+argument was passed -- refused, nothing graded; --self-test and --quiet are
+the only flags and each stands alone). Exit 2 is also the
 refusal an unreadable register produces: a file that exists but cannot be
 decoded is not a clean log, and grading it as one would be the hollow pass
 cli_shell_cases() exists to prevent (r233).
@@ -224,16 +226,16 @@ def cli_shell_cases() -> list[str]:
         body = "Work done.\n\nHonest limits: none.\n"
         clean = (E % (144, body)) + "\n"
         dirty = (E % (144, body)) + "\n" + (E % (146, body)) + "\n"
-        rc, out, err = run(["prog"], None)
+        rc, out, err = run([], None)
         if rc != 2 or "REFUSED" not in err:
             fails.append("a missing register must exit 2 with a REFUSED line (got rc=%d)" % rc)
-        rc, out, err = run(["prog"], dirty)
+        rc, out, err = run([], dirty)
         if rc != 1 or "1 register hygiene finding(s)" not in out or "round 146 follows 144" not in out:
             fails.append("findings must exit 1 and name themselves (got rc=%d)" % rc)
-        rc, out, err = run(["prog"], clean)
+        rc, out, err = run([], clean)
         if rc != 0 or "register hygiene OK" not in out:
             fails.append("a clean register must exit 0 with the OK line (got rc=%d)" % rc)
-        rc, out, err = run(["prog", "--quiet"], clean)
+        rc, out, err = run(["--quiet"], clean)
         if rc != 0 or out != "":
             fails.append("--quiet must stay exit 0 and print nothing (got rc=%d out=%r)" % (rc, out))
     return fails
@@ -241,7 +243,7 @@ def cli_shell_cases() -> list[str]:
 
 def main(argv: list[str] | None = None, register_path: Path | None = None, run_root: bool = True) -> int:
     """The gate's CLI shell, parameterized for the self-test (r158): argv
-    defaults to sys.argv, register_path to the real register. The exit
+    defaults to sys.argv[1:], register_path to the real register. The exit
     contract: 0 clean, 1 findings, 2 REFUSED (register missing or unreadable).
 
     r233: run_root is this gate's name for the -rung off switch the census
@@ -249,8 +251,25 @@ def main(argv: list[str] | None = None, register_path: Path | None = None, run_r
     NESTED self-test inside that ladder passes run_root=False so the ladder
     is not entered twice. The census reads the parameter list by substring,
     so the switch is genuinely named here rather than merely documented."""
-    argv = sys.argv if argv is None else argv
-    if "--self-test" in argv:
+    # Strict argv, never ignored: --self-test and --quiet are the only
+    # flags and each stands alone. Searching argv for --self-test anywhere
+    # let companions ride along unexamined (rc 0), and an unknown flag, a
+    # typo (--self-tset) or a positional fell through to a normal grade --
+    # on a clean tree rc 0, the self-test silently never having run.
+    # Refuse rc 2 naming the offender (the first unrecognised argument, or
+    # the companion when every argument is a known flag) before grading or
+    # self-testing. argv is args-only (sys.argv[1:]), as in sibling gates.
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args not in ([], ["--quiet"], ["--self-test"]):
+        unknown = [a for a in args if a not in ("--self-test", "--quiet")]
+        offender = unknown[0] if unknown else args[1]
+        print("check-register-hygiene: REFUSED -- unrecognised argument "
+              "%r. This gate implements no such argument." % offender,
+              file=sys.stderr)
+        print("  usage: python3 scripts/checks/check-register-hygiene.py "
+              "[--self-test | --quiet]", file=sys.stderr)
+        return 2
+    if args == ["--self-test"]:
         cli_fails = cli_shell_cases()
         for line in cli_fails:
             print("FAIL %s" % line)
@@ -296,7 +315,7 @@ def main(argv: list[str] | None = None, register_path: Path | None = None, run_r
         for tag, msg in findings:
             print("  [%s] %s" % (tag, msg))
         return 1
-    if not any(a == "--quiet" for a in argv):
+    if args != ["--quiet"]:
         entries = HEAD.findall(text)
         addenda = len(ADDENDUM.findall(text))
         census = status_census(register_text)
@@ -509,6 +528,36 @@ def _shell_ladder_body() -> int:
                   "the nested ladder WITHOUT re-entering it (rc=%r said=%r)"
                   % (rc, said[-240:]), file=sys.stderr)
             return 1
+        shell += 1
+        # rung 9 -- strict argv: --self-test and --quiet each stand alone
+        # and nothing else is accepted. An unknown flag, a typo
+        # (--self-tset, which used to fall through to a normal grade --
+        # rc 0 on a clean tree, the self-test silently never ran), a
+        # positional and companions must each refuse rc 2 naming the
+        # offender without grading or self-testing; rungs 2, 7 and 8 are
+        # the positive controls for the accepted shapes. The missing
+        # fixture distinguishes refusal from fall-through, which would
+        # report the register missing (or, with --self-test present, run
+        # the self-test and exit 0).
+        for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                         ("some-positional",), ("--quiet=1",),
+                         ("--self-test", "--bogus-flag"),
+                         ("--self-test", "--self-test"),
+                         ("--self-test", "--quiet"),
+                         ("--quiet", "--bogus-flag"),
+                         ("--quiet", "--quiet")):
+            rc, said = run(run_dir / "absent.md", *bad_argv)
+            unknown = [a for a in bad_argv
+                       if a not in ("--self-test", "--quiet")]
+            offender = unknown[0] if unknown else bad_argv[1]
+            if (rc != 2 or "unrecognised argument" not in said
+                    or offender not in said
+                    or "register missing" in said
+                    or "SELF-TEST OK" in said):
+                print("  x rung 9: argv %r must refuse rc 2 naming %r "
+                      "without grading (rc=%r said=%r)"
+                      % (bad_argv, offender, rc, said[-240:]), file=sys.stderr)
+                return 1
         shell += 1
 
     print("REGISTER-HYGIENE SHELL LADDER OK (%d cases through register_path, "

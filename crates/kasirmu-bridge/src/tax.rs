@@ -21,7 +21,7 @@ use kasirmu_core::db::Store;
 use kasirmu_core::tax_rate::RoundingMode;
 use rusqlite::Connection;
 
-use crate::ctx::{BridgeCtx, map_gate_error};
+use crate::ctx::{BridgeCtx, lock_store_db, map_gate_error};
 use crate::error::BridgeError;
 
 // The rate/scope/window DTOs live in `modules_tax::commands`;
@@ -141,18 +141,6 @@ pub fn run_list_tax_rate_rounding_modes(
 
 // ── Session-scoped operations ────────────────────────────────────────
 
-/// Lock the session store connection, naming a poisoned lock as
-/// Internal. One shared door for every scoped tax operation: the
-/// update door locks twice (stored-scope gate, then the write), and
-/// a per-site copy of this arm could never be exercised on the
-/// second lock — the first lock's refusal returns first.
-fn lock_store(
-    conn: &std::sync::Mutex<Connection>,
-) -> Result<std::sync::MutexGuard<'_, Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
-}
-
 /// List tax rates for the store resolved from a session token. ADR #7.
 ///
 /// TAX-01: session-scoped read with `SETTINGS_READ` on the backend.
@@ -175,7 +163,7 @@ pub async fn list_rates_scoped(
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let rows = run_list_tax_rates(&db);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
@@ -232,7 +220,7 @@ async fn authorize_stored_tax_scope(
     rate_id: &str,
 ) -> Result<(), BridgeError> {
     let stored = {
-        let db = lock_store(conn)?;
+        let db = lock_store_db(conn)?;
         Store::new(&db)
             .list_tax_rate_scopes()?
             .into_iter()
@@ -271,7 +259,7 @@ pub async fn create_rate_scoped(
     )
     .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     run_create_tax_rate(&db, args)
 }
 
@@ -301,7 +289,7 @@ pub async fn update_rate_scoped(
     .await?;
     let conn = ctx.resolve_store(session_token)?;
     authorize_stored_tax_scope(ctx, &session, &conn, &args.id).await?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     run_update_tax_rate(&db, args)
 }
 
@@ -334,7 +322,7 @@ pub async fn delete_rate_scoped(
         .await?;
     let conn = ctx.resolve_store(session_token)?;
     authorize_stored_tax_scope(ctx, &session, &conn, id).await?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     modules_tax::commands::run_delete_tax_rate(&db, id).map_err(BridgeError::from)
 }
 
@@ -361,7 +349,7 @@ pub async fn dependency_counts_scoped(
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let counts = modules_tax::commands::run_tax_rate_dependency_counts(&db, id);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(counts?)
@@ -383,7 +371,7 @@ pub async fn list_category_rates_scoped(
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let rows = run_list_category_tax_rates(&db);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     rows
@@ -405,7 +393,7 @@ pub async fn set_category_rates_scoped(
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     modules_tax::commands::run_set_category_tax_rates(&db, args)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(())
@@ -437,7 +425,7 @@ pub async fn rounding_modes_scoped(
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
-    let db = lock_store(&conn)?;
+    let db = lock_store_db(&conn)?;
     let refs: Vec<&str> = rate_ids.iter().map(String::as_str).collect();
     let out = run_list_tax_rate_rounding_modes(&db, &refs);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing

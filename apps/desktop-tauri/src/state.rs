@@ -881,32 +881,6 @@ fn resolve_session_locked(
 }
 
 impl AppState {
-    /// Create a `Store` with the shared cache layer and terminal
-    /// identity for pub/sub message tagging.
-    ///
-    /// Command handlers should use this instead of `Store::new(&conn)`
-    /// to benefit from Redis caching (when configured) and to ensure
-    /// inventory-change pub/sub messages are correctly tagged with the
-    /// terminal's identity.
-    /// Create a `Store` with the shared cache layer and a pre-acquired
-    /// terminal identity for pub/sub message tagging.
-    ///
-    /// Callers should acquire the terminal_id via
-    /// `state.terminal_id.lock().await.clone()` BEFORE locking the
-    /// database, so the db guard never crosses an await point.
-    ///
-    /// Command handlers should use this instead of `Store::new(&conn)`
-    /// to benefit from Redis caching (when configured) and to ensure
-    /// inventory-change pub/sub messages are correctly tagged with the
-    /// terminal's identity.
-    pub fn store_with_tid<'a>(
-        &self,
-        conn: &'a Connection,
-        tid: Option<String>,
-    ) -> kasirmu_core::db::Store<'a> {
-        kasirmu_core::db::Store::with_cache(conn, self.cache.clone()).with_terminal_id(tid)
-    }
-
     /// Resolve an opaque session token to its [`SessionContext`].
     ///
     /// ADR #4 / ADR #7: Commands call this to look up the caller's
@@ -990,20 +964,6 @@ impl AppState {
             );
         }
         removed
-    }
-
-    /// Remove a single session token from the store (SaaS-3 L194 org switch).
-    ///
-    /// Returns `true` if the token was present and removed. The caller —
-    /// `switch_organization` — uses this to invalidate the *current* token
-    /// BEFORE minting the new session, so the old token is dead before any
-    /// new session exists. This is the load-bearing half of the
-    /// invalidate-then-mint ordering that prevents both tokens being live at
-    /// once; it is deliberately distinct from `invalidate_user_sessions_except`,
-    /// which sweeps every token for a user.
-    pub fn invalidate_session(&self, token: &str) -> bool {
-        let mut store = self.session_store_write_for_removal();
-        store.remove(token).is_some()
     }
 
     /// Remove all expired sessions from the store in a single sweep.

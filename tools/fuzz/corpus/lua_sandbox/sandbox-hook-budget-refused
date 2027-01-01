@@ -1,0 +1,2 @@
+function apply_discount(_) while true do end end
+-- sandbox probe 30 padding: seed length selects its sandbox probe, do not trim xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

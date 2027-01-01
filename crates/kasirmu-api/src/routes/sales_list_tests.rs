@@ -418,3 +418,45 @@ async fn foreign_tenant_lines_do_not_ride_a_sale_header() {
     assert_eq!(lines.len(), 1, "foreign-tenant line leaked: {page}");
     assert_eq!(lines[0]["sku"], "SKU-1");
 }
+
+/// A repeated known query parameter must be refused, never narrowed
+/// to one of its values: `?status=completed&status=voided` answered
+/// 200 with only one status honoured (the `HashMap` extractor kept a
+/// single value), so an accounting sync silently missed every sale
+/// in the dropped status — the same wrong-ledger shape the refunds
+/// `status` refusal exists to prevent. Same for a repeated window
+/// bound or page size on both D1 lists.
+#[tokio::test]
+async fn repeated_known_query_parameters_are_refused_not_narrowed() {
+    let ctx = ctx();
+    {
+        let db = ctx.db.lock().await;
+        seed_sale(
+            &db,
+            TENANT_A,
+            "s-1",
+            "completed",
+            "2026-01-01T00:00:00.000Z",
+        );
+        seed_sale(&db, TENANT_A, "s-2", "voided", "2026-01-02T00:00:00.000Z");
+    }
+    let token = legacy_token(TENANT_A);
+    for uri in [
+        "/api/v1/sales?status=completed&status=voided",
+        "/api/v1/sales?since=2026-01-01T00:00:00Z&since=2026-01-02T00:00:00Z",
+        "/api/v1/sales?limit=1&limit=2",
+        "/api/v1/refunds?limit=1&limit=2",
+        "/api/v1/refunds?until=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z",
+    ] {
+        let (status, body) = get(&ctx.app, &token, uri).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{uri} must refuse the repeated parameter, not narrow it: {body}"
+        );
+    }
+    // The comma form remains the one way to name two statuses.
+    let (status, page) = get(&ctx.app, &token, "/api/v1/sales?status=completed,voided").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(ids(&page, "sales"), ["s-1", "s-2"]);
+}

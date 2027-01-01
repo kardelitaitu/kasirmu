@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1046,
+ "count": 1047,
  "docs": [
   {
    "path": "docs/README.md",
@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 221,
+   "lines": 222,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares event fails foundation governance grant granted kernel kernelerror langganan lib lifecycle manifest modules namespace naming order path phase platform raw records runs src startup stop subscribe tests verify",
+   "keywords": "both calls contracts declare declares deterministic event fails foundation governance grant granted handler kernel kernelerror langganan lib lifecycle manifest missing modules namespace order path phase platform runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -2441,7 +2441,7 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying finding"
    ],
-   "keywords": "amount balance carries checkout copy credit detail document equals every exists fabricates fabrication features freeze honest later list paper path pay paymentmethod payments pembayaran penjualan read row sale sales split src stamp struk total tsx"
+   "keywords": "amount balance carries checkout completed copy credit detail document equals every exists features freeze later line localized paper path pay paymentmethod payments pembayaran penjualan read refund retur row sale sales split src stamp struk total tsx unavailable"
   },
   {
    "path": "docs/decisions/2026-12-24-adr75-legacy-token-full-access-is-loopback.md",
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announce announces applied apps broadcast cannot changed claim crdt desktop event identity kds lease mobile noise passphrase peer psk refused setup shop snapshot src status store table tablet tauri terminal toko transition uplink v1 v2"
+   "keywords": "announce announces applied applies apps broadcast claim desktop event holder identity kds lease mobile noise nothing passphrase peer psk refused release setup shop snapshot src status store table tablet tauri terminal ticket toko v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1668,
+   "lines": 1676,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amount amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery document door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable host http identity images invalid kasirmu kategori keep legacy limit list listener live location lokasi loopback memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type unknown updated v1 v7 validation view writes",
+   "keywords": "above address against amount amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier categories certificate changed check class client closed contract crates created credential cursor data days default delete delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable host http identity images invalid kasirmu kategori keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never nothing openapi operations operator opname order pajak panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start state still stok store tax tenant toko topology type unknown updated v1 v7 validation view writes",
    "audited": "2026-12-09"
   },
   {
@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 162,
+   "lines": 169,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2840,14 +2840,14 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active balance cadangan cart cash cashier check close control credit day debit dmg karyawan mapping method open owner payout pengguna pin pos preset report revenue sales screen server settings sinkronisasi src staff store tab tenant tender toko until v0 v1",
+   "keywords": "account active balance cadangan cart cash cashier check close control credit day debit dmg inventory journal karyawan mapping method open opname owner pajak payable payout pengguna pin pos post report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1133,
+   "lines": 1139,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -2965,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 373,
+   "lines": 375,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings budget call cart cashier dev diskon entry error every fail file function kasirmu key load log lua mode must name never open pajak pos read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any apply because bindings call cart case cashier dev diskon entry error every fail file function kasirmu key load log lua mode must name naming never pajak pos read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3451,7 +3451,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sql sqlite src status step stock stok struk tablet targets tauri tests time toko tsx v1 v2 v4 void windows",
+   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log mapping month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sql sqlite src status step stock stok struk tablet targets tauri tests time toko v1 v2 v4 void windows",
    "audited": "2026-10-11"
   },
   {
@@ -3616,7 +3616,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 115,
+   "lines": 120,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3634,7 +3634,7 @@
     "Terminal status",
     "LAN terminal approval"
    ],
-   "keywords": "again another back bill cannot cashier clock counts customer decision device edit enter form label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan produk read refund refused resume retur saved screen section stays still stored tab table tap time",
+   "keywords": "again another back bill cannot cashier change customer decision edit enter label lanjutkan last min minutes name never open pelanggan pembayaran pengguna penjualan print produk read refund refused resume retur saved screen section stamp stays still stored tab table tap tender time",
    "audited": "2026-10-11"
   },
   {
@@ -6603,7 +6603,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 875,
+   "lines": 876,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -16886,7 +16886,8 @@
     "Round 449 — the pair behind the boot rehearsal, and a floor that already sits at the rung (2026-12-31)",
     "Round 450 — a red tablet HEAD, three gates, and the floor raise that found it (2026-12-31)",
     "Round 451 — the clean tablet pair and the first mobile floor raise in this campaign (2026-12-31)",
-    "Round 452 — the tablet shims the suite never called (2026-12-31)"
+    "Round 452 — the tablet shims the suite never called (2026-12-31)",
+    "Round 453 — two more tablet shims that no test called (exchange rates, bundles)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
   },
@@ -18500,7 +18501,7 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 1680,
+   "lines": 1890,
    "headings": [
     "Engineering Journal - part 15",
     "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
@@ -18726,9 +18727,55 @@
     "Coding Agent #3 — 2026-12-31 13:38 WIB run (verification only, stop rule)",
     "2026-12-31 — Coding Agent #1 rotation 13:16 WIB: size/identity gates unblocked, parked queue drained",
     "2026-12-31 — Registration floor 514 -> 522 and gate census (general-ledger IPC doors)",
+    "2026-12-31 — Coding Agent #1 rotation 13:46 WIB: shell banking, enterprise mint refusal",
+    "2026-12-31 13:53 WIB — Coding Agent #3: parked queue drained, 7 fixes landed",
+    "2026-12-31 — Coding Agent #1 rotation 14:16 WIB: shell banking + LanPeers latch",
+    "2026-12-31 14:25 WIB — docs audit c5aa25980..ae931a656 (53 files, 22 commits)",
+    "Coding Agent #3 run 2026-12-31 14:53 WIB (3 slices, 3 commits, nothing pushed)",
+    "Coding Agent #1 rotation 2026-12-31 14:46 WIB",
+    "Coding Agent #3 run 2026-12-31 15:08 WIB (3 slices, 3 commits, nothing pushed)",
+    "Coding Agent #1 rotation 2026-12-31 15:16 WIB",
+    "Docs audit 2026-12-31 15:25 WIB (ae931a656..23095592d, 8/8 areas, nothing pushed)",
+    "Coding Agent #3 2026-12-31 15:23 WIB run (3 commits, nothing pushed)",
+    "Coding Agent #1 2026-12-31 15:46 WIB rotation (3 slices, nothing pushed)",
+    "Coding Agent #3 2026-12-31 15:53 WIB run (3 slices, nothing pushed)",
+    "Coding Agent #3 run 2026-12-31 16:08 WIB (HEAD 2c24b8dc7 -> 5daa026d5, 3 commits, nothing pushed)",
+    "Coding Agent #1 2026-12-31 16:16 WIB rotation (3 slices, nothing pushed)",
+    "Coding Agent #3 2026-12-31 16:23 WIB run (3 slices, nothing pushed)",
+    "2026-12-31 16:25 WIB — Docs audit: range 23095592d..aeaed6739, areas 8/8",
+    "Coding Agent #3 2026-12-31 16:38 WIB run (9 commits, nothing pushed)",
+    "Coding Agent #1 2026-12-31 16:46 WIB rotation (3 slices, nothing pushed)",
+    "2026-12-31 16:53 Coding Agent #3 run",
+    "Coding Agent #3 run 2026-12-31 17:08 WIB (HEAD 7944b26d0 start; 4 commits, nothing pushed)",
+    "Coding Agent #1 rotation 2026-12-31 17:16 WIB (HEAD ed73e2bed start, 6280f8063 end, nothing pushed)",
+    "Coding Agent #3 run 2026-12-31 17:23 WIB (HEAD 9464ea8ac start load ~21, ff0c728a5 end other-lane; 11 commits verified ancestors, nothing pushed)",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 17:38 WIB (mutation rotation: plugin/lua/hal; fuzz+core dirty other lanes, avoided)",
+    "2026-12-31 — Coding Agent #1 rotation 17:46 WIB: desktop banking, mobile LRU seed, UI table rename latch",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 17:53 WIB (mutation rotation: export/security/crypto; fuzz+core+shells dirty other lanes, avoided)",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 18:08 WIB (property sync + mutation lan/cli; fuzz+core+shells dirty other lanes, avoided)",
+    "Docs audit 2026-12-31 17:25 WIB — aeaed6739..9464ea8ac, areas 8/8",
+    "Coding Agent #1 2026-12-31 18:16 WIB — desktop topology banking, mobile LRU eviction, ipc-bindings gate fixtures",
+    "Docs audit 2026-12-31 18:25 WIB — 9464ea8ac..616fe9ac3, areas 8/8",
+    "Coding Agent #3 autonomous bug-hunt 2026-12-31 18:23 WIB (twin local-api + mutation cloud/license; core/shells/fuzz dirty other lanes, avoided)",
+    "Coding Agent #1 rotation 2026-12-31 18:46 WIB (desktop workspaces / mobile updater / Go set-region; nothing pushed)",
+    "Coding Agent #3 2026-12-31 18:38 WIB (foundation / qris-core / platform-core mutation; nothing pushed, commits blocked)",
+    "Coding Agent #3 2026-12-31 19:08 WIB (backpressure re-verification of parked 18:38 diffs; no new slices, nothing pushed)",
+    "Coding Agent #3 2026-12-31 19:23 WIB — backpressure held, gate attributed, scouts refuted/triaged (no commits, nothing pushed)",
     "2026-12-31 — Registration floors 522 -> 525 / 436 -> 439 and gate census ledger 8 -> 11 (journal doors, PR #191 merge)"
    ],
    "keywords": "amplop bridge cabang clean jeda killed kuota langganan lanjutkan licence lisensi lokasi next opname outlet pajak pembayaran printing quota refund residual resume retur row scoped sinkronisasi specta stok test toko v1 v2"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-16.md",
+   "class": "records",
+   "title": "Engineering Journal - part 16",
+   "lines": 18,
+   "headings": [
+    "Engineering Journal - part 16",
+    "2026-12-31 — Journal rotation: part 15 frozen, part 16 opened",
+    "2026-12-31 — Docs audit 19:25 WIB (scheduled)"
+   ],
+   "keywords": "append cogs commit index lanes lines pajak refund retur reversal tax"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
@@ -19842,7 +19889,7 @@
    "path": "docs/records/journal/JOURNAL.md",
    "class": "records",
    "title": "Engineering Journal - index",
-   "lines": 73,
+   "lines": 74,
    "headings": [
     "Engineering Journal - index",
     "Why it was split",

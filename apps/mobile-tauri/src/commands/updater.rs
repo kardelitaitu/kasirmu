@@ -5,6 +5,7 @@
 //! and handoff to the Android package installer.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use foundation::identity::trimmed_identity_ref;
@@ -246,9 +247,28 @@ pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
 /// Filename prefix the APK downloader gives every file it writes.
 const APK_FILE_PREFIX: &str = "kasirmu-";
 
+/// Whether a name stem (an APK's version/ABI stem, a snapshot's
+/// version) is one a writer here could have produced: non-empty, bounded by
+/// alphanumerics, with no empty dot/dash/underscore segment. An empty version
+/// (`kasirmu--universal.apk`, `pre_update__<stamp>.db`) names no release:
+/// every such download would share one `.part` resume file across releases,
+/// and a snapshot with no version is not one this module wrote, so neither
+/// pruner may retire it nor count it against retention.
+fn owned_name_stem(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    matches!(chars.next(), Some(c) if c.is_alphanumeric())
+        && segment.chars().last().is_some_and(|c| c.is_alphanumeric())
+        && !segment.split(['.', '-', '_']).any(|part| part.is_empty())
+}
+
 /// Whether `name` is an APK download this module wrote, finished or partial.
 fn is_downloaded_apk(name: &str) -> bool {
-    name.starts_with(APK_FILE_PREFIX) && (name.ends_with(".apk") || name.ends_with(".apk.part"))
+    name.strip_prefix(APK_FILE_PREFIX)
+        .and_then(|stem| {
+            stem.strip_suffix(".apk.part")
+                .or_else(|| stem.strip_suffix(".apk"))
+        })
+        .is_some_and(owned_name_stem)
 }
 
 /// Resolve a renderer-supplied download file name to a name this module owns.
@@ -303,7 +323,7 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
         && real_path
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|name| name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk"))
+            .is_some_and(|name| name.ends_with(".apk") && is_downloaded_apk(name))
 }
 
 /// Every entry directly inside `dir`, or none when it cannot be read: both
@@ -683,6 +703,38 @@ async fn part_is_complete(part: &Path, offset: u64, size: u64, sha: &str) -> boo
             .is_ok_and(|d| d.eq_ignore_ascii_case(sha))
 }
 
+/// Whether an APK download currently owns the updates directory.
+///
+/// Every download stages into `<name>.apk.part` and prunes every other
+/// owned APK on success, so two concurrent calls are never independent:
+/// the same version shares one `.part` both calls read, append to,
+/// truncate, rename and delete under each other, and a different version's
+/// prune deletes the partial still being written. One claim for the whole
+/// directory is the honest granularity; a second call is refused rather
+/// than queued, so the operator sees why nothing started and can retry
+/// once the running download finishes. The claim is process state, not a
+/// lock file, so a crash cannot leave a stale claim behind -- the `.part`
+/// it was writing stays resumable by the next attempt, as before.
+static APK_DOWNLOAD_CLAIMED: AtomicBool = AtomicBool::new(false);
+
+/// RAII release for [`APK_DOWNLOAD_CLAIMED`]: dropping it, on any exit
+/// path including cancellation, frees the slot for the next attempt.
+struct ApkDownloadClaim;
+
+impl Drop for ApkDownloadClaim {
+    fn drop(&mut self) {
+        APK_DOWNLOAD_CLAIMED.store(false, Ordering::Release);
+    }
+}
+
+/// Claim the single APK-download slot, or `None` when one is running.
+fn claim_apk_download() -> Option<ApkDownloadClaim> {
+    APK_DOWNLOAD_CLAIMED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+        .then_some(ApkDownloadClaim)
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 #[specta::specta]
@@ -699,6 +751,15 @@ pub async fn start_apk_download(
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     validate_update_url(&url, "APK download")?;
     validate_expected_sha256(&expected_sha256)?;
+
+    // Held for the whole call: see APK_DOWNLOAD_CLAIMED. Taken before the
+    // updates directory is touched, so a refused second call cannot create,
+    // truncate, rename or prune anything the running download owns.
+    let _download_claim = claim_apk_download().ok_or_else(|| {
+        AppError::Invalid(
+            "An APK download is already in progress; wait for it to finish".to_string(),
+        )
+    })?;
 
     let cache_dir = resolve_updater_cache_dir(app.path().app_cache_dir())?;
 
@@ -1014,8 +1075,10 @@ fn existing_snapshot_is_reusable(candidate: &Path) -> bool {
 ///
 /// `written` is `Some` only when the snapshot was created by this call.
 /// When it is `None`, an existing file at `backup_target` is reused only if
-/// `existing_snapshot_is_reusable` accepts it; every other failure goes
-/// through `require_pre_update_backup`, which fails closed.
+/// `existing_snapshot_is_reusable` accepts it; every other outcome goes
+/// through `require_pre_update_backup`, which fails closed -- including a
+/// missing snapshot with no writer error to report, which must never be
+/// read as "the backup exists".
 fn backup_path_for_attempt(
     written: Option<String>,
     backup_target: &Path,
@@ -1030,10 +1093,13 @@ fn backup_path_for_attempt(
         );
         Some(backup_target.to_string_lossy().to_string())
     } else {
-        if let Some(error) = backup_error {
-            tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
-        }
-        require_pre_update_backup(backup_error)?;
+        // `require_pre_update_backup(None)` means "the backup exists", so a
+        // missing snapshot must never reach it without an error: synthesize
+        // one when the writer reported none, rather than reporting ready
+        // with no recovery point.
+        let error = backup_error.unwrap_or("no snapshot was written or found reusable");
+        tracing::warn!("VACUUM INTO pre-update backup warning: {error}");
+        require_pre_update_backup(Some(error))?;
         None
     };
     // ADR-87 D5: this snapshot is a database copy in the cache
@@ -1200,6 +1266,11 @@ fn parse_pre_update_snapshot(name: &str) -> Option<PreUpdateSnapshot> {
     let mut tail = stem.rsplitn(3, '_');
     let time = tail.next()?;
     let date = tail.next()?;
+    // The version is everything before the stamp; absent or empty means the
+    // writer did not produce this name, however parseable the stamp is.
+    if !tail.next().is_some_and(owned_name_stem) {
+        return None;
+    }
     let written_at =
         chrono::NaiveDateTime::parse_from_str(&format!("{date}_{time}"), "%Y%m%d_%H%M%S").ok()?;
     Some(PreUpdateSnapshot {

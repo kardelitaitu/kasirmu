@@ -176,3 +176,151 @@ async fn reading_lan_config_never_holds_the_db_lock_while_waiting_for_terminal_i
     // and the pass sits out, exactly as an unreadable config does.
     assert!(read.await.is_none());
 }
+
+/// A replayed or empty CRDT batch inserts nothing and must not be
+/// announced as received: `apply_crdt_delta_batch` counts rows
+/// actually inserted (0 on a replay under INSERT OR IGNORE, 0 for
+/// an empty batch), and the receive arm used to discard that count
+/// (`.map(|_| ())`), so a peer re-sending a batch this store
+/// already held -- the normal reconnect/retry shape -- announced
+/// `sync:crdt-delta-received` again, and an empty batch announced a
+/// replication that carried nothing. The desktop arm fixed the
+/// same flaw with an AlreadyHeld outcome; mobile's outcome type
+/// lives in `lan_crdt`, so the inserted count is judged here.
+#[test]
+fn a_replayed_or_empty_crdt_batch_is_not_announced_as_received() {
+    let (outcome, announce) = run_crdt_delta_counting::<String>(true, || Ok(2));
+    assert!(matches!(outcome, CrdtDeltaOutcome::Applied));
+    assert!(announce, "a batch that inserted rows landed: announce");
+
+    let (outcome, announce) = run_crdt_delta_counting::<String>(true, || Ok(0));
+    assert!(matches!(outcome, CrdtDeltaOutcome::Applied));
+    assert!(
+        !announce,
+        "a replay or empty batch inserted nothing: no announcement"
+    );
+
+    let (outcome, announce) = run_crdt_delta_counting::<String>(false, || {
+        panic!("a foreign tenant's batch must never be applied")
+    });
+    assert!(matches!(outcome, CrdtDeltaOutcome::SkippedForeignTenant));
+    assert!(!announce);
+
+    let (outcome, announce) =
+        run_crdt_delta_counting::<String>(true, || Err("write failed".to_string()));
+    assert!(matches!(outcome, CrdtDeltaOutcome::ApplyFailed(_)));
+    assert!(!announce);
+}
+
+/// The claim arm was the last mobile LAN arm judged nowhere: the
+/// lease arms announce only tracker-accepted transitions and the
+/// CRDT/status/KDS arms only what this store applied, but a
+/// `ClaimRequested` frame was emitted to the UI unconditionally, so
+/// a claim naming no table, no requester, or no parseable request
+/// time still announced a handover nobody could act on. The desktop
+/// uplink judges plausibility before announcing and re-broadcasting
+/// (`table_claim_should_announce` there); the tablet mirrors that
+/// verdict so an implausible claim announces nothing here either,
+/// whatever server relayed it.
+#[test]
+fn an_implausible_table_claim_is_not_announced() {
+    let claim = |table_id: &str, requester_terminal_id: &str, requested_at: &str| {
+        kasirmu_lan::TableClaimRequested {
+            table_id: table_id.to_string(),
+            requester_terminal_id: requester_terminal_id.to_string(),
+            requested_at: requested_at.to_string(),
+        }
+    };
+    assert!(
+        table_claim_should_announce(&claim("tbl-7", "term-b", "2026-12-30T03:00:00.000Z")),
+        "a producer-shaped claim announces"
+    );
+    for implausible in [
+        claim("", "term-b", "2026-12-30T03:00:00.000Z"),
+        claim("   ", "term-b", "2026-12-30T03:00:00.000Z"),
+        claim(" tbl-7", "term-b", "2026-12-30T03:00:00.000Z"),
+        claim("tbl-7", "", "2026-12-30T03:00:00.000Z"),
+        claim("tbl-7", " term-b ", "2026-12-30T03:00:00.000Z"),
+        claim("tbl-7", "term-b", "not-a-timestamp"),
+    ] {
+        assert!(
+            !table_claim_should_announce(&implausible),
+            "an implausible claim must announce nothing: {implausible:?}"
+        );
+    }
+}
+
+/// The lease stamps must parse before the tracker sees the frame,
+/// mirroring the desktop uplink gates: the tracker judges stamps
+/// only for stale-replay ordering and fails open when one cannot
+/// parse, so a garbled `acquired_at` installed a live lease (and
+/// sat in the replica as the epoch both ordering guards fail open
+/// against), a garbled renewal overwrote a parseable epoch, and a
+/// garbled `released_at` cleared the holder's lease -- each
+/// announced to the UI. No producer mints a non-RFC-3339 stamp, so
+/// refusing whole loses no legitimate transition; the lease is
+/// left to its TTL, the safe side.
+#[test]
+fn garbled_table_lease_stamps_are_refused_whole() {
+    const NOW_MS: u64 = 1_800_000_000_000;
+    let acquire = |acquired_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
+            table_id: "tbl-7".to_string(),
+            terminal_id: "term-b".to_string(),
+            terminal_label: None,
+            held_cart_id: None,
+            lease_ttl_ms: 300_000,
+            acquired_at: acquired_at.to_string(),
+        })
+    };
+    let release = |released_at: &str| {
+        kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
+            table_id: "tbl-7".to_string(),
+            terminal_id: "term-b".to_string(),
+            released_at: released_at.to_string(),
+        })
+    };
+    let mut tracker = kasirmu_lan::TableLeaseTracker::new();
+    assert_eq!(
+        apply_judged_table_lease_event(&mut tracker, &acquire("not-a-timestamp"), NOW_MS),
+        None,
+        "a garbled acquire announces nothing"
+    );
+    assert!(
+        tracker.active_leases(NOW_MS).is_empty(),
+        "a garbled acquire installs no lease"
+    );
+    assert!(matches!(
+        apply_judged_table_lease_event(&mut tracker, &acquire("2026-12-30T03:00:00.000Z"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_judged_table_lease_event(&mut tracker, &acquire("garbled-renewal"), NOW_MS + 1_000),
+        None,
+        "a garbled renewal announces nothing"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000)[0].acquired_at,
+        "2026-12-30T03:00:00.000Z",
+        "a garbled renewal leaves the parseable epoch intact"
+    );
+    assert_eq!(
+        apply_judged_table_lease_event(&mut tracker, &release("not-a-timestamp"), NOW_MS + 2_000),
+        None,
+        "a garbled release announces nothing"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 2_000).len(),
+        1,
+        "a garbled release leaves the live lease to its TTL"
+    );
+    assert!(matches!(
+        apply_judged_table_lease_event(
+            &mut tracker,
+            &release("2026-12-30T03:01:00.000Z"),
+            NOW_MS + 3_000
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    assert!(tracker.active_leases(NOW_MS + 3_000).is_empty());
+}

@@ -85,6 +85,26 @@
 //! exported `MAX_SCRIPT_FILE_SIZE` value instead of pretending the
 //! string door refuses oversize input.
 //!
+//! Sandbox containment is exact too (strengthened 2026-12-30): the
+//! arbitrary-input arm can only check the denied-globals contract
+//! after a FAILED load (a successful script may shadow names), so
+//! a regression that handed `io` / `os.execute` / `load` back would
+//! let an escape script load successfully and pass unnoticed.
+//! `SANDBOX_PROBES` therefore pins 31 deterministic containment
+//! verdicts in fresh VMs, selected by the same `data.len() % 31`
+//! index as the load probes: every removed global and stripped
+//! `os` member is nil as seen by the script itself (marker flips
+//! to 0 on a successful load if the capability returns), the `_G`
+//! door reaches the same stripped table, the string metatable is
+//! protected, the shared `string`/`os` libraries refuse writes,
+//! the instruction budget aborts infinite and `pcall`-retry loops
+//! as `LuaError::Script` without bricking the VM, the memory cap
+//! refuses unbounded growth the same way, a catastrophic pattern
+//! is refused catchably, and an infinite pricing hook refuses
+//! under the hook budget. Corpus seeds mirror the probes with
+//! trailing-comment padding (`len % 31 == index`, `len % 27 == 0`);
+//! do not trim that padding.
+//!
 //! # Safety
 //!
 //! This fuzz target is `no_main` and compiled only with cargo-fuzz.
@@ -684,6 +704,265 @@ fn run_load_probe(probe: &LoadProbe) {
     }
 }
 
+/// What one deterministic sandbox probe must produce.
+enum SandboxExpect {
+    /// Load succeeds and `marker` is exactly 1: the denied
+    /// capability was absent (or the guard refused catchably), so
+    /// the script's own check took the contained branch. A sandbox
+    /// regression that hands the capability back flips marker to 0
+    /// on a SUCCESSFUL load — the shape the arbitrary-input arm
+    /// cannot assert on, because shadowing makes post-load globals
+    /// unassertable there.
+    MarkerOne,
+    /// Load refuses as `LuaError::Script` (budget/memory abort),
+    /// marker stays absent, and the same VM then loads a benign
+    /// script: the poison must not brick the runtime.
+    Refuse,
+    /// Load succeeds but the pricing-hook call refuses as
+    /// `LuaError::Script`, and the VM stays usable afterwards.
+    HookRefuse,
+}
+
+/// One deterministic sandbox probe.
+struct SandboxProbe {
+    script: &'static str,
+    expect: SandboxExpect,
+}
+
+/// Sandbox probes, in corpus-seed order. The count deliberately
+/// equals `LOAD_PROBES.len()` (31) and selection reuses the same
+/// `data.len() % 31` index, so a seed's padded length selects its
+/// sandbox probe, its load probe, and (via `len % 27 == 0` in the
+/// seed padding) pricing probe 0 at once; a third length modulus
+/// would force seed padding toward the lcm of the three. Keep the
+/// counts equal — the const assert below enforces it — and do not
+/// trim seed padding.
+const SANDBOX_PROBES: &[SandboxProbe] = &[
+    // 0: denied global `io` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (io == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 1: denied global `loadfile` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (loadfile == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 2: denied global `dofile` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (dofile == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 3: denied global `require` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (require == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 4: denied global `package` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (package == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 5: denied global `debug` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (debug == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 6: denied global `rawget` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (rawget == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 7: denied global `rawset` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (rawset == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 8: denied global `rawequal` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (rawequal == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 9: denied global `rawlen` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (rawlen == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 10: denied global `collectgarbage` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (collectgarbage == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 11: denied global `module` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (module == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 12: denied global `load` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (load == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 13: denied global `print` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (print == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 14: denied global `warn` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (warn == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 15: denied global `coroutine` is nil in a fresh VM.
+    SandboxProbe {
+        script: "marker = (coroutine == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 16: stripped `os.execute` is nil; only date/time/clock survive.
+    SandboxProbe {
+        script: "marker = (os.execute == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 17: stripped `os.remove` is nil; only date/time/clock survive.
+    SandboxProbe {
+        script: "marker = (os.remove == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 18: stripped `os.rename` is nil; only date/time/clock survive.
+    SandboxProbe {
+        script: "marker = (os.rename == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 19: stripped `os.exit` is nil; only date/time/clock survive.
+    SandboxProbe {
+        script: "marker = (os.exit == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 20: stripped `os.getenv` is nil; only date/time/clock survive.
+    SandboxProbe {
+        script: "marker = (os.getenv == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 21: stripped `os.setlocale` is nil; only date/time/clock survive.
+    SandboxProbe {
+        script: "marker = (os.setlocale == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 22: the `_G` door reaches the same stripped globals, not the real ones.
+    SandboxProbe {
+        script: "marker = (_G.io == nil and _G.os.execute == nil and _G.load == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 23: string metatable is protected; its __index cannot be harvested.
+    SandboxProbe {
+        script: "marker = (getmetatable(\"\") == \"protected\") and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 24: shared `string` library is a read-only proxy and stays usable.
+    SandboxProbe {
+        script: "local ok = pcall(function() string.rep = nil end) marker = (not ok and type(string.rep) == \"function\" and string.rep(\"x\", 3) == \"xxx\") and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 25: restricted `os` proxy refuses writes; execute cannot be re-added.
+    SandboxProbe {
+        script: "local ok = pcall(function() os.execute = function() end end) marker = (not ok and os.execute == nil) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 26: instruction budget aborts an infinite loop as a Script error.
+    SandboxProbe {
+        script: "while true do end",
+        expect: SandboxExpect::Refuse,
+    },
+    // 27: pcall cannot catch-and-retry past the budget; the poison unwinds.
+    SandboxProbe {
+        script: "while true do pcall(function() while true do end end) end",
+        expect: SandboxExpect::Refuse,
+    },
+    // 28: memory cap refuses unbounded growth as a Script error, not an abort.
+    SandboxProbe {
+        script: "local t = {} while true do t[#t + 1] = string.rep(\"x\", 1024) end",
+        expect: SandboxExpect::Refuse,
+    },
+    // 29: catastrophic pattern is refused catchably before it can backtrack.
+    SandboxProbe {
+        script: "local s = string.rep(\"a\", 20) local p = \"^\" .. string.rep(\".*\", 8) .. \"x\" local ok = pcall(string.match, s, p) marker = (not ok) and 1 or 0",
+        expect: SandboxExpect::MarkerOne,
+    },
+    // 30: hook invocation budget aborts an infinite pricing hook.
+    SandboxProbe {
+        script: "function apply_discount(_) while true do end end",
+        expect: SandboxExpect::HookRefuse,
+    },
+];
+
+const _: () = assert!(SANDBOX_PROBES.len() == LOAD_PROBES.len());
+
+/// Run one sandbox probe in a fresh VM and assert the exact verdict.
+fn run_sandbox_probe(probe: &SandboxProbe) {
+    let lua = kasirmu_lua::LuaRuntime::new().expect("sandbox probe VM must initialise");
+    let result = lua.load_str(probe.script);
+    let marker = |lua: &kasirmu_lua::LuaRuntime| -> mlua::Value {
+        lua.inner()
+            .globals()
+            .get("marker")
+            .unwrap_or(mlua::Value::Nil)
+    };
+    // After any budget/memory refusal the same VM must accept a
+    // benign load: the invocation guard reinstalls the counting
+    // hook on drop, so one malicious script cannot poison every
+    // later pricing call in the process.
+    let assert_vm_recovers = |lua: &kasirmu_lua::LuaRuntime| {
+        lua.load_str("marker = 7")
+            .unwrap_or_else(|e| panic!("VM must recover after refusal: {e}"));
+        assert!(
+            matches!(marker(lua), mlua::Value::Integer(7)),
+            "recovery load left wrong marker: {:?}",
+            marker(lua)
+        );
+    };
+    match probe.expect {
+        SandboxExpect::MarkerOne => {
+            assert!(
+                result.is_ok(),
+                "sandbox probe must load: {:?}: {result:?}",
+                probe.script
+            );
+            assert!(
+                matches!(marker(&lua), mlua::Value::Integer(1)),
+                "sandbox containment failed (marker != 1): {:?}: {:?}",
+                probe.script,
+                marker(&lua)
+            );
+        }
+        SandboxExpect::Refuse => {
+            assert!(
+                matches!(result, Err(kasirmu_lua::LuaError::Script(_))),
+                "sandbox probe must refuse as a Script error: {:?}: {result:?}",
+                probe.script
+            );
+            assert!(
+                matches!(marker(&lua), mlua::Value::Nil),
+                "marker survived a refused sandbox probe: {:?}",
+                probe.script
+            );
+            assert_vm_recovers(&lua);
+        }
+        SandboxExpect::HookRefuse => {
+            assert!(
+                result.is_ok(),
+                "hook-budget probe script must load: {:?}: {result:?}",
+                probe.script
+            );
+            let hook = lua.apply_discount(&[]);
+            assert!(
+                matches!(hook, Err(kasirmu_lua::LuaError::Script(_))),
+                "infinite pricing hook must refuse as a Script error: {hook:?}"
+            );
+            assert_vm_recovers(&lua);
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     // Only fuzz valid UTF-8 strings (Lua source is text).
     if let Ok(s) = std::str::from_utf8(data) {
@@ -731,7 +1010,16 @@ fuzz_target!(|data: &[u8]| {
                             "restricted os.{safe_key} should survive malicious input"
                         );
                     }
-                    for dangerous_key in &["execute", "remove", "rename", "exit"] {
+                    for dangerous_key in &[
+                        "execute",
+                        "remove",
+                        "rename",
+                        "exit",
+                        "getenv",
+                        "tmpname",
+                        "setlocale",
+                        "difftime",
+                    ] {
                         let v: mlua::Value = t.get(*dangerous_key).unwrap_or(mlua::Value::Nil);
                         assert!(
                             matches!(v, mlua::Value::Nil),
@@ -846,4 +1134,8 @@ fuzz_target!(|data: &[u8]| {
     // Likewise one deterministic load/parse probe per input, so
     // exact accept/refuse verdicts are checked on every iteration.
     run_load_probe(&LOAD_PROBES[data.len() % LOAD_PROBES.len()]);
+
+    // And one deterministic sandbox-containment probe per input,
+    // paired to the same length index as the load probe.
+    run_sandbox_probe(&SANDBOX_PROBES[data.len() % SANDBOX_PROBES.len()]);
 });

@@ -29,21 +29,8 @@ use kasirmu_core::db::receipt_formats::{EffectiveReceiptFormat, ReceiptContent, 
 use kasirmu_core::{Store, permissions};
 use rusqlite::OptionalExtension;
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db};
 use crate::error::BridgeError;
-
-/// Lock the store connection, naming a poisoned lock as the Internal
-/// fault it is. Every receipt-format door spells this the same way;
-/// one helper keeps the message — and the refusal — identical on all
-/// of them, including the content write's second lock, which a
-/// poisoned store never reaches because `primary_location_id` locks
-/// the same connection first.
-fn lock_store_db(
-    conn: &std::sync::Mutex<rusqlite::Connection>,
-) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
-    conn.lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
-}
 
 /// Read the effective receipt format for the session's terminal (or the
 /// store default when no terminal is bound): statutory content from the

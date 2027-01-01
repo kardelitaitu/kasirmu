@@ -25,6 +25,7 @@ use crate::ValidationError;
 ///
 /// Guarantees:
 /// - Non-empty (after trimming)
+/// - No control characters (printed on receipts, matched verbatim)
 ///
 /// # Serialization
 ///
@@ -58,6 +59,12 @@ impl Barcode {
             return Err(ValidationError {
                 field: "barcode",
                 message: "barcode must not be empty".into(),
+            });
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(ValidationError {
+                field: "barcode",
+                message: "barcode must not contain control characters".into(),
             });
         }
         Ok(Self(trimmed))

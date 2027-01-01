@@ -132,3 +132,165 @@ fn resolve_targets_uses_zone_active_devices_and_category_rules() {
         "clearing the rule set restores zone routing"
     );
 }
+
+#[test]
+fn save_rules_scope_priority_and_invalid_rule_preserves_set() {
+    // Mutation pins: saving/listing without the restaurant scope,
+    // listing in insertion instead of priority order, or swallowing
+    // a validation refusal (and clearing the set) all survived —
+    // only one scope with one rule was exercised.
+    let (conn, _order_id, _grill, _bar) = routed_conn();
+    let rule = |priority: i64, value: &str, station: &str| KdsRoutingRuleInput {
+        priority,
+        matcher: KdsRuleMatcher::Sku,
+        matcher_value: value.into(),
+        target_station: station.into(),
+        is_active: true,
+    };
+    let saved = save_rules(
+        &conn,
+        "pos-main",
+        &[rule(2, "BURGER", "bar"), rule(1, "FRIES", "grill")],
+    )
+    .unwrap();
+    let priorities: Vec<i64> = saved.iter().map(|r| r.priority).collect();
+    assert_eq!(
+        priorities,
+        vec![1, 2],
+        "highest priority (lowest number) first"
+    );
+    assert!(saved.iter().all(|r| r.restaurant_pos_id == "pos-main"));
+
+    conn.execute(
+        "INSERT OR IGNORE INTO terminals (id, name, device_id, is_active, created_at, updated_at) VALUES ('pos-other', 'POS 2', 'dev-pos-other', 1, '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    save_rules(&conn, "pos-other", &[rule(1, "BURGER", "expo")]).unwrap();
+    assert_eq!(list_rules(&conn, "pos-main").unwrap().len(), 2);
+    let other = list_rules(&conn, "pos-other").unwrap();
+    assert_eq!(other.len(), 1);
+    assert_eq!(other[0].target_station, "expo");
+
+    for (rules, field) in [
+        (vec![rule(1, "  ", "bar")], "matcher_value"),
+        (vec![rule(1, "BURGER", "")], "target_station"),
+    ] {
+        let err = save_rules(&conn, "pos-main", &rules).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Core(kasirmu_core::CoreError::Validation {
+                    field: f,
+                    ..
+                }) if f == field
+            ),
+            "blank {field} refuses by field: {err:?}"
+        );
+        assert_eq!(
+            list_rules(&conn, "pos-main").unwrap(),
+            saved,
+            "refused save preserves the previous rule set"
+        );
+    }
+    let err = save_rules(&conn, "  ", &[rule(1, "BURGER", "bar")]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Core(kasirmu_core::CoreError::Validation {
+                field: "restaurant_pos_id",
+                ..
+            })
+        ),
+        "blank scope refuses by field: {err:?}"
+    );
+}
+
+#[test]
+fn resolve_targets_rule_kinds_broadcast_and_wrong_scope() {
+    // Mutation pins: an inactive rule overriding the zone, a Tag rule
+    // matching as if tags were modeled, the broadcast (empty-station)
+    // device being dropped, and devices leaking across restaurant
+    // scopes all survived the single category-rule fixture.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let store = Store::new(&conn);
+
+    assert!(
+        resolve_targets(&conn, "pos-other", &order_id)
+            .unwrap()
+            .is_empty(),
+        "another restaurant's devices never receive this order"
+    );
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Category,
+            matcher_value: "cat-food".into(),
+            target_station: "bar".into(),
+            is_active: false,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "inactive category rule does not override the zone"
+    );
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Tag,
+            matcher_value: "BURGER".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "tag rules never match while tags are unmodeled"
+    );
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Sku,
+            matcher_value: "BURGER".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar],
+        "sku rule overrides the zone without a catalog lookup"
+    );
+
+    save_rules(&conn, "pos-main", &[]).unwrap();
+    let broadcast = store
+        .register_kds_device(kasirmu_core::kds::RegisterKdsDeviceInput {
+            name: "Expo screen".into(),
+            restaurant_pos_id: "pos-main".into(),
+            station_ids: Vec::new(),
+        })
+        .unwrap()
+        .id;
+    let mut targets = resolve_targets(&conn, "pos-main", &order_id).unwrap();
+    targets.sort();
+    let mut expected = vec![grill, broadcast];
+    expected.sort();
+    assert_eq!(
+        targets, expected,
+        "broadcast device receives everything alongside the zoned device"
+    );
+}

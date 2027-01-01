@@ -72,7 +72,7 @@ the shape of the workspace rather than its third-party surface.
 | `modules/purchasing` | `modules-purchasing` | kasir.mu Purchasing Module: supplier records, purchase orders, goods receipt, and the command DTOs/bodies behind them. | `foundation`, `kasirmu-core` | yes |
 | `modules/reporting` | `modules-reporting` | kasir.mu Reporting Module: the reporting vertical's module shell (domain surface retired in Phase 3 P3.1). | `foundation` | yes |
 | `modules/sales` | `modules-sales` | kasir.mu Sales Module: POS pipeline, cart management, sales history, refunds. | `foundation`, `kasirmu-core` | yes |
-| `modules/settings` | `modules-settings` | kasir.mu Settings Module: store configuration, feature flags, receipt formatting, sync setup. | `foundation`, `kasirmu-core` | yes |
+| `modules/settings` | `modules-settings` | kasir.mu Settings Module: store configuration, feature flags, receipt formatting, sync setup. | `foundation`, `kasirmu-core`, `platform-core` | yes |
 | `modules/staff` | `modules-staff` | kasir.mu Staff Module: user management, role management, authentication, and session handling. | `foundation`, `kasirmu-core`, `platform-core` | yes |
 | `modules/tax` | `modules-tax` | kasir.mu Tax Module: tax rate management, product/category tax assignments. | `foundation`, `kasirmu-core` | yes |
 | `modules/terminal` | `modules-terminal` | kasir.mu Terminal Module: registered POS device management, heartbeat tracking. | `foundation`, `kasirmu-core` | yes |

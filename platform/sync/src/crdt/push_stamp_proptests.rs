@@ -11,6 +11,10 @@
 //! mutation. Whatever order (or duplication) the stamps arrive in,
 //! the final vector must be the pointwise maximum of the initial
 //! well-formed entries and every stamp: convergence, not last-write.
+//! The emitted form is canonical — zero is the absent reading
+//! (`VersionVector` normalises it away), so no zero entry is ever
+//! emitted or preserved, and `is_stamped` agrees with the
+//! normalised reading at every step.
 //!
 //! Wired from `push_stamp.rs` via
 //! `#[cfg(test)] #[path = "push_stamp_proptests.rs"] mod proptests;`.
@@ -95,7 +99,8 @@ proptest! {
         .to_string();
 
         // Expected final vector: pointwise maximum over the initial
-        // entries and every stamp, keyed by every terminal seen.
+        // entries and every stamp, in canonical form — a terminal
+        // whose maximum is zero names no event and carries no entry.
         let mut expected: BTreeMap<String, u64> = initial_vector
             .iter()
             .map(|(terminal, counter)| (terminal.to_string(), *counter))
@@ -104,6 +109,7 @@ proptest! {
             let entry = expected.entry(TERMINALS[*terminal].to_string()).or_insert(0);
             *entry = (*entry).max(*counter);
         }
+        expected.retain(|_, counter| *counter > 0);
 
         // Step through the sequence: monotonic at every step, not
         // only at the end — an intermediate regressed push is the
@@ -112,8 +118,15 @@ proptest! {
         let mut previous = vector_of(&payload);
         for (terminal, counter) in &stamps {
             payload = stamp_payload(&payload, TERMINALS[*terminal], *counter);
-            prop_assert!(is_stamped(&payload));
             let current = vector_of(&payload);
+            // Canonical at every step: no zero entry is emitted or
+            // preserved, and the reader agrees with the normalised
+            // (server-side) reading of the vector just written.
+            prop_assert!(
+                current.values().all(|counter| *counter > 0),
+                "zero entry emitted: {current:?}"
+            );
+            prop_assert_eq!(is_stamped(&payload), !current.is_empty());
             for (seen, before) in &previous {
                 prop_assert_eq!(
                     current.get(seen).copied().unwrap_or(0).max(*before),
@@ -121,7 +134,11 @@ proptest! {
                     "entry for {} regressed or vanished",
                     seen
                 );
-                prop_assert!(current.contains_key(seen), "entry for {seen} dropped");
+                // A positive entry is never dropped; a zero entry in
+                // the initial payload is absent and may vanish.
+                if *before > 0 {
+                    prop_assert!(current.contains_key(seen), "entry for {seen} dropped");
+                }
             }
             let value: Value =
                 serde_json::from_str(&payload).expect("stamped payload is JSON");

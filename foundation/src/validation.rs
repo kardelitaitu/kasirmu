@@ -71,13 +71,16 @@ pub fn validate_range<T>(
 where
     T: PartialOrd + std::fmt::Display,
 {
-    if value < min || value > max {
+    // Fail closed on unordered comparisons: a NaN value or bound
+    // compares false against everything, so it falls to the else
+    // arm and is refused instead of admitted into any range.
+    if value >= min && value <= max {
+        Ok(())
+    } else {
         Err(ValidationError {
             field,
             message: format!("{field} must be between {min} and {max}, got {value}"),
         })
-    } else {
-        Ok(())
     }
 }
 

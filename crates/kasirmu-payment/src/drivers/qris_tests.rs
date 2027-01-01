@@ -1131,6 +1131,16 @@ async fn capture_poll_terminal_states_surface_immediately() {
             true,
         ),
         (
+            "failure",
+            r#"{"status_code":"200","status_message":"failed","transaction_id":"tx-p5","order_id":"order-poll","transaction_status":"failure","gross_amount":"50000.00"}"#,
+            true,
+        ),
+        (
+            "failure without message",
+            r#"{"status_code":"200","status_message":"","transaction_id":"tx-p6","order_id":"order-poll","transaction_status":"failure","gross_amount":"50000.00"}"#,
+            true,
+        ),
+        (
             "expire",
             r#"{"status_code":"200","status_message":"expired","transaction_id":"tx-p3","order_id":"order-poll","transaction_status":"expire","gross_amount":"50000.00"}"#,
             false,

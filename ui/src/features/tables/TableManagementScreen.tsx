@@ -279,6 +279,48 @@ function buildTableBillReceipt(
   });
 }
 
+interface PrintTableBillParams {
+  table: Table;
+  sessionToken: string;
+  activeBill: HeldCartRow;
+  storeCurrency: string;
+  storeTz: string | null;
+  numLocale: string;
+  l10n: L10n;
+  addToast: ToastContextValue['addToast'];
+}
+
+/** Fetch the table's held cart, print its pre-checkout bill, and toast the
+ *  outcome. Split out of `handlePrintBillForTable` so the handler keeps only
+ *  its refusals and re-entry latch. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function printTableBill({
+  table,
+  sessionToken,
+  activeBill,
+  storeCurrency,
+  storeTz,
+  numLocale,
+  l10n,
+  addToast,
+}: PrintTableBillParams): Promise<void> {
+  try {
+    const full = await getHeldCartScoped(sessionToken, activeBill.id);
+    if (!full) throw new Error('Held cart not found');
+    const receipt = buildTableBillReceipt(table, full, storeCurrency, storeTz, numLocale);
+    await printSalesReceipt(sessionToken, receipt);
+    addToast({
+      message: l10n.getString('tables-toast-bill-printed', { table: table.name }),
+      type: 'success',
+    });
+  } catch (err) {
+    addToast({
+      message: l10nErrorMessage(err, l10n, 'tables-toast-bill-print-failed'),
+      type: 'error',
+    });
+  }
+}
+
 /** The hold payload that re-parks a bill under its destination table. */
 // skipcq: JS-0067 -- ES module scope, not the global scope
 function movedBillHold(full: HeldCartFull, destTable: Table, storeCurrency: string) {
@@ -2500,6 +2542,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const tablesRef = useRef<Table[]>([]);
   tablesRef.current = tables;
   const [printingBill, setPrintingBill] = useState(false);
+  /** Synchronous mirror of `printingBill` -- see the re-entry guard on
+   *  Print Bill. State only disables the button once React re-renders, so a
+   *  double tap dispatched before that render queues a duplicate check. */
+  const printingBillRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -2995,22 +3041,27 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const handlePrintBillForTable = useCallback(async (t: Table) => {
     const activeBill = getTableBill(t.name);
     if (!activeBill || !sessionToken) return;
+    // Re-entry latch, taken AFTER the refusal above so an ordinary tap
+    // still reaches it, and released in `finally` so a failed print can be
+    // retried deliberately. The disabled button is not the guard: it only
+    // takes effect on the re-render `setPrintingBill(true)` schedules, and
+    // a second dispatch before that render still runs this handler.
+    if (printingBillRef.current) return;
+    printingBillRef.current = true;
     setPrintingBill(true);
     try {
-      const full = await getHeldCartScoped(sessionToken, activeBill.id);
-      if (!full) throw new Error('Held cart not found');
-      const receipt = buildTableBillReceipt(t, full, storeCurrency, storeTz, numLocale);
-      await printSalesReceipt(sessionToken, receipt);
-      addToast({
-        message: l10n.getString('tables-toast-bill-printed', { table: t.name }),
-        type: 'success',
-      });
-    } catch (err) {
-      addToast({
-        message: l10nErrorMessage(err, l10n, 'tables-toast-bill-print-failed'),
-        type: 'error',
+      await printTableBill({
+        table: t,
+        sessionToken,
+        activeBill,
+        storeCurrency,
+        storeTz,
+        numLocale,
+        l10n,
+        addToast,
       });
     } finally {
+      printingBillRef.current = false;
       setPrintingBill(false);
     }
     // The printed date line reads the store offset and the operator locale.

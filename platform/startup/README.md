@@ -47,7 +47,12 @@ The background sync daemon stays in each shell because it depends on that shell'
 - **The pending-sale reaper runs on its own connection**, every 60 seconds, and a
   failure there is non-fatal.
 - **`rate_sync` is inert until `rate_sync.enabled` is on** (default `0`), so an
-  untouched install makes no network call. It is started by both shells.
+  untouched install makes no network call. It is started by both shells
+  through `init_rate_sync_at`, which discards the daemon handle: dropping
+  the handle does not stop the worker (it holds its own shutdown sender),
+  so rates keep refreshing and enabling `rate_sync.enabled` after boot
+  takes effect without a restart; `stop()` through a kept handle still
+  ends it.
 - **`rate_sync` refuses a Frankfurter response that does not answer the
   request:** `amount` must be exactly 1 (no `amount` parameter is sent, so
   rates are per-unit) and `base` must match the configured base currency

@@ -637,7 +637,7 @@ pub struct ReverseLedgerJournalArgs {
     pub reason: Option<String>,
 }
 
-/// List committed journals for the store currency, newest first page window.
+/// List committed journals for the store currency, oldest first page window.
 pub async fn list_ledger_journals_scoped(
     ctx: &BridgeCtx<'_>,
     args: ListLedgerJournalsArgs,

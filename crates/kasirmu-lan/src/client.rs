@@ -270,8 +270,12 @@ async fn run_client_loop(
             _ = tokio::time::sleep(backoff) => {
                 backoff = std::cmp::min(backoff * 2, MAX_BACKOFF);
             }
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            changed = shutdown_rx.changed() => {
+                // `Err` means every handle clone was dropped without
+                // `stop()`: that is a shutdown too, and `changed()`
+                // would answer `Err` immediately forever, so falling
+                // through would redial with no backoff at all.
+                if changed.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
             }
@@ -402,8 +406,11 @@ async fn handle_connection(
             tokio::select! {
                 biased;
 
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                changed = shutdown_rx.changed() => {
+                    // `Err` = last handle dropped without `stop()`.
+                    // It is always-ready, so ignoring it spins this
+                    // biased select and starves the read arm below.
+                    if changed.is_err() || *shutdown_rx.borrow() {
                         return Ok(());
                     }
                 }
@@ -489,8 +496,11 @@ async fn handle_connection(
             tokio::select! {
                 biased;
 
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                changed = shutdown_rx.changed() => {
+                    // `Err` = last handle dropped without `stop()`.
+                    // It is always-ready, so ignoring it spins this
+                    // biased select and starves the read arm below.
+                    if changed.is_err() || *shutdown_rx.borrow() {
                         return Ok(());
                     }
                 }

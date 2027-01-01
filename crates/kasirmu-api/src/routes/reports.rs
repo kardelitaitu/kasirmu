@@ -153,8 +153,18 @@ pub(crate) fn parse_daily_query(params: &HashMap<String, String>) -> Result<Dail
 /// `reports:view` in the read-tier map.
 pub async fn daily_summary(
     State(state): State<AppState>,
-    Query(params): Query<HashMap<String, String>>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
+    let params = match crate::routes::validate::unique_query_params(pairs, &["from", "to"]) {
+        Ok(params) => params,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
     let query = match parse_daily_query(&params) {
         Ok(q) => q,
         Err(message) => {

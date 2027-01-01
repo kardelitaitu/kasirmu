@@ -14169,7 +14169,7 @@ export type SimulateQrisNotificationArgs_Serialize = {
 	timestampMs: number | null,
 };
 
-/**  A SKU string. Trimmed, must be non-empty. */
+/**  A SKU string. Trimmed, must be non-empty, no control characters. */
 export type Sku = string;
 
 /**  Per-day series row for one staff member. */

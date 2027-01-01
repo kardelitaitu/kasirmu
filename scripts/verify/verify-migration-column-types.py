@@ -28,13 +28,19 @@ Usage:
     python3 scripts/verify/verify-migration-column-types.py --staged-only  # only staged migration files
     python3 scripts/verify/verify-migration-column-types.py --self-test    # pin every refusal below
     python3 scripts/verify/verify-migration-column-types.py --anything-else # REFUSED, exit 2, names the flag
+    python3 scripts/verify/verify-migration-column-types.py --self-test --bogus # REFUSED likewise: no companions
 
 An argument this script does not read is refused rather than ignored. Before that, `--self-test`
 fell through to the whole-tree scan and exited 0: the caller asked for a self test, got a green,
 and nothing self-tested. A flag is a request for a surface, so a flag that has no surface cannot
 be answered with the verdict for another one. `--self-test` is now implemented rather
 than refused: it runs every refusal below as a child of this same file and prints a
-CAUGHT/CLEAN tally, so a root guard that stops firing cannot go unnoticed.
+CAUGHT/CLEAN tally, so a root guard that stops firing cannot go unnoticed. The accepted
+shapes are exactly three — bare, `--staged-only` alone, `--self-test` alone. A companion
+argument beside either flag (a bogus flag, a positional, the other flag, or a repeat of
+the same flag) is refused at exit 2 naming the companion: `--self-test` used to be
+dispatched on mere presence, so `--self-test --bogus` ran the ladder, exited 0, and the
+bogus token was never read.
 
 A ROOT ON THE COMMAND LINE IS REFUSED WHERE IT RESOLVES, BEFORE THE WALK
 ========================================================================
@@ -435,7 +441,8 @@ KNOWN_FLAGS = ("--staged-only", "--self-test")
 def unknown_flag(argv: list[str]) -> str | None:
     """The first dashed argument missing from KNOWN_FLAGS, or None when all of them are known.
 
-    Only dashed arguments are judged; a positional has never been read here and still is not.
+    Only dashed arguments are judged here; main() refuses positionals and companion
+    shapes around the known flags, so this helper staying dashed-only is not a hole.
     """
     for arg in argv:
         if arg.startswith("-") and arg not in KNOWN_FLAGS:
@@ -451,10 +458,11 @@ def reject_unknown_flag(flag: str) -> int:
     check that does not exist here, so the only honest output is the usage line.
     """
     print(f"verify-migration-column-types: REFUSED — unrecognised argument {flag}. This gate "
-          "implements no such flag; the whole-tree scan it would otherwise run is not the "
-          "surface that was asked for, and exiting 0 over it is a green for a check nobody ran.")
+          "implements no such argument in this position; the scan it would otherwise run is "
+          "not the surface that was asked for, and exiting 0 over it is a green for a check "
+          "nobody ran.")
     print("  usage : python3 scripts/verify/verify-migration-column-types.py"
-          + "".join(f" [{f}]" for f in KNOWN_FLAGS))
+          " [" + " | ".join(KNOWN_FLAGS) + "]")
     print(f"  flags this script implements: {', '.join(KNOWN_FLAGS)}")
     return 2
 
@@ -828,15 +836,46 @@ def _shell_ladder_body() -> int:
                   f"after the working copy is cleaned (rc={rc} text={text[-160:]!r})", file=sys.stderr)
             return 1
 
-    print(f"LADDER OK ({rungs} rungs: violation-kill, clean-pass, stale-whitelist, empty-refusal, unknown-flag, positional-refusal, nested-selftest, staged-index-bytes)")
+    # rung 9 -- strict companion argv: only bare / --staged-only / --self-test
+    #     alone are shapes. Mutation: dispatch --self-test on mere presence
+    #     (the pre-fix shape) and every --self-test row below runs the ladder
+    #     and exits 0 with the companion never read; drop the duplicate arm
+    #     and the repeated --staged-only row scans and exits 0.
+    rungs += 1
+    for bad_argv, offender in (
+        (["--self-test", "--bogus"], "--bogus"),
+        (["--bogus", "--self-test"], "--bogus"),
+        (["--self-test", "--staged-only"], "--staged-only"),
+        (["--staged-only", "--self-test"], "--self-test"),
+        (["--self-test", "--self-test"], "--self-test"),
+        (["--staged-only", "--staged-only"], "--staged-only"),
+        (["--self-test", "some/root"], "some/root"),
+    ):
+        rc, text = _run(argv=bad_argv)
+        if (rc != 2 or ("unrecognised argument " + offender) not in text
+                or "tally:" in text or "ok: no unwhitelisted" in text):
+            print(f"  x rung 9: argv {bad_argv!r} must refuse rc 2 naming {offender!r} "
+                  f"(rc={rc} text={text[-160:]!r})", file=sys.stderr)
+            return 1
+
+    print(f"LADDER OK ({rungs} rungs: violation-kill, clean-pass, stale-whitelist, empty-refusal, unknown-flag, positional-refusal, nested-selftest, staged-index-bytes, strict-companion-argv)")
     return 0
 
 
 def main(argv: list[str] | None = None, root: Path | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
-    if "--self-test" in argv:
+    argv = list(argv)
+    if argv == ["--self-test"]:
         return self_test()
+    # Strict companion shapes, never ignored: --self-test beside anything else
+    # (bogus flag, positional, --staged-only, itself) and a repeated
+    # --staged-only refuse at 2 naming the companion, before any scan or
+    # ladder runs. Other malformed shapes keep their existing diagnosis below
+    # (unknown flag, root list), which already refuses them by name.
+    if "--self-test" in argv or (len(argv) > 1 and all(a == "--staged-only" for a in argv)):
+        offender = argv[1] if argv[0] in KNOWN_FLAGS else argv[0]
+        return reject_unknown_flag(offender)
 
     base = ROOT if root is None else Path(root).resolve()
     migrations = base / "crates" / "kasirmu-core" / "migrations"

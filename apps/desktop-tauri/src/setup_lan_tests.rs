@@ -52,6 +52,38 @@ fn loopback_and_invalid_binds_resolve_fail_closed() {
 }
 
 #[test]
+fn unreadable_bind_setting_is_not_an_unset_bind_setting() {
+    // A failed lan_server.bind read used to flatten into "unset":
+    // the listener fell back to loopback with nothing logged, so a
+    // terminal whose operator had configured an external bind
+    // silently stopped serving LAN peers and the operator could
+    // not tell a database read failure from never having set the
+    // bind at all -- the exact distinction the lan_server.psk
+    // unreadable arm already logs loudly. The fallback stays
+    // fail-closed (loopback even with an operator PSK), but the
+    // read error must surface for the caller to log, while a
+    // genuinely unset bind and a PSK-refused external bind carry
+    // no read error.
+    let (addr, read_error) =
+        resolve_lan_bind_read::<String>(Err("settings table unreadable".to_string()), true);
+    assert_eq!(addr, "127.0.0.1:9180");
+    assert_eq!(read_error.as_deref(), Some("settings table unreadable"));
+
+    let (addr, read_error) = resolve_lan_bind_read::<String>(Ok(None), true);
+    assert_eq!(addr, "127.0.0.1:9180");
+    assert_eq!(read_error, None);
+
+    let (addr, read_error) = resolve_lan_bind_read::<String>(Ok(Some("0.0.0.0".to_string())), true);
+    assert_eq!(addr, "0.0.0.0:9180");
+    assert_eq!(read_error, None);
+
+    let (addr, read_error) =
+        resolve_lan_bind_read::<String>(Ok(Some("0.0.0.0".to_string())), false);
+    assert_eq!(addr, "127.0.0.1:9180");
+    assert_eq!(read_error, None);
+}
+
+#[test]
 fn discovery_terminal_id_survives_a_contended_lock() {
     // The discovery payload is built once and served all session. A
     // single try_lock() that lost to a momentary holder baked an
@@ -1198,6 +1230,360 @@ fn non_owner_table_release_is_not_announced_as_released() {
     );
 }
 
+fn cart_claim_event(
+    table_id: &str,
+    cart_id: &str,
+    terminal_id: &str,
+) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
+        table_id: table_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: None,
+        held_cart_id: Some(cart_id.to_string()),
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-29T07:00:00Z".to_string(),
+    })
+}
+
+fn cart_release_event(cart_id: &str, terminal_id: &str) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::LockReleased(crate::lan_server::TableLockReleased {
+        table_id: cart_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        released_at: "2026-12-29T07:01:00Z".to_string(),
+    })
+}
+
+#[test]
+fn cart_keyed_release_clears_the_table_lease_it_names() {
+    // A claim is keyed by the table while the release door carries
+    // only the cart/tab id: the desktop producer resolves that to
+    // the table when it can, but publishes the cart key when its
+    // tracker holds no match (restart/expiry) on the stated
+    // expectation that peers resolve it there, and a tablet whose
+    // claim-key map forgot the table publishes the cart key too.
+    // The mobile receive arm resolves exactly one own lease by
+    // held cart; this arm only exact-matched the table key, so a
+    // legitimate holder release was refused as foreign, never
+    // re-broadcast, and the lease lingered to TTL refusing the
+    // next holder meanwhile.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-9", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("cart-9", "terminal-a"),
+            now_ms + 1_000
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    assert!(
+        tracker
+            .read()
+            .unwrap()
+            .active_leases(now_ms + 1_000)
+            .is_empty(),
+        "the cart-keyed holder release must clear the table lease"
+    );
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-10", "terminal-b"),
+            now_ms + 2_000
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
+
+#[test]
+fn ambiguous_or_colliding_cart_keyed_release_is_refused_whole() {
+    // Resolution must name exactly one lease of the releasing
+    // terminal, and the frame id must not name a live table lease:
+    // one cart held against two tables would free an arbitrary
+    // table in hash order, a foreign cart release would clear
+    // another terminal's conflict warning, and held_cart_id is
+    // wire-supplied, so a peer claiming its own table while
+    // naming a victim's table as its held cart must not have its
+    // refused foreign release reinterpreted as a cart release.
+    let now_ms = 1_800_000_000_000;
+
+    let tracker = lease_tracker();
+    for table in ["Table 1", "Table 2"] {
+        assert!(matches!(
+            apply_uplink_table_lease(
+                &tracker,
+                &cart_claim_event(table, "cart-9", "terminal-a"),
+                now_ms
+            ),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    assert_eq!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("cart-9", "terminal-a"),
+            now_ms + 1_000
+        ),
+        None,
+        "an ambiguous cart-keyed release must not be announced"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        2,
+        "an ambiguous cart-keyed release frees neither lease"
+    );
+    assert_eq!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("cart-9", "terminal-b"),
+            now_ms + 2_000
+        ),
+        None,
+        "a foreign cart-keyed release must not be announced"
+    );
+
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-1", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 2", "Table 1", "terminal-b"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_release_event("Table 1", "terminal-b"),
+            now_ms + 1_000
+        ),
+        None,
+        "a release naming a live foreign table must not be reinterpreted as a cart release"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        2,
+        "the colliding release frees neither lease"
+    );
+}
+
+#[test]
+fn garbled_release_stamp_is_refused_whole_and_clears_nothing() {
+    // The tracker judges a release stamp only for stale-replay
+    // ordering and fails open when it cannot parse: a holder release
+    // carrying a garbled `released_at` cleared the live lease, was
+    // announced to the UI, and was re-broadcast to peers, even
+    // though no producer in this system mints a non-RFC-3339 stamp
+    // (both release doors stamp chrono UTC) and an unparseable
+    // stamp proves nothing about which lease epoch it belongs to --
+    // a replayed prior-epoch release with its stamp corrupted
+    // evicted the holder's newer lease. Like the claim gate's
+    // parseable-stamp rule and the ambiguous/foreign cart cases,
+    // the frame is refused whole: nothing clears, nothing is
+    // announced or re-broadcast, and the lease lingers to TTL, the
+    // safe side. A well-stamped holder release still clears.
+    let now_ms = 1_800_000_000_000;
+    for stamp in [
+        "",
+        "not-a-stamp",
+        "2026-13-40T99:99:99Z",
+        " 2026-12-29T07:01:00Z",
+    ] {
+        let tracker = lease_tracker();
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+        let mut event = table_release_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut event {
+            rel.released_at = stamp.to_string();
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+            None,
+            "a release with garbled stamp {stamp:?} must not be announced"
+        );
+        assert_eq!(
+            tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+            1,
+            "a release with garbled stamp {stamp:?} must clear nothing"
+        );
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_release_event("terminal-a"), now_ms + 2_000),
+            Some(TableLeaseAnnouncement::Released(_))
+        ));
+    }
+
+    // The cart-keyed shape resolves through the same gate: a garbled
+    // stamp must not clear the lease it names by held cart either.
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("Table 1", "cart-9", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut event = cart_release_event("cart-9", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockReleased(rel) = &mut event {
+        rel.released_at = "not-a-stamp".to_string();
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+        None,
+        "a cart-keyed release with a garbled stamp must not be announced"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        1,
+        "a cart-keyed release with a garbled stamp must clear nothing"
+    );
+}
+
+#[test]
+fn garbled_acquire_stamp_is_refused_whole_and_installs_nothing() {
+    // Sibling of the garbled-release gate: the tracker judges an
+    // acquire stamp only for stale-replay ordering and fails open
+    // when it cannot parse, so a claim carrying a garbled
+    // `acquired_at` installed a live lease, was announced to the
+    // UI, and was re-broadcast to peers, even though no producer
+    // in this system mints a non-RFC-3339 stamp (both claim doors
+    // stamp chrono UTC). Worse, the garbled stamp then sits in the
+    // tracker as the lease epoch, where both ordering guards fail
+    // open against it: a replayed prior-epoch claim from the same
+    // terminal overwrites the live lease, and a stale prior-epoch
+    // release clears it. Refuse the frame whole, like the release
+    // and claim gates: nothing installs, nothing is announced or
+    // re-broadcast, and a garbled renewal leaves the live lease
+    // (and its parseable epoch) untouched. A well-stamped claim
+    // still acquires.
+    let now_ms = 1_800_000_000_000;
+    for stamp in [
+        "",
+        "not-a-stamp",
+        "2026-13-40T99:99:99Z",
+        " 2026-12-29T07:00:00Z",
+    ] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.acquired_at = stamp.to_string();
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms),
+            None,
+            "an acquire with garbled stamp {stamp:?} must not be announced"
+        );
+        assert!(
+            tracker.read().unwrap().active_leases(now_ms).is_empty(),
+            "an acquire with garbled stamp {stamp:?} must install nothing"
+        );
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+
+    // A garbled renewal from the holder must not replace the live
+    // lease epoch: the original lease stays, so the stale-release
+    // ordering guard keeps judging against a parseable stamp.
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut event = table_lock_event("terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+        lock.acquired_at = "not-a-stamp".to_string();
+        lock.held_cart_id = Some("cart-replayed".to_string());
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+        None,
+        "a holder renewal with a garbled stamp must not be announced"
+    );
+    let leases = tracker.read().unwrap().active_leases(now_ms + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].acquired_at, "2026-12-29T07:00:00Z");
+    assert_eq!(leases[0].held_cart_id, None);
+}
+
+#[test]
+fn garbled_held_cart_id_acquire_is_refused_whole_and_installs_nothing() {
+    // held_cart_id is matched verbatim downstream: the UI keys the
+    // conflict warning by it (wireLeaseKey prefers it over the table
+    // id) and a cart-keyed release resolves against it exactly. Both
+    // claim doors validate tab_id as an identity, so no producer
+    // mints a blank, padded, or control-bearing spelling -- yet
+    // the receive arm installed such a lease whole: it blocked
+    // the table in the tracker and was announced and
+    // re-broadcast, while the warning sat under a key no tab ever
+    // checks and a cart-keyed holder release could never match it,
+    // so the phantom lingered to TTL. Refuse the frame whole, like
+    // the garbled-stamp gates; an absent cart id (the legacy shape)
+    // and a producer-shaped one still acquire.
+    let now_ms = 1_800_000_000_000;
+    for cart in ["", "   ", " cart-9", "cart-9 ", "cart\u{7}9"] {
+        let tracker = lease_tracker();
+        let mut event = table_lock_event("terminal-a");
+        if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.held_cart_id = Some(cart.to_string());
+        }
+        assert_eq!(
+            apply_uplink_table_lease(&tracker, &event, now_ms),
+            None,
+            "an acquire with garbled held_cart_id {cart:?} must not be announced"
+        );
+        assert!(
+            tracker.read().unwrap().active_leases(now_ms).is_empty(),
+            "an acquire with garbled held_cart_id {cart:?} must install nothing"
+        );
+        assert!(matches!(
+            apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    // A garbled-cart renewal from the holder leaves the live lease
+    // and its real cart key untouched.
+    let tracker = lease_tracker();
+    assert!(matches!(
+        apply_uplink_table_lease(
+            &tracker,
+            &cart_claim_event("table-lease-1", "cart-9", "terminal-a"),
+            now_ms
+        ),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut event = cart_claim_event("table-lease-1", " cart-10", "terminal-a");
+    if let crate::lan_server::TableSyncEvent::LockAcquired(lock) = &mut event {
+        lock.acquired_at = "2026-12-29T07:01:00Z".to_string();
+    }
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &event, now_ms + 1_000),
+        None,
+        "a holder renewal with a garbled held_cart_id must not be announced"
+    );
+    let leases = tracker.read().unwrap().active_leases(now_ms + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].held_cart_id.as_deref(), Some("cart-9"));
+}
+
 #[test]
 fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
     // The uplink handler used to re-broadcast the raw frame to every
@@ -1275,7 +1661,11 @@ fn crdt_delta_is_announced_only_after_a_store_applies_it() {
     // unconditionally after the per-store loop, so batches that landed
     // nowhere -- another tenant's, refused by every store's apply, or
     // received with no store open -- were announced as replicated.
-    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    use CrdtStoreOutcome::{AlreadyHeld, Applied, ApplyFailed, ForeignTenant};
+    assert!(
+        !crdt_delta_should_announce([AlreadyHeld]),
+        "a replayed or empty batch inserted nothing: no announcement"
+    );
     assert!(
         !crdt_delta_should_announce([]),
         "no store attempted the batch: nothing landed, no announcement"
@@ -1302,7 +1692,8 @@ fn crdt_delta_is_announced_only_after_a_store_applies_it() {
 fn crdt_delta_applied_by_one_store_is_announced_despite_other_stores() {
     // Multi-store installs: one store landing the batch is enough to
     // announce, even when another store skips it as foreign or fails.
-    use CrdtStoreOutcome::{Applied, ApplyFailed, ForeignTenant};
+    use CrdtStoreOutcome::{AlreadyHeld, Applied, ApplyFailed, ForeignTenant};
+    assert!(crdt_delta_should_announce([AlreadyHeld, Applied]));
     assert!(crdt_delta_should_announce([ForeignTenant, Applied]));
     assert!(crdt_delta_should_announce([ApplyFailed, Applied]));
     assert!(crdt_delta_should_announce([

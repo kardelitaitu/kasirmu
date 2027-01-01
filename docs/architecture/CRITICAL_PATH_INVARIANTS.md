@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:223`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:239`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -89,15 +89,15 @@ derives the header from the lines, so the two cannot disagree unless a caller
 mutates a `Sale` directly — which the negative-value guards then catch. Currency is guarded the same way: a line whose unit or overridden price currency differs from the cart's (or whose overridden currency differs from its unit currency) — reachable only past the add-line door, via serde or direct mutation — makes `CartLine::total`, `Cart::total`, and `Cart::discount_amount` return `None` in every profile, never a debug panic and never a total laundered through an override in the cart currency. At persistence, `insert_sale_line` (`crates/kasirmu-core/src/db/sales.rs:259`) files every line under the header sale id and ignores the caller-claimed `line.sale_id`, so a foreign line claim can neither strip the own header of its lines (void/refund bounds) nor mint quantity under another sale.
 
 **Enforced by:**
-- `foundation/src/cart_tests.rs:849` — `cart_with_multiple_lines_total`
+- `foundation/src/cart_tests.rs:859` — `cart_with_multiple_lines_total`
 - `foundation/src/cart_tests.rs:326` — `cart_line_total_calculated`
 - `foundation/src/cart_tests.rs:97` — `total_overflow_returns_none` (the sum is checked, not wrapping)
 - `foundation/src/cart_tests.rs:389` — `cart_line_total_fails_closed_on_negative_price_from_serde`
-- `foundation/src/cart_tests.rs:421` — `cart_total_and_discount_fail_closed_on_negative_price_line`
-- `foundation/src/cart_tests.rs:432` — `cart_totals_fail_closed_on_currency_mismatch_from_serde`
-- `foundation/src/cart_tests.rs:667` — `cart_total_fails_closed_on_line_currency_mismatch`
-- `foundation/src/cart_tests.rs:688` — `cart_discount_amount_fails_closed_on_line_currency_mismatch`
-- `foundation/src/cart_tests.rs:464` — `zero_price_is_a_legitimate_comped_line`
+- `foundation/src/cart_tests.rs:431` — `cart_total_and_discount_fail_closed_on_negative_price_line`
+- `foundation/src/cart_tests.rs:442` — `cart_totals_fail_closed_on_currency_mismatch_from_serde`
+- `foundation/src/cart_tests.rs:677` — `cart_total_fails_closed_on_line_currency_mismatch`
+- `foundation/src/cart_tests.rs:698` — `cart_discount_amount_fails_closed_on_line_currency_mismatch`
+- `foundation/src/cart_tests.rs:474` — `zero_price_is_a_legitimate_comped_line`
 - `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:7086` — `sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header`
@@ -165,6 +165,7 @@ is promised.
 - `platform/sync/src/conflict_proptests.rs` — `sale_resolution_is_symmetric_in_outcome_rank` and `version_resolution_is_symmetric_in_outcome_version` (property: swapping the arguments cannot change the surviving rank)
 - `platform/sync/src/conflict_proptests.rs` — `a_more_advanced_status_always_wins_over_a_less_advanced_one` (a completed sale is never reverted by a stale `active` copy)
 - `platform/sync/src/crdt/version_vector_proptests.rs` — zero counters are absent from the representation: deserialisation normalises explicit `{"a":0}` entries away and `record(terminal, 0)` is a no-op, so causally identical vectors are equal, serialise identically, and present the same terminal-key set to the cloud LWW tie-break; a no-event entry cannot flip the winner
+- `platform/sync/src/crdt/push_stamp.rs` — the push-stamp door honours the same zero-is-absent rule: `stamp_payload` emits no zero entries (stamping at counter 0 mints no entry for this terminal, and zero/malformed peer entries are dropped while positive siblings survive pointwise-max), and `is_stamped` requires at least one positive counter, so an all-zero `_vector` the server reads as empty is never reported as a usable stamp
 - `platform/sync/src/crdt/lamport_tests.rs:50` — `tie_break_is_deterministic_across_argument_order`, and `:62` — `ordering_is_transitive_over_a_scrambled_set` (the two order-independence properties; no test named "commutativity" exists)
 
 **Two ways this is NOT stronger than it reads**, stated so nobody over-trusts it:

@@ -71,6 +71,19 @@ pub(crate) fn apply_table_lease_event(
 /// that shape to the tracked table before releasing, or a legitimate
 /// holder release would be refused as foreign and the lease would linger
 /// in the replica until TTL expiry, refusing the next holder meanwhile.
+///
+/// The cart resolution must name exactly ONE lease, and the frame id
+/// must not name a live table lease. One terminal can hold the same cart
+/// against two tables (claimed again under a second table key), where
+/// picking the first tracker match would free an arbitrary table in
+/// hash order and announce a release while the other lease still
+/// refuses the next holder. And `held_cart_id` is wire-supplied, so a
+/// peer can claim its own table while naming a victim's table id as its
+/// held cart: reinterpreting its refused foreign release as a cart
+/// release would announce `Released` for the victim's table and clear
+/// the holder's conflict warning while that lease stays live. An
+/// ambiguous or colliding frame is refused whole; the leases linger
+/// until a table-keyed release or TTL expiry, the safe side.
 fn release_tracked_lease(
     tracker: &mut TableLeaseTracker,
     rel: &TableLockReleased,
@@ -79,19 +92,30 @@ fn release_tracked_lease(
     if tracker.release(rel) {
         return true;
     }
-    let Some(held_table_id) = tracker
-        .active_leases(now_ms)
-        .into_iter()
-        .find(|lease| {
-            lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
-                && lease.terminal_id == rel.terminal_id
-        })
-        .map(|lease| lease.table_id)
-    else {
+    let active = tracker.active_leases(now_ms);
+    if active.iter().any(|lease| lease.table_id == rel.table_id) {
+        // The id names a live table lease the exact release just
+        // refused (foreign holder, or a stale-stamped replay): that
+        // judgement stands, never reinterpret the frame as a cart id.
+        return false;
+    }
+    let mut matches = active.into_iter().filter(|lease| {
+        lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
+            && lease.terminal_id == rel.terminal_id
+    });
+    let Some(held) = matches.next() else {
         return false;
     };
+    if matches.next().is_some() {
+        tracing::warn!(
+            cart_id = %rel.table_id,
+            terminal = %rel.terminal_id,
+            "refusing an ambiguous cart-keyed table release matching multiple leases"
+        );
+        return false;
+    }
     tracker.release(&TableLockReleased {
-        table_id: held_table_id,
+        table_id: held.table_id,
         terminal_id: rel.terminal_id.clone(),
         released_at: rel.released_at.clone(),
     })
@@ -120,16 +144,27 @@ pub(crate) fn reconcile_discovered_leases(
         if remaining_ttl_ms == 0 {
             continue;
         }
+        // The grant the tracker will actually hold: remaining ttl,
+        // clamped to the same ceiling `try_acquire` applies. The
+        // announcement must carry this grant, not the snapshot's
+        // original full ttl -- the UI counts the announced
+        // `lease_ttl_ms` from receipt, so announcing the original
+        // would keep the conflict warning up long after the tracked
+        // lease lapses, a phantom holder on a free table.
+        let granted_ttl_ms = remaining_ttl_ms.min(kasirmu_lan::table_sync::MAX_REMOTE_LEASE_TTL_MS);
         let lock = TableLockAcquired {
             table_id: lease.table_id.clone(),
             terminal_id: lease.terminal_id.clone(),
             terminal_label: lease.terminal_label.clone(),
             held_cart_id: lease.held_cart_id.clone(),
-            lease_ttl_ms: remaining_ttl_ms,
+            lease_ttl_ms: granted_ttl_ms,
             acquired_at: lease.acquired_at.clone(),
         };
         if tracker.try_acquire(lock, now_ms).is_ok() {
-            announced.push(lease.clone());
+            let mut announced_lease = lease.clone();
+            announced_lease.lease_ttl_ms = granted_ttl_ms;
+            announced_lease.expires_at_epoch_ms = now_ms.saturating_add(granted_ttl_ms);
+            announced.push(announced_lease);
         }
     }
     announced

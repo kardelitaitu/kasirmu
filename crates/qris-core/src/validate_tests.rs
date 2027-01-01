@@ -224,9 +224,28 @@ fn amount_beyond_u64_fails_validation_like_the_parser() {
             matches!(validate(&p), Err(QrisError::InvalidAmount(_))),
             "amount {amount} past u64::MAX must fail validation"
         );
-        let wire = p.to_qris_string().unwrap();
+        // The serializer now refuses this amount too, so forge the
+        // wire form by hand (swap the amount segment, re-CRC) to
+        // keep proving parser parity for a forged payload.
         assert!(
-            matches!(QrisPayload::parse(&wire), Err(QrisError::InvalidAmount(_))),
+            matches!(p.to_qris_string(), Err(QrisError::InvalidAmount(_))),
+            "serializer parity for amount {amount}"
+        );
+        let mut forged_base = valid();
+        forged_base.initiation = crate::InitiationMethod::Dynamic;
+        forged_base.amount = Some("50000".to_string());
+        let base_wire = forged_base.to_qris_string().unwrap();
+        let without_crc = &base_wire[..base_wire.len() - 8];
+        let forged = crate::crc::append_crc(without_crc.replacen(
+            "540550000",
+            &format!("54{:02}{amount}", amount.len()),
+            1,
+        ));
+        assert!(
+            matches!(
+                QrisPayload::parse(&forged),
+                Err(QrisError::InvalidAmount(_))
+            ),
             "parser parity for amount {amount}"
         );
     }

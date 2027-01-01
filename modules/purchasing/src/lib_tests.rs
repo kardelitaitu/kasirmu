@@ -226,11 +226,30 @@ fn missing_dependency_is_rejected() {
 
 #[test]
 fn duplicate_registration_fails() {
+    use platform_kernel::{KernelError, ModuleStatus};
+
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(PurchasingModule::new()))
         .expect("first registration");
-    assert!(kernel.register(Box::new(PurchasingModule::new())).is_err());
+    // Exact variant, not just is_err: the refusal must name purchasing,
+    // and it must not replace or wedge the original registration.
+    let err = kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect_err("duplicate registration must be refused");
+    assert!(
+        matches!(err, KernelError::DuplicateModule("purchasing")),
+        "expected DuplicateModule(purchasing), got {err:?}"
+    );
+    kernel
+        .register(Box::new(StubModule("inventory")))
+        .expect("register inventory after refused duplicate");
+    kernel.start_all().expect("start after refused duplicate");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started),
+        "the original registration must survive a refused duplicate"
+    );
 }
 
 #[test]
@@ -625,4 +644,119 @@ fn default_construction_matches_new() {
     assert!(module.on_load().is_ok());
     assert!(module.on_start().is_ok());
     assert!(module.on_stop().is_ok());
+}
+
+/// The manifest is this stub's boot-time identity/capability source, and
+/// the partial pins above only cover id, dependencies, permissions, and
+/// capabilities. Mutation showed the rest could drift silently: a
+/// `database_namespace` claim (this stub owns no tables, so claiming any
+/// table prefix — let alone a foreign one like `sales_` — must be a
+/// deliberate promotion step, and kernel validation only checks the
+/// prefix format, not ownership), an unknown key, or a name/version/
+/// description edit that contradicts the README module table and the
+/// stub status. Pin the whole declared surface exactly so every such
+/// change is a reviewed edit to this test.
+#[test]
+fn manifest_declared_surface_is_exactly_the_stub_declaration() {
+    let manifest = include_str!("../manifest.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(manifest).expect("manifest.json must be valid JSON");
+    assert_eq!(
+        parsed,
+        serde_json::json!({
+            "id": "purchasing",
+            "name": "Purchasing",
+            "version": "0.1.0",
+            "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Command DTOs and bodies below the bridge doors; supplier/PO tables stay in kasirmu-core.",
+            "author": "kasir.mu contributors",
+            "dependencies": ["inventory"],
+            "permissions": [
+                "purchasing:view",
+                "purchasing:order",
+                "purchasing:receive",
+                "purchasing:manage",
+            ],
+            "capabilities": ["read:inventory", "read:purchasing", "write:purchasing"],
+        }),
+        "manifest drifted from the declared stub surface; if this is a \
+         deliberate promotion step, update this pin in the same change"
+    );
+}
+
+/// The exact-JSON pin above cannot see the kernel schema, mirroring the
+/// promotions/reporting stubs: `ModuleManifest` denies unknown fields,
+/// rejects a duplicated JSON key that generic `Value` parsing silently
+/// collapses to the last value, and `validate` refuses an empty name, a
+/// non-semver version, and malformed permission/capability/namespace
+/// shapes. A manifest (or a kernel schema change: a renamed field, a new
+/// required field, a tightened `validate`) drifting past those rules is
+/// one boot tooling rejects while generic-JSON pins stay green, so parse
+/// the shipped file through the kernel type itself and pin every typed
+/// field exactly. In particular this stub owns no tables, so it must
+/// claim no `database_namespace` table prefix: a foreign prefix such as
+/// `sales_` passes kernel format validation while silently claiming
+/// another module's namespace, and claiming any prefix at all must be a
+/// deliberate promotion step. The description's placement claim is
+/// pinned for the same reason: command DTOs and bodies sit below the
+/// bridge doors while supplier/PO tables stay in kasirmu-core, and a
+/// migration that moves those tables here must update it deliberately.
+#[test]
+fn manifest_passes_kernel_validation_with_exact_typed_fields() {
+    use platform_kernel::ModuleManifest;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+    manifest
+        .validate()
+        .expect("manifest.json must pass kernel validation");
+
+    assert_eq!(manifest.id, PurchasingModule::new().id());
+    assert_eq!(manifest.name, "Purchasing");
+    assert_eq!(manifest.version, "0.1.0");
+    assert_eq!(
+        manifest.description,
+        "Supplier records, purchase orders, goods receipt, and \
+         landed-cost updates. Command DTOs and bodies below the bridge \
+         doors; supplier/PO tables stay in kasirmu-core."
+    );
+    assert_eq!(manifest.author, "kasir.mu contributors");
+    assert_eq!(
+        manifest.dependencies,
+        PurchasingModule::new().dependencies()
+    );
+    assert_eq!(
+        manifest.permissions,
+        [
+            "purchasing:view",
+            "purchasing:order",
+            "purchasing:receive",
+            "purchasing:manage",
+        ]
+    );
+    assert_eq!(
+        manifest.capabilities,
+        ["read:inventory", "read:purchasing", "write:purchasing"]
+    );
+    assert!(manifest.database_namespace.is_empty());
+}
+
+/// The stub owns no stores and reads no foreign namespace — receiving
+/// logic does not exist yet — so it must claim no namespace grants,
+/// mirroring the promotions stub. The manifest's `read:inventory`
+/// capability declares the future receiving dependency; it is not a
+/// present-tense grant. Claiming `inventory` here would pass the
+/// kernel's dependency check (inventory is a declared dependency) while
+/// silently widening the namespace boundary for a module with no
+/// repository to justify it — mutation-proven: that override passed
+/// every other test in this crate — so the empty set is pinned exactly
+/// and the migration that adds a repository must widen it deliberately.
+#[test]
+fn purchasing_module_claims_no_namespace_grants() {
+    assert!(PurchasingModule::new().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<PurchasingModule>();
+    assert!(PurchasingModule.namespace_grants().is_empty());
 }

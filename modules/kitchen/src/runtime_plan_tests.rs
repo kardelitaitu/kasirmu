@@ -148,3 +148,56 @@ fn build_chit_jobs_crosses_orders_with_hardware_once_each() {
         ]
     );
 }
+
+#[test]
+fn plan_is_scoped_per_store_and_nonobject_shapes_route_nowhere() {
+    // Mutation pins: the settings key composition (store suffix), the
+    // exported key constant itself, and non-array/non-object plan
+    // shapes all survived — only one store with a well-formed plan
+    // was exercised.
+    assert_eq!(TOPOLOGY_RUNTIME_SETTING_KEY, "oz-pos/topology-runtime");
+    let conn = conn();
+    kasirmu_core::Settings::set(
+        &conn,
+        "oz-pos/topology-runtime/store-1",
+        r#"{"routes":[{"source_instance_id":"pos-main","target_instance_id":"kds-b","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},{"source_instance_id":"pos-main","target_instance_id":"kds-a","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_runtime_kds_plan(&conn, "store-2").unwrap(),
+        None,
+        "another store's plan is not this store's plan"
+    );
+    let plan = resolve_runtime_kds_plan(&conn, "store-1").unwrap().unwrap();
+    assert_eq!(
+        runtime_kds_target_instances(&plan, "pos-main"),
+        vec!["kds-b", "kds-a"],
+        "route order is preserved, not sorted"
+    );
+
+    for shape in [
+        serde_json::json!([]),
+        serde_json::json!("routes"),
+        serde_json::json!({"routes": "nope"}),
+        serde_json::json!({"routes": [42, null, "x"]}),
+        serde_json::json!(null),
+    ] {
+        assert!(
+            runtime_kds_target_instances(&shape, "pos-main").is_empty(),
+            "shape {shape} routes nowhere"
+        );
+        assert!(
+            runtime_kds_hardware_targets(&shape, &["kds-main".into()]).is_empty(),
+            "shape {shape} has no hardware"
+        );
+    }
+
+    // A stored plan that parses but is not an object is still a plan:
+    // Some(..) with no routes, so ticket creation stays disabled
+    // rather than falling back to the legacy untargeted path.
+    kasirmu_core::Settings::set(&conn, "oz-pos/topology-runtime/store-2", "[]").unwrap();
+    let plan = resolve_runtime_kds_plan(&conn, "store-2").unwrap();
+    assert_eq!(plan, Some(serde_json::json!([])));
+    let targets = plan.map(|p| runtime_kds_target_instances(&p, "pos-main"));
+    assert!(!should_create_kds_tickets(targets.as_deref()));
+}

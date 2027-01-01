@@ -674,3 +674,59 @@ fn get_terminal_refuses_mistyped_stored_columns() {
     conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
 }
+
+/// A NULL in a required column is tampered/restored material, never
+/// a default: every writer lands name/device identity, an exact
+/// boolean flag, and both stamps, and the schema declares them NOT
+/// NULL, so a NULL here means the row (or the schema carrying it)
+/// was rebuilt outside the writers. Defaulting one would present
+/// the secret beside an empty name/device identity the stored-
+/// identity refusals exist to withhold, an inactive flag no writer
+/// chose, or empty stamps a staleness check reads as epoch. The
+/// optional columns keep their own seam: NULL secret/last-seen/
+/// metadata still read absent on the same rebuilt schema.
+#[test]
+fn get_terminal_refuses_null_required_columns() {
+    let conn = fresh();
+    // Rebuild the table without its NOT NULL declarations, the
+    // tampered/restored shape that can carry a NULL required value.
+    conn.execute_batch(
+        "DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT PRIMARY KEY, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-null-name', NULL, 'dev-a', 'shared-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-null-device', 'POS', NULL, 'shared-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-null-active', 'POS', 'dev-c', 'shared-secret', NULL, NULL, NULL, 'c', 'u'),
+             ('t-null-created', 'POS', 'dev-d', 'shared-secret', 1, NULL, NULL, NULL, 'u'),
+             ('t-null-updated', 'POS', 'dev-e', 'shared-secret', 1, NULL, NULL, 'c', NULL),
+             ('t-null-optional', 'POS', 'dev-f', NULL, 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for (id, column) in [
+        ("t-null-name", "name"),
+        ("t-null-device", "device_id"),
+        ("t-null-active", "is_active"),
+        ("t-null-created", "created_at"),
+        ("t-null-updated", "updated_at"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Namespace(_) | TerminalError::Db(_))
+                && format!("{err}").contains(column),
+            "{id}: NULL {column} must refuse naming the column, got {err:?}"
+        );
+    }
+
+    let optional = repo.get_terminal("t-null-optional").unwrap().unwrap();
+    assert_eq!(optional.terminal_secret, None);
+    assert_eq!(optional.last_seen_at, None);
+    assert_eq!(optional.metadata, None);
+    assert!(optional.is_active);
+}

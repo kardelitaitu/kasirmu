@@ -775,8 +775,8 @@ fn scoped_bridge_typed(
     // instance must exist wherever the session claims it.
     //
     // Seeded into the STORE db, not the global one: `start_sale_scoped` takes its
-    // connection from `ctx.resolve_store(token)` (`pos/cart.rs:126`) and resolves the
-    // location against THAT (`:157`), while `with_conn` above supplies the global
+    // connection from `ctx.resolve_store(token)` (`pos/cart.rs:122`) and resolves the
+    // location against THAT (`:158`), while `with_conn` above supplies the global
     // identity db. Seeding into the global connection is the obvious-looking mistake
     // here and it does not work — measured: the assertion still failed with the row
     // present in the wrong database.
@@ -3192,7 +3192,7 @@ fn plugin_gate_bridge(
         let db = store_conn.lock().unwrap();
         db.execute_batch(
             // The session below names `plugin-instance`, which the cart-start door
-            // resolves to choose the deduction location (`pos/cart.rs:126,157`).
+            // resolves to choose the deduction location (`pos/cart.rs:122,158`).
             // Nothing seeded it, so these tests passed only while that door swallowed
             // the `NotFound` and substituted the canonical default. It now PROPAGATES.
             // The binding targets the SAME location the stock row below uses, so the

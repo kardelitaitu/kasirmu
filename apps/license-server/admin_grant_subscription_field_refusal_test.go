@@ -8,9 +8,11 @@ package main
 // unknown extra field (e.g. days) was ignored while the operator
 // believed the grant constrained, null months/expires_at decoded
 // to the zero value and granted the default term, an explicit
-// months:0 or empty expires_at did the same, and a second trailing
-// JSON object was never read. Such bodies must refuse 400, name
-// the field, and write nothing, because a manual grant creates a
+// months:0 or empty expires_at did the same, a second trailing
+// JSON object was never read, and duplicate keys silently resolved
+// last-wins (months 1 then 120 granted the 120-month term, tier_key
+// pro then enterprise granted enterprise). Such bodies must
+// refuse 400, name the field, and write nothing, because a manual grant creates a
 // fully signed subscription and flips the tenant active: a grant
 // applied on a misread body is a live entitlement nobody described.
 // Mirrors the admin tier-override / renew field refusals.
@@ -44,6 +46,9 @@ func TestAdminGrantSubscription_MisspelledOrNullFieldRefusesInsteadOfGranting(t 
 		{`null`, "invalid JSON body"},
 		{``, "invalid JSON body"},
 		{`{"tier_key":"pro","months":6,"reason":"transfer"} {"tier_key":"enterprise"}`, "invalid JSON body"},
+		{`{"tier_key":"pro","months":1,"months":120,"reason":"transfer"}`, "duplicate field months"},
+		{`{"tier_key":"pro","tier_key":"enterprise","months":6,"reason":"transfer"}`, "duplicate field tier_key"},
+		{`{"tier_key":"pro","months":6,"reason":"transfer","reason":"gift"}`, "duplicate field reason"},
 	}
 	for i, tc := range cases {
 		// Fresh tenant per case: a wrongly-applied grant creates an

@@ -629,7 +629,10 @@ async fn topo15_recover_compensates_creations_snapshots_and_previous() {
     let tb = crate::testing::TestBridge::new();
     let ctx = tb.ctx();
     topo15_seed_store_workspace(&tb, "ws-created", "Created ws-created");
-    // The Apply renamed/repurposed/archived the seeded KDS before crashing.
+    // The Apply renamed/repurposed/archived the seeded KDS before
+    // crashing; description/colour were edited after the snapshot
+    // (Apply CRUD never writes them), so compensation must preserve
+    // those edits while restoring the Apply footprint.
     {
         let conn = tb.db_manager().open_store("default").unwrap();
         let db = conn.lock().unwrap();
@@ -686,8 +689,14 @@ async fn topo15_recover_compensates_creations_snapshots_and_previous() {
         Some("general")
     );
     assert_eq!(
-        topo15_store_workspace_field(&tb, "default-kds", "colour"),
-        None
+        topo15_store_workspace_field(&tb, "default-kds", "description").as_deref(),
+        Some("x"),
+        "compensation preserves description Apply never writes"
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-kds", "colour").as_deref(),
+        Some("#000000"),
+        "compensation preserves colour Apply never writes"
     );
     let db = ctx.db.lock().await;
     assert_eq!(
@@ -861,6 +870,21 @@ async fn topo15_compensate_deletes_creations_and_restores_snapshots() {
         purpose_key: "ops".into(),
         status: "active".into(),
     };
+    // Post-snapshot state: Apply wrote name/purpose/status, while
+    // description/colour carry edits Apply CRUD never writes, so
+    // compensation restores the former and preserves the latter.
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET name = 'Applied', \
+             description = 'edited later', colour = '#123456', \
+             purpose_key = 'retail', status = 'archived' \
+             WHERE id = 'default-admin'",
+            [],
+        )
+        .unwrap();
+    }
     // A snapshot whose row vanished meanwhile updates zero rows: the rest
     // of the compensation must still land (retry after partial unwind).
     let vanished = WorkspaceApplySnapshot {
@@ -888,12 +912,22 @@ async fn topo15_compensate_deletes_creations_and_restores_snapshots() {
         Some("Admin Restored")
     );
     assert_eq!(
+        topo15_store_workspace_field(&tb, "default-admin", "description").as_deref(),
+        Some("edited later"),
+        "compensation preserves description Apply never writes"
+    );
+    assert_eq!(
         topo15_store_workspace_field(&tb, "default-admin", "colour").as_deref(),
-        Some("#abcdef")
+        Some("#123456"),
+        "compensation preserves colour Apply never writes"
     );
     assert_eq!(
         topo15_store_workspace_field(&tb, "default-admin", "purpose_key").as_deref(),
         Some("ops")
+    );
+    assert_eq!(
+        topo15_store_workspace_field(&tb, "default-admin", "status").as_deref(),
+        Some("active")
     );
 }
 

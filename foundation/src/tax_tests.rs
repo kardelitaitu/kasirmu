@@ -589,6 +589,19 @@ fn snapshot_tax_window_applicability() {
     assert!(!snapshot_tax_window_is_applicable(Some("2026/01/01"), None));
     assert!(!snapshot_tax_window_is_applicable(Some("2026-02-30"), None));
     assert!(!snapshot_tax_window_is_applicable(None, Some("")));
+    // Overlong bounds refuse too: the shape is exactly YYYY-MM-DD, so
+    // a trailing digit must not be silently dropped and the bound
+    // honoured as its first ten characters (mutation pin: relaxing
+    // the length check to `>= 10` accepted "2026-01-011" as
+    // 2026-01-01, importing a corrupt window over a good row).
+    assert!(!snapshot_tax_window_is_applicable(
+        Some("2026-01-011"),
+        None
+    ));
+    assert!(!snapshot_tax_window_is_applicable(
+        None,
+        Some("2027-01-011")
+    ));
 }
 
 #[test]

@@ -1,0 +1,5 @@
+database_namespace = "plugin_my_plugin_"
+
+[plugin]
+name = "my-plugin"
+version = "1.0.0"

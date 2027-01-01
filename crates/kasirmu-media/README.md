@@ -38,6 +38,7 @@ extraction of the pure WebP pipeline the honest move.
   allocation, refusing excess as `InvalidDimensions`. The one exception is
   `compress` to WebP, a byte pass-through that decodes nothing and applies no
   limit. Zero-size sources are rejected.
+- **EXIF orientation is applied at decode.** Every decoding door rotates/flips the frame per the EXIF orientation tag before any stage re-encodes (which strips the metadata), so reported dimensions are displayed, not stored, dimensions. A corrupt orientation value is ignored, never a refusal. The WebP pass-through decodes nothing and is exempt.
 - **Crop math is saturating**, with a solid-colour trim guard.
 - **Border trim is alpha-aware.** A pixel is border only when it equals the
   corner pixel exactly, alpha included, or when both are fully transparent

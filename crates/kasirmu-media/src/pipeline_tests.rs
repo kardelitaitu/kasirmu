@@ -742,3 +742,111 @@ fn byte_entry_points_enforce_default_ingestion_limits() {
     let out = crate::compress::compress(&oversized, ImageFormat::WebP, Quality::Low).unwrap();
     assert_eq!(out, oversized);
 }
+
+/// A 40x20 JPEG (top half red, bottom half blue) carrying an EXIF
+/// orientation tag in an APP1 segment spliced after the SOI marker,
+/// the shape a phone camera writes for a portrait shot stored
+/// landscape.
+fn jpeg_with_exif_orientation(orientation: u16) -> Vec<u8> {
+    let mut img = RgbImage::new(40, 20);
+    for (x, y, pixel) in img.enumerate_pixels_mut() {
+        let _ = x;
+        *pixel = if y < 10 {
+            image::Rgb([220, 30, 30])
+        } else {
+            image::Rgb([30, 30, 220])
+        };
+    }
+    let mut jpeg = Vec::new();
+    img.write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+        .unwrap();
+    assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "JPEG must start with SOI");
+
+    // APP1 payload: "Exif\0\0" + little-endian TIFF whose IFD0 holds
+    // the single Orientation tag (0x0112, SHORT, count 1).
+    let mut payload = Vec::new();
+    payload.extend_from_slice(b"Exif\0\0");
+    payload.extend_from_slice(b"II");
+    payload.extend_from_slice(&42u16.to_le_bytes());
+    payload.extend_from_slice(&8u32.to_le_bytes());
+    payload.extend_from_slice(&1u16.to_le_bytes());
+    payload.extend_from_slice(&0x0112u16.to_le_bytes());
+    payload.extend_from_slice(&3u16.to_le_bytes());
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&orientation.to_le_bytes());
+    payload.extend_from_slice(&0u16.to_le_bytes());
+    payload.extend_from_slice(&0u32.to_le_bytes());
+
+    let mut segment = vec![0xFF, 0xE1];
+    segment.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    segment.extend_from_slice(&payload);
+
+    let mut out = Vec::with_capacity(jpeg.len() + segment.len());
+    out.extend_from_slice(&jpeg[..2]);
+    out.extend_from_slice(&segment);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+#[test]
+fn decode_applies_exif_orientation_before_metadata_is_stripped() {
+    // Orientation 6 (rotate 90 degrees clockwise to display) is what
+    // phone cameras write for portrait photos: the frame is stored
+    // 40x20 landscape and only the EXIF tag says it displays 20x40.
+    // Every stage re-encodes, which strips EXIF, so a decode door
+    // that ignores the tag bakes the photo in sideways permanently
+    // and reports landscape dimensions for a portrait image.
+    let src = jpeg_with_exif_orientation(6);
+    let img = super::decode_within_limits(&src, &MediaLimits::default()).unwrap();
+    assert_eq!(
+        (img.width(), img.height()),
+        (20, 40),
+        "orientation 6 must swap the stored dimensions"
+    );
+    // Rotating clockwise moves the stored top (red) to the right
+    // side and the stored bottom (blue) to the left.
+    let rgb = img.to_rgb8();
+    let left = rgb.get_pixel(2, 20).0;
+    let right = rgb.get_pixel(17, 20).0;
+    assert!(
+        left[2] > left[0] + 80,
+        "left side must be the stored bottom (blue), got {left:?}"
+    );
+    assert!(
+        right[0] > right[2] + 80,
+        "right side must be the stored top (red), got {right:?}"
+    );
+
+    // The pipeline reports the displayed (portrait) dimensions, not
+    // the stored ones.
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
+    let variants = pipeline
+        .transform(
+            "photo.jpg",
+            &src,
+            CropMode::CenterCrop,
+            Some(ImageDimensions::new(20, 40)),
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[],
+        )
+        .unwrap();
+    assert_eq!(variants[0].dimensions, ImageDimensions::new(20, 40));
+}
+
+#[test]
+fn out_of_range_exif_orientation_does_not_refuse_a_valid_jpeg() {
+    // A corrupt orientation value (outside 1..=8) is metadata damage,
+    // not image damage: the photo must still decode, unrotated,
+    // rather than being refused at ingest.
+    for orientation in [0u16, 9, u16::MAX] {
+        let src = jpeg_with_exif_orientation(orientation);
+        let img = super::decode_within_limits(&src, &MediaLimits::default())
+            .unwrap_or_else(|e| panic!("orientation {orientation} must not refuse: {e}"));
+        assert_eq!(
+            (img.width(), img.height()),
+            (40, 20),
+            "orientation {orientation} must leave the frame unrotated"
+        );
+    }
+}

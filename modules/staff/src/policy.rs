@@ -259,6 +259,24 @@ fn effective_role_id(store: &Store<'_>, user: &User) -> Result<String, StaffPoli
         .map_or_else(|| user.role_id.clone(), |a| a.role_id))
 }
 
+/// Whether `user_id` has an assignment row that cannot be read.
+///
+/// [`Store::assignment_for_user`] collapses a corrupt row to `None`,
+/// so [`effective_role_id`] falls back to `users.role_id` for it —
+/// resurrecting a privileged spelling (Owner/Admin) the assignment
+/// row had superseded, for exactly the account whose scope
+/// authorization cannot read. Callers that turn the effective role
+/// into grants or reach must ask this first and fail closed; a
+/// corrupt row proves no role, whatever `users.role_id` spells. An
+/// absent row is not unreadable: the legacy fallback still applies.
+fn assignment_unreadable(store: &Store<'_>, user_id: &str) -> Result<bool, StaffPolicyError> {
+    match store.assignment_for_scope_verdict(user_id) {
+        Ok(_) => Ok(false),
+        Err(CoreError::PermissionDenied(_)) => Ok(true),
+        Err(other) => Err(other.into()),
+    }
+}
+
 /// Whether every grant of `role_id` is already held by `caller_role`.
 ///
 /// Each target grant is judged through the caller's own RBAC resolver
@@ -326,6 +344,9 @@ fn effective_caller_role(
         return Ok(None);
     };
     if !store.user_is_live(caller_user_id)? {
+        return Ok(None);
+    }
+    if assignment_unreadable(store, caller_user_id)? {
         return Ok(None);
     }
     let role_id = effective_role_id(store, &user)?;
@@ -572,6 +593,9 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, StaffP
     let Some(user) = store.get_user(user_id)? else {
         return Ok(false);
     };
+    if assignment_unreadable(store, user_id)? {
+        return Ok(false);
+    }
     let role_id = effective_role_id(store, &user)?;
     if role_id != kasirmu_core::builtin_roles::OWNER
         && role_id != kasirmu_core::builtin_roles::ADMIN

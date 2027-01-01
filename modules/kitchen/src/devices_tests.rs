@@ -107,3 +107,65 @@ fn registration_fields_scope_and_connection_status_are_exact() {
     assert_eq!(seen.connection_status, KdsConnectionStatus::Connected);
     assert!(seen.last_seen_at.is_some(), "connect stamps last_seen_at");
 }
+
+#[test]
+fn unknown_device_doors_refuse_typed_and_deactivate_is_idempotent() {
+    // Mutation pins: swallowing the store error in update_status /
+    // deactivate (returning Ok for a device that does not exist)
+    // survived — only the happy path was exercised. A deactivated
+    // device must also stay listed for audit, so filtering inactive
+    // rows out of the listing is pinned here too.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    conn.execute(
+        "INSERT OR IGNORE INTO terminals (id, name, device_id, is_active, created_at, updated_at) VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        rusqlite::params!["pos-main", "POS", "dev-pos-main", "2026-08-09T12:00:00.000Z"],
+    )
+    .unwrap();
+
+    let err = update_status(&conn, "device-missing", KdsConnectionStatus::Connected).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Core(kasirmu_core::CoreError::NotFound {
+                entity: "kds_device",
+                ..
+            })
+        ),
+        "status for unknown device refuses typed: {err:?}"
+    );
+    let err = deactivate(&conn, "device-missing").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Core(kasirmu_core::CoreError::NotFound {
+                entity: "kds_device",
+                ..
+            })
+        ),
+        "deactivate of unknown device refuses typed: {err:?}"
+    );
+    // An unknown ORDER ack is the optimistic-locking answer, not an
+    // error: nobody won because there is nothing to win.
+    assert!(!ack_order(&conn, "order-missing", "device-1").unwrap());
+
+    let device = register(
+        &conn,
+        RegisterKdsDeviceInput {
+            name: "Grill display".into(),
+            restaurant_pos_id: "pos-main".into(),
+            station_ids: vec!["grill".into()],
+        },
+    )
+    .unwrap();
+    deactivate(&conn, &device.id).unwrap();
+    deactivate(&conn, &device.id).expect("replayed deactivate is idempotent");
+    let listed = list_for_restaurant(&conn, "pos-main").unwrap();
+    assert_eq!(listed.len(), 1, "deactivated device stays listed for audit");
+    assert!(!listed[0].is_active);
+    update_status(&conn, &device.id, KdsConnectionStatus::Disconnected).unwrap();
+    assert_eq!(
+        get(&conn, &device.id).unwrap().unwrap().connection_status,
+        KdsConnectionStatus::Disconnected
+    );
+}

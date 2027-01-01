@@ -46,6 +46,26 @@
 //! (NBSP folding, format-char stripping, interior-whitespace
 //! collapsing) that merges distinct products fails on every seed,
 //! not only on seeds already containing those characters.
+//!
+//! Oracle (strengthened 2026-12-31, control refusal): production
+//! `Sku` now also refuses control characters anywhere in the
+//! trimmed value (a SKU is matched verbatim as product identity
+//! and printed on receipts/labels, so an embedded ESC/NUL is
+//! injection/garbling material, and a control-bearing twin would
+//! split one product's stock). The previous oracle still asserted
+//! accept-iff-trim-non-empty, so 4 of 30 corpus seeds
+//! (interior-tab, newline-inside, nul-byte,
+//! control-padded-not-trimmed) crashed the target — a stale
+//! oracle masking real findings. Acceptance is now exact both
+//! ways: accepted iff the trimmed input is non-empty AND free of
+//! `char::is_control`. Constructed checks insert representative
+//! controls (NUL, ESC, tab/LF/CR, VT/FF, FS, DEL, C1 incl. NEL)
+//! into ANY accepted SKU and require refusal at try_new, the
+//! panicking door, and the serde door (literal and fully-escaped
+//! wire forms); whitespace controls (tab/LF/CR/VT/FF/NEL) at the
+//! edges still trim to the same identity, while non-whitespace
+//! controls at the edges refuse — pinning the exact boundary a
+//! "strip controls" or "ASCII-only control" mutant would cross.
 
 #![no_main]
 
@@ -57,7 +77,7 @@ use foundation::sku::Sku;
 use libfuzzer_sys::fuzz_target;
 
 /// The panicking-door checks below deliberately trigger `Sku::new`'s
-/// blank-input panic on whitespace-only inputs. Silence exactly that
+/// blank/control panics. Silence exactly those
 /// expected panic so fuzz logs stay readable; every other panic still
 /// prints (and still fails the run).
 fn silence_expected_blank_panic() {
@@ -65,10 +85,9 @@ fn silence_expected_blank_panic() {
     ONCE.call_once(|| {
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let expected = info
-                .payload()
-                .downcast_ref::<&str>()
-                .is_some_and(|msg| *msg == "SKU cannot be empty");
+            let expected = info.payload().downcast_ref::<&str>().is_some_and(|msg| {
+                *msg == "SKU cannot be empty" || *msg == "SKU cannot contain control characters"
+            });
             if !expected {
                 default_hook(info);
             }
@@ -201,6 +220,63 @@ fuzz_target!(|data: &[u8]| {
                 "stored SKU must be exactly the trimmed input {s:?}"
             );
             assert_eq!(sku.to_string(), expected, "Display must echo the value");
+            assert!(
+                !expected.chars().any(char::is_control),
+                "accepted SKU containing a control character: {s:?}"
+            );
+
+            // Constructed control insertion: a control anywhere in
+            // the trimmed value refuses at every door, for ANY
+            // accepted input — not only seeds already containing
+            // one. Covers NUL, ESC (receipt/label injection), the
+            // whitespace controls, FS, DEL, and C1 controls.
+            for control in [
+                '\0', '\u{1b}', '\t', '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{7f}', '\u{85}',
+                '\u{9f}',
+            ] {
+                let poisoned = format!("{expected}{control}X");
+                assert_eq!(
+                    Sku::try_new(&poisoned),
+                    None,
+                    "interior control {control:?} must refuse: {poisoned:?}"
+                );
+                assert!(
+                    std::panic::catch_unwind(|| Sku::new(poisoned.clone())).is_err(),
+                    "Sku::new must panic on interior control {control:?}"
+                );
+                let poisoned_json = serde_json::to_string(&poisoned).expect("str serialises");
+                assert!(
+                    serde_json::from_str::<Sku>(&poisoned_json).is_err(),
+                    "serde must refuse interior control {control:?}"
+                );
+                assert!(
+                    serde_json::from_str::<Sku>(&fully_escaped_json_string(&poisoned)).is_err(),
+                    "escaped serde must refuse interior control {control:?}"
+                );
+            }
+            // Edge boundary, exact: whitespace controls trim away
+            // to the SAME identity; non-whitespace controls at an
+            // edge are part of the trimmed value and refuse (never
+            // stripped into a merge with the bare SKU).
+            for control in ['\t', '\n', '\r', '\u{b}', '\u{c}', '\u{85}'] {
+                assert_eq!(
+                    Sku::try_new(format!("{control}{expected}{control}")).as_ref(),
+                    Some(sku),
+                    "edge whitespace control {control:?} must trim to same SKU"
+                );
+            }
+            for control in ['\0', '\u{1b}', '\u{1c}', '\u{7f}', '\u{9f}'] {
+                assert_eq!(
+                    Sku::try_new(format!("{control}{expected}")),
+                    None,
+                    "leading non-whitespace control {control:?} must refuse"
+                );
+                assert_eq!(
+                    Sku::try_new(format!("{expected}{control}")),
+                    None,
+                    "trailing non-whitespace control {control:?} must refuse"
+                );
+            }
 
             // Idempotence: re-parsing the stored value, or the value
             // re-padded with ASCII whitespace, yields the same SKU.
@@ -315,8 +391,8 @@ fuzz_target!(|data: &[u8]| {
         }
         None => {
             assert!(
-                expected.is_empty(),
-                "rejected a SKU whose trim is non-empty: {s:?}"
+                expected.is_empty() || expected.chars().any(char::is_control),
+                "rejected a SKU whose trim is non-empty and control-free: {s:?}"
             );
         }
     }

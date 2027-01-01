@@ -568,8 +568,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // 8 -> 14 (2026-12-28, slice A): the three floor-plan reads
         // gate on SALES_PROCESS|SALES_VIEW in the bridge (two calls
         // each); the shell shim gates nothing.
+        // 14 -> 15 (PR #192 merge of main): main moved both lease
+        // gates into the bridge (14 counted there), while the desktop
+        // shell kept its stricter exactly-one-own-lease release door
+        // with its own TABLES_EDIT gate instead of delegating to the
+        // bridge release. The census aggregates shell + bridge, so
+        // both release gates count; key set unchanged, no door ungated.
         "tables",
-        14,
+        15,
         &[
             "SALES_PROCESS",
             "SALES_VIEW",

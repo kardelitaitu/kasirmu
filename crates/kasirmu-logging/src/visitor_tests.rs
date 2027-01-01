@@ -648,3 +648,63 @@ fn message_prefixed_fields_are_ordinary_fields() {
         "message-prefixed fields keep their name and quoting: {output:?}"
     );
 }
+
+// CamelCase segmentation splits `passWord`/`passPhrase` into
+// pass+word / pass+phrase, so the one-word `password`/`passphrase`
+// segments never appear and the value printed. A bare `gift_card`
+// field carries the bearer number (or a whole-card Debug containing
+// it), and `licence_key`/`license_key` is the paid licence
+// credential -- none matched a segment or a key-owner pair. Ordinary
+// neighbours (`pass_count`, `gift_type`, `licence_tier`) stay visible.
+#[test]
+fn split_compound_and_bearer_product_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            passWord = "leak-pass-word-camel",
+            pass_word = "leak-pass-word-snake",
+            passPhrase = "leak-pass-phrase-camel",
+            gift_card = "leak-gift-card",
+            giftCard = "leak-gift-card-camel",
+            giftcard = "leak-giftcard-oneword",
+            licence_key = "leak-licence-key",
+            license_key = "leak-license-key",
+            licenseKey = "leak-license-key-camel",
+            pass_count = 3_u64,
+            gift_type = "promo-visible",
+            licence_tier = "pro-visible"
+        );
+    });
+    for leaked in [
+        "leak-pass-word-camel",
+        "leak-pass-word-snake",
+        "leak-pass-phrase-camel",
+        "leak-gift-card",
+        "leak-gift-card-camel",
+        "leak-giftcard-oneword",
+        "leak-licence-key",
+        "leak-license-key",
+        "leak-license-key-camel",
+    ] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in [
+        "passWord",
+        "pass_word",
+        "passPhrase",
+        "gift_card",
+        "giftCard",
+        "giftcard",
+        "licence_key",
+        "license_key",
+        "licenseKey",
+    ] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    for visible in ["pass_count=3", "promo-visible", "pro-visible"] {
+        assert!(output.contains(visible), "ordinary fields stay: {output:?}");
+    }
+}

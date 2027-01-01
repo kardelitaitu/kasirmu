@@ -901,6 +901,55 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
 }
 
 #[test]
+fn a_status_change_for_a_table_two_stores_claim_applies_to_neither() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // The status frame carries no store key, so a table id two open
+    // stores both hold names two rows with one identity -- the same
+    // ambiguity table discovery refuses by publishing neither copy.
+    // Applying the transition to every holder let one store's peer
+    // move the other store's table, and announced whichever copy
+    // landed last. An ambiguous id must move neither row.
+    let probe = UplinkProbe::new();
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("open a store");
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .create_table(&lan_table("T-shared", "Shared"))
+            .expect("create the table");
+    }
+    let mut remote = lan_table("T-shared", "Shared");
+    remote.status = "reserved".to_string();
+    let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at,
+        }))
+        .expect("wire form"),
+    );
+
+    assert!(
+        probe.emit_names().is_empty(),
+        "an ambiguous table id must not be announced, got {:?}",
+        probe.emit_names()
+    );
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("reopen a store");
+        let db = conn.lock().expect("lock the store");
+        let row = kasirmu_core::db::Store::new(&db)
+            .get_table("T-shared")
+            .expect("read back")
+            .expect("the row exists");
+        assert_eq!(
+            row.status, "available",
+            "{store_id} must not take a transition that names no store"
+        );
+    }
+}
+
+#[test]
 fn a_crdt_batch_the_store_cannot_write_is_not_announced() {
     // The tenant gate passes and the write still fails: the arm must
     // report the failure instead of announcing a replication that did
@@ -946,6 +995,69 @@ fn a_crdt_batch_the_store_cannot_write_is_not_announced() {
 }
 
 #[test]
+fn a_replayed_or_empty_crdt_batch_is_not_announced_as_received() {
+    // apply_crdt_delta_batch counts rows actually inserted: 0 on a
+    // replay (INSERT OR IGNORE) and 0 for an empty batch. The arm
+    // discarded that count, so a peer re-sending a batch this store
+    // already held -- the normal reconnect/retry shape -- announced
+    // sync:crdt-delta-received again, and an empty batch announced a
+    // replication that carried nothing. Announce only what landed.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local")
+            .expect("stamp the tenant");
+    }
+    let wire = |batch: Vec<foundation::sync_wire::OfflineQueueItem>| {
+        serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch,
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+    let item = foundation::sync_wire::OfflineQueueItem {
+        id: "item-replay".to_string(),
+        action: "complete_sale".to_string(),
+        payload: "{}".to_string(),
+        status: foundation::sync_wire::OfflineQueueStatus::Pending,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: "tenant-local".to_string(),
+        created_at: now(),
+        synced_at: None,
+        priority: foundation::sync_wire::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    };
+
+    probe.run(&wire(vec![item.clone()]));
+    assert_eq!(
+        probe.emit_names(),
+        vec!["sync:crdt-delta-received".to_string()],
+        "the first delivery lands and announces"
+    );
+
+    probe.run(&wire(vec![item]));
+    assert_eq!(
+        probe.emit_names().len(),
+        1,
+        "a replay inserts nothing and must not announce again, got {:?}",
+        probe.emit_names()
+    );
+
+    probe.run(&wire(Vec::new()));
+    assert_eq!(
+        probe.emit_names().len(),
+        1,
+        "an empty batch carries nothing and must not announce, got {:?}",
+        probe.emit_names()
+    );
+}
+
+#[test]
 fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
     // The wire scopes a bump by (ticket, line). A ticket this store does
     // not hold, or a store whose line table is unreadable, must not move
@@ -973,6 +1085,115 @@ fn a_line_bump_for_an_unknown_ticket_is_refused_without_a_write() {
 
     assert!(probe.emit_names().is_empty(), "nothing may be announced");
     assert_eq!(probe.kds_announce_count(), 0);
+}
+
+#[test]
+fn a_kds_bump_for_a_ticket_two_stores_claim_applies_to_neither() {
+    // The bump frame names a ticket and a line but no store, so the
+    // same (ticket, line) pair held by two open stores is two rows
+    // with one identity -- the ambiguity the KDS snapshot rebuild
+    // already refuses whole, and table status refuses by moving
+    // neither copy. Fanning the frame out to every store let one
+    // store's peer bump the other store's dish too.
+    let probe = UplinkProbe::new();
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("open a store");
+        let db = conn.lock().expect("lock the store");
+        db.execute_batch(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status)
+             VALUES ('s-shared', 1000, 'USD', 1, 'completed');
+             INSERT INTO kds_orders (id, sale_id, status, received_at)
+             VALUES ('o-shared', 's-shared', 'pending', '2026-12-30T00:00:00Z');
+             INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, item_status)
+             VALUES ('l-shared', 'o-shared', 'SKU-1', 'Nasi Goreng', 1, 'pending');",
+        )
+        .expect("seed the shared ticket");
+    }
+    // A ticket only store-a holds, to prove the refusal is scoped to
+    // the ambiguous identity rather than to multi-store installs.
+    {
+        let conn = probe.manager.open_store("store-a").expect("reopen store-a");
+        let db = conn.lock().expect("lock store-a");
+        db.execute_batch(
+            "INSERT INTO kds_orders (id, sale_id, status, received_at)
+             VALUES ('o-unique', 's-shared', 'pending', '2026-12-30T00:00:00Z');
+             INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, item_status)
+             VALUES ('l-unique', 'o-unique', 'SKU-1', 'Nasi Goreng', 1, 'pending');",
+        )
+        .expect("seed the unique ticket");
+    }
+    let bump = |order: &str, line: &str| {
+        serde_json::to_string(&KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
+            kds_order_id: order.to_string(),
+            sale_id: "s-shared".to_string(),
+            line_item_id: line.to_string(),
+            stations: Vec::new(),
+            to_status: "preparing".to_string(),
+            bumped_by: Some("peer".to_string()),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+    let line_status = |store_id: &str, line: &str| -> String {
+        let conn = probe.manager.open_store(store_id).expect("reopen a store");
+        let db = conn.lock().expect("lock the store");
+        db.query_row(
+            "SELECT item_status FROM kds_line_items WHERE id = ?1",
+            [line],
+            |r| r.get(0),
+        )
+        .expect("read the line")
+    };
+
+    probe.run(&bump("o-shared", "l-shared"));
+    assert_eq!(
+        probe.kds_announce_count(),
+        0,
+        "an ambiguous ticket must not be announced"
+    );
+    for store_id in ["store-a", "store-b"] {
+        assert_eq!(
+            line_status(store_id, "l-shared"),
+            "pending",
+            "{store_id} must not take a bump that names no store"
+        );
+    }
+
+    // A whole-ticket frame for the same ambiguous id is refused the
+    // same way: neither copy goes ready.
+    probe.run(
+        &serde_json::to_string(&KdsSyncEvent::OrderReady(KdsOrderReady {
+            kds_order_id: "o-shared".to_string(),
+            sale_id: "s-shared".to_string(),
+            stations: Vec::new(),
+            display_number: None,
+            ready_at: None,
+            bumped_by: Some("peer".to_string()),
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+    assert_eq!(probe.kds_announce_count(), 0);
+    for store_id in ["store-a", "store-b"] {
+        let conn = probe.manager.open_store(store_id).expect("reopen a store");
+        let db = conn.lock().expect("lock the store");
+        let status: String = db
+            .query_row(
+                "SELECT status FROM kds_orders WHERE id = 'o-shared'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("read the ticket");
+        assert_eq!(status, "pending", "{store_id} ticket must not go ready");
+    }
+
+    probe.run(&bump("o-unique", "l-unique"));
+    assert_eq!(line_status("store-a", "l-unique"), "preparing");
+    assert_eq!(
+        probe.kds_announce_count(),
+        1,
+        "a uniquely held ticket still lands and announces"
+    );
 }
 
 /// Seed a file-backed global db and wrap it in an AppState for configure().

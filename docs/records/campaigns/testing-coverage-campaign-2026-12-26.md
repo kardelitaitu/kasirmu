@@ -20827,7 +20827,7 @@ Both pairs are same-filter (`-- 'commands::fiscal'`, `-- 'commands::legal_entiti
 
 **Correction (docs audit 2026-12-31, archive-measured; rounds 450–452 above stay as written).** Both size budgets were red at `c5aa25980` (bridge 25394 vs 25386, core db 31922 vs 31886) and were cleared by the `41e57d6d8` dedup extraction (bridge 25308, db 31862) before `4eeb19a59` landed, so that commit's ceiling raises bank headroom (+86 bridge, +60 db), not a red HEAD; whether to restore the pre-raise ceilings is a team-leader/coverage-lane re-bank decision. The identity-helpers flag in round 450 was committed code — `payout_journal` at `crates/kasirmu-core/src/ledger.rs:443` with a raw `reason.trim()` — routed through `foundation::identity::trimmed_identity_ref` by `41e57d6d8`, not another lane's uncommitted edits. The write-transactions re-key above followed `904afa1c4` adding `recovery_anchor` (+29 lines) above the unchanged `mark_failed`, shifting its execute from :260 to :289. Round 451's all-targets shape also reads 9 fewer covered lines (7983 → 7974), so dark lines grow by 178, not 169; the ratchet block's ~24% dark is the lib shape, the campaign's ~25% the all-targets shape.
 
-### Round 453 — two more tablet shims that no test called (exchange rates, bundles)
+## Round 453 — two more tablet shims that no test called (exchange rates, bundles)
 
 Both files were flat 0.00% on every door line while their suites were green: the
 cases only pinned argument DTOs (`CreateExchangeRateArgs`, `CreateBundleArgs`),

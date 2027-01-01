@@ -7,56 +7,80 @@
 //!
 //! The rule mirrors the CRDT, table-lease, table-status, and discovery
 //! arms: only a KDS event this store actually applied (or, for the
-//! placed/bumped/recalled arms whose per-event refusals are judged inside
-//! `kds_ticket`, at least attempted to apply) is announced as
+//! placed arm whose per-event refusals are judged inside `kds_ticket`,
+//! at least plausibly attempted to apply) is announced as
 //! `kds:orders-changed`. The KDS arm used to emit unconditionally, so a
-//! missing `AppState` — where nothing could be applied at all — and an
-//! order-ready the forward-only status machine refused both announced a
-//! board change that never landed, forcing a refetch of an unchanged
-//! kitchen board.
+//! missing `AppState` — where nothing could be applied at all —, an
+//! order-ready the forward-only status machine refused, a replayed bump
+//! it absorbed, and a refused or stale recall all announced a board
+//! change that never landed, forcing a refetch of an unchanged kitchen
+//! board. The placed arm kept announcing on attempt alone, so a ticket
+//! naming no order or no sale, carrying no lines, or stamped with an
+//! unparseable time announced the same phantom change; it is now judged
+//! for plausibility first, like the table-claim arm.
 
 /// What happened to one received KDS event.
 ///
-/// `apply_placed` / `apply_line_bumped` / `apply_recalled` report no
-/// verdict: per-event refusals (impossible wire quantities, a line
-/// resident on another ticket, ingest failures) are judged and logged
-/// inside `kds_ticket`. So for those arms the strongest verdict available
-/// here is that apply was attempted; an event refused in there still
-/// announces one board refetch, which reloads DB truth and is wasteful
-/// rather than wrong. Tightening that needs a verdict out of
-/// `kds_ticket`. The order-ready arm does report its result, so a ready
+/// `apply_placed` reports no verdict: per-event refusals (impossible
+/// wire quantities, a line resident on another ticket, ingest
+/// failures) are judged and logged inside `kds_ticket`, and a
+/// duplicate re-place refreshes the same ticket. So for that arm the
+/// strongest verdict available here is plausibility: a ticket refused
+/// in there still announces one board refetch, which reloads DB truth
+/// and is wasteful rather than wrong. Tightening that needs a verdict
+/// out of the placed ingest. The bumped, recalled, and order-ready
+/// arms do report whether the board actually changed, so an event
 /// that did not apply announces nothing.
 pub(crate) enum KdsEventOutcome {
-    /// The event was handed to apply (placed/bumped/recalled), or the
-    /// order-ready transition applied.
+    /// The placed event was plausible and handed to apply, or a
+    /// bumped/recalled/order-ready transition applied.
     Attempted,
-    /// The order-ready transition did not apply: the forward-only status
-    /// machine refused a late/replayed event, or the write failed.
-    ReadyNotApplied,
-    /// No `AppState` was available, so nothing could be applied.
-    NoAppState,
+    /// The placed event was implausible, or the transition did not
+    /// apply: the forward-only status machine refused or absorbed a
+    /// late/replayed event, the arm refused it whole, or the write
+    /// failed.
+    NotApplied,
 }
 
 impl KdsEventOutcome {
-    /// Classify a placed/bumped/recalled event by whether apply could
-    /// be attempted at all.
-    pub(crate) fn from_apply_attempt(has_app_state: bool) -> Self {
-        if has_app_state {
+    /// Classify a placed event by plausibility, like the table-claim
+    /// arm: it must name an order and a sale in the producer identity
+    /// shape (matched verbatim downstream, so a blank or padded
+    /// spelling names nothing ingest will accept), carry at least one
+    /// line (`order_from_placed` refuses a lineless ticket whole), and
+    /// carry a parseable placement time. Apply still runs either way
+    /// — plausibility gates the announcement, never the ingest, so a
+    /// ticket this store can land is never lost to the gate.
+    pub(crate) fn from_placed_plausibility(placed: &kasirmu_lan::KdsOrderPlaced) -> Self {
+        let plausible = foundation::identity::classify_identity(&placed.kds_order_id).is_ok()
+            && foundation::identity::classify_identity(&placed.sale_id).is_ok()
+            && !placed.items.is_empty()
+            && foundation::timestamp::parse_stamp(&placed.occurred_at).is_some();
+        if plausible {
             KdsEventOutcome::Attempted
         } else {
-            KdsEventOutcome::NoAppState
+            KdsEventOutcome::NotApplied
+        }
+    }
+
+    /// Classify a bumped/recalled event by its apply verdict:
+    /// `true` moved the board, `false` was refused, absorbed as a
+    /// replay, discarded as stale, or failed to write.
+    pub(crate) fn from_apply_verdict(applied: bool) -> Self {
+        if applied {
+            KdsEventOutcome::Attempted
+        } else {
+            KdsEventOutcome::NotApplied
         }
     }
 
     /// Classify an order-ready event by its apply result: `Ok(true)`
     /// applied, `Ok(false)` is the forward-only machine refusing a
-    /// late/replayed event, and `Err` is a real write failure. Only
-    /// called with an `AppState` in hand; the no-state case is
-    /// [`KdsEventOutcome::NoAppState`].
+    /// late/replayed event, and `Err` is a real write failure.
     pub(crate) fn from_ready_result<E>(result: &Result<bool, E>) -> Self {
         match result {
             Ok(true) => KdsEventOutcome::Attempted,
-            Ok(false) | Err(_) => KdsEventOutcome::ReadyNotApplied,
+            Ok(false) | Err(_) => KdsEventOutcome::NotApplied,
         }
     }
 

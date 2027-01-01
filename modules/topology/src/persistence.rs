@@ -183,7 +183,7 @@ pub use foundation::topology_envelope::sort_template_names;
 ///
 /// STAYS `pub`, and the reason is a LIVE caller, not a shim: the desktop
 /// test build reaches it through a chain — the mounted tests call the
-/// `#[cfg(test)]` harness `apps/desktop-tauri/src/commands/topology/commands.rs:262`
+/// `#[cfg(test)]` harness `apps/desktop-tauri/src/commands/topology/commands.rs:271`
 /// `save_topology`, which calls the `#[cfg(test)]` wrapper
 /// `apps/desktop-tauri/src/commands/topology/persistence.rs:212`
 /// `save_topology_json_at_key`, then the adapter at `:154` in that file,
@@ -560,7 +560,8 @@ pub async fn compensate_workspace_diff(
         // Delete only a row that still matches what this creation would
         // have inserted (the Apply CRUD insert's normalisation: name
         // trimmed, absent description stored empty, absent purpose
-        // stored 'general', status 'active'). The recovery journal is
+        // stored 'general', status 'active', bound_location_id left
+        // NULL). The recovery journal is
         // persisted BEFORE workspace CRUD, so a crash before the journal
         // is cleared can replay compensation for a creation that merely
         // collided with a pre-existing workspace; deleting that row by
@@ -575,7 +576,8 @@ pub async fn compensate_workspace_diff(
             "DELETE FROM workspace_instances
              WHERE id = ?1 AND type_key = ?2 AND location_id = ?3
                AND name = ?4 AND description = ?5 AND colour IS ?6
-               AND purpose_key = ?7 AND status = 'active'",
+               AND purpose_key = ?7 AND status = 'active'
+               AND bound_location_id IS NULL",
             rusqlite::params![
                 creation.id,
                 creation.type_key,
@@ -588,16 +590,19 @@ pub async fn compensate_workspace_diff(
         )?;
     }
     for snapshot in snapshots {
+        // Restore only what Apply CRUD can write: name and purpose_key
+        // on update, status on archive. Description and colour are
+        // never written by Apply (its update passes None/None), so
+        // rewriting them here could only clobber an edit made after
+        // the snapshot -- e.g. between a crash and recovery replay.
         tx.execute(
             "UPDATE workspace_instances
-             SET name = ?2, description = ?3, colour = ?4, purpose_key = ?5,
-                 status = ?6, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             SET name = ?2, purpose_key = ?3,
+                 status = ?4, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE id = ?1",
             rusqlite::params![
                 snapshot.id,
                 snapshot.name,
-                snapshot.description,
-                snapshot.colour,
                 snapshot.purpose_key,
                 snapshot.status,
             ],

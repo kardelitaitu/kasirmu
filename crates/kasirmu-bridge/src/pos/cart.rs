@@ -17,27 +17,12 @@ use kasirmu_core::db::Store;
 use kasirmu_core::events::{CourseFired, CourseItem};
 use kasirmu_core::{Cart, CartId, CartLine, Currency, LineId, Money, Sku};
 
-use crate::ctx::BridgeCtx;
+use crate::ctx::{BridgeCtx, lock_store_db, open_store_conn};
 use crate::error::BridgeError;
 
-use super::checkout::lock_store_db;
 use modules_sales::pos_helpers::load_cart_or_refuse;
 
 use super::{resolve_runtime_stock_target, tax_scope_now};
-
-/// Open the session store's connection, naming a failed open as the
-/// Internal fault it is. Every cart door spells this the same way; one
-/// helper keeps the message — and the refusal — identical on all of
-/// them, including `add_line_scoped`'s second open, which a fault can
-/// only reach by racing the first phase's open of the same store.
-fn open_store_conn(
-    ctx: &BridgeCtx<'_>,
-    store_id: &str,
-) -> Result<std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>, BridgeError> {
-    ctx.db_manager
-        .open_store(store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))
-}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -253,6 +253,8 @@ plugin's own environment):
 A plugin without the listed permission is skipped for that hook — it is
 never called, and no error is raised.
 
+`calc_line_tax` verdicts are consumed per SKU, so duplicate entries for one SKU must agree: if two cart lines with the same SKU return different `rate_bps` or `is_inclusive` values, tax computation refuses the sale with a validation error naming the SKU rather than silently taxing every same-SKU line at the first verdict. Identical duplicates — the normal duplicate-SKU cart shape — are accepted.
+
 > **Money & quantity values are Lua numbers (floats).** The runtime hands
 > `qty`, `unit_price_minor`, and `total_minor` to every hook as Lua numbers
 > (floats), not integers. Lua 5.4 executes `qty * unit_price_minor` in
@@ -322,7 +324,7 @@ Key requirements:
 
 ## Security
 
-- Plugin SQL may reference only tables carrying the `plugin_<plugin_id>_` prefix. A CTE name is exempt from the prefix rule only as a real, in-scope CTE: defined in a `WITH` list and referenced inside that definition's scope. A CTE-shaped string literal, a generated column, a CTE defined inside a subquery, or a name from an earlier statement in a batch exempts nothing, and a foreign-key `REFERENCES` parent is always prefix-checked — naming a core table in any of those shapes is refused, not laundered. Legitimate CTEs (recursive, materialized, column lists) stay allowed.
+- Plugin SQL may reference only tables carrying the `plugin_<plugin_id>_` prefix. A CTE name is exempt from the prefix rule only as a real, in-scope CTE: defined in a `WITH` list and referenced inside that definition's scope. A CTE-shaped string literal, a generated column, a CTE defined inside a subquery, or a name from an earlier statement in a batch exempts nothing, and a foreign-key `REFERENCES` parent is always prefix-checked — naming a core table in any of those shapes is refused, not laundered. Legitimate CTEs (recursive, materialized, column lists) stay allowed. Transaction control is host state, not plugin SQL: a statement beginning with `BEGIN`, `COMMIT`, `END`, `ROLLBACK`, `SAVEPOINT`, or `RELEASE` (any statement in a batch, case-insensitive) is refused as permission-denied naming the verb, since it would publish, discard, or capture the host connection's transaction. The same words as column names, `CASE … END` syntax, or string literals are unaffected. String-literal content is data, not SQL: keywords, DDL, and table names inside a literal (`'PRAGMA'`, `'FROM sales'`, `'x; DROP TABLE sales'`, with `''` as an escaped quote) neither refuse the statement nor exempt a real table named outside the literal. The table prefix anchors case-insensitively, matching SQLite identifiers (`PLUGIN_TEST_ITEMS` is the plugin's own table; `SALES` stays core in any case). `UPDATE OR IGNORE|REPLACE|ABORT|FAIL|ROLLBACK <table>` is prefix-checked on the table after the conflict clause.
 
 - Lua scripts run in a sandbox with no filesystem or network access
 - CPU time and memory are limited per invocation (100 000 instructions and 250 ms per hook, 2 s per script load, uncatchable via `pcall` / 10 MiB)
