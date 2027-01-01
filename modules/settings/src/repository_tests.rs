@@ -1577,7 +1577,11 @@ fn set_commit_failure_surfaces_and_preserves_the_prior_row() {
 /// stay verbatim and an absent typed key stays `None`.
 #[test]
 fn get_refuses_corrupt_typed_rows_seeded_by_another_door() {
-    use kasirmu_core::settings::keys::{CREDIT_MAX_LIMIT, DEFAULT_CURRENCY, TAX_ROUNDING_MODE};
+    use kasirmu_core::settings::keys::{
+        CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
+        RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
+        TAX_ROUNDING_MODE,
+    };
 
     let conn = fresh();
     let repo = SettingsRepository::new(&conn);
@@ -1587,11 +1591,25 @@ fn get_refuses_corrupt_typed_rows_seeded_by_another_door() {
         "absent typed key stays unset, not a refusal"
     );
 
+    // Every typed key, not a sample: mutation (2027-01-01) narrowing
+    // the read door canonicalisation to credit/currency/tax alone
+    // survived the whole suite, so a corrupt legacy-currency,
+    // rate-sync-base, reminder-interval, or receipt-margin row read
+    // back verbatim -- values the write door refuses and the typed
+    // readers fold or mis-denominate silently.
     for (key, value) in [
         (CREDIT_MAX_LIMIT, "-1"),
         (CREDIT_MAX_LIMIT, "lots"),
         (CREDIT_MAX_LIMIT, ""),
         (DEFAULT_CURRENCY, "us d"),
+        ("store.default_currency", "us d"),
+        (RATE_SYNC_BASE_CURRENCY, "us d"),
+        (CREDIT_REMINDER_INTERVAL, "-1"),
+        (CREDIT_REMINDER_INTERVAL, "lots"),
+        (RECEIPT_MARGIN_TOP, "-1"),
+        (RECEIPT_MARGIN_BOTTOM, "-1"),
+        (RECEIPT_MARGIN_LEFT, "-1"),
+        (RECEIPT_MARGIN_RIGHT, "-1"),
         (TAX_ROUNDING_MODE, "HALF_UP"),
     ] {
         conn.execute(
@@ -1614,6 +1632,13 @@ fn get_refuses_corrupt_typed_rows_seeded_by_another_door() {
     for (key, seeded, canonical) in [
         (CREDIT_MAX_LIMIT, " +007500 ", "7500"),
         (DEFAULT_CURRENCY, " idr ", "IDR"),
+        ("store.default_currency", " idr ", "IDR"),
+        (RATE_SYNC_BASE_CURRENCY, " idr ", "IDR"),
+        (CREDIT_REMINDER_INTERVAL, " +024 ", "24"),
+        (RECEIPT_MARGIN_TOP, " +007 ", "7"),
+        (RECEIPT_MARGIN_BOTTOM, " +008 ", "8"),
+        (RECEIPT_MARGIN_LEFT, " +009 ", "9"),
+        (RECEIPT_MARGIN_RIGHT, " +010 ", "10"),
         (TAX_ROUNDING_MODE, "truncate", "truncate"),
     ] {
         conn.execute(
