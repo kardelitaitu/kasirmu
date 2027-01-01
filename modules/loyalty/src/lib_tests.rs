@@ -42,6 +42,9 @@ fn loyalty_module_id() {
 }
 
 #[test]
+// The point of this test is the Default construction path itself, so
+// constructing the unit struct directly would delete what it pins.
+#[allow(clippy::default_constructed_unit_structs)]
 fn loyalty_module_default_matches_new() {
     // Mutation pin: Default is a second construction path (kernel and
     // startup code may use either); a Default that diverged from new()
