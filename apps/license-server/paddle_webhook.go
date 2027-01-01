@@ -1189,6 +1189,28 @@ func subscriptionTimes(sub *paddleSubscription, tier string) (startsAt, expiresA
 		if freq <= 0 {
 			freq = 1
 		}
+		// The house bound for a granted term is ten years (admin
+		// grant: months <= 120, expires_at within 10 years). A cycle
+		// beyond it is a dashboard misconfiguration or provider
+		// anomaly, not a paid term: honouring it would mint a signed
+		// licence expiring millennia out (year x100000 formats as
+		// year 102027, not even RFC 3339), and a week frequency large
+		// enough to overflow 7*freq wraps the expiry into the past
+		// for a paying tenant. Treat it like an unparseable billing
+		// period: keep the tier default expiry and say so.
+		maxFreq := 120 // month (and the unknown-interval default)
+		switch sub.BillingCycle.Interval {
+		case "day":
+			maxFreq = 3653
+		case "week":
+			maxFreq = 521
+		case "year":
+			maxFreq = 10
+		}
+		if freq > maxFreq {
+			log.Printf("paddle subscription %s: billing_cycle %s x%d exceeds the 10-year term bound; using tier default expiry", sub.ID, sub.BillingCycle.Interval, freq)
+			return startsAt, expiresAt
+		}
 		var end time.Time
 		switch sub.BillingCycle.Interval {
 		case "day":
