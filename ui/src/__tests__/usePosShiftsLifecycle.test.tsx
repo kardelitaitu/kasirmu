@@ -125,6 +125,37 @@ describe('usePosShifts — closing a shift', () => {
     expect(result.current.activeShift).toBe(SHIFT);
   });
 
+  it('writes once when confirm-close is dispatched twice in one tick', async () => {
+    // The button disables on the `closingShift` STATE and the Enter handler
+    // checks the same flag, but state commits on the next render: a double
+    // tap (or Enter + click) in one task reaches this handler twice before
+    // either guard can see the first. The backend refuses the replay (the
+    // shift is already closed), and that refusal used to banner
+    // 'pos-close-shift-failed' over a close that DID land. The open twin
+    // (handleConfirmOpenShift) and the retail/EOD close handlers already
+    // latch synchronously; this handler was the odd one out.
+    let resolveClose: ((v: never) => void) | null = null;
+    closeShiftScoped.mockImplementation(
+      () => new Promise((res) => { resolveClose = res as (v: never) => void; }),
+    );
+    const { result } = renderHook(() => usePosShifts(params()));
+    await waitFor(() => expect(result.current.activeShift).toBe(SHIFT));
+    act(() => result.current.handleCloseShiftClick());
+    act(() => result.current.setClosingBalance('50000'));
+    let first: Promise<void> | undefined;
+    let second: Promise<void> | undefined;
+    act(() => {
+      first = result.current.handleConfirmCloseShift();
+      second = result.current.handleConfirmCloseShift();
+    });
+    expect(closeShiftScoped).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveClose!(SHIFT); await first; await second; });
+    expect(result.current.activeShift).toBeNull();
+    expect(result.current.closedShiftSummary).toBe(SHIFT);
+    expect(result.current.closeShiftError).toBeNull();
+    expect(result.current.closingShift).toBe(false);
+  });
+
   it('retires the confirmation through its own fade and clears the error', async () => {
     const { result } = renderHook(() => usePosShifts(params()));
     await waitFor(() => expect(result.current.activeShift).toBe(SHIFT));

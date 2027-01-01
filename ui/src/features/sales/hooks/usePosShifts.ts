@@ -132,6 +132,12 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
   // 'failed to open shift' over a shift that DID open. The retail screen's
   // twin handler already latches this way (openingShiftRef there).
   const openingShiftRef = useRef(false);
+  // Same latch for the close write, for the same reason: `closingShift`
+  // state cannot refuse a same-tick replay, and the backend's refusal of
+  // the second close (already closed) bannered 'pos-close-shift-failed'
+  // over a close that DID land. The retail and EOD close handlers already
+  // latch this way (closingShiftRef there).
+  const closingShiftRef = useRef(false);
   const [closeShiftError, setCloseShiftError] = useState<string | null>(null);
   const [closedShiftSummary, setClosedShiftSummary] = useState<ShiftDto | null>(null);
   // Fade the inline shift-error banner out. The error is set when
@@ -290,7 +296,8 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     // MONEY-02 + MONEY-05: exact decimal parse scaled to currency exponent
     const balance = closingBalance.trim() === '' ? null : parseBalanceInput(closingBalance, currency);
     if (balance === null || balance < 0) return;
-
+    if (closingShiftRef.current) return;
+    closingShiftRef.current = true;
     setClosingShift(true);
     setCloseShiftError(null);
     try {
@@ -303,6 +310,7 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
       const msg = l10nErrorMessage(err, l10nRef.current, 'pos-close-shift-failed');
       setCloseShiftError(msg);
     } finally {
+      closingShiftRef.current = false;
       setClosingShift(false);
     }
   }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, userId, writeSuperseded, l10nRef, currency]); // l10n via ref - stable dep, see above
