@@ -1616,3 +1616,53 @@ fn non_text_erased_at_tombstone_never_resurrects_or_frees_id() {
         );
     }
 }
+
+/// The tombstone check must fail closed when it cannot run: on a legacy
+/// schema with no `erased_at` column the erased-id query errors, and
+/// create must surface that database error and plant nothing — never
+/// treat an unreadable tombstone state as "not erased" and insert past
+/// the check (the planted row would also be unreadable through
+/// `get_customer`, whose filter names the same column). Classification
+/// is the namespaced store's database error, not `Validation`: the
+/// caller supplied a valid customer, the storage shape is what is
+/// broken.
+#[test]
+fn create_fails_closed_when_tombstone_column_is_unreadable() {
+    let conn = fresh();
+    conn.execute("DROP TABLE customers", []).unwrap();
+    conn.execute(
+        "CREATE TABLE customers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT,
+            phone TEXT,
+            loyalty_points INTEGER NOT NULL DEFAULT 0,
+            total_spent_minor INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )",
+        [],
+    )
+    .unwrap();
+
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-legacy-schema", "Legacy Schema"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CrmError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(_))
+        ),
+        "expected namespaced Db error when erased_at is unreadable, got {err:?}"
+    );
+    drop(tx);
+
+    let planted: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(planted, 0, "no row may plant past a failed tombstone check");
+}
