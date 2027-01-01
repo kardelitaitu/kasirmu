@@ -11,9 +11,10 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::ledger::{
-    LedgerAccountDto, LedgerBalanceSheetDto, LedgerIncomeStatementDto, LedgerJournalDetailDto,
-    LedgerJournalDto, LedgerJournalLineDto, LedgerMappingDto, ListLedgerJournalsArgs,
-    ReverseLedgerJournalArgs, SetLedgerMappingActiveArgs, TrialBalanceDto, UpsertLedgerMappingArgs,
+    CloseLedgerPeriodArgs, LedgerAccountDto, LedgerBalanceSheetDto, LedgerIncomeStatementDto,
+    LedgerJournalDetailDto, LedgerJournalDto, LedgerJournalLineDto, LedgerMappingDto,
+    LedgerPeriodDto, ListLedgerJournalsArgs, ReopenLedgerPeriodArgs, ReverseLedgerJournalArgs,
+    SetLedgerMappingActiveArgs, TrialBalanceDto, UpsertLedgerMappingArgs,
 };
 
 /// List the chart of accounts for the session store. Requires settings:read.
@@ -168,6 +169,47 @@ pub async fn reverse_ledger_journal_scoped(
 ) -> Result<bool, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::ledger::reverse_ledger_journal_scoped(&ctx, args, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// List accounting-period windows. Requires settings:read.
+#[tauri::command]
+#[specta::specta]
+pub async fn list_ledger_periods_scoped(
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<LedgerPeriodDto>, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::ledger::list_ledger_periods_scoped(&ctx, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// Close an accounting period against new postings. Requires settings:edit.
+#[tauri::command]
+#[specta::specta]
+pub async fn close_ledger_period_scoped(
+    args: CloseLedgerPeriodArgs,
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<LedgerPeriodDto, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::ledger::close_ledger_period_scoped(&ctx, args, &session_token)
+        .await
+        .map_err(Into::into)
+}
+
+/// Reopen a closed accounting period. Requires settings:edit.
+#[tauri::command]
+#[specta::specta]
+pub async fn reopen_ledger_period_scoped(
+    args: ReopenLedgerPeriodArgs,
+    session_token: String,
+    state: State<'_, AppState>,
+) -> Result<bool, AppError> {
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::ledger::reopen_ledger_period_scoped(&ctx, args, &session_token)
         .await
         .map_err(Into::into)
 }
