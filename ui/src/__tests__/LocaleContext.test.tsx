@@ -169,6 +169,22 @@ describe('LocaleProvider org default (slice 4)', () => {
     expect(localStorage.getItem(STORAGE_KEY)).toBe('en');
   });
 
+  it('a stored BCP-47 choice still beats the org default', () => {
+    // The stored value is the user's explicit choice, but it is not
+    // guaranteed to be the bare code setLocale writes today: the legacy
+    // key migration copies its value verbatim, and older/other writers
+    // store full tags. Navigator and org-default inputs are narrowed by
+    // primary subtag; the stored path compared strictly, so 'en-US'
+    // read as "never chose" and the org default overrode the user.
+    localStorage.setItem(STORAGE_KEY, 'en-US');
+    Object.defineProperty(navigator, 'language', { value: 'id-ID', configurable: true });
+    Object.defineProperty(navigator, 'languages', { value: ['id-ID'], configurable: true });
+    const { result } = renderHook(() => useContext(LocaleContext), { wrapper });
+    expect(result.current.locale).toBe('en');
+    act(() => result.current.setOrgDefaultLocale('id-ID'));
+    expect(result.current.locale).toBe('en');
+  });
+
   it('org default wins over the browser heuristic when no choice is stored', () => {
     // Browser says en-US; the org default is Indonesian (id-ID). With no
     // stored choice the org default answers.
