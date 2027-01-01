@@ -479,12 +479,13 @@ fn discount_result_serde_roundtrip() {
 /// VALUE here, not an absence: `compute_line_tax` divides by `10_000` when
 /// exclusive but by `10_000 + rate_bps` when inclusive (`db/sales.rs:953-972`),
 /// so the same hook priced every line DIFFERENTLY depending on a key it never
-/// set. The exclusive branch also accumulates into `exclusive_tax`, which is
-/// added to the sale total (`db/sales_tax.rs:228-237`).
+/// set. The exclusive branch also accumulates into `exclusive_tax`
+/// (`db/sales_tax.rs:244-253`), which is added to the sale total
+/// (`db/sales_tax.rs:370-377`).
 ///
 /// `None` (no override at all) is the fail-SAFE answer, and the contract-
 /// conformant one: the documented shape is `{rate_bps, is_inclusive}` or `nil`
-/// (`lib.rs:118`, `docs/guides/developer/plugin-guide.md:248`, `crates/kasirmu-lua/README.md:16`),
+/// (`lib.rs:152`, `docs/guides/developer/plugin-guide.md:252`, `crates/kasirmu-lua/README.md:16`),
 /// with `nil` as the way to return nothing. It also matches the sibling read
 /// two lines above, where an absent `rate_bps` already yields `None`.
 ///

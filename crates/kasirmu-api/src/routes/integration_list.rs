@@ -78,7 +78,7 @@ fn parse_instant(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
 /// would sort wrong as text), so it is refused.
 fn normalize_instant(raw: &str, parsed: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
     use chrono::Datelike;
-    let rounded = if parsed.timestamp_subsec_nanos() % 1_000_000 == 0 {
+    let rounded = if parsed.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
         parsed
     } else {
         parsed

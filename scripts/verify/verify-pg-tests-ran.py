@@ -240,7 +240,17 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # cases with no assigned private interface, the same loud skip shape).
 # The file count holds at 39, membership is unchanged, the silent
 # channel still measures 0, and the floor stays put.
-ARM_BASELINE = 210  # measured 2026-12-31 -- see the census history above
+# +2 measured 2027-01-01 (PR #193): per-file census at the 210 pin
+# (origin/main) vs HEAD attributes the whole delta to one new file --
+# crates/kasirmu-api/src/pg/exchange_rates_tests.rs 0 -> 2, the legacy
+# non-positive-rate case added by 3dfc21ba6 and the legacy
+# same-currency/non-canonical-date case added by be28c063a, each with
+# the loud eprintln! skip arm this census counts (return without
+# pg-tests, panic! with it). The file count moves 39 -> 40 and
+# membership is unchanged -- the arms sit in crates/kasirmu-api, a
+# tree the census already walks -- so this is population size, not
+# scope, the silent channel still measures 0, and the floor stays put.
+ARM_BASELINE = 212  # measured 2027-01-01 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -529,7 +539,7 @@ def run_cargo(crates: list[str], serialize: bool = False) -> tuple[int, str]:
     rc = 0
     for krate in crates:
         # `--all-features` because CI's own command is
-        # `cargo nextest run --workspace --all-features` (dev-ci.yml:244). Without
+        # `cargo nextest run --workspace --all-features` (dev-ci.yml:1047). Without
         # it, a test module sitting behind a feature gate never compiles, so this
         # runner would report fewer cases than the environment it is being compared
         # to -- the same under-read, arriving from the opposite direction.
@@ -578,7 +588,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-12-31 across 39 files).\n"
+            f"      {ARM_BASELINE} measured 2027-01-01 across 40 files).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"
@@ -634,7 +644,7 @@ def grade(text: str, arms: int, per_file: dict[str, int], *, proven: bool,
         print("FAIL  LOG: no `test result:` summary line found.")
         if NEXTEST_SUMMARY_RE.search(text):
             # Diagnosed, not guessed: CI's own command is `cargo nextest run
-            # --workspace --all-features` (dev-ci.yml:244), so a lane grabbing the
+            # --workspace --all-features` (dev-ci.yml:1047), so a lane grabbing the
             # nearest green will hand this tool a nextest log. It must not be read
             # as libtest output, and the two are NOT interchangeable in meaning:
             # nextest's "N skipped" counts tests it deliberately did not run
