@@ -2716,3 +2716,130 @@ fn scope_policy_restricted_caller_must_not_narrow_sole_effective_owner() {
     )
     .expect("narrowing one of two effective Owners is allowed");
 }
+
+#[test]
+fn scope_policy_legal_entity_reach_inherits_downward_only() {
+    // The ADR #47 resource axis at the staff door, legal-entity arm:
+    // no staff test named a legal_entity caller, so a resource check
+    // that judged the requested pair against the caller's row alone
+    // (`Assignment::covers_resource`, no locations walk) survived —
+    // it refuses exactly the downward grant the walk exists to allow,
+    // while every location/organization case still passes. The
+    // upward arms pin the other direction: an entity-bound caller
+    // grants neither the organization nor a sibling entity, and a
+    // location-bound caller cannot grant its own parent entity.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO legal_entities (id, tenant_id, name) VALUES
+            ('ent-1', 'default', 'Entity One'),
+            ('ent-2', 'default', 'Entity Two');
+         INSERT INTO locations (id, name, tenant_id, legal_entity_id) VALUES
+            ('loc-ent1', 'Location One', 'default', 'ent-1'),
+            ('loc-ent2', 'Location Two', 'default', 'ent-2');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-entity', 'entity', 'hash', 'Entity', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-in-entity', 'inentity', 'hash', 'In Entity', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-out-entity', 'outentity', 'hash', 'Out Entity', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-loc1', 'loc1', 'hash', 'Loc One', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-entity', 'role-lite', 'scoped', 'list', 'list', 'legal_entity', 'ent-1'),
+            ('user-in-entity', 'role-lite', 'scoped', 'list', 'list', 'location', 'loc-ent1'),
+            ('user-out-entity', 'role-lite', 'scoped', 'list', 'list', 'location', 'loc-ent2'),
+            ('user-loc1', 'role-lite', 'scoped', 'list', 'list', 'location', 'loc-ent1');
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-entity', 'b1'), ('user-in-entity', 'b1'),
+            ('user-out-entity', 'b1'), ('user-loc1', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-entity', 'retail-pos'), ('user-in-entity', 'retail-pos'),
+            ('user-out-entity', 'retail-pos'), ('user-loc1', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Target reach walks down the same axis: a location inside the
+    // caller's entity is covered, a sibling entity's location is not,
+    // even though branch/workspace dimensions are identical.
+    let reach = caller_staff_reach(&store, "user-entity").unwrap();
+    assert!(reach.is_some(), "entity-bound caller is restricted");
+    assert!(
+        staff_within_reach(&store, &reach, "user-in-entity").unwrap(),
+        "location inside the caller's entity is within reach"
+    );
+    assert!(
+        !staff_within_reach(&store, &reach, "user-out-entity").unwrap(),
+        "sibling entity's location is outside reach"
+    );
+
+    let spec = |scope_type: ScopeType, scope_id: Option<&str>| AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".into()],
+        workspaces_all: false,
+        workspaces: vec!["retail-pos".into()],
+        scope_type,
+        scope_id: scope_id.map(str::to_string),
+    };
+    let refused = |result: Result<(), StaffPolicyError>, what: &str| {
+        assert!(
+            matches!(&result, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{what}: got {result:?}"
+        );
+    };
+
+    // Downward: the entity caller grants its own entity and a
+    // location belonging to it.
+    enforce_staff_scope_policy(
+        &store,
+        "user-entity",
+        None,
+        Some(&spec(ScopeType::LegalEntity, Some("ent-1"))),
+    )
+    .expect("entity caller grants its own entity");
+    enforce_staff_scope_policy(
+        &store,
+        "user-entity",
+        None,
+        Some(&spec(ScopeType::Location, Some("loc-ent1"))),
+    )
+    .expect("entity caller grants a location inside its entity");
+
+    // Sideways and upward refuse with the one scope refusal, even
+    // though the branch/workspace dimensions fit the caller exactly.
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-entity",
+            None,
+            Some(&spec(ScopeType::Location, Some("loc-ent2"))),
+        ),
+        "sibling entity's location",
+    );
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-entity",
+            None,
+            Some(&spec(ScopeType::LegalEntity, Some("ent-2"))),
+        ),
+        "sibling entity",
+    );
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-entity",
+            None,
+            Some(&spec(ScopeType::Organization, None)),
+        ),
+        "organization above an entity caller",
+    );
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-loc1",
+            None,
+            Some(&spec(ScopeType::LegalEntity, Some("ent-1"))),
+        ),
+        "parent entity above a location caller",
+    );
+}
