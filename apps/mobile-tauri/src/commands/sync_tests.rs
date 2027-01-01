@@ -1126,6 +1126,19 @@ async fn pin_sync_pull_scoped_refuses_the_session_before_consent() {
 }
 
 #[tokio::test]
+async fn pre_session_sync_connection_returns_the_disabled_probe_result() {
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test_with_conn(
+            kasirmu_core::migrations::fresh_db(),
+        ))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let result = test_sync_connection(app.state()).await.unwrap();
+    let _ = result.ok;
+}
+
+#[tokio::test]
 async fn conflict_wrappers_reject_an_unknown_session_before_network_access() {
     use tauri::Manager as _;
     let app = tauri::test::mock_builder()

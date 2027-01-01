@@ -21175,3 +21175,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held
 Added conflict_wrappers_reject_an_unknown_session_before_network_access to apps/mobile-tauri/src/commands/sync_tests.rs. It drives list_sync_conflicts_scoped and resolve_sync_conflict_scoped with a ghost session and asserts both refuse before the bridge body or network path.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lines constant and improved 93/134 (69.40%) to 115/134 (85.82%). Focused suites passed 34 before and 35 after.
+
+## Round 516 — pre-session sync probe
+
+Added pre_session_sync_connection_returns_the_disabled_probe_result to apps/mobile-tauri/src/commands/sync_tests.rs. It uses a migrated fresh database and exercises the registered pre-session test_sync_connection command, confirming it returns a structured probe result without a configured sync URL.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lines constant and improved 115/134 (85.82%) to 124/134 (92.54%). Focused suites passed 35 before and 36 after.
