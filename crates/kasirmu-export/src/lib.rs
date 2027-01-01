@@ -301,6 +301,29 @@ const BUNDLE_FILE_NAMES: [&str; 11] = [
     "active_stock_alerts.csv",
 ];
 
+/// Whether `entry_name` names the same directory entry as the bundle
+/// file `bundle_name` on a case-insensitive filesystem: ASCII case
+/// variants, plus the two non-ASCII characters that Unicode
+/// case-fold onto letters the bundle names use — U+017F (long s)
+/// folds to `s` and U+212A (Kelvin sign) folds to `k`. Every other
+/// non-ASCII character stays distinct from the ASCII bundle names,
+/// so an unrelated entry carrying one is not refused.
+fn bundle_file_name_collides(entry_name: &str, bundle_name: &str) -> bool {
+    fn fold(c: char) -> char {
+        match c {
+            '\u{17f}' => 's',
+            '\u{212a}' => 'k',
+            c if c.is_ascii() => c.to_ascii_lowercase(),
+            c => c,
+        }
+    }
+    entry_name.chars().count() == bundle_name.len()
+        && entry_name
+            .chars()
+            .zip(bundle_name.chars())
+            .all(|(entry, bundle)| fold(entry) == bundle)
+}
+
 /// Write analytics data as CSV files and a metadata.json to the given directory.
 ///
 /// Creates one `.csv` file per report type plus a `metadata.json` file.
@@ -313,7 +336,8 @@ const BUNDLE_FILE_NAMES: [&str; 11] = [
 /// bundle at the destination untouched instead of a partial mix of
 /// old and new sections. A destination that is a file, that holds
 /// a directory squatting on a bundle file name, or that holds a
-/// case variant of a bundle file name (`Metadata.json` — the same
+/// case variant of a bundle file name (`Metadata.json`, or a
+/// Unicode case-fold variant like `metadata.jſon` — the same
 /// directory entry as `metadata.json` on a case-insensitive
 /// filesystem, so installing would clobber or strand a file that
 /// is not the bundle's) is refused before anything is touched.
@@ -411,7 +435,14 @@ pub fn write_analytics_bundle_csv(
         // new bundle and then strands the previous directory aside
         // at carry-over, and a now-empty section's variant is
         // deleted as stale. Windows additionally strips trailing
-        // dots/spaces, so `metadata.json.` conflates the same way.
+        // dots/spaces, so `metadata.json.` conflates the same way,
+        // and ASCII case is not the whole fold: U+017F (long s)
+        // case-folds to `s` and U+212A (Kelvin sign) to `k`, so
+        // `metadata.jſon` and `low_stocK_alerts.csv`
+        // collide with bundle names on APFS exactly as
+        // `Metadata.json` does (probed: EEXIST beside the bundle
+        // name). Those are the only non-ASCII characters that
+        // case-fold onto letters the bundle names use.
         // Refuse before touching anything, on every filesystem, so
         // a bundle directory also stays safe to copy onto a
         // case-insensitive one. Failing to list the destination
@@ -428,7 +459,7 @@ pub fn write_analytics_bundle_csv(
             let folded = entry_name.trim_end_matches(['.', ' ']);
             if let Some(bundle_name) = BUNDLE_FILE_NAMES
                 .iter()
-                .find(|name| folded.eq_ignore_ascii_case(name))
+                .find(|name| bundle_file_name_collides(folded, name))
                 && entry_name != *bundle_name
             {
                 return Err(ExportError::Internal(format!(

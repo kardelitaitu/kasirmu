@@ -887,6 +887,95 @@ fn bundle_csv_symlinked_destination_refuses_case_variant() {
     assert_eq!(entries, vec!["Metadata.json".to_string()]);
 }
 
+#[test]
+fn bundle_csv_refuses_unicode_case_fold_variant_of_bundle_file_name() {
+    // ASCII case is not the whole collision class: U+017F (long s)
+    // case-folds to `s` and U+212A (Kelvin sign) case-folds to `k`,
+    // so `metadata.jſon` and `low_stocK_alerts.csv` are the SAME
+    // directory entries as the bundle files on a case-insensitive
+    // filesystem (probed on APFS: creating either beside the bundle
+    // name fails with EEXIST). The ASCII-only fold let both through:
+    // the swap then stranded the previous directory at carry-over,
+    // and the in-place install renamed over the unrelated file.
+    // Each variant gets its own destination so a fold that handles
+    // only one of them cannot pass on the other's refusal.
+    for (label, variant) in [
+        ("long-s", "metadata.j\u{17f}on"),
+        ("kelvin", "low_stoc\u{212a}_alerts.csv"),
+    ] {
+        let scratch =
+            kasirmu_test_support::ScratchDir::new(&format!("export-lib-foldvariant-{label}"));
+        let dest = scratch.path().join("bundle");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join(variant), b"sentinel-variant").unwrap();
+        let err = write_analytics_bundle_csv(&full_bundle(), dest.to_str().unwrap())
+            .expect_err("a Unicode case-fold variant of a bundle file name must refuse");
+        assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+        assert_eq!(
+            std::fs::read(dest.join(variant)).unwrap(),
+            b"sentinel-variant",
+            "refused export must leave {variant} untouched"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&dest)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![variant.to_string()],
+            "refused export must install nothing beside {variant}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_csv_symlinked_destination_refuses_unicode_case_fold_variant() {
+    // The in-place install behind a symlinked destination is the
+    // data-loss path for a fold variant: renaming the staged
+    // `metadata.json` over `metadata.jſon` replaces the unrelated
+    // file on a case-insensitive filesystem and reports success.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-foldvariant-link");
+    let real = scratch.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("metadata.j\u{17f}on"), b"sentinel-variant").unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let err = write_analytics_bundle_csv(&empty_bundle(), link.to_str().unwrap())
+        .expect_err("a fold variant behind a symlinked destination must refuse");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert_eq!(
+        std::fs::read(real.join("metadata.j\u{17f}on")).unwrap(),
+        b"sentinel-variant",
+        "refused export must not clobber the fold variant"
+    );
+    let entries: Vec<_> = std::fs::read_dir(&real)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["metadata.j\u{17f}on".to_string()]);
+}
+
+#[test]
+fn bundle_csv_preserves_non_colliding_unicode_lookalike() {
+    // The fold refusal must stay narrow: U+0131 (dotless i) does
+    // not case-fold to `i`, and `daıly_revenue.csv` is a distinct
+    // directory entry from `daily_revenue.csv` even on APFS
+    // (probed: both coexist). It is an unrelated file and must
+    // survive a re-export, not be refused as a variant.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-lookalike");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("da\u{131}ly_revenue.csv"), b"sentinel-lookalike").unwrap();
+    let files = write_analytics_bundle_csv(&full_bundle(), dest.to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11);
+    assert_eq!(
+        std::fs::read(dest.join("da\u{131}ly_revenue.csv")).unwrap(),
+        b"sentinel-lookalike"
+    );
+    assert!(dest.join("daily_revenue.csv").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn bundle_csv_symlinked_destination_writes_through_link() {
