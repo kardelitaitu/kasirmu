@@ -1881,10 +1881,32 @@ func paddleSetGrace(app core.App, ev paddleEvent) error {
 		// dates as "2006-01-02 15:04:05.000Z", which RFC 3339 parsing
 		// rejects (mustParseTime would silently fall back to now).
 		graceUntil = calculateGraceUntil(subRecord.GetString("tier_key"), subRecord.GetDateTime("expires_at").Time()).Format(time.RFC3339)
-	} else if sub.ScheduledChange != nil && sub.ScheduledChange.EffectiveAt != "" {
-		graceUntil = sub.ScheduledChange.EffectiveAt
-	} else if sub.CurrentBillingPeriod != nil && sub.CurrentBillingPeriod.EndsAt != "" {
-		graceUntil = sub.CurrentBillingPeriod.EndsAt
+	} else {
+		// The snapshot's grace candidate (scheduled cancellation, else
+		// billing period end) was honoured verbatim: an absurd
+		// timestamp minted a signed grace_period payload running
+		// millennia past the paid period, and an unparseable one was
+		// signed as-is. Same ten-year house bound as subscriptionTimes:
+		// a candidate beyond it, or unparseable, is treated like an
+		// absent one — grace stays at the paid period end on the
+		// record. A candidate inside the bound (including a past
+		// effective date: an immediate cancellation) still stands,
+		// normalized to UTC.
+		candidate, source := "", ""
+		if sub.ScheduledChange != nil && sub.ScheduledChange.EffectiveAt != "" {
+			candidate, source = sub.ScheduledChange.EffectiveAt, "scheduled_change effective_at"
+		} else if sub.CurrentBillingPeriod != nil && sub.CurrentBillingPeriod.EndsAt != "" {
+			candidate, source = sub.CurrentBillingPeriod.EndsAt, "current_billing_period ends_at"
+		}
+		if candidate != "" {
+			if t, err := time.Parse(time.RFC3339, candidate); err != nil {
+				log.Printf("paddle subscription %s: %s %q is unparseable; using paid period end as grace_until", sub.ID, source, candidate)
+			} else if t.After(time.Now().UTC().AddDate(10, 0, 0)) {
+				log.Printf("paddle subscription %s: %s %s exceeds the 10-year term bound; using paid period end as grace_until", sub.ID, source, candidate)
+			} else {
+				graceUntil = t.UTC().Format(time.RFC3339)
+			}
+		}
 	}
 	return paddleDowngradeSubscriptionLocked(app, subRecord, graceUntil, ev.EventType)
 }

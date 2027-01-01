@@ -21265,3 +21265,38 @@ A focused run passed 1/1. A clean same-filter pair for `commands::updater::tests
 Added `a_configured_server_loads_the_static_identity_only_when_dialling` to `apps/mobile-tauri/src/setup_lan_tests.rs`. With a migrated in-memory database and a valid stored loopback address, the test verifies `read_lan_config` trims the terminal identity, returns the expected server, preserves an unset PSK as unauthenticated, and loads a stable Noise identity only after the dial decision accepts the pass.
 
 The focused test passed 1/1. A clean same-filter pair for `setup_lan::tests` had identical 375-line denominators and 17 versus 18 tests: setup_lan.rs moved from 155/375 (41.33%) to 164/375 (43.73%), closing nine lines. Reports: `/Volumes/External/kasirmu-tmp/pair108-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair108-lan/after.json`.
+
+
+## Round 109 — authentication command lifecycle shims
+
+Added `auth_command_reads_and_session_lifecycle_cover_the_tablet_shims` to `apps/mobile-tauri/src/commands/auth_tests.rs`. The focused test passed and covers the tablet `has_users`, `verify_pin`, and `destroy_session` command paths, including idempotent replay of an already removed session.
+
+A clean git-archive same-filter pair for `commands::auth::tests` passed 32 tests before and 33 after. `auth.rs` moved from 80/117 (68.38%) to 98/117 (83.76%), identical denominators, closing 18 lines. Reports: `/Volumes/External/kasirmu-tmp/pair109-auth/before.json` and `/Volumes/External/kasirmu-tmp/pair109-auth/after.json`.
+
+
+## Round 110 — mobile memory-pressure command wrapper
+
+Added `notify_memory_pressure_command_updates_state_and_clamps` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the registered command through a Tauri MockRuntime, verifies the 255 input is clamped to Android’s maximum level, and confirms the shared sync gate receives it.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 29 tests before and 30 after. `health.rs` moved from 97/164 (59.15%) to 108/164 (65.85%), identical denominators, closing 11 lines. Reports: `/Volumes/External/kasirmu-tmp/pair110-health/before.json` and `/Volumes/External/kasirmu-tmp/pair110-health/after.json`.
+
+
+## Round 111 — mobile storage health command wrapper
+
+Added `get_storage_health_command_reports_the_database_volume` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the command with a MockRuntime and a temporary database path, asserting nonzero capacity, valid available/total ordering, and the 500 MiB threshold.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 30 tests before and 31 after. `health.rs` moved from 108/164 (65.85%) to 116/164 (70.73%), identical denominators, closing 8 lines. Reports: `/Volumes/External/kasirmu-tmp/pair111-storage/before.json` and `/Volumes/External/kasirmu-tmp/pair111-storage/after.json`.
+
+
+## Round 112 — mobile local-IP health command wrapper
+
+Added `get_local_ip_command_returns_a_nonempty_address` to `apps/mobile-tauri/src/commands/health_tests.rs`. The command-level test validates the returned address is nonempty and parses as an IP address.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 31 tests before and 32 after. `health.rs` moved from 116/164 (70.73%) to 122/164 (74.39%), identical denominators, closing 6 lines. Reports: `/Volumes/External/kasirmu-tmp/pair112-ip/before.json` and `/Volumes/External/kasirmu-tmp/pair112-ip/after.json`.
+
+
+## Round 113 — mobile LAN malformed address refusal
+
+Added `malformed_server_address_is_skipped_and_logged_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. The test stores an invalid LAN server address, verifies `read_lan_config` returns no dial configuration, and confirms the malformed-address warning is only marked once across repeated reads.
+
+A clean git-archive same-filter pair for `setup_lan::tests` passed 18 tests before and 19 after. `setup_lan.rs` moved from 164/375 (43.73%) to 165/375 (44.00%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair113-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair113-lan/after.json`.

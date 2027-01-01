@@ -1729,3 +1729,71 @@ fn invisible_only_customer_id_never_plants_or_resolves_a_balance() {
         "Visible"
     );
 }
+
+/// A name built only from characters that render as nothing (zero-width
+/// space, BOM/word joiner, bidi override, braille blank, tag space) is
+/// not whitespace, so the trimmed-empty check alone lets it plant: the
+/// row renders blank in every customer list and search result while
+/// carrying loyalty points and lifetime spend, indistinguishable from
+/// any other blank-rendering customer a cashier might attach a sale or
+/// redemption to. The terminal door already refuses an invisible-only
+/// stored `name`, and this module refuses an invisible-only `id` for
+/// the same balance; the name doors that plant and project that
+/// balance must not be looser. A visible character alongside a format
+/// character stays a real name.
+#[test]
+fn invisible_only_customer_name_never_plants_or_projects_a_balance() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for (index, name) in [
+        "\u{200b}",
+        "\u{feff}\u{2060}",
+        "\u{202e}",
+        "\u{2800}",
+        "\u{e0020}",
+        " \u{200d} ",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("cust-invisible-name-{index}");
+        let mut impostor = make_customer(&id, name);
+        impostor.loyalty_points = 900;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "name"),
+            "expected Validation on name for create {name:?}, got {err:?}"
+        );
+        drop(tx);
+        assert!(repo.get_customer(&id).unwrap().is_none());
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "no invisible-only name may plant a row");
+
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-stored-invisible-name', ?1, 900, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params!["\u{200c}"],
+    )
+    .unwrap();
+    let err = repo.get_customer("cust-stored-invisible-name").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name for stored invisible name, got {err:?}"
+    );
+
+    let visible = make_customer("cust-visible-name", "Sari\u{200d} Dewi");
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &visible).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-visible-name")
+            .unwrap()
+            .unwrap()
+            .name,
+        "Sari\u{200d} Dewi"
+    );
+}

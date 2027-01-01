@@ -235,7 +235,14 @@ async fn emit_security(state: &AppState, kind: &str, detail: &str) {
 /// paths. A stopped or disabled LAN is left alone; a restart
 /// failure leaves LAN down with `last_error` set and returns the
 /// error — never a listener silently serving the old store.
-pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<(), AppError> {
+/// `authorized_store` binds the restart to the store the caller's
+/// gate judged (see `start_lan_and_store`), so a primary that
+/// moved after that gate stops LAN instead of exposing the
+/// foreign branch on the network listener.
+pub(crate) async fn restart_lan_for_served_change(
+    state: &AppState,
+    authorized_store: Option<&str>,
+) -> Result<(), AppError> {
     let running = state
         .local_api_lan
         .lock()
@@ -250,7 +257,9 @@ pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<()
     };
     stop_lan(state, false).await;
     let result = match image_dir_for(state) {
-        Ok(image_dir) => start_lan_and_store(state, image_dir, config, None, None).await,
+        Ok(image_dir) => {
+            start_lan_and_store(state, image_dir, config, None, authorized_store).await
+        }
         Err(e) => Err(e),
     };
     match result {

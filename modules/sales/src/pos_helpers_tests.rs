@@ -1151,3 +1151,47 @@ fn stamp_tender_states_trims_padded_gateway_reference() {
     );
     assert_eq!(splits[1].gateway_status.as_deref(), Some("confirmed"));
 }
+
+#[test]
+fn catalog_unit_price_resolves_padded_sku_and_refuses_unusable_sku() {
+    // Privilege-bypass twin of the padded-identity guards: the
+    // shortfall-retry reconstruction passes the caller's raw SKU
+    // string here to decide whether an off-catalog price needs
+    // SALES_OVERRIDE_PRICE, then builds the cart line through
+    // `Sku::new`, which TRIMS. A padded catalog SKU (" LATTE ")
+    // therefore missed the exact-match catalog lookup, read as a
+    // free-text line exempt from the override privilege, and still
+    // landed in the cart under its canonical spelling -- a cashier
+    // without the privilege could sell a catalog item for one minor
+    // unit by padding its SKU. The lookup must resolve the same
+    // trimmed identity the cart line will carry. A blank or
+    // control-bearing SKU names no line at all (`Sku::new` panics on
+    // it downstream, the F08 shape), so it refuses as Invalid here
+    // instead of reading as free-text.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('latte', 'LATTE', 'Latte', 1500, 'USD', 'retail');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        catalog_unit_price(&store, " LATTE ").unwrap(),
+        Some(Money {
+            minor_units: 1500,
+            currency: usd()
+        }),
+        "a padded catalog SKU must resolve to its catalog price, not free-text"
+    );
+    for bad in ["", "   ", "LAT\u{7}TE"] {
+        assert!(
+            matches!(
+                catalog_unit_price(&store, bad),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "an unusable SKU {bad:?} must refuse, not read as free-text"
+        );
+    }
+    // A genuinely unknown SKU stays free-text.
+    assert_eq!(catalog_unit_price(&store, " SERVICE ").unwrap(), None);
+}

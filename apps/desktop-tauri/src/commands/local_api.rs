@@ -78,24 +78,22 @@ async fn persist(state: &AppState, key: &str, value: &str) -> Result<(), AppErro
 /// (port, secret, served-store connection, served-store path, store id).
 type PreparedStart = (u16, String, Arc<Mutex<Connection>>, PathBuf, String);
 
-/// `authorized_store` is the store a door's branch gate judged:
-/// resolution here re-reads the persisted selection / primary, and
-/// a primary reassignment landing between gate and start (the
-/// locations door takes no lifecycle op lock) must not expose a
-/// branch the gate never judged, so a moved target refuses whole
-/// before the secret is created or the store opened. The resolved
-/// id is captured in the returned tuple, so a later move cannot
-/// change what this start serves.
-async fn prepare(
-    state: &AppState,
-    authorized_store: Option<&str>,
-) -> Result<PreparedStart, AppError> {
+/// `bound_stores` are the stores a door's branch gate judged
+/// (empty = unbound, boot/test starts): resolution here re-reads
+/// the persisted selection / primary, and a primary reassignment
+/// landing between gate and start (the locations door takes no
+/// lifecycle op lock) must not expose a branch the gate never
+/// judged, so a moved target refuses whole before the secret is
+/// created or the store opened. The resolved id is captured in
+/// the returned tuple, so a later move cannot change what this
+/// start serves. A rollback restart binds two stores — the
+/// previous selection, or the persisted target when the restore
+/// itself failed — never a foreign moved primary.
+async fn prepare(state: &AppState, bound_stores: &[&str]) -> Result<PreparedStart, AppError> {
     let (port, secret, store_id) = {
         let db = state.db.lock().await;
         let store_id = local_api::resolve_store_id(&db);
-        if let Some(authorized) = authorized_store
-            && authorized != store_id
-        {
+        if !bound_stores.is_empty() && !bound_stores.contains(&store_id.as_str()) {
             return Err(AppError::PermissionDenied(
                 "the store this start was authorized for is no longer the served store".into(),
             ));
@@ -129,6 +127,17 @@ async fn start_and_store_authorized(
     port: u16,
     authorized_store: Option<&str>,
 ) -> Result<(), AppError> {
+    start_and_store_bound(state, image_dir, port, bound_slice(&authorized_store)).await
+}
+
+/// `start_and_store_authorized` with a multi-store bound (the
+/// rollback restart; see `prepare`).
+async fn start_and_store_bound(
+    state: &AppState,
+    image_dir: PathBuf,
+    port: u16,
+    bound_stores: &[&str],
+) -> Result<(), AppError> {
     // Test-only bind-race injection: fail the next start on an armed
     // port once, so rotation rollback is exercised deterministically
     // (a real squatter would block the rollback bind as well).
@@ -137,7 +146,7 @@ async fn start_and_store_authorized(
         return Err(AppError::Internal("injected start failure".into()));
     }
     let (configured_port, secret, api_db, api_db_path, store_id) =
-        prepare(state, authorized_store).await?;
+        prepare(state, bound_stores).await?;
     // Persisted-port starts (Settings enable, boot auto-start)
     // refuse an inherited collision before binding; explicit-port
     // restarts skip this -- the set-port door already validated its
@@ -170,6 +179,14 @@ async fn start_and_store_authorized(
     Ok(())
 }
 
+/// A single-store bound slice for an optional authorized store.
+fn bound_slice<'a>(authorized_store: &'a Option<&'a str>) -> &'a [&'a str] {
+    match authorized_store {
+        Some(authorized) => std::slice::from_ref(authorized),
+        None => &[],
+    }
+}
+
 /// Stop the running server, returning its port (callers hold the op
 /// lock); `None` when already stopped. The take is scoped to its own
 /// statement: `if let Some(h) = lock.await.take()` would keep the slot
@@ -195,23 +212,39 @@ async fn stop_running(state: &AppState) -> Option<u16> {
 /// serving the persisted state (boot would do the same); leaving it
 /// down would preserve nothing and only kill a working API. No-op
 /// when stopped (the mutation simply persists for the next
-/// enable/boot).
+/// enable/boot). `bound_stores` binds the restart to the store
+/// the caller's gate judged (see `prepare`): a primary that
+/// moved after the gate refuses the restart rather than exposing
+/// the foreign branch. `rollback_bound` binds the rollback
+/// restart the same way — the same store, except a store
+/// switch, whose rollback re-serves the previous selection (or
+/// the persisted target when the restore itself failed) — so a
+/// restore cannot resurrect the server onto a moved primary.
 async fn restart_or_roll_back(
     state: &AppState,
     image_dir: PathBuf,
     port: Option<u16>,
+    bound_stores: &[&str],
+    rollback_bound: &[&str],
     restore: impl std::future::Future<Output = Result<(), AppError>>,
 ) -> Result<LocalApiStatus, AppError> {
     let Some(old_port) = stop_running(state).await else {
         return build_status(state).await;
     };
-    let Err(err) = start_and_store(state, image_dir.clone(), port.unwrap_or(old_port)).await else {
+    let Err(err) = start_and_store_bound(
+        state,
+        image_dir.clone(),
+        port.unwrap_or(old_port),
+        bound_stores,
+    )
+    .await
+    else {
         return build_status(state).await;
     };
     // Restart even when the restore persist fails (see doc above):
     // the restart is unconditional, only its result is combined.
     let restore_result = restore.await;
-    let restarted = start_and_store(state, image_dir, old_port).await;
+    let restarted = start_and_store_bound(state, image_dir, old_port, rollback_bound).await;
     let restored = restore_result.and(restarted);
     Err(match restored {
         Ok(()) => err,
@@ -326,14 +359,23 @@ async fn run_set_port(
     port: u16,
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
-    run_set_port_locked(state, image_dir, port).await
+    run_set_port_locked(state, image_dir, port, None).await
 }
 
 /// `run_set_port` body for callers already holding the op lock.
+/// `authorized_store` is the store the door's branch gate judged:
+/// a running change restarts the server onto the re-resolved
+/// served store, so a primary reassignment landing between gate
+/// and act (the locations door takes no op lock) must refuse
+/// whole rather than exposing a branch the gate never judged.
+/// The preflight below is that refusal point — before the port
+/// persists or the working server stops. A stopped or no-change
+/// save starts nothing and needs no binding.
 async fn run_set_port_locked(
     state: &AppState,
     image_dir: PathBuf,
     port: u16,
+    authorized_store: Option<&str>,
 ) -> Result<LocalApiStatus, AppError> {
     if !(1024..=65535).contains(&port) {
         return Err(AppError::Invalid(
@@ -374,7 +416,7 @@ async fn run_set_port_locked(
     // preflight: it only persists for the next enable/boot and must
     // stay available while the served store is broken.
     if serving.is_some() {
-        prepare(state, None).await?;
+        prepare(state, bound_slice(&authorized_store)).await?;
     }
 
     let previous = {
@@ -386,9 +428,14 @@ async fn run_set_port_locked(
 
     // Restart if running so the new port takes effect immediately;
     // a taken new port rolls back to the previous port + old server.
-    restart_or_roll_back(state, image_dir, Some(port), async {
-        persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await
-    })
+    restart_or_roll_back(
+        state,
+        image_dir,
+        Some(port),
+        bound_slice(&authorized_store),
+        bound_slice(&authorized_store),
+        async { persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await },
+    )
     .await
 }
 
@@ -414,6 +461,7 @@ async fn restart_lan_after_served_change(
     state: &AppState,
     change: &str,
     already_serving: Option<&str>,
+    authorized_store: Option<&str>,
 ) -> Result<(), AppError> {
     if let Some(target) = already_serving {
         let serving = state.local_api_lan.lock().await;
@@ -421,7 +469,7 @@ async fn restart_lan_after_served_change(
             return Ok(());
         }
     }
-    crate::commands::local_api_lan::restart_lan_for_served_change(state)
+    crate::commands::local_api_lan::restart_lan_for_served_change(state, authorized_store)
         .await
         .map_err(|err| lan_restart_failure(change, err))
 }
@@ -433,14 +481,31 @@ async fn run_rotate_secret(
     image_dir: PathBuf,
 ) -> Result<LocalApiRotateResult, AppError> {
     let _op = state.local_api_op.lock().await;
-    run_rotate_secret_locked(state, image_dir).await
+    run_rotate_secret_locked(state, image_dir, None).await
 }
 
 /// `run_rotate_secret` body for callers already holding the op lock.
+/// `authorized_store` is the store the door's branch gate judged:
+/// rotation revokes every named key and restarts both listeners
+/// onto the re-resolved served store, so a primary reassignment
+/// landing between gate and act (the locations door takes no
+/// lifecycle op lock) must refuse whole, before the secret or any
+/// key is touched, rather than credentialing a branch the gate
+/// never judged. The restarts below are additionally bound to it,
+/// covering a move landing during the rotation itself.
 async fn run_rotate_secret_locked(
     state: &AppState,
     image_dir: PathBuf,
+    authorized_store: Option<&str>,
 ) -> Result<LocalApiRotateResult, AppError> {
+    if let Some(authorized) = authorized_store {
+        let db = state.db.lock().await;
+        if local_api::resolve_store_id(&db) != authorized {
+            return Err(AppError::PermissionDenied(
+                "the store this rotation was authorized for is no longer the served store".into(),
+            ));
+        }
+    }
     // Validate before mutating (same shape as the store switch): when
     // the server is running, rotation restarts it, so first prove the
     // restart inputs still resolve — persisted port readable, served
@@ -454,7 +519,7 @@ async fn run_rotate_secret_locked(
     // LAN restart below stop LAN (surfacing the error) if it cannot
     // come back up on the new secret.
     if state.local_api.lock().await.is_some() {
-        prepare(state, None).await?;
+        prepare(state, bound_slice(&authorized_store)).await?;
     }
 
     let (old_secret, revoked_api_keys) = {
@@ -471,23 +536,30 @@ async fn run_rotate_secret_locked(
     // Running server still holds the OLD secret in its AppState —
     // restart it so the new key takes effect immediately; a restart
     // failure restores the old secret + old server.
-    let status = restart_or_roll_back(state, image_dir, None, async {
-        // The secret rolls back; the key revocations do not. Rotation
-        // is the compromise-recovery act — resurrecting keys the
-        // operator just killed because a bind raced would undo the
-        // point of rotating. Re-minting is the remedy, and the count
-        // is logged so the operator can tell what died.
-        tracing::warn!(revoked_api_keys, "rolled back; keys stay revoked");
-        let db = state.db.lock().await;
-        kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
-            .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
-    })
+    let status = restart_or_roll_back(
+        state,
+        image_dir,
+        None,
+        bound_slice(&authorized_store),
+        bound_slice(&authorized_store),
+        async {
+            // The secret rolls back; the key revocations do not. Rotation
+            // is the compromise-recovery act — resurrecting keys the
+            // operator just killed because a bind raced would undo the
+            // point of rotating. Re-minting is the remedy, and the count
+            // is logged so the operator can tell what died.
+            tracing::warn!(revoked_api_keys, "rolled back; keys stay revoked");
+            let db = state.db.lock().await;
+            kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
+                .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
+        },
+    )
     .await?;
     // LAN holds the old secret in its serve state too, independent
     // of loopback: restart it onto the new secret (no-op when LAN
     // is stopped). On failure the rotation stands and LAN is
     // stopped — never silently serving the rotated-away secret.
-    restart_lan_after_served_change(state, "secret rotation", None).await?;
+    restart_lan_after_served_change(state, "secret rotation", None, authorized_store).await?;
     Ok(LocalApiRotateResult {
         status,
         revoked_api_keys: u32::try_from(revoked_api_keys).unwrap_or(u32::MAX),
@@ -524,8 +596,14 @@ async fn run_set_store_locked(
     authorized_target: Option<&str>,
 ) -> Result<LocalApiStatus, AppError> {
     let store_id = store_id.trim();
-    let (target, previous) = {
+    let (target, previous, previous_resolved) = {
         let db = state.db.lock().await;
+        // The store a rollback restart must re-serve, resolved
+        // before the switch persists: the raw previous selection
+        // may be empty (primary-following), and a primary move
+        // during the switch must not let the rollback resurrect
+        // the server onto the foreign branch.
+        let previous_resolved = local_api::resolve_store_id(&db);
         // Exact previous selection (empty/absent = primary) so a
         // rollback restores it verbatim, not an assumed primary.
         let previous = kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE)
@@ -539,7 +617,7 @@ async fn run_set_store_locked(
         } else {
             return Err(AppError::Invalid(format!("unknown store: {store_id}")));
         };
-        (target, previous)
+        (target, previous, previous_resolved)
     };
     if let Some(authorized) = authorized_target
         && authorized != target
@@ -562,7 +640,8 @@ async fn run_set_store_locked(
         // still serves the old store: move it (skipped when LAN
         // already serves the target, so a true no-change save
         // drops neither listener's clients).
-        restart_lan_after_served_change(state, "store switch", Some(&target)).await?;
+        restart_lan_after_served_change(state, "store switch", Some(&target), Some(&target))
+            .await?;
         return build_status(state).await;
     }
     // Validate before mutating: a registered store whose database
@@ -579,11 +658,21 @@ async fn run_set_store_locked(
     // retrying the new store while the port is dead. LAN is only
     // restarted after the switch stands: a rolled-back switch
     // leaves LAN serving the restored store, which is correct.
-    let status = restart_or_roll_back(state, image_dir, None, async {
-        persist(state, local_api::SETTINGS_STORE, &previous).await
-    })
+    // Both restarts bound: the forward restart must serve the
+    // judged target even if the primary moved after the check
+    // above (empty reset), and the rollback must re-serve the
+    // previous selection as resolved before the switch — or the
+    // persisted target when the restore itself failed.
+    let status = restart_or_roll_back(
+        state,
+        image_dir,
+        None,
+        &[&target],
+        &[&previous_resolved, &target],
+        async { persist(state, local_api::SETTINGS_STORE, &previous).await },
+    )
     .await?;
-    restart_lan_after_served_change(state, "store switch", Some(&target)).await?;
+    restart_lan_after_served_change(state, "store switch", Some(&target), Some(&target)).await?;
     Ok(status)
 }
 
@@ -690,8 +779,9 @@ async fn set_port_door(
 ) -> Result<LocalApiStatus, AppError> {
     // Gate inside the op lock, as in set_enabled_door.
     let _op = state.local_api_op.lock().await;
-    require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
-    run_set_port_locked(state, image_dir()?, port).await
+    let authorized =
+        require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
+    run_set_port_locked(state, image_dir()?, port, Some(&authorized)).await
 }
 
 /// Branch-scope gate for a store target under `permission`; returns
@@ -854,8 +944,9 @@ async fn rotate_secret_door(
 ) -> Result<LocalApiRotateResult, AppError> {
     // Gate inside the op lock, as in set_enabled_door.
     let _op = state.local_api_op.lock().await;
-    require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
-    run_rotate_secret_locked(state, image_dir()?).await
+    let authorized =
+        require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
+    run_rotate_secret_locked(state, image_dir()?, Some(&authorized)).await
 }
 
 /// Mint a long-lived API token signed with the per-install secret.

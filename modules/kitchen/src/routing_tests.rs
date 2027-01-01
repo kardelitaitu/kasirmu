@@ -553,3 +553,108 @@ fn stored_contradictory_equal_rank_rules_refuse_at_resolve_instead_of_coin_flip(
         "stored contradictory category rules at top rank must refuse: {err:?}"
     );
 }
+
+#[test]
+fn stored_inexact_rule_identities_refuse_at_resolve_instead_of_misrouting() {
+    // The save door refuses padded matcher/station spellings, but a
+    // rule stored before that gate (or written by another path) is
+    // still admitted by the list projection. At resolve a padded
+    // matcher (" BURGER") never matches verbatim, so the line
+    // silently falls back to the zone default and the station the
+    // operator named never sees the paid ticket; a padded station
+    // ("bar ") matches no device, so the unclaimed-station catch-all
+    // broadcasts the ticket to every display instead. Resolution
+    // must refuse by field when the inexact spelling bears on this
+    // order; an unrelated or inactive padded rule, and a
+    // lower-ranked one that cannot win the line, stay legitimate.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let insert = |id: &str, priority: i64, kind: &str, value: &str, station: &str, active: i64| {
+        conn.execute(
+            "INSERT INTO kds_routing_rules \
+             (id, restaurant_pos_id, priority, matcher_kind, matcher_value, \
+              target_station, is_active, created_at, updated_at) \
+             VALUES (?1, 'pos-main', ?2, ?3, ?4, ?5, ?6, \
+                     '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+            rusqlite::params![id, priority, kind, value, station, active],
+        )
+        .unwrap();
+    };
+
+    insert("rule-cocktail-padded", 1, "sku", " COCKTAIL", "bar", 1);
+    insert("rule-burger-padded", 1, "sku", " BURGER", "bar", 0);
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "unrelated and inactive padded rules do not block this order"
+    );
+
+    conn.execute(
+        "UPDATE kds_routing_rules SET is_active = 1 WHERE id = 'rule-burger-padded'",
+        [],
+    )
+    .unwrap();
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "matcher_value",
+                ..
+            }
+        ),
+        "stored padded matcher that would match a line must refuse by field: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE kds_routing_rules SET matcher_value = 'BURGER' WHERE id = 'rule-burger-padded'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar.clone()],
+        "the corrected stored rule routes to its station"
+    );
+
+    conn.execute(
+        "UPDATE kds_routing_rules SET target_station = 'bar ' WHERE id = 'rule-burger-padded'",
+        [],
+    )
+    .unwrap();
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "target_station",
+                ..
+            }
+        ),
+        "stored padded station on the winning rule must refuse by field: {err:?}"
+    );
+
+    insert("rule-burger-grill-top", 0, "sku", "BURGER", "grill", 1);
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "a lower-ranked padded station cannot win the line, so it does not refuse"
+    );
+
+    conn.execute(
+        "UPDATE kds_routing_rules SET is_active = 0 WHERE id IN ('rule-burger-grill-top', 'rule-burger-padded')",
+        [],
+    )
+    .unwrap();
+    insert("rule-cat-padded", 1, "category", " cat-food", "bar", 1);
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "matcher_value",
+                ..
+            }
+        ),
+        "stored padded category matcher that would match a line must refuse: {err:?}"
+    );
+}

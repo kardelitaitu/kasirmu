@@ -99,8 +99,15 @@ export function matchesTableBill(
   // unspaced hyphen belongs to the identifier (A-1, 2-1), so the shorter
   // name (A, 2) must not claim that table's bill. A spaced dash
   // ("Table 2 - Budi") still passes, because the space comes first.
+  // The same holds for a bare digit-bearing token after a space: custom
+  // names are multi-word (VIP 1, Booth B1), and every producer separates
+  // a customer/reservation suffix with a parenthesis, a spaced dash, a
+  // middle dot, or a bracket tag ("[+T5]") -- never a bare digit-bearing
+  // token. So "Table VIP 1 (Ana)" is VIP 1's bill, not VIP's; the second
+  // lookahead refuses that longer identifier while letting every
+  // producer separator through.
   const pattern = new RegExp(
-    `^\\s*(?:(?:table|meja)[\\s:-]+)?(?:${escapedTable}|${escapedBare})(?![\\w-])`,
+    `^\\s*(?:(?:table|meja)[\\s:-]+)?(?:${escapedTable}|${escapedBare})(?![\\w-])(?!\\s+[^\\s[\u00b7(\u2013-]*\\d)`,
     'i',
   );
 

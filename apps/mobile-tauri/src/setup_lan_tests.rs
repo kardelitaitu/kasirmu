@@ -160,6 +160,48 @@ async fn a_configured_server_loads_the_static_identity_only_when_dialling() {
     assert!(!config_logged && !malformed_logged && !psk_logged && !identity_logged);
 }
 
+#[tokio::test]
+async fn malformed_server_address_is_skipped_and_logged_once() {
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db()));
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "not-a-host-port")
+            .expect("store malformed address");
+    }
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("tablet-1".to_string())));
+    let (mut psk_logged, mut config_logged, mut malformed_logged, mut identity_logged) =
+        (false, false, false, false);
+
+    let first = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await;
+    assert!(
+        first.is_none(),
+        "a malformed address must not produce a dial config"
+    );
+    assert!(
+        malformed_logged,
+        "the malformed address must be logged once"
+    );
+
+    let second = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await;
+    assert!(second.is_none());
+}
+
 #[test]
 fn configure_with_managed_state_starts_the_lan_daemons() {
     let state = AppState::for_test();

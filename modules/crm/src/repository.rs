@@ -129,8 +129,8 @@ fn stored_balance(
     }
 }
 
-/// Whether a customer id is effectively blank: built only from
-/// characters that render as nothing.
+/// Whether a customer identity (id or display name) is effectively
+/// blank: built only from characters that render as nothing.
 ///
 /// `foundation::validate_identity_exact` refuses blank, padded and
 /// control-bearing ids, but format characters are neither whitespace
@@ -259,6 +259,22 @@ impl<'a> CrmRepository<'a> {
                     return Err(CrmError::validation(
                         "name",
                         format!("customer {customer_id} carries a blank stored name"),
+                    ));
+                }
+                // An invisible-only name is the same blank identity
+                // with a spelling the trim cannot see: it renders as
+                // nothing beside the balances below, indistinguishable
+                // from every other blank-rendering customer, exactly
+                // as an invisible-only id does above. The terminal
+                // door refuses an invisible-only stored name the same
+                // way; a visible character alongside format characters
+                // stays a real name.
+                if is_blank_customer_identity(name) {
+                    return Err(CrmError::validation(
+                        "name",
+                        format!(
+                            "customer {customer_id} carries a stored name of only invisible characters"
+                        ),
                     ));
                 }
                 if name.chars().count() > 255 {
@@ -395,6 +411,15 @@ impl<'a> CrmRepository<'a> {
             return Err(CrmError::validation(
                 "name",
                 "customer name must not be empty",
+            ));
+        }
+        // An invisible-only name plants the blank-rendering identity
+        // the read door refuses above: a balance-bearing customer no
+        // list or search result can tell from another blank row.
+        if is_blank_customer_identity(name) {
+            return Err(CrmError::validation(
+                "name",
+                "customer name must not contain only invisible characters",
             ));
         }
         if name.chars().count() > 255 {

@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answers any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier certificate changed class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable header host http identity images invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused refuses register reports required retry retur revoked router row sales scope scripts secret send served settings signature signed sinkronisasi sku src start still stok store stored tenant toko topology type unknown until updated v1 v7 validation view window writes",
+   "keywords": "above address against amplop answers any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier certificate changed class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable header host http identity images invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair panel payment pem pembayaran penjualan permissions ping plan port pos post produk rate rates receiver reference refund refused refuses register reports required retry retur revision revoked router row sales scope scripts secret send served settings signature signed sinkronisasi sku src start still stok store stored tenant toko topology type unknown until updated v1 v7 validation view window writes",
    "audited": "2026-12-09"
   },
   {
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta src status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta src status still stock stok store stored table tablet tenant ticket token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -2965,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 395,
+   "lines": 406,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any bindings bytes call cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak path pos rather read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any bindings bytes call cannot cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak path pos rather read refused refuses scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21268,
+   "lines": 21303,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16914,7 +16914,12 @@
     "Round 554 — mobile LAN configure on a migrated state",
     "Round 555 — cached image verification fail-closed paths",
     "Round 107 — updater rejects untrusted verified APK records",
-    "Round 108 — exercise the configured LAN read path"
+    "Round 108 — exercise the configured LAN read path",
+    "Round 109 — authentication command lifecycle shims",
+    "Round 110 — mobile memory-pressure command wrapper",
+    "Round 111 — mobile storage health command wrapper",
+    "Round 112 — mobile local-IP health command wrapper",
+    "Round 113 — mobile LAN malformed address refusal"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },

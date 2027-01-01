@@ -419,28 +419,40 @@ pub(crate) fn install_deadline_guards(
         ("os", "time"),
     ];
     // Every `math` function coerces string arguments through the
-    // same C parser, so the whole library rides the guard.
+    // same C parser, so the whole library rides the guard --
+    // including the compat functions this Lua build exposes
+    // (`atan2`, `cosh`, `frexp`, `ldexp`, `log10`, `pow`,
+    // `sinh`, `tanh`), which a census of the sandbox `math`
+    // table found reachable but missing from this list.
     doors.extend(
         [
             "abs",
             "acos",
             "asin",
             "atan",
+            "atan2",
             "ceil",
             "cos",
+            "cosh",
             "deg",
             "exp",
             "floor",
             "fmod",
+            "frexp",
+            "ldexp",
             "log",
+            "log10",
             "max",
             "min",
             "modf",
+            "pow",
             "rad",
             "random",
             "sin",
+            "sinh",
             "sqrt",
             "tan",
+            "tanh",
             "tointeger",
             "type",
             "ult",

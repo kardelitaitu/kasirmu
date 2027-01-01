@@ -22,6 +22,8 @@ plugin manager the same way as the `oz` bindings).
 
 `calc_line_tax` verdicts are consumed per SKU, so duplicate entries for one SKU must agree: if two cart lines with the same SKU return different `rate_bps` or `is_inclusive` values, tax computation refuses the sale with a validation error naming the SKU rather than silently taxing every same-SKU line at the first verdict. Identical duplicates — the normal duplicate-SKU cart shape — are accepted.
 
+`validate_order` must return a **plain** table of error strings (empty means valid). A return carrying a metatable — a `__pairs`/`__index` proxy, or even raw entries behind an empty metatable — refuses checkout with `validate_order must return a plain table of error strings, got a table with a metatable`, because the host reads raw entries and cannot honestly see errors a metamethod would yield. Copy proxy results into a plain array before returning.
+
 Example scripts live in `<repo-root>/scripts/examples/` — at the **repository root**, not beside this
 crate (seven of them: `discount_bulk.lua`, `tax_overrides.lua`,
 `validate_order.lua`, `buy_x_get_y.lua`, `happy_hour.lua`, `loyalty_bonus.lua`, `min_order.lua`), plus a

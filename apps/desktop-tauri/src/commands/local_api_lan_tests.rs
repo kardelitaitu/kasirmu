@@ -787,7 +787,7 @@ async fn a_refused_rotation_restores_the_listener_and_keeps_the_certificate() {
 async fn restart_is_a_noop_when_lan_is_stopped() {
     let (app, _scratch) = lan_app().await;
     let state = app.state::<crate::state::AppState>();
-    restart_lan_for_served_change(&state).await.unwrap();
+    restart_lan_for_served_change(&state, None).await.unwrap();
     let status = status_door(&state, "editor-token").await.unwrap();
     assert!(!status.running, "{status:?}");
     assert!(status.last_error.is_none(), "{status:?}");
@@ -822,7 +822,7 @@ async fn restart_puts_the_listener_back_on_the_same_bind() {
 
     {
         let _op = state.local_api_op.lock().await;
-        restart_lan_for_served_change(&state).await.unwrap();
+        restart_lan_for_served_change(&state, None).await.unwrap();
     }
     let status = status_door(&state, "editor-token").await.unwrap();
     assert!(
@@ -874,7 +874,9 @@ async fn a_failed_restart_leaves_lan_down_and_records_the_reason() {
 
     let err = {
         let _op = state.local_api_op.lock().await;
-        restart_lan_for_served_change(&state).await.unwrap_err()
+        restart_lan_for_served_change(&state, None)
+            .await
+            .unwrap_err()
     };
     assert!(err.to_string().contains("local_api.secret"), "{err}");
     let status = status_door(&state, "editor-token").await.unwrap();

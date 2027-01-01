@@ -241,6 +241,49 @@ fn memory_pressure_level_is_clamped_to_the_android_maximum() {
 }
 
 #[tokio::test]
+async fn notify_memory_pressure_command_updates_state_and_clamps() {
+    let state = crate::state::AppState::for_test();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    notify_memory_pressure(255, app.state()).await.unwrap();
+    assert_eq!(
+        app.state::<crate::state::AppState>()
+            .sync_daemon
+            .memory_pressure_gate()
+            .effective_level(),
+        80
+    );
+}
+
+#[tokio::test]
+async fn get_storage_health_command_reports_the_database_volume() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut state = crate::state::AppState::for_test();
+    state.db_path = temp.path().join("kasir.db");
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let result = get_storage_health(app.state()).await.unwrap();
+    assert!(result.total_bytes > 0);
+    assert!(result.available_bytes <= result.total_bytes);
+    assert_eq!(result.threshold_bytes, 500 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn get_local_ip_command_returns_a_nonempty_address() {
+    let address = get_local_ip().await.unwrap();
+    assert!(!address.trim().is_empty());
+    assert!(
+        address.parse::<std::net::IpAddr>().is_ok(),
+        "invalid IP: {address}"
+    );
+}
+
+#[tokio::test]
 async fn notify_memory_pressure_updates_state() {
     // The door reports onto the sync daemon's shared gate — the one
     // signal the run loop reads. Below the threshold (40) sync keeps
