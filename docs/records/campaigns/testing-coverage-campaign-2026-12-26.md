@@ -20882,3 +20882,31 @@ The `#[path]` sibling rule makes the port mechanical: the block goes in a nested
 `mod doors` that imports `crate::commands::<module>::*` (a ported block cannot
 reuse the file's `use super::*;`), and a fixture whose mock app outlives the
 TemporaryDirectory needs the kept path, not the live guard.
+
+### Round 454 — tablet settings doors cross the command boundary
+
+The long tablet `settings_tests.rs` suite already covered DTOs and private bridge
+funnels, but none of the registered settings commands. A same-filter probe
+gave `apps/mobile-tauri/src/commands/settings.rs` **201/274 = 73.36%** before
+and **254/274 = 92.70%** after, with zero test failures. The new focused suite
+went from 66 to 71 matching tests; the final commit is `765cda4a1`.
+
+The cases cover receipt settings read/write and both permission gates, store
+settings read/write and refusal persistence, gateway status projection from
+stored credentials (including whitespace-only values), generic setting write/read
+with missing-key and ghost-token arms, and deployment info with the settings read
+gate. The owner session uses `role-owner`; the staff session is deliberately
+limited to the seeded sales permissions, so the refusal paths prove the command
+gate rather than only the bridge body.
+
+One product finding was pinned instead of silently corrected: `StoreSettingsDto`
+has `thousands_separator`, and the read projection returns the stored session-store
+value, but `run_set_store_settings` does not write that field. A write of `Some("dot")`
+therefore reads back the default `Some("comma")`; writing the key directly in the
+session store changes the projection to `Some("dot")`. The test documents this
+current behavior so a future product fix has a precise assertion to update.
+
+The remaining 20 dark lines are command decorators and thin signature/continuation
+lines (`settings.rs`:77, 92, 130, 158, 171, 185, 198, 212, 228, 242, 255, 271,
+288, 319, 333, 349, 365, 379, 397, 415); the command bodies and gates are now
+exercised.
