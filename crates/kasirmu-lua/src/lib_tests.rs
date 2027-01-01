@@ -4738,3 +4738,58 @@ fn mutation_pin_lines_table_qty_and_price_are_floats() {
     assert_eq!(lua.apply_discount(&lines).unwrap().unwrap().percent, 10);
     assert!(lua.validate_order(&lines, 1000, "USD").unwrap().is_empty());
 }
+
+/// A plugin-raised error string is plugin-controlled data crossing
+/// into Rust: the bridge caps retained callback errors at 4 KiB and
+/// `validate_order` lists at 64 KiB, but the load/hook doors copied
+/// the whole mlua error (up to the 10 MiB VM cap) into
+/// `LuaError::Script`, so one buggy/hostile plugin could make every
+/// checkout/load allocate, log, and surface a multi-MiB string.
+/// Both doors must bound the retained message (4 KiB + marker, as
+/// the bridge) without panicking on a multibyte boundary.
+#[test]
+fn huge_plugin_error_strings_are_bounded_at_load_and_hook_doors() {
+    let lua = runtime();
+    let load_err = lua
+        .load_str("error(string.rep('x', 100000))")
+        .expect_err("huge load error must still be an error");
+    assert!(matches!(load_err, LuaError::Script(_)));
+    let load_msg = load_err.to_string();
+    assert!(
+        load_msg.len() <= 4096 + 64,
+        "load error must be bounded, got {} bytes",
+        load_msg.len()
+    );
+    assert!(
+        load_msg.contains("[truncated]"),
+        "truncation must be marked"
+    );
+
+    lua.load_str("function validate_order() error(string.rep('y', 100000)) end")
+        .unwrap();
+    let hook_err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("huge hook error must still be an error");
+    assert!(matches!(hook_err, LuaError::Script(_)));
+    let hook_msg = hook_err.to_string();
+    assert!(
+        hook_msg.len() <= 4096 + 64,
+        "hook error must be bounded, got {} bytes",
+        hook_msg.len()
+    );
+    assert!(
+        hook_msg.contains("[truncated]"),
+        "truncation must be marked"
+    );
+
+    // Multibyte content straddling the cap: truncation must land on
+    // a char boundary, not panic or lossy-replace.
+    let lua = runtime();
+    let err = lua
+        .load_str("error(string.rep('\u{00e9}', 50000))")
+        .expect_err("huge multibyte load error must still be an error");
+    let msg = err.to_string();
+    assert!(msg.len() <= 4096 + 64, "got {} bytes", msg.len());
+    assert!(msg.contains("[truncated]"), "truncation must be marked");
+    assert!(!msg.contains('\u{fffd}'), "no lossy replacement chars");
+}
