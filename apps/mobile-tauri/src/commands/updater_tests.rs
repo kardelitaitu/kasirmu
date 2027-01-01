@@ -3125,6 +3125,30 @@ fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
 // name+digest pair and launch refuses anything that does not still
 // match it, before the backup or markers move.
 
+#[test]
+fn record_verified_apk_rejects_an_untrusted_name_or_digest() {
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    for (name, digest) in [
+        ("other-app.apk", "a".repeat(64)),
+        ("kasirmu-0.0.42.apk", "not-a-sha".to_string()),
+    ] {
+        let error = record_verified_apk(&conn, name, &digest)
+            .expect_err("only a managed name and a hexadecimal digest may be recorded");
+        assert!(
+            error
+                .to_string()
+                .contains("Refusing to record an unverified APK"),
+            "got: {error}"
+        );
+        assert!(
+            verified_apk_record(&conn).is_none(),
+            "a rejected record must not leave a launch voucher behind"
+        );
+    }
+}
+
 #[tokio::test]
 async fn launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest() {
     let root = tempfile::tempdir().expect("temp dir");
