@@ -2270,6 +2270,61 @@ async fn rotate_secret_refuses_when_primary_moves_after_gate() {
     );
 }
 
+/// Minting is gated on the served store, but the token carries no
+/// store binding: it credentials whichever store the API serves
+/// when presented, including after a restart onto a reassigned
+/// primary. A primary reassignment landing between gate and mint
+/// (the locations door takes no lifecycle op lock, so the op lock
+/// the mint door holds cannot stop it) must not let a
+/// branch-scoped editor walk away with a full-access token gated
+/// on their own branch that now credentials the foreign branch —
+/// the rotate-secret twin. The mint door has no image-dir closure
+/// to flip the primary in the gate-to-act gap, so the flip lands
+/// before the act helper runs, carrying the gate's store-1 verdict
+/// exactly as the door would pass it.
+#[tokio::test]
+async fn mint_token_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so a mint gated on store-1 is legitimate.
+    let minted = run_mint_token_locked(&state, "own", Some(1), None, Some("store-1"))
+        .await
+        .unwrap();
+    assert!(!minted.token.is_empty());
+    let secret_after_control = door_snapshot(&state).await.3;
+
+    // Same mint, but the primary moved to store-b after the gate
+    // judged store-1: issuance must refuse whole.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let result = run_mint_token_locked(&state, "foreign", Some(1), None, Some("store-1")).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "mint gated on store-1 issued a token credentialing the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.3,
+        secret_after_control,
+        "a refused mint must not touch the secret"
+    );
+    // A mint whose gate judged the store now served still issues:
+    // the refusal is the moved primary, not a broken mint.
+    run_mint_token_locked(&state, "current", Some(1), None, Some("store-b"))
+        .await
+        .unwrap();
+}
+
 /// A running port change restarts the server, and the restart
 /// re-resolves the served store: a primary reassignment landing
 /// between gate and act (the locations door takes no lifecycle op
