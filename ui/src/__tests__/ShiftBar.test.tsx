@@ -478,6 +478,33 @@ it('shows start form when no active shift exists', async () => {
     expect(mockStartShift).not.toHaveBeenCalled();
   });
 
+  it('starts nothing after switching to a store with no active locations', async () => {
+    const result = renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+    // Store A loads and its first location becomes the picker's selection.
+    await waitFor(() => {
+      expect(screen.getByRole('option', { name: /Main Warehouse/ })).toBeTruthy();
+    });
+
+    // Store B has locations, but every one is inactive, so its picker is
+    // empty. The selection from store A must not survive invisibly behind
+    // that empty picker: submitting would otherwise ask the backend to open
+    // a shift at a location belonging to the store the cashier just left,
+    // and the operator would get an opaque refusal for a form that showed
+    // no location at all.
+    mockLocations.mockResolvedValueOnce([
+      { id: 'loc-b-old', name: 'Store B Closed Warehouse', type: 'warehouse', description: '', is_active: false, created_at: '', updated_at: '' },
+    ]);
+    wsState.sessionToken = 'mock-session-token-2';
+    await act(async () => { rerenderWithProviders(result, <ShiftBar />, inventoryFtl); });
+    await waitFor(() => {
+      expect(screen.queryByRole('option', { name: /Main Warehouse/ })).toBeNull();
+    });
+    expect(screen.queryByRole('option', { name: /Store B Closed Warehouse/ })).toBeNull();
+
+    await act(async () => { fireEvent.submit(screen.getByText('Start Shift').closest('form')!); });
+    expect(mockStartShift).not.toHaveBeenCalled();
+  });
+
   it('reports a refused location read and a refused active-shift read separately', async () => {
     mockLocations.mockRejectedValue(new Error('db is locked'));
     mockGetActiveShift.mockRejectedValue(new Error('db is locked'));
