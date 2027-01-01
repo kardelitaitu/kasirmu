@@ -227,8 +227,9 @@ impl SyncQueue {
     /// If a pending item for the SAME tenant with the same `action`
     /// and a semantically identical `payload` already exists, returns
     /// `Ok(None)` — no duplicate is created. Identity is semantic,
-    /// not bytewise: key order, whitespace and unicode escapes are
-    /// serialisation, not meaning, so a retry that rebuilds the
+    /// not bytewise: key order, whitespace, unicode escapes and
+    /// integral-float spelling (`10.0` for `10`) are serialisation,
+    /// not meaning, so a retry that rebuilds the
     /// payload still dedups. The tenant scope is load-bearing in
     /// both directions: another tenant's pending row must never
     /// suppress this tenant's effect, and this tenant's row must
@@ -265,15 +266,18 @@ impl SyncQueue {
             return Ok(None);
         }
         // Semantic fallback: a pending row for this action + tenant
-        // whose payload canonicalises to the same bytes is the same
-        // effect however it was serialised. Comparing parsed Values
-        // was not enough: serde_json keeps `10` and `10.0` distinct,
-        // so a legacy/relayed row carrying the float spelling missed
-        // the dedup and the same stock effect queued twice. The
-        // canonical form is the identity every other door already
-        // uses (key order, escapes and integral-float spelling all
-        // fold, exactness-checked). Unparseable or non-object legacy
-        // rows cannot be this effect and are skipped, not matched.
+        // with the same canonical payload identity is the same effect
+        // however it was serialised. The identity must come from
+        // `canonical_payload_identity`, not from the core door's
+        // canonical bytes above: those sort keys and fold escapes
+        // but write numbers verbatim, so `10` and a legacy/relayed
+        // row's `10.0` stayed distinct and the same stock effect
+        // queued twice. The envelope canonical form folds integral
+        // floats exactness-checked — the same identity the applier
+        // walk, the ADR-78 effect key and the conflict merge already
+        // dedupe on. Unparseable or non-object legacy rows cannot be
+        // this effect and are skipped, not matched.
+        let wanted = appliers_envelope::canonical_payload_identity(&canonical);
         let mut stmt = conn.prepare(
             "SELECT payload FROM offline_queue \
              WHERE status = 'pending' AND action = ?1 AND tenant_id = ?2",
@@ -282,7 +286,9 @@ impl SyncQueue {
             row.get::<_, String>(0)
         })?;
         for row in rows {
-            if validate_offline_enqueue(action, &row?).is_ok_and(|c| c == canonical) {
+            if appliers_envelope::canonical_payload_identity(&row?)
+                .is_some_and(|identity| wanted.as_deref() == Some(identity.as_str()))
+            {
                 return Ok(None);
             }
         }
