@@ -112,8 +112,8 @@ fn canonical_effective_date(raw: &str) -> Result<String, CurrencyError> {
 /// current conversion in a currency that does not exist, which
 /// the write doors refuse to create. The denominating currencies
 /// must also exist and be usable themselves: a stored rate into a
-/// currency row `list_currencies` hides (exponent outside 0..=3,
-/// type-corrupt fields) or into no currency row at all converts
+/// currency row `list_currencies` hides (exponent not canonical
+/// for its code, type-corrupt fields) or into no currency row at all converts
 /// at an exponent that mis-scales the amount, and the write doors
 /// refuse to create it for exactly that reason -- the reads must
 /// not offer what the writes refuse.
@@ -153,10 +153,16 @@ fn usable_stored_rate(alias: &str) -> String {
 /// in the currency -- listing a `9` mis-scales money by orders of
 /// magnitude, and projecting a negative or TEXT/REAL exponent into
 /// `u32` turned the whole list into a Db error hiding the valid
-/// currencies beside it. ISO-4217 exponents run 0..=3 (see
-/// `foundation::money::Currency::minor_unit_exponent`), and a
-/// non-canonical code (`usd`, `ZZ`) names no currency a converter
-/// can match. BLOB name/symbol rows are likewise unusable. The list
+/// currencies beside it. An in-range exponent is not enough either:
+/// every converter derives the exponent from the code itself
+/// (`foundation::money::Currency::minor_unit_exponent`, mirrored by
+/// the UI), so a stored IDR at 2, KRW at 3, OMR at 2, or GBP at 0
+/// disagrees with the scale amounts are actually converted at by
+/// 10x-1000x -- the row is usable only at its code's canonical
+/// exponent (0 for IDR/JPY/KRW/VND/CLP/ISK/HUF, 3 for
+/// KWD/OMR/BHD/JOD/TND, 2 otherwise). A non-canonical code (`usd`,
+/// `ZZ`) names no currency a converter can match. BLOB name/symbol
+/// rows are likewise unusable. The list
 /// path and the exchange-rate write doors share this predicate so
 /// they cannot disagree on what a usable currency is: a rate must
 /// never be persisted for a currency the list refuses to offer.
@@ -167,7 +173,10 @@ fn usable_stored_currency(alias: &str) -> String {
          AND typeof({alias}name) = 'text' \
          AND typeof({alias}symbol) = 'text' \
          AND typeof({alias}minor_exponent) = 'integer' \
-         AND {alias}minor_exponent BETWEEN 0 AND 3"
+         AND {alias}minor_exponent = CASE \
+             WHEN {alias}code IN ('IDR', 'JPY', 'KRW', 'VND', 'CLP', 'ISK', 'HUF') THEN 0 \
+             WHEN {alias}code IN ('KWD', 'OMR', 'BHD', 'JOD', 'TND') THEN 3 \
+             ELSE 2 END"
     )
 }
 
@@ -430,7 +439,7 @@ impl<'a> CurrencyRepository<'a> {
     /// costs one indexed lookup instead of a failed INSERT.
     fn currency_exists(&self, code: &str) -> Result<bool, CurrencyError> {
         // Presence is not enough: a stored row the list deems
-        // unusable (exponent outside 0..=3, type-corrupt fields)
+        // unusable (exponent not canonical for its code, type-corrupt fields)
         // must not denominate a new rate either, or the write door
         // persists a conversion the picker can never offer and
         // whose exponent would mis-scale the amount.
