@@ -231,7 +231,7 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
         .unwrap(),
         2
     );
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- MutexGuard is not Copy; early drop releases the db lock before push_batch
 
     // A different journal id cannot claim the same tenant/source identity.
     let mut source_collision = item;
@@ -2064,8 +2064,8 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    drop(client);
-    drop(pool);
+    drop(client); // skipcq: RS-E1011 -- pooled client is not Copy; early drop returns the connection before DROP DATABASE
+    drop(pool); // skipcq: RS-E1011 -- Pool is not Copy; early drop closes pooled connections before DROP DATABASE
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();

@@ -110,6 +110,6 @@ impl Module for OtherModule {
 // constructing the unit struct directly would delete what it pins.
 #[allow(clippy::default_constructed_unit_structs)]
 fn crm_module_default_has_crm_id() {
-    let module: CrmModule = CrmModule;
+    let module: CrmModule = CrmModule::default();
     assert_eq!(module.id(), "crm");
 }

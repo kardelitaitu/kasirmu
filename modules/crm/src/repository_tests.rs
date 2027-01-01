@@ -1299,7 +1299,7 @@ fn blank_erased_at_tombstone_never_resurrects_or_frees_id() {
             matches!(err, CrmError::Validation { field, .. } if field == "id"),
             "expected Validation on id reusing blank tombstone {id}, got {err:?}"
         );
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- rusqlite Transaction is not Copy; early drop rolls it back before the row check
         let (name, total_spent): (String, i64) = conn
             .query_row(
                 "SELECT name, total_spent_minor FROM customers WHERE id = ?1",
