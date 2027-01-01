@@ -159,8 +159,29 @@ impl<'a> InventoryRepository<'a> {
             ));
         }
 
+        // A stored barcode `Barcode::new` rejects for control
+        // characters must refuse, not read as absent
+        // (AGENT3-2138-INVENTORY-BARCODE-LOSS-01): the barcode is
+        // the scanner identity, so silently dropping it reports the
+        // product as barcode-less while the row claims an identity
+        // no scanner can match -- it can then be re-assigned to
+        // another product and a scan rings up the wrong item,
+        // price, and stock. Whitespace-only is the one rejection
+        // that stays absent: the write path normalises it to
+        // absent, so reader and writer keep one meaning for that
+        // stored shape (pinned in repository_tests.rs). Padded
+        // spellings trim through the same constructor.
         let barcode_str: Option<String> = row.get(6)?;
-        let barcode = barcode_str.and_then(|b| Barcode::new(b).ok());
+        let barcode = match barcode_str {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => None,
+            Some(raw) => Some(Barcode::new(raw).map_err(|_| {
+                InventoryError::validation(
+                    "barcode",
+                    "stored barcode must not contain control characters",
+                )
+            })?),
+        };
 
         // Two swallows were stacked on this column: `row.get(11)
         // .unwrap_or_else(|_| "retail")` turned a missing or unreadable column

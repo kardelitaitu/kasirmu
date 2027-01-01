@@ -416,6 +416,38 @@ fn get_product_reads_a_whitespace_barcode_as_absent() {
     assert_eq!(p.sku.as_str(), "WS-BC-1");
 }
 
+/// A control-bearing stored barcode must refuse, not read as absent
+/// (AGENT3-2138-INVENTORY-BARCODE-LOSS-01): the barcode is the
+/// scanner identity, so silently dropping it reports a product as
+/// barcode-less while the stored row claims an identity no scanner
+/// can match -- the barcode can then be re-assigned to another
+/// product and a scan rings up the wrong item, price, and stock.
+/// Whitespace-only stays absent (pinned above: the write path
+/// normalises it to absent) and padded spellings still trim (pinned
+/// below); only a value `Barcode::new` rejects for control
+/// characters -- a shape no write door stores -- refuses, by field
+/// name like the currency/SKU arms in the same mapper.
+#[test]
+fn get_product_refuses_a_control_bearing_stored_barcode() {
+    let conn = fresh();
+    seed_product(&conn, "p-ctl-bc", "CTL-BC-1", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+    for bad in ["123\u{7}456", "\u{1b}[31m123456", "123456\u{0}"] {
+        conn.execute(
+            "UPDATE products SET barcode = ?1 WHERE id = 'p-ctl-bc'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-ctl-bc")
+            .expect_err("a control-bearing stored barcode must refuse, not read as absent");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "barcode"),
+            "refusal must name the barcode field, got {err:?}"
+        );
+    }
+}
+
 /// A blank, padded, or control-bearing id is an incoherent identity,
 /// not an unknown one: product ids are minted unpadded with no
 /// controls, so `" p-1 "` can never exact-match the stored `p-1` row.
