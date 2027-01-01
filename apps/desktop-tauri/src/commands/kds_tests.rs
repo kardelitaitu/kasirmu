@@ -1264,3 +1264,272 @@ async fn bump_doors_normalise_cached_terminal_identity() {
         "a blank or garbled cached identity is absent, never a named bumper"
     );
 }
+
+/// The ticket/sale identities a status frame carries are matched
+/// verbatim by every peer, so a legacy row holding a padded sale
+/// spelling must publish the trimmed identity peers hold instead of
+/// a frame that exact-matches nothing while the local transition
+/// answers Ok. A blank or garbled sale identity names no sale a
+/// peer holds: publish nothing, still answering Ok locally.
+#[tokio::test]
+async fn status_door_normalises_carried_sale_identity_and_skips_blank() {
+    struct Capture(Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>);
+    impl foundation::contracts::EventHandler<KdsSyncEvent> for Capture {
+        fn handle(&self, event: &KdsSyncEvent) -> foundation::contracts::ModuleResult {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        }
+    }
+
+    let (state, _temp_dir) = kds_state();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    state
+        .kernel
+        .lock()
+        .await
+        .event_bus()
+        .subscribe("kds.sync", Box::new(Capture(captured.clone())));
+    let app = kds_mock_app(state);
+    let state = app.state::<AppState>();
+    let set_sale_id = |sale_id: &str| {
+        let conn = state.inner().db_manager.open_store(KDS_STORE).unwrap();
+        let db = conn.lock().unwrap();
+        // A legacy row can hold a spelling no sales row carries; the
+        // FK would refuse seeding it through the normal door.
+        db.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        db.execute(
+            "UPDATE kds_orders SET sale_id = ?1 WHERE id = 'kds-a'",
+            [sale_id],
+        )
+        .unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    };
+    let sale_ids = |captured: &Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>| {
+        captured
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                KdsSyncEvent::OrderReady(e) => Some(e.sale_id.clone()),
+                KdsSyncEvent::Recalled(e) => Some(e.sale_id.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    set_sale_id("  sale-kds-1  ");
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(
+        sale_ids(&captured),
+        vec!["sale-kds-1".to_string()],
+        "the recall frame must carry the trimmed sale identity peers can match"
+    );
+
+    set_sale_id("   ");
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "ready".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    set_sale_id("sale-kds-1\u{7}");
+    {
+        // ready -> preparing is refused at this door, so rewind the
+        // row directly and take the ready transition again.
+        let conn = state.inner().db_manager.open_store(KDS_STORE).unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE kds_orders SET status = 'preparing' WHERE id = 'kds-a'",
+            [],
+        )
+        .unwrap();
+    }
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "ready".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(
+        sale_ids(&captured),
+        vec!["sale-kds-1".to_string()],
+        "a blank or garbled carried sale identity must publish no status frame"
+    );
+}
+
+fn carried_order(status: &str) -> KdsOrder {
+    KdsOrder {
+        id: "kds-1".into(),
+        sale_id: "sale-1".into(),
+        store_id: Some("store-1".into()),
+        target_instance_id: None,
+        status: status.into(),
+        items_summary: "Nasi Goreng x2".into(),
+        item_count: 2,
+        display_number: Some(12),
+        ticket_prefix: "K".into(),
+        received_at: "2026-12-28T10:00:00.000Z".into(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        prep_time_seconds: 0,
+        kitchen_zone: Some("grill".into()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    }
+}
+
+fn carried_line() -> kasirmu_core::KdsLineItem {
+    kasirmu_core::KdsLineItem {
+        id: "line-9".into(),
+        kds_order_id: "kds-1".into(),
+        sku: "NASI-GORENG".into(),
+        display_name: "Nasi Goreng".into(),
+        qty: 2,
+        course: Some("main".into()),
+        modifiers: vec![],
+        line_position: 0,
+        item_status: "preparing".into(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        created_at: "2026-12-28T10:00:00.000Z".into(),
+    }
+}
+
+/// Every identity a published frame carries — ticket, sale, store,
+/// station, line, sku — is exact-matched by peers, so padded
+/// legacy spellings publish trimmed in all three producer frames,
+/// not verbatim spellings no peer can match.
+#[test]
+fn carried_identities_are_normalised_in_every_frame() {
+    let mut order = carried_order("ready");
+    order.id = "  kds-1  ".into();
+    order.sale_id = "  sale-1  ".into();
+    order.store_id = Some("  store-1  ".into());
+    let stations = vec!["  grill-1  ".to_string()];
+
+    match kds_status_event(
+        &order,
+        stations.clone(),
+        Some("desktop-7".into()),
+        "2027-01-01T01:16:00Z".into(),
+    ) {
+        Some(KdsSyncEvent::OrderReady(e)) => {
+            assert_eq!(e.kds_order_id, "kds-1");
+            assert_eq!(e.sale_id, "sale-1");
+            assert_eq!(e.stations, vec!["grill-1".to_string()]);
+        }
+        other => panic!("padded carried identities still publish ready: {other:?}"),
+    }
+
+    let mut line = carried_line();
+    line.id = "  line-9  ".into();
+    line.kds_order_id = "  kds-1  ".into();
+    line.sku = "  NASI-GORENG  ".into();
+    match kds_placed_event(
+        &order,
+        stations.clone(),
+        vec![line.clone()],
+        "2027-01-01T01:16:00Z".into(),
+    ) {
+        Some(KdsSyncEvent::OrderPlaced(e)) => {
+            assert_eq!(e.kds_order_id, "kds-1");
+            assert_eq!(e.sale_id, "sale-1");
+            assert_eq!(e.store_id.as_deref(), Some("store-1"));
+            assert_eq!(e.stations, vec!["grill-1".to_string()]);
+            assert_eq!(e.items[0].id, "line-9");
+            assert_eq!(e.items[0].kds_order_id, "kds-1");
+            assert_eq!(e.items[0].sku, "NASI-GORENG");
+        }
+        other => panic!("padded carried identities still publish placed: {other:?}"),
+    }
+
+    match kds_line_bumped_event(
+        &line,
+        "  sale-1  ",
+        stations,
+        Some("desktop-7".into()),
+        "2027-01-01T01:16:00Z".into(),
+    ) {
+        Some(KdsSyncEvent::LineItemBumped(e)) => {
+            assert_eq!(e.kds_order_id, "kds-1");
+            assert_eq!(e.sale_id, "sale-1");
+            assert_eq!(e.line_item_id, "line-9");
+            assert_eq!(e.stations, vec!["grill-1".to_string()]);
+        }
+        other => panic!("padded carried identities still publish bump: {other:?}"),
+    }
+}
+
+/// A blank or garbled carried identity names nothing a peer
+/// holds, so no frame publishes — including a present-but-blank
+/// store (absent stays legitimate) and a blank station entry
+/// (dropping it could turn a routed ticket into a broadcast).
+#[test]
+fn blank_or_garbled_carried_identity_publishes_no_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for bad in ["", "   ", "kds-1\u{7}"] {
+        let mut order = carried_order("preparing");
+        order.id = bad.into();
+        assert!(
+            kds_status_event(&order, vec![], None, at.clone()).is_none(),
+            "ticket {bad:?} must publish no status frame"
+        );
+        let mut order = carried_order("pending");
+        order.store_id = Some(bad.into());
+        assert!(
+            kds_placed_event(&order, vec![], vec![carried_line()], at.clone()).is_none(),
+            "store {bad:?} must publish no placed frame"
+        );
+        assert!(
+            kds_status_event(
+                &carried_order("ready"),
+                vec![bad.to_string()],
+                None,
+                at.clone()
+            )
+            .is_none(),
+            "station {bad:?} must publish no status frame"
+        );
+        let mut line = carried_line();
+        line.id = bad.into();
+        assert!(
+            kds_line_bumped_event(&line, "sale-1", vec![], None, at.clone()).is_none(),
+            "line {bad:?} must publish no bump frame"
+        );
+        let mut line = carried_line();
+        line.sku = bad.into();
+        assert!(
+            kds_placed_event(&carried_order("pending"), vec![], vec![line], at.clone()).is_none(),
+            "sku {bad:?} must publish no placed frame"
+        );
+    }
+
+    // Absent store and no stations stay legitimate (legacy /
+    // broadcast), and a line naming another ticket refuses whole.
+    let mut order = carried_order("pending");
+    order.store_id = None;
+    assert!(kds_placed_event(&order, vec![], vec![carried_line()], at.clone()).is_some());
+    let mut foreign = carried_line();
+    foreign.kds_order_id = "kds-other".into();
+    assert!(kds_placed_event(&order, vec![], vec![foreign], at).is_none());
+}

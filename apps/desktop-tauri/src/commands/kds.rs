@@ -78,6 +78,131 @@ async fn publish_kds_sync(state: &AppState, event: KdsSyncEvent) {
     }
 }
 
+/// Normalise one identity a published frame carries, or refuse the
+/// frame: peers exact-match ticket/sale/line/station/store
+/// identities, so a legacy row holding a padded spelling published
+/// a frame no peer could match while the local transition answered
+/// Ok, and a blank/garbled identity names nothing a peer holds.
+/// Padding is repaired by trimming, exactly as the `bumped_by`
+/// cache identity already is; blank/garbled publishes nothing.
+fn carried_identity(value: &str) -> Option<String> {
+    trimmed_identity_strict_control(Some(value.to_owned()))
+}
+
+/// [`carried_identity`] over the station routing list. A malformed
+/// entry refuses the whole frame rather than being dropped:
+/// dropping every entry would turn a routed ticket into a
+/// broadcast (empty stations), widening its audience.
+fn carried_stations(stations: Vec<String>) -> Option<Vec<String>> {
+    stations.iter().map(|s| carried_identity(s)).collect()
+}
+
+/// [`carried_identity`] for an optional identity: absent stays
+/// absent (legitimate), present-but-blank/garbled refuses the
+/// frame instead of reading as absent.
+fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
+    match value {
+        None => Some(None),
+        Some(value) => carried_identity(value).map(Some),
+    }
+}
+
+/// Build the status frame for a committed transition, or `None`
+/// when a carried identity is blank/garbled (see
+/// [`carried_identity`]). The caller only asks for
+/// ready/preparing/pending; ready gets its own event, the other
+/// two are recalls.
+fn kds_status_event(
+    order: &KdsOrder,
+    stations: Vec<String>,
+    bumped_by: Option<String>,
+    occurred_at: String,
+) -> Option<KdsSyncEvent> {
+    let kds_order_id = carried_identity(&order.id)?;
+    let sale_id = carried_identity(&order.sale_id)?;
+    let stations = carried_stations(stations)?;
+    Some(if order.status == "ready" {
+        KdsSyncEvent::OrderReady(KdsOrderReady {
+            kds_order_id,
+            sale_id,
+            stations,
+            display_number: order.display_number,
+            ready_at: order.ready_at.clone(),
+            bumped_by,
+            occurred_at,
+        })
+    } else {
+        KdsSyncEvent::Recalled(KdsOrderRecalled {
+            kds_order_id,
+            sale_id,
+            line_item_id: None,
+            stations,
+            recall_to: order.status.clone(),
+            reason: None,
+            occurred_at,
+        })
+    })
+}
+
+/// Build the placed frame for a created ticket, or `None` when a
+/// carried identity is blank/garbled. The line rows peers ingest
+/// verbatim get the same normalisation, and a line naming another
+/// ticket after normalisation refuses the frame whole, as peer
+/// ingest does.
+fn kds_placed_event(
+    order: &KdsOrder,
+    stations: Vec<String>,
+    mut items: Vec<kasirmu_core::KdsLineItem>,
+    occurred_at: String,
+) -> Option<KdsSyncEvent> {
+    let kds_order_id = carried_identity(&order.id)?;
+    let sale_id = carried_identity(&order.sale_id)?;
+    let store_id = carried_optional_identity(&order.store_id)?;
+    let stations = carried_stations(stations)?;
+    for item in &mut items {
+        item.id = carried_identity(&item.id)?;
+        item.kds_order_id = carried_identity(&item.kds_order_id)?;
+        item.sku = carried_identity(&item.sku)?;
+        if item.kds_order_id != kds_order_id {
+            return None;
+        }
+    }
+    Some(KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
+        kds_order_id,
+        sale_id,
+        store_id,
+        stations,
+        display_number: order.display_number,
+        table_number: order.table_number.clone(),
+        ticket_prefix: order.ticket_prefix.clone(),
+        items,
+        notes: order.notes.clone(),
+        priority: order.priority,
+        occurred_at,
+    }))
+}
+
+/// Build the line-bump frame, or `None` when a carried identity is
+/// blank/garbled: an unattributable bump publishes nothing, the
+/// same rule as a missing parent order.
+fn kds_line_bumped_event(
+    item: &kasirmu_core::KdsLineItem,
+    sale_id: &str,
+    stations: Vec<String>,
+    bumped_by: Option<String>,
+    occurred_at: String,
+) -> Option<KdsSyncEvent> {
+    Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
+        kds_order_id: carried_identity(&item.kds_order_id)?,
+        sale_id: carried_identity(sale_id)?,
+        line_item_id: carried_identity(&item.id)?,
+        stations: carried_stations(stations)?,
+        to_status: item.item_status.clone(),
+        bumped_by,
+        occurred_at,
+    }))
+}
+
 /// Rebuild [`AppState::kds_queue_cache`] from the live active queue.
 ///
 /// The cache is what the LAN `KdsQueueProvider` serves (synchronously,
@@ -267,28 +392,13 @@ pub async fn update_kds_status_scoped(
         // names no bound terminal while blank/garbled is absent.
         let bumped_by = trimmed_identity_strict_control(ctx.terminal_id().await);
         let occurred_at = chrono::Utc::now().to_rfc3339();
-        let event = if order.status == "ready" {
-            KdsSyncEvent::OrderReady(KdsOrderReady {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
-                stations,
-                display_number: order.display_number,
-                ready_at: order.ready_at.clone(),
-                bumped_by,
-                occurred_at,
-            })
-        } else {
-            KdsSyncEvent::Recalled(KdsOrderRecalled {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
-                line_item_id: None,
-                stations,
-                recall_to: order.status.clone(),
-                reason: None,
-                occurred_at,
-            })
-        };
-        publish_kds_sync(&state, event).await;
+        match kds_status_event(&order, stations, bumped_by, occurred_at) {
+            Some(event) => publish_kds_sync(&state, event).await,
+            None => tracing::warn!(
+                kds_order_id = %order.id,
+                "kds.sync status frame skipped: blank or garbled carried identity"
+            ),
+        }
     }
     refresh_kds_queue_cache(&ctx, &session_token, &cache, None).await;
     Ok(order)
@@ -324,20 +434,13 @@ pub async fn create_kds_order_from_sale_scoped(
             let items = bridge_kds_lines(&ctx, &session_token, &order.id)
                 .await
                 .unwrap_or_default();
-            let event = KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
-                store_id: order.store_id.clone(),
-                stations,
-                display_number: order.display_number,
-                table_number: order.table_number.clone(),
-                ticket_prefix: order.ticket_prefix.clone(),
-                items,
-                notes: order.notes.clone(),
-                priority: order.priority,
-                occurred_at: chrono::Utc::now().to_rfc3339(),
-            });
-            publish_kds_sync(&state, event).await;
+            match kds_placed_event(&order, stations, items, chrono::Utc::now().to_rfc3339()) {
+                Some(event) => publish_kds_sync(&state, event).await,
+                None => tracing::warn!(
+                    kds_order_id = %order.id,
+                    "kds.sync order_placed skipped: blank or garbled carried identity"
+                ),
+            }
         }
         refresh_kds_queue_cache(&ctx, &session_token, &cache, None).await;
     }
@@ -444,16 +547,20 @@ pub async fn update_kds_line_item_status_scoped(
     match kasirmu_bridge::kds::get_kds_order_scoped(&ctx, &session_token, &item.kds_order_id).await
     {
         Ok(Some(parent)) => {
-            let event = KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
-                kds_order_id: item.kds_order_id.clone(),
-                sale_id: parent.sale_id,
-                line_item_id: item.id.clone(),
+            let bumped_by = trimmed_identity_strict_control(ctx.terminal_id().await);
+            match kds_line_bumped_event(
+                &item,
+                &parent.sale_id,
                 stations,
-                to_status: item.item_status.clone(),
-                bumped_by: trimmed_identity_strict_control(ctx.terminal_id().await),
-                occurred_at: chrono::Utc::now().to_rfc3339(),
-            });
-            publish_kds_sync(&state, event).await;
+                bumped_by,
+                chrono::Utc::now().to_rfc3339(),
+            ) {
+                Some(event) => publish_kds_sync(&state, event).await,
+                None => tracing::warn!(
+                    kds_order_id = %item.kds_order_id,
+                    "kds.sync line_item_bumped skipped: blank or garbled carried identity"
+                ),
+            }
         }
         Ok(None) => tracing::warn!(
             kds_order_id = %item.kds_order_id,
