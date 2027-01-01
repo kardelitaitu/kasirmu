@@ -113,7 +113,7 @@ Conversion to `CoreError` is provided via `From<platform_core::CurrencyError> fo
 
 ## Re-verified 2026-12-09
 
-**Re-anchored 2026-12-29:** the normalization and canonical-date helpers shifted the anchors below — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:161`, `list_exchange_rates` at `modules/currency/src/repository.rs:170`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:182`. The dated findings stand as written, with their then-current line numbers shortened to `:NN` form.
+**Re-anchored 2026-12-29:** the normalization and canonical-date helpers shifted the anchors below — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:182`, `list_exchange_rates` at `modules/currency/src/repository.rs:191`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:203`. The dated findings stand as written, with their then-current line numbers shortened to `:NN` form.
 
 Nothing on this page had drifted; every method it lists still exists where it says.
 

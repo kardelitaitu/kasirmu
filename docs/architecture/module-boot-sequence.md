@@ -57,7 +57,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:395
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:860
+  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:911
   │    KernelError::MissingCapability on an ungranted topic
   │
   └─ init_pending_sale_reaper               platform/startup/src/lib.rs:372
@@ -125,7 +125,7 @@ already in `Loaded` or `Started` status, which keeps a retry idempotent and ensu
 
 Handler wiring does not use the raw bus. Each of the 12 subscription sites calls
 `Kernel::subscribe_gated`
-(`platform/kernel/src/kernel/lifecycle.rs:860`) with the module id, topic, and the
+(`platform/kernel/src/kernel/lifecycle.rs:911`) with the module id, topic, and the
 `subscribe:<event>` capability it needs:
 
 ```rust
