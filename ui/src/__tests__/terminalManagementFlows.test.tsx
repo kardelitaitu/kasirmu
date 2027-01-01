@@ -170,7 +170,10 @@ describe('TerminalManagementScreen writes', () => {
     expect(api.list).toHaveBeenCalledWith('tok-2');
 
     // The superseded first load finally answers, carrying the old list.
-    await act(async () => { resolveFirst?.([terminal()]); });
+    await act(async () => {
+      resolveFirst?.([terminal()]);
+      await Promise.resolve();
+    });
 
     expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
     expect(screen.queryByText('Front Counter')).toBeNull();
@@ -197,7 +200,10 @@ describe('TerminalManagementScreen writes', () => {
     result.rerender(screenElement());
     expect(await screen.findByText('New Session Terminal')).toBeInTheDocument();
 
-    await act(async () => { rejectFirst?.(new Error('old session read failed')); });
+    await act(async () => {
+      rejectFirst?.(new Error('old session read failed'));
+      await Promise.resolve();
+    });
 
     expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
     expect(screen.queryByText('Failed to load terminals. Please try again.')).toBeNull();
@@ -481,6 +487,7 @@ describe('TerminalManagementScreen rejected reads and the register limit', () =>
     await act(async () => {
       fireEvent.click(toggle);
       fireEvent.click(toggle);
+      await Promise.resolve();
     });
     await waitFor(() => expect(api.setOverride).toHaveBeenCalledTimes(1));
     // The second dispatch must not send the flipped-back value: the payload is
@@ -536,6 +543,7 @@ describe('TerminalManagementScreen validation and the register latch', () => {
       fireEvent.click(save);
       save.removeAttribute('disabled');
       fireEvent.click(save);
+      await Promise.resolve();
     });
     expect(api.register).toHaveBeenCalledTimes(1);
 
@@ -586,7 +594,10 @@ describe('TerminalManagementScreen stale write outcomes', () => {
     await waitFor(() => expect(api.register).toHaveBeenCalledTimes(1));
 
     await switchSession(result);
-    await act(async () => { release?.({ id: 'new-t' }); });
+    await act(async () => {
+      release?.({ id: 'new-t' });
+      await Promise.resolve();
+    });
 
     // No re-read under the destroyed session, and its list never replaces
     // the new session's.
@@ -609,7 +620,10 @@ describe('TerminalManagementScreen stale write outcomes', () => {
     await waitFor(() => expect(api.remove).toHaveBeenCalledTimes(1));
 
     await switchSession(result);
-    await act(async () => { refuse?.(new Error('in use')); });
+    await act(async () => {
+      refuse?.(new Error('in use'));
+      await Promise.resolve();
+    });
 
     expect(document.querySelector('.toast')).toBeNull();
     expect(screen.getByText('New Session Terminal')).toBeInTheDocument();
@@ -624,7 +638,7 @@ describe('TerminalManagementScreen stale write outcomes', () => {
           : [{ feature: 'simple-retail', enabled: true, terminalId: 't-1' }],
       ),
     );
-    let release: ((value: unknown) => void) | undefined;
+    let release: ((value?: unknown) => void) | undefined;
     api.setOverride.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     const result = renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
@@ -638,7 +652,10 @@ describe('TerminalManagementScreen stale write outcomes', () => {
     await switchSession(result);
     await waitFor(() => expect(screen.queryByText('overridden')).toBeNull());
 
-    await act(async () => { release?.(undefined); });
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
 
     expect(screen.queryByText('overridden')).toBeNull();
     expect(
@@ -649,7 +666,7 @@ describe('TerminalManagementScreen stale write outcomes', () => {
   it('does not clear the new session binding when the previous clear lands late', async () => {
     listPerSession();
     api.getBinding.mockResolvedValue(BOUND);
-    let release: ((value: unknown) => void) | undefined;
+    let release: ((value?: unknown) => void) | undefined;
     api.clearBinding.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     const result = renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
@@ -663,7 +680,10 @@ describe('TerminalManagementScreen stale write outcomes', () => {
       expect((document.querySelector('#bind-store') as HTMLSelectElement).value).toBe('store-1'),
     );
 
-    await act(async () => { release?.(undefined); });
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
 
     // The binding the new session read is still claimed on screen.
     expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
@@ -694,7 +714,10 @@ describe('TerminalManagementScreen stale write outcomes', () => {
       expect(screen.queryByRole('button', { name: /reset all overrides/i })).toBeNull(),
     );
 
-    await act(async () => { refuse?.(new Error('locked')); });
+    await act(async () => {
+      refuse?.(new Error('locked'));
+      await Promise.resolve();
+    });
 
     expect(document.querySelector('[role="alert"]')).toBeNull();
     expect(screen.queryByText('overridden')).toBeNull();
