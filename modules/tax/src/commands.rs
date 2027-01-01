@@ -27,7 +27,7 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::tax::TaxRateWindow;
 use kasirmu_core::tax_rate::RoundingMode;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// DTO for a tax rate sent to the front-end.
 #[derive(Debug, Serialize, specta::Type)]
@@ -297,16 +297,41 @@ fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] when either tax query fails, and a typed
-/// `Validation` naming `rate_bps` when a stored active rate sits
-/// outside the authoring bound `0..=MAX_TAX_RATE_BPS` (TAX-04):
-/// the repository door beside this one already refuses such a row
-/// (`bounded_rate_bps`), and vending it here would present a rate
-/// the authoring door rejects as a normal editable row while
-/// pricing from it charges tax nobody authored, or negates it.
-/// Archived rows are filtered by the core list before this check,
-/// so garbage parked on a retired row cannot block the listing.
+/// Returns [`CoreError`] when either tax query fails, a typed
+/// `Validation` naming `is_active` when a stored row's flag is
+/// neither 0 nor 1, and a typed `Validation` naming `rate_bps`
+/// when a stored active rate sits outside the authoring bound
+/// `0..=MAX_TAX_RATE_BPS` (TAX-04): the repository door beside
+/// this one already refuses both rows (`project_row` /
+/// `bounded_rate_bps`). The core list filters `is_active = 1` in
+/// SQL, so without the flag check a tampered/restored 2 or -1 on
+/// the default rate would vanish from this listing with no error
+/// anywhere while sales fall back untaxed or to another tier;
+/// vending an out-of-bound rate would present a rate the
+/// authoring door rejects as a normal editable row while pricing
+/// from it charges tax nobody authored, or negates it. Archived
+/// rows (`is_active = 0`) are filtered by the core list before
+/// the rate check, so garbage parked on a retired row cannot
+/// block the listing.
 pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreError> {
+    // Exact is_active projection, mirroring the repository door:
+    // the core list's `is_active = 1` filter would otherwise hide
+    // a non-boolean flag as if the rate were archived.
+    let corrupt: Option<(String, Option<i64>)> = conn
+        .query_row(
+            "SELECT id, is_active FROM tax_rates
+             WHERE is_active IS NULL OR is_active NOT IN (0, 1)
+             ORDER BY id LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((id, is_active)) = corrupt {
+        return Err(CoreError::Validation {
+            field: "is_active",
+            message: format!("tax rate {id} stores is_active {is_active:?}, outside 0 or 1"),
+        });
+    }
     let store = Store::new(conn);
     let rates = store.list_tax_rates()?;
     for rate in &rates {
