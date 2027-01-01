@@ -1195,3 +1195,51 @@ fn catalog_unit_price_resolves_padded_sku_and_refuses_unusable_sku() {
     // A genuinely unknown SKU stays free-text.
     assert_eq!(catalog_unit_price(&store, " SERVICE ").unwrap(), None);
 }
+
+#[test]
+fn catalog_unit_price_resolves_padded_stored_parent_sku() {
+    // Stored-identity twin of the padded wire SKU above: an unpriced
+    // variant inherits its parent product's price, resolved by exact
+    // match on the STORED `parent_sku`. A padded stored spelling
+    // (restored/imported row; the rebuilt table carries no FK back
+    // to `products(sku)`) missed that lookup, so the variant read as
+    // free-text (`None`) and any caller price passed without the
+    // override privilege -- the catalog item sold at the caller's
+    // price. The parent identity must resolve through the same
+    // trimmed spelling the cart line carries, and a blank or
+    // control-bearing stored parent names no product at all, so it
+    // refuses instead of reading as free-text.
+    let conn = kasirmu_core::migrations::fresh_db();
+    // Seeded with FK enforcement off, as a restore/import writes
+    // rows: the inexact stored spellings are the subject, and the
+    // live FK would refuse to create them through the front door.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('parent', 'PARENT', 'Parent', 1000, 'USD', 'retail');
+         INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+             VALUES ('var-padded', ' PARENT ', 'Padded', 'PADDED', NULL, NULL),
+                    ('var-blank', '   ', 'Blank', 'BLANKPARENT', NULL, NULL),
+                    ('var-control', 'PAR' || char(7) || 'ENT', 'Control', 'CTRLPARENT', NULL, NULL);",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        catalog_unit_price(&store, "PADDED").unwrap(),
+        Some(Money {
+            minor_units: 1000,
+            currency: usd()
+        }),
+        "a padded stored parent_sku must resolve to the parent catalog price, not free-text"
+    );
+    for sku in ["BLANKPARENT", "CTRLPARENT"] {
+        assert!(
+            matches!(
+                catalog_unit_price(&store, sku),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "variant {sku} with an unusable stored parent_sku must refuse, not read as free-text"
+        );
+    }
+}
