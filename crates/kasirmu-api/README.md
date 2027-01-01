@@ -39,7 +39,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/products` | JWT | List products |
 | POST | `/api/v1/products` | scoped⁵ | Create product (`products:create`, + `inventory:adjust` when `initial_stock > 0`) |
 | GET | `/api/v1/products/{sku}` | JWT | Get product by SKU |
-| PATCH | `/api/v1/products/{sku}/stock` | scoped⁵ | Adjust stock (signed delta, `inventory:adjust`) |
+| PATCH | `/api/v1/products/{sku}/stock` | scoped⁵ | Adjust stock (signed delta, `inventory:adjust`); location-less adjust moves only the canonical default location, reports cross-location totals, refuses 422 beyond the default row or on overflow |
 | GET | `/api/v1/categories` | JWT | List categories |
 | POST | `/api/v1/tax-rates` | scoped⁵ | Create tax rate (`reference:write`) |
 | GET | `/api/v1/exchange-rates` | JWT | Usable rate history (legacy unusable rows omitted — see below) |
@@ -48,7 +48,7 @@ On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key
 | GET | `/api/v1/exchange-rates/latest/{from}/{to}` | JWT | Newest usable rate for one pair (404 when only unusable rows exist) |
 | DELETE | `/api/v1/exchange-rates/{id}` | scoped⁵ | Delete rate (`reference:write`) |
 | GET | `/api/v1/tenants/me/plan` | JWT | Get my plan |
-| POST | `/api/v1/users` | JWT + Admin² | Create user |
+| POST | `/api/v1/users` | JWT + Admin² | Create user (username trimmed/lowercased; blank or control-character result refuses 400, interior plain space kept, 100-char cap) |
 | POST | `/api/v1/sales` | JWT | Create sale (scoped: `sales:process` + `sales:override_price`); duplicate Idempotency-Key headers refuse 400 before any write |
 | GET | `/api/v1/sales` | JWT | Keyset sale list (`sales:view`, PII-marked) |
 | GET | `/api/v1/sales/{id}` | JWT | Get sale |
