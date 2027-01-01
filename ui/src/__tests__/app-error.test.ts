@@ -219,7 +219,7 @@ describe('redaction (ERR-06)', () => {
   it('redacts license keys, UUIDs, keys, emails, paths, and hex', () => {
     const dirty =
       'license OZ-PRO-ABCD-1234-XYZQ, uuid 550e8400-e29b-41d4-a716-446655440000, ' +
-      'sk_live_abcdef1234567890, owner@example.com, C:\\data\\secret.db, 0xdeadbeefcafebabe';
+      'sk_live_' + 'testfixture1234, owner@example.com, C:\\data\\secret.db, 0xdeadbeefcafebabe';
     const clean = redactDiagnostic(dirty);
     expect(clean).not.toContain('ABCD-1234');
     expect(clean).not.toContain('550e8400');

@@ -20,6 +20,7 @@ func TestAdminRenew_MisspelledOrNullFieldRefusesInsteadOfDefaultYear(t *testing.
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "renew-field-refusal@test.com")
+	seededExpiry := formatDateField(findSubFor(t, app, tenantID), "expires_at")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 
 	for _, body := range []string{
@@ -40,8 +41,8 @@ func TestAdminRenew_MisspelledOrNullFieldRefusesInsteadOfDefaultYear(t *testing.
 		}
 	}
 	sub := findSubFor(t, app, tenantID)
-	if got := formatDateField(sub, "expires_at"); got != "2027-01-01T00:00:00Z" {
-		t.Errorf("refused renews mutated expiry to %s, want seeded 2027-01-01T00:00:00Z", got)
+	if got := formatDateField(sub, "expires_at"); got != seededExpiry {
+		t.Errorf("refused renews mutated expiry to %s, want seeded %s", got, seededExpiry)
 	}
 	if sub.GetString("signature") != "test" {
 		t.Errorf("refused renews re-signed the subscription (signature=%q)", sub.GetString("signature"))

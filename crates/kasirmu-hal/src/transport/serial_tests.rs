@@ -133,7 +133,7 @@ fn description_for_pci_port() {
 
 #[test]
 fn known_serial_adapters_non_empty() {
-    assert!(!KNOWN_SERIAL_ADAPTERS.is_empty());
+    assert_ne!(KNOWN_SERIAL_ADAPTERS, []);
 }
 
 #[test]

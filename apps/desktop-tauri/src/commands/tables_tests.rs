@@ -11,6 +11,7 @@
 //! `ui/src/__tests__/hooks/useTabLeases.test.tsx`.
 
 use super::*;
+use kasirmu_bridge::tables::now_epoch_ms;
 use kasirmu_core::db::Store;
 use kasirmu_core::migrations;
 use kasirmu_core::session::SessionContext;
@@ -740,7 +741,7 @@ async fn both_lease_doors_recover_a_poisoned_tracker_lock() {
 
 /// Desktop twin of the mobile lease-identity bug: the cached terminal
 /// identity can hold a legacy provisioning row verbatim (padded or
-/// blank), while the lease tracker refuses a blank/padded terminal_id
+/// blank), while the lease tracker refuses a blank/padded `terminal_id`
 /// outright and every peer does the same. Publishing the cache as-is
 /// therefore refuses the claim as a phantom conflict (or broadcasts a
 /// release no tracker matches) instead of holding the lease. The doors

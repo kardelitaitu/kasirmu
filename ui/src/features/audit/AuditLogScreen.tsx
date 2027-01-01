@@ -537,156 +537,209 @@ function AuditLogScreenContent() {
       </div>
 
       {/* Content */}
-      {loading && entries.length === 0 ? (
-        <div className="audit-log-loading-skeleton">
-          <div className="audit-log-skeleton-filters">
-            <Skeleton variant="block" width="100%" height="2.25rem" />
-            <Skeleton variant="block" width="10rem" height="2rem" />
-          </div>
-          <div className="audit-log-table-wrap">
-            <table className="audit-log-table" aria-hidden="true">
-              <thead>
-                <tr>
-                  <Localized id="audit-log-col-date"><th>Date</th></Localized>
-                  <Localized id="audit-log-col-action"><th>Action</th></Localized>
-                  <Localized id="audit-log-col-target"><th>Target</th></Localized>
-                  <Localized id="audit-log-col-user"><th>User ID</th></Localized>
-                  <Localized id="audit-log-col-outcome"><th>Outcome</th></Localized>
-                  <Localized id="audit-log-col-details"><th>Details</th></Localized>
-                </tr>
-              </thead>
-              <tbody>{Array.from({ length: 6 }).map((_, i) => (
-                  <tr key={i}>
-                    <td><Skeleton variant="text" width="7rem" /></td>
-                    <td><Skeleton variant="text" width="9rem" /></td>
-                    <td><Skeleton variant="text" width="6rem" /></td>
-                    <td><Skeleton variant="text" width="4rem" /></td>
-                    <td><Skeleton variant="block" width="4rem" height="1.25rem" /></td>
-                    <td><Skeleton variant="text" width="8rem" /></td>
-                  </tr>
-                ))}
-</tbody>
-            </table>
-          </div>
-        </div>
-      ) : error && entries.length === 0 ? (
-        <Card shadow="sm">
-          <div className="audit-log-error">
-            <p>{error}</p>
-            <Localized id="audit-log-retry">
-              <Button variant="secondary" onClick={() => void load({ reset: true })}><span>Retry</span></Button>
-            </Localized>
-          </div>
-        </Card>
-      ) : entries.length === 0 && !loading ? (
-        <Card shadow="sm">
-          <div className="audit-log-empty">
-            {filtersActive ? (
-              <Localized id="audit-log-empty-filtered">
-                <span>No audit entries match the current filters.</span>
-              </Localized>
-            ) : (
-              <Localized id="audit-log-empty-none">
-                <span>No audit entries recorded yet. Entries appear when sales are completed, voided, or staff actions occur.</span>
-              </Localized>
+      <AuditLogContent
+        loading={loading}
+        entries={entries}
+        error={error}
+        filtersActive={filtersActive}
+        total={total}
+        hasMore={hasMore}
+        locale={locale}
+        l10n={l10n}
+        onRetry={() => void load({ reset: true })}
+        onLoadMore={handleLoadMore}
+      />
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function AuditEntryRow({
+  entry,
+  locale,
+  l10n,
+}: {
+  entry: AuditEntryDto;
+  locale: string;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+}) {
+  const isCritical = CRITICAL_ACTIONS.has(entry.action) || entry.outcome === 'failure';
+  return (
+    <tr key={entry.id} className={isCritical ? 'audit-log-row--critical' : ''}>
+      <td className="audit-log-critical-indicator">
+        {isCritical && <div className="audit-log-critical-bar" />}
+      </td>
+      <td className="audit-log-cell-date">
+        <time dateTime={entry.created_at} title={entry.created_at}>{formatDate(entry.created_at, locale)}</time>
+      </td>
+      <td>
+        <Localized id={ACTION_FLUENT_IDS[entry.action] ?? ACTION_FALLBACK_ID}>
+          <span className="audit-log-action-label"><span>{entry.action}</span></span>
+        </Localized>
+        <span className="audit-log-action-key" title={entry.action}>{entry.action}</span>
+      </td>
+      <td>
+        {entry.target_type ? (
+          <span className="audit-log-target">
+            <span className="audit-log-target-type">{entry.target_type}</span>
+            {entry.target_id && (
+              <span className="audit-log-target-id">{entry.target_id.slice(0, 8)}</span>
             )}
-          </div>
-        </Card>
-      ) : (
-        <div className="audit-log-table-wrap" aria-live="polite" aria-relevant="additions text">
-          {/* ERR-09: rows stay visible during a reload — announce the retry intent */}
-          {loading && entries.length > 0 && (
-            <div className="audit-log-refreshing" role="status" aria-live="polite">
-              <Localized id="audit-log-refreshing">
-                <span>Refreshing…</span>
-              </Localized>
-            </div>
-          )}
-          <table className="audit-log-table" aria-label={l10n.getString('audit-log-table-label')}>
-            <thead>
-              <tr>
-                <th className="audit-log-critical-th" />
-                <Localized id="audit-log-col-date"><th><span>Date</span></th></Localized>
-                <Localized id="audit-log-col-action"><th><span>Action</span></th></Localized>
-                <Localized id="audit-log-col-target"><th><span>Target</span></th></Localized>
-                <Localized id="audit-log-col-user"><th><span>User ID</span></th></Localized>
-                <Localized id="audit-log-col-outcome"><th><span>Outcome</span></th></Localized>
-                <Localized id="audit-log-col-details"><th><span>Details</span></th></Localized>
-              </tr>
-            </thead>
-            <tbody>{entries.map((entry) => {
-                const isCritical = CRITICAL_ACTIONS.has(entry.action) || entry.outcome === 'failure';
-                return (
-                  <tr key={entry.id} className={isCritical ? 'audit-log-row--critical' : ''}>
-                    <td className="audit-log-critical-indicator">
-                      {isCritical && <div className="audit-log-critical-bar" />}
-                    </td>
-                    <td className="audit-log-cell-date">
-                      <time dateTime={entry.created_at} title={entry.created_at}>{formatDate(entry.created_at, locale)}</time>
-                    </td>
-                    <td>
-                      <Localized id={ACTION_FLUENT_IDS[entry.action] ?? ACTION_FALLBACK_ID}>
-                        <span className="audit-log-action-label"><span>{entry.action}</span></span>
-                      </Localized>
-                      <span className="audit-log-action-key" title={entry.action}>{entry.action}</span>
-                    </td>
-                    <td>
-                      {entry.target_type ? (
-                        <span className="audit-log-target">
-                          <span className="audit-log-target-type">{entry.target_type}</span>
-                          {entry.target_id && (
-                            <span className="audit-log-target-id">{entry.target_id.slice(0, 8)}</span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="audit-log-target-none">&mdash;</span>
-                      )}
-                    </td>
-                    <td className="audit-log-cell-mono">{entry.user_id ? entry.user_id.slice(0, 8) : requiredLocalized(l10n, 'audit-log-user-system')}</td>
-                    <td>
-                      <span className={`audit-log-badge ${outcomeBadgeClass(entry.outcome)}`} title={entry.outcome}>
-                        <Localized id={OUTCOME_FLUENT_IDS[entry.outcome] ?? OUTCOME_FALLBACK_ID}>
-                          <span>{entry.outcome}</span>
-                        </Localized>
-                      </span>
-                    </td>
-                    <td className="audit-log-cell-details">
-                      {entry.details && entry.details !== '{}' ? (
-                        <span className="audit-log-details-preview">
-                          {entry.details.slice(0, 60)}{entry.details.length > 60 ? '…' : ''}
-                        </span>
-                      ) : (
-                        <span className="audit-log-details-none">&mdash;</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+          </span>
+        ) : (
+          <span className="audit-log-target-none">&mdash;</span>
+        )}
+      </td>
+      <td className="audit-log-cell-mono">{entry.user_id ? entry.user_id.slice(0, 8) : requiredLocalized(l10n, 'audit-log-user-system')}</td>
+      <td>
+        <span className={`audit-log-badge ${outcomeBadgeClass(entry.outcome)}`} title={entry.outcome}>
+          <Localized id={OUTCOME_FLUENT_IDS[entry.outcome] ?? OUTCOME_FALLBACK_ID}>
+            <span>{entry.outcome}</span>
+          </Localized>
+        </span>
+      </td>
+      <td className="audit-log-cell-details">
+        {entry.details && entry.details !== '{}' ? (
+          <span className="audit-log-details-preview">
+            {entry.details.slice(0, 60)}{entry.details.length > 60 ? '…' : ''}
+          </span>
+        ) : (
+          <span className="audit-log-details-none">&mdash;</span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** Results region: loading skeleton, load error, empty state, or the
+ *  entries table with load-more. Presentational — state stays in the screen. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function AuditLogContent({
+  loading,
+  entries,
+  error,
+  filtersActive,
+  total,
+  hasMore,
+  locale,
+  l10n,
+  onRetry,
+  onLoadMore,
+}: {
+  loading: boolean;
+  entries: AuditEntryDto[];
+  error: string | null;
+  filtersActive: boolean;
+  total: number;
+  hasMore: boolean;
+  locale: string;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  onRetry: () => void;
+  onLoadMore: () => void;
+}) {
+  return loading && entries.length === 0 ? (
+  <div className="audit-log-loading-skeleton">
+    <div className="audit-log-skeleton-filters">
+      <Skeleton variant="block" width="100%" height="2.25rem" />
+      <Skeleton variant="block" width="10rem" height="2rem" />
+    </div>
+    <div className="audit-log-table-wrap">
+      <table className="audit-log-table" aria-hidden="true">
+        <thead>
+          <tr>
+            <Localized id="audit-log-col-date"><th>Date</th></Localized>
+            <Localized id="audit-log-col-action"><th>Action</th></Localized>
+            <Localized id="audit-log-col-target"><th>Target</th></Localized>
+            <Localized id="audit-log-col-user"><th>User ID</th></Localized>
+            <Localized id="audit-log-col-outcome"><th>Outcome</th></Localized>
+            <Localized id="audit-log-col-details"><th>Details</th></Localized>
+          </tr>
+        </thead>
+        <tbody>{Array.from({ length: 6 }).map((_, i) => (
+            <tr key={i}>
+              <td><Skeleton variant="text" width="7rem" /></td>
+              <td><Skeleton variant="text" width="9rem" /></td>
+              <td><Skeleton variant="text" width="6rem" /></td>
+              <td><Skeleton variant="text" width="4rem" /></td>
+              <td><Skeleton variant="block" width="4rem" height="1.25rem" /></td>
+              <td><Skeleton variant="text" width="8rem" /></td>
+            </tr>
+          ))}
 </tbody>
-          </table>
-          {hasMore && (
-            <div className="audit-log-load-more-wrap">
-              <Localized id={loading ? 'shared-loading' : 'audit-log-load-more'}>
-                <button
-                  type="button"
-                  className="audit-log-load-more"
-                  onClick={handleLoadMore}
-                  disabled={loading}
-                >
-                  <span>{loading ? 'Loading…' : 'Load More'}</span>
-                </button>
-              </Localized>
-            </div>
-          )}
-          <div className="audit-log-footer">
-            <span className="audit-log-count">
-              <Localized id="audit-log-count-of" vars={{ shown: entries.length, total }}>
-                <span>{entries.length} of {total} entries</span>
-              </Localized>
-            </span>
-          </div>
-        </div>
+      </table>
+    </div>
+  </div>
+) : error && entries.length === 0 ? (
+  <Card shadow="sm">
+    <div className="audit-log-error">
+      <p>{error}</p>
+      <Localized id="audit-log-retry">
+        <Button variant="secondary" onClick={onRetry}><span>Retry</span></Button>
+      </Localized>
+    </div>
+  </Card>
+) : entries.length === 0 && !loading ? (
+  <Card shadow="sm">
+    <div className="audit-log-empty">
+      {filtersActive ? (
+        <Localized id="audit-log-empty-filtered">
+          <span>No audit entries match the current filters.</span>
+        </Localized>
+      ) : (
+        <Localized id="audit-log-empty-none">
+          <span>No audit entries recorded yet. Entries appear when sales are completed, voided, or staff actions occur.</span>
+        </Localized>
       )}
     </div>
+  </Card>
+) : (
+  <div className="audit-log-table-wrap" aria-live="polite" aria-relevant="additions text">
+    {/* ERR-09: rows stay visible during a reload — announce the retry intent */}
+    {loading && entries.length > 0 && (
+      <div className="audit-log-refreshing" role="status" aria-live="polite">
+        <Localized id="audit-log-refreshing">
+          <span>Refreshing…</span>
+        </Localized>
+      </div>
+    )}
+    <table className="audit-log-table" aria-label={l10n.getString('audit-log-table-label')}>
+      <thead>
+        <tr>
+          <th className="audit-log-critical-th" />
+          <Localized id="audit-log-col-date"><th><span>Date</span></th></Localized>
+          <Localized id="audit-log-col-action"><th><span>Action</span></th></Localized>
+          <Localized id="audit-log-col-target"><th><span>Target</span></th></Localized>
+          <Localized id="audit-log-col-user"><th><span>User ID</span></th></Localized>
+          <Localized id="audit-log-col-outcome"><th><span>Outcome</span></th></Localized>
+          <Localized id="audit-log-col-details"><th><span>Details</span></th></Localized>
+        </tr>
+      </thead>
+      <tbody>{entries.map((entry) => (
+          <AuditEntryRow key={entry.id} entry={entry} locale={locale} l10n={l10n} />
+        ))}
+</tbody>
+    </table>
+    {hasMore && (
+      <div className="audit-log-load-more-wrap">
+        <Localized id={loading ? 'shared-loading' : 'audit-log-load-more'}>
+          <button
+            type="button"
+            className="audit-log-load-more"
+            onClick={onLoadMore}
+            disabled={loading}
+          >
+            <span>{loading ? 'Loading…' : 'Load More'}</span>
+          </button>
+        </Localized>
+      </div>
+    )}
+    <div className="audit-log-footer">
+      <span className="audit-log-count">
+        <Localized id="audit-log-count-of" vars={{ shown: entries.length, total }}>
+          <span>{entries.length} of {total} entries</span>
+        </Localized>
+      </span>
+    </div>
+  </div>
   );
 }

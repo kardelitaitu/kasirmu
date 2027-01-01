@@ -143,15 +143,13 @@ fn mapping_management_rejects_blank_scope_and_isolates_tenant_currency() {
         LedgerMappingError::EmptyField { field: "currency" }
     );
     upsert_ledger_account_mapping(&conn, &mapping(LedgerMappingKey::Revenue, "sales")).unwrap();
-    assert!(
-        list_ledger_account_mappings(&conn, "tenant-2", "USD")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        list_ledger_account_mappings(&conn, "tenant-2", "USD").unwrap(),
+        Vec::new()
     );
-    assert!(
-        list_ledger_account_mappings(&conn, "tenant-1", "EUR")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        list_ledger_account_mappings(&conn, "tenant-1", "EUR").unwrap(),
+        Vec::new()
     );
     assert!(
         !set_ledger_account_mapping_active(

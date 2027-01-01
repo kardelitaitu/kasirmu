@@ -191,6 +191,29 @@ function quoteIsClassOperand(expr: string, at: number): boolean {
   return true;
 }
 
+/** Add every whitespace-separated class token in `text` that is not a non-class token. */
+function addClassTokens(names: Set<string>, text: string): void {
+  for (const token of text.split(/\s+/)) {
+    if (token && !isNonClassToken(token)) names.add(token);
+  }
+}
+
+/**
+ * Add the class tokens inside every single-quoted operand of `body` that is
+ * genuinely a class operand (see quoteIsClassOperand). Use [^']* (not [^']+)
+ * so an empty '' alternative matches and is consumed as a pair: with + the
+ * engine skipped '', resumed on its closing quote, and then paired quotes
+ * off-by-one for the rest of the template, swallowing every second real name.
+ */
+function addQuotedClassTokens(names: Set<string>, body: string): void {
+  const quotedRe = /'([^']*)'/g;
+  let qm: RegExpExecArray | null;
+  while ((qm = quotedRe.exec(body)) !== null) {
+    if (!quoteIsClassOperand(body, qm.index)) continue;
+    addClassTokens(names, qm[1]!);
+  }
+}
+
 export function extractUsedClassNames(tsx: string): Set<string> {
   const names = new Set<string>();
 
@@ -198,9 +221,7 @@ export function extractUsedClassNames(tsx: string): Set<string> {
   const staticRe = /className="([^"]+)"/g;
   let m: RegExpExecArray | null;
   while ((m = staticRe.exec(tsx)) !== null) {
-    for (const token of m[1]!.split(/\s+/)) {
-      if (token && !isNonClassToken(token)) names.add(token);
-    }
+    addClassTokens(names, m[1]!);
   }
 
   // 2. Template literal className={`...`}
@@ -211,9 +232,7 @@ export function extractUsedClassNames(tsx: string): Set<string> {
 
     // Strip interpolation placeholders ${...} to reveal plain class tokens
     const plainPart = stripInterpolations(body);
-    for (const token of plainPart.split(/\s+/)) {
-      if (token && !isNonClassToken(token)) names.add(token);
-    }
+    addClassTokens(names, plainPart);
 
     // Also fish out quoted class names inside the interpolations
     // e.g. `${revealed ? 'pos-cart-line-wrap--revealed' : ''}`
@@ -221,14 +240,7 @@ export function extractUsedClassNames(tsx: string): Set<string> {
     // consumed as a pair. With `+` the engine skipped `''`, resumed on its
     // closing quote, and then paired quotes off-by-one for the rest of the
     // template — swallowing every second real class name.
-    const quotedRe = /'([^']*)'/g;
-    let qm: RegExpExecArray | null;
-    while ((qm = quotedRe.exec(body)) !== null) {
-      if (!quoteIsClassOperand(body, qm.index)) continue;
-      for (const token of qm[1]!.split(/\s+/)) {
-        if (token && !isNonClassToken(token)) names.add(token);
-      }
-    }
+    addQuotedClassTokens(names, body);
   }
 
   // 3. Curly-brace className expressions (ternaries, function calls, etc.)
@@ -241,14 +253,7 @@ export function extractUsedClassNames(tsx: string): Set<string> {
     // Skip template literals (already handled in step 2) and any
     // expressions containing `${}`, which would confuse the [^}]+ match.
     if (expr.includes('`') || expr.includes('$')) continue;
-    const quotedRe = /'([^']*)'/g;
-    let qm: RegExpExecArray | null;
-    while ((qm = quotedRe.exec(expr)) !== null) {
-      if (!quoteIsClassOperand(expr, qm.index)) continue;
-      for (const token of qm[1]!.split(/\s+/)) {
-        if (token && !isNonClassToken(token)) names.add(token);
-      }
-    }
+    addQuotedClassTokens(names, expr);
   }
 
   return names;
@@ -321,9 +326,6 @@ export function resolveComposedClassNames(
   const QUOTED_SINGLE = /'([^']*)'/g;
   const QUOTED_DOUBLE = /"([^"]*)"/g;
   const TICK = '`';
-  const NEWLINE = '\n';
-  const APOS = String.fromCharCode(39); // a single quote, for slicing a literal
-  const COLON = String.fromCharCode(58);
   // Quoted operands carry the branches of a conditional; the static text of a
   // template literal carries its head and tail, with interpolated expressions
   // stripped first so an expression never contributes its own identifiers.
@@ -334,6 +336,17 @@ export function resolveComposedClassNames(
     for (let i = 1; i < parts.length; i += 2) creditTokens(stripInterpolations(parts[i] ?? ''));
   };
 
+  creditLocalNameShapes(tsx, credit);
+  creditFunctionReturnShape(tsx, credit);
+  creditMapIndexShape(tsx, creditTokens);
+
+  return found;
+}
+
+type ClassCreditor = (src: string) => void;
+
+function creditLocalNameShapes(tsx: string, credit: ClassCreditor): void {
+  const NEWLINE = '\n';
   // Shapes 1 and 2. The name has to reach a className bare -- as the whole
   // attribute value, or as an interpolation of itself -- and be written here.
   // One line per right-hand side is the reach: every site this serves keeps its
@@ -358,7 +371,10 @@ export function resolveComposedClassNames(
       if (rhs) credit(rhs);
     }
   }
+}
 
+function creditFunctionReturnShape(tsx: string, credit: ClassCreditor): void {
+  const NEWLINE = '\n';
   // Shape 3: an interpolation that calls a function. The function must be
   // declared in this source and only its return literals count, so a callee
   // declared elsewhere is the cross-file refusal, not a miss to chase.
@@ -371,7 +387,12 @@ export function resolveComposedClassNames(
     if (!body) continue;
     for (const line of body.split(NEWLINE)) if (RETURN_LINE.test(line)) credit(line);
   }
+}
 
+function creditMapIndexShape(tsx: string, creditTokens: ClassCreditor): void {
+  const NEWLINE = '\n';
+  const APOS = String.fromCharCode(39); // a single quote, for slicing a literal
+  const COLON = String.fromCharCode(58);
   // Shape 4: an interpolation that indexes an UPPER_SNAKE map declared here. Only
   // a value that is a plain single-quoted literal counts, so a map of computed
   // values, nested templates or bare references credits nothing at all.
@@ -394,8 +415,6 @@ export function resolveComposedClassNames(
       creditTokens(value.slice(1, close));
     }
   }
-
-  return found;
 }
 
 /**

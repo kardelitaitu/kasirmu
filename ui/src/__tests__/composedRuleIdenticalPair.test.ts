@@ -180,6 +180,42 @@ export interface SheetTally {
   file: string; braces: number; blocksClosed: number; blocksRecorded: number; pairs: number;
 }
 
+/** Push a newly opened block's frame, inheriting any @keyframes skip. */
+function openSameBlockFrame(stack: Frame[], selector: string, line: number): void {
+  const parent = stack[stack.length - 1];
+  stack.push({
+    selector,
+    decls: [],
+    declCount: 0,
+    line,
+    skip: Boolean(parent?.skip) || selector.startsWith('@keyframes')
+      || selector.startsWith('@-webkit-keyframes'),
+  });
+}
+
+/** Grade one closed block: tally it, and record its color/background pair
+ *  when it declares both. Returns the counter deltas for the caller. */
+function closeSameBlockFrame(
+  frame: Frame | undefined,
+  rel: string,
+  pairs: Pair[],
+): { blocksClosed: number; blocksRecorded: number; total: number } {
+  const deltas = { blocksClosed: 0, blocksRecorded: 0, total: 0 };
+  if (frame) {
+    deltas.blocksClosed++;
+    if (frame.declCount > 0) deltas.blocksRecorded++;
+  }
+  if (frame && !frame.skip && frame.selector && !frame.selector.startsWith('@')) {
+    const color = lastOf(frame.decls, 'color');
+    const bg = lastBackground(frame.decls);
+    if (color && bg) {
+      deltas.total++;
+      pairs.push({ file: rel, selector: frame.selector, line: color.line, color, bg });
+    }
+  }
+  return deltas;
+}
+
 /** Every color:+background: pairing that shares ONE declaration block. */
 function collectSameBlockPairs(cssPath: string): { pairs: Pair[]; total: number; tally: SheetTally } {
   const css = stripCommentsKeepLines(readFileSync(cssPath, 'utf8'));
@@ -226,16 +262,7 @@ function collectSameBlockPairs(cssPath: string): { pairs: Pair[]; total: number;
     if (ch === ';' && paren === 0) { record(seg, line); seg = ''; continue; }
     if (ch === '{') {
       braces++;
-      const selector = seg.trim();
-      const parent = stack[stack.length - 1];
-      stack.push({
-        selector,
-        decls: [],
-        declCount: 0,
-        line,
-        skip: Boolean(parent?.skip) || selector.startsWith('@keyframes')
-          || selector.startsWith('@-webkit-keyframes'),
-      });
+      openSameBlockFrame(stack, seg.trim(), line);
       seg = '';
       continue;
     }
@@ -247,19 +274,10 @@ function collectSameBlockPairs(cssPath: string): { pairs: Pair[]; total: number;
       // never forms. Measured on the committed tree: zero such blocks today, so this is
       // latency, not a live defect.
       record(seg, line);
-      const frame = stack.pop();
-      if (frame) {
-        blocksClosed++;
-        if (frame.declCount > 0) blocksRecorded++;
-      }
-      if (frame && !frame.skip && frame.selector && !frame.selector.startsWith('@')) {
-        const color = lastOf(frame.decls, 'color');
-        const bg = lastBackground(frame.decls);
-        if (color && bg) {
-          total++;
-          pairs.push({ file: rel, selector: frame.selector, line: color.line, color, bg });
-        }
-      }
+      const deltas = closeSameBlockFrame(stack.pop(), rel, pairs);
+      blocksClosed += deltas.blocksClosed;
+      blocksRecorded += deltas.blocksRecorded;
+      total += deltas.total;
       seg = '';
       continue;
     }
@@ -270,7 +288,7 @@ function collectSameBlockPairs(cssPath: string): { pairs: Pair[]; total: number;
 
 function cssFiles(dir: string): string[] {
   const out: string[] = [];
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = readdirSync(dir);
   } catch {
@@ -283,7 +301,7 @@ function cssFiles(dir: string): string[] {
     // stat. A tree walk that throws on that would sink the suite for a reason
     // that has nothing to do with colour, so stat failure means: not a
     // directory, not a .css, skip.
-    let isDir = false;
+    let isDir: boolean;
     try {
       isDir = statSync(full).isDirectory();
     } catch {

@@ -39,10 +39,10 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 2. Click **+ Add Staff** to create a new user. Usernames refuse blank, padded, or control-character spellings; updates also enforce the 100-character cap.
 3. Set **role** (owner, admin, manager, staff, auditor — the five preset roles)
 4. Assign a **PIN** (**4–8 digits**) for quick login. The minimum is 4, enforced twice:
-   `ui/src/features/auth/CreatePinScreen.tsx:75` (`cleanPin.length < 4`) and again
-   server-side at `crates/kasirmu-core/src/db/provisioning.rs:853`
+   `ui/src/features/auth/CreatePinScreen.tsx:55` (`cleanPin.length < PIN_MIN_LENGTH`) and again
+   server-side at `crates/kasirmu-core/src/db/provisioning.rs:852`
    (`args.owner_pin.chars().count() < 4`). The maximum is 8, and it is not an
-   error — `digitsOnly()` at `CreatePinScreen.tsx:67` does `.slice(0, 8)`, so a longer
+   error — `digitsOnly()` at `CreatePinScreen.tsx:49` does `.slice(0, PIN_MAX_LENGTH)` (8), so a longer
    paste is silently truncated rather than rejected. "4-6" was wrong at the top end and
    described a bound nothing enforces. (Coordinates corrected 2026-10-11: the file had
    cited `:44` and `:36` for the client and `apps/desktop-tauri/src/commands/auth.rs:192` <!-- dead-ref: ok: a prose span in a doc comment, not a symbol -->

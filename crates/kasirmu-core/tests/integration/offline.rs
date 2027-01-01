@@ -40,8 +40,8 @@ fn enqueue_creates_pending_item() {
     assert_eq!(item.retry_count, 0);
     assert!(item.last_error.is_none());
     assert!(item.synced_at.is_none());
-    assert!(!item.id.is_empty());
-    assert!(!item.created_at.is_empty());
+    assert_ne!(item.id, "");
+    assert_ne!(item.created_at, "");
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn enqueue_multiple_items() {
 fn list_pending_offline_empty() {
     let conn = setup();
     let items = store(&conn).list_pending_offline().unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, [] as [kasirmu_core::OfflineQueueItem; 0]);
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn list_pending_returns_only_pending_oldest_first() {
 fn list_all_offline_empty() {
     let conn = setup();
     let items = store(&conn).list_all_offline().unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, [] as [kasirmu_core::OfflineQueueItem; 0]);
 }
 
 #[test]
@@ -244,7 +244,10 @@ fn full_queue_lifecycle() {
 
     // 4. Delete the item.
     s.delete_offline_item(&item.id).unwrap();
-    assert!(s.list_all_offline().unwrap().is_empty());
+    assert_eq!(
+        s.list_all_offline().unwrap(),
+        [] as [kasirmu_core::OfflineQueueItem; 0]
+    );
 }
 
 #[test]

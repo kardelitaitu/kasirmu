@@ -15,9 +15,9 @@ const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
 /// (`schema.rs:41`-`:44`). `PG_INIT` carries `AccessExclusiveLock` DDL, so two
 /// parallel test binaries applying it to one database deadlock each other — which
 /// is not a new discovery: this repo already names it at
-/// `sync_store_tests.rs:9`-`:11` ("isolated database to avoid AccessExclusiveLock
+/// `apps/cloud-server/src/sync_store_tests.rs:12-14` ("isolated database to avoid AccessExclusiveLock
 /// deadlocks from concurrent PG_INIT DDL on the shared base DB") and works around
-/// it at `db_tests.rs:377`-`:380`, where the admin connection deliberately passes
+/// it at `apps/cloud-server/src/db_tests.rs:764-767`, where the admin connection deliberately passes
 /// `apply_schema = false` because "concurrent catalog DDL across parallel PG test
 /// binaries is a flake source". This mirrors that established fix; the migration
 /// bin is simply the one place it never reached.

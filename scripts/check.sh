@@ -1066,7 +1066,9 @@ if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     step "go vet" "go -C apps/license-server vet ./..." go -C apps/license-server vet ./...
     step "go coverage floors self-test" "$PYTHON scripts/verify/verify-go-coverage-floors.py --self-test" "$PYTHON" scripts/verify/verify-go-coverage-floors.py --self-test
     GO_COVER_PROFILE="$(mktemp "${TMPDIR:-/tmp}/go-coverage.XXXXXX.out")"
-    step "go test (short)" "go -C apps/license-server test -short -coverprofile=<tmp> ./..." go -C apps/license-server test -short -coverprofile="$GO_COVER_PROFILE" ./...
+    # -timeout 20m mirrors CI: the suite outgrew go test's 10m default
+    # (run 52924895387 panicked at the bound, 97.9% coverage, no hang).
+    step "go test (short)" "go -C apps/license-server test -short -timeout 20m -coverprofile=<tmp> ./..." go -C apps/license-server test -short -timeout 20m -coverprofile="$GO_COVER_PROFILE" ./...
     step "go coverage floors" "$PYTHON scripts/verify/verify-go-coverage-floors.py --profile <tmp>" "$PYTHON" scripts/verify/verify-go-coverage-floors.py --profile "$GO_COVER_PROFILE"
     rm -f "$GO_COVER_PROFILE"
 else

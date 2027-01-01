@@ -159,6 +159,10 @@ pub fn canonical_optional_stamp(stamp: Option<&str>) -> Option<String> {
         .and_then(normalize_stamp)
 }
 
+/// Parsed bounds of a half-open window: `(starts_at, ends_at)`, each
+/// absent when the stored window leaves that side open.
+pub type HalfOpenWindow = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
 /// Parse an optional half-open window `[starts_at, ends_at)` to its
 /// instants. Either bound may be absent; a present bound must be
 /// RFC 3339 and the window non-empty. On refusal the error is the
@@ -169,7 +173,7 @@ pub fn canonical_optional_stamp(stamp: Option<&str>) -> Option<String> {
 pub fn parse_half_open_window(
     starts_at: Option<&str>,
     ends_at: Option<&str>,
-) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), &'static str> {
+) -> Result<HalfOpenWindow, &'static str> {
     let parse = |field: &'static str, raw: Option<&str>| {
         raw.map(|raw| parse_stamp(raw).ok_or(field)).transpose()
     };

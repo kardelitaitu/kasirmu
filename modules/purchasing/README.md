@@ -7,7 +7,7 @@ Superseded audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findin
 
 <!-- Audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findings) · verified against HEAD: PurchasingModule is a documented lifecycle-only stub (registers, declares inventory dep, no tables/commands); manifest.json declares purchasing:view/order/receive/manage; Feature::PurchaseOrders maps to 'purchase-orders' (features.rs:98,449); every_module_manifest_is_registered parity test referenced in modules/README.md -->
 
-**Status:** Stub (lifecycle only — no domain logic yet)
+**Status:** Promoted 2026-12-31 — command DTOs and bodies live here; tables stay in core
 
 ## Overview
 
@@ -29,9 +29,16 @@ purchase orders, goods receipt, and supplier returns. It is the counterpart to
 
 ## Currently Owns
 
-Nothing. `PurchasingModule` registers with the kernel, declares its dependency
-on `inventory`, and logs its lifecycle transitions. No tables, no commands, no
-event subscriptions.
+The supplier / purchase-order command surface: the DTOs and the pure
+`&Connection` bodies in `src/commands.rs` (list/get/create/update suppliers,
+list/get/create purchase orders, PO status, receive in full or per line),
+moved here from `kasirmu-bridge` on 2026-12-31. The bridge keeps the
+session/permission doors and the error-arm rebuild; nothing here resolves a
+session or checks a permission, so callers must gate first.
+`PurchasingModule` still only registers with the kernel, declares its
+dependency on `inventory`, and logs its lifecycle transitions — no event
+subscriptions yet — and the supplier/PO tables and queries stay in
+`kasirmu-core` below this module.
 
 ## Why it exists now
 
@@ -43,6 +50,7 @@ cross-cutting one.
 
 ## Promotion Checklist
 
+- [x] Command DTOs and bodies in `commands.rs` (2026-12-31, from `kasirmu-bridge`)
 - [ ] `models.rs` — `Supplier`, `PurchaseOrder`, `PurchaseOrderLine`, `GoodsReceipt`
 - [ ] `repository.rs` — PO tables and queries (namespace: `purchasing_*`)
 - [ ] `service.rs` — receive-a-PO in a single transaction so stock and the PO
@@ -61,13 +69,15 @@ Nothing on this page had drifted. Re-derived:
 
 - `modules/purchasing/manifest.json` still declares `["inventory"]` and the four permissions
   listed; `PurchasingModule` is registered in `platform/startup/src/lib.rs`.
-- The crate still owns nothing: no tables, no commands, no subscriptions.
+- The crate then owned nothing: no tables, no commands, no subscriptions.
+  (Superseded 2026-12-31: the command DTOs and bodies moved here from
+  `kasirmu-bridge` — see Currently Owns above; tables stay in core.)
 - The dependency edge is still exercised from the first boot, and the parity test that keeps
   it wired is `every_module_manifest_is_registered`
   at `platform/startup/src/startup_tests.rs:65`.
-- The flag is still `purchase-orders`, and the live receiving path the stub anticipates is
-  already in the bridge: `receive_purchase_order` at
-  `crates/kasirmu-bridge/src/purchasing.rs:505`.
+- The flag is still `purchase-orders`. The live receiving body the stub
+  anticipated is now in this crate: `run_receive_purchase_order` at
+  `modules/purchasing/src/commands.rs:517`, behind the bridge doors.
 
 NOT re-measured: whether any UI surface drives purchase orders today.
 

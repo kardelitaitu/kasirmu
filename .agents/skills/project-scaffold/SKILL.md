@@ -68,7 +68,7 @@ license = "SEE LICENSE IN LICENSE"   # proprietary — NOT open source
 # all crates import from here: kasirmu-core = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "backup", "limits"] }
 thiserror = "1"
 anyhow = "1"
 tracing = "0.1"

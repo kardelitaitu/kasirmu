@@ -23,10 +23,11 @@ func TestAdminRenewB29_ExtendsFromCurrentExpiryNotNow(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "renew-b29@test.com")
+	seededExpiry := findSubFor(t, app, tenantID).GetDateTime("expires_at").Time()
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 
-	// seedDashboardTenant's subscription expires 2027-01-01T00:00:00Z —
-	// in the future at test time. Renewing +30d must extend THAT date.
+	// seedDashboardTenant's subscription expires one year out — in
+	// the future at test time. Renewing +30d must extend THAT date.
 	// The old code anchored at time.Now(): a subscription with months
 	// of paid time left was silently truncated to now+30d.
 	rec := doJSON(mux, http.MethodPost,
@@ -43,7 +44,7 @@ func TestAdminRenewB29_ExtendsFromCurrentExpiryNotNow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse expires_at %v: %v", body["expires_at"], err)
 	}
-	want := time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)
+	want := seededExpiry.Add(30 * 24 * time.Hour)
 	if !exp.Equal(want) {
 		t.Fatalf("B29: expires_at=%s, want %s (extend from current expiry, not now)",
 			exp.Format(time.RFC3339), want.Format(time.RFC3339))
@@ -194,10 +195,12 @@ func TestAdminRenew_RefusesPausedOrRevokedSubscription(t *testing.T) {
 			if err != nil || len(subs) == 0 {
 				t.Fatalf("seed sub lookup: %v", err)
 			}
+			seededExpiry := subs[0].GetDateTime("expires_at").Time()
 			subs[0].Set("status", status)
 			if status == "paused" {
-				subs[0].Set("paused_at", "2026-12-01T00:00:00Z")
-				subs[0].Set("paused_until", "2027-02-01T00:00:00Z")
+				now := time.Now().UTC()
+				subs[0].Set("paused_at", now.AddDate(0, -1, 0))
+				subs[0].Set("paused_until", now.AddDate(0, 1, 0))
 			}
 			if err := app.Save(subs[0]); err != nil {
 				t.Fatalf("set sub %s: %v", status, err)
@@ -218,8 +221,8 @@ func TestAdminRenew_RefusesPausedOrRevokedSubscription(t *testing.T) {
 			if got.GetString("status") != status {
 				t.Errorf("status = %q, want %q (renew must not resurrect)", got.GetString("status"), status)
 			}
-			if exp := got.GetDateTime("expires_at").Time(); !exp.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
-				t.Errorf("expires_at = %s, want unchanged 2027-01-01", exp.Format(time.RFC3339))
+			if exp := got.GetDateTime("expires_at").Time(); !exp.Equal(seededExpiry) {
+				t.Errorf("expires_at = %s, want unchanged %s", exp.Format(time.RFC3339), seededExpiry.Format(time.RFC3339))
 			}
 			if status == "paused" && got.GetDateTime("paused_until").Time().IsZero() {
 				t.Errorf("paused_until cleared by refused renew")
@@ -237,7 +240,7 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 	// Hold the per-tenant lock the way a concurrent tenant
 	// renew/pause/resume does. Admin renew must wait for it, then
 	// extend the expiry that landed meanwhile — not the stale
-	// 2027-01-01 snapshot.
+	// seeded snapshot.
 	unlock := tenantLocks.lock(tenantID)
 	type result struct {
 		code int
@@ -258,14 +261,16 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// A renewal lands under the lock: expiry moves to 2028-01-01.
+	// A renewal lands under the lock: expiry moves two years out,
+	// past the seeded one-year expiry.
+	freshExpiry := time.Now().UTC().AddDate(2, 0, 0).Truncate(time.Second)
 	subs, err := app.FindRecordsByFilter("subscriptions",
 		"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
 	if err != nil || len(subs) == 0 {
 		unlock()
 		t.Fatalf("seed sub lookup: %v", err)
 	}
-	subs[0].Set("expires_at", "2028-01-01T00:00:00Z")
+	subs[0].Set("expires_at", freshExpiry)
 	if err := app.Save(subs[0]); err != nil {
 		unlock()
 		t.Fatalf("land renewal: %v", err)
@@ -281,8 +286,9 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 		if err := json.Unmarshal([]byte(r.body), &body); err != nil {
 			t.Fatalf("bad JSON: %v", err)
 		}
-		if body["expires_at"] != "2028-01-31T00:00:00Z" {
-			t.Fatalf("expires_at = %v, want 2028-01-31T00:00:00Z (fresh expiry + 30d, not stale snapshot)", body["expires_at"])
+		want := freshExpiry.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+		if body["expires_at"] != want {
+			t.Fatalf("expires_at = %v, want %s (fresh expiry + 30d, not stale snapshot)", body["expires_at"], want)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("admin renew did not complete after tenant lock released")
@@ -311,16 +317,17 @@ func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(
 				t.Fatalf("seed sub lookup: %v", err)
 			}
 			subs[0].Set("status", status)
+			now := time.Now().UTC()
 			if status == "expired" || status == "grace_period" {
 				// A lapsed period: expiry in the past, inside what
 				// would be the new tier grace window if the override
 				// flipped the row back to active and re-signed it.
-				subs[0].Set("expires_at", "2026-12-20T00:00:00Z")
-				subs[0].Set("grace_until", "2027-01-03T00:00:00Z")
+				subs[0].Set("expires_at", now.AddDate(0, 0, -12))
+				subs[0].Set("grace_until", now.AddDate(0, 0, 2))
 			}
 			if status == "paused" {
-				subs[0].Set("paused_at", "2026-12-01T00:00:00Z")
-				subs[0].Set("paused_until", "2027-02-01T00:00:00Z")
+				subs[0].Set("paused_at", now.AddDate(0, -1, 0))
+				subs[0].Set("paused_until", now.AddDate(0, 1, 0))
 			}
 			if err := app.Save(subs[0]); err != nil {
 				t.Fatalf("set sub %s: %v", status, err)
@@ -363,9 +370,13 @@ func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(
 // and resurrect an unpaid period at the higher quotas, exactly the
 // expired/grace_period shape refused above.
 func TestAdminTierOverride_RefusesActiveButLapsedSubscription(t *testing.T) {
-	for _, tc := range []struct{ name, expires, grace string }{
-		{"within_old_grace", "2026-12-20T00:00:00Z", "2027-01-03T00:00:00Z"},
-		{"beyond_old_grace", "2026-11-01T00:00:00Z", "2026-11-15T00:00:00Z"},
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name           string
+		expires, grace time.Time
+	}{
+		{"within_old_grace", now.AddDate(0, 0, -12), now.AddDate(0, 0, 2)},
+		{"beyond_old_grace", now.AddDate(0, 0, -61), now.AddDate(0, 0, -47)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, mux := dashboardMux(t)
@@ -442,7 +453,7 @@ func TestAdminTierOverrideAndRenew_RefuseUnknownSubscriptionStatus(t *testing.T)
 				if err != nil || len(subs) == 0 {
 					t.Fatalf("seed sub lookup: %v", err)
 				}
-				// Seeded expiry (2027-01-01) is in the future, so the
+				// Seeded expiry (one year out) is in the future, so the
 				// active-but-lapsed date check cannot mask the status
 				// fallthrough under test.
 				if _, err := app.DB().NewQuery(
@@ -497,7 +508,7 @@ func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.
 	// Hold the per-tenant lock the way a concurrent tenant
 	// renew/pause/resume does. Tier-override must wait for it, then
 	// apply to the record that landed meanwhile — keeping the fresh
-	// 2028-01-01 expiry, not rewinding to the stale 2027-01-01.
+	// expiry, not rewinding to the stale seeded one.
 	unlock := tenantLocks.lock(tenantID)
 	type result struct {
 		code int
@@ -518,14 +529,16 @@ func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// A renewal lands under the lock: expiry moves to 2028-01-01.
+	// A renewal lands under the lock: expiry moves two years out,
+	// past the seeded one-year expiry.
+	freshExpiry := time.Now().UTC().AddDate(2, 0, 0).Truncate(time.Second)
 	subs, err := app.FindRecordsByFilter("subscriptions",
 		"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
 	if err != nil || len(subs) == 0 {
 		unlock()
 		t.Fatalf("seed sub lookup: %v", err)
 	}
-	subs[0].Set("expires_at", "2028-01-01T00:00:00Z")
+	subs[0].Set("expires_at", freshExpiry)
 	if err := app.Save(subs[0]); err != nil {
 		unlock()
 		t.Fatalf("land renewal: %v", err)
@@ -548,8 +561,8 @@ func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.
 	if got.GetString("tier_key") != "premium" {
 		t.Errorf("tier_key = %q, want premium", got.GetString("tier_key"))
 	}
-	if exp := got.GetDateTime("expires_at").Time(); !exp.Equal(time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Errorf("expires_at = %s, want 2028-01-01 (fresh renewal kept, not stale snapshot)",
-			exp.Format(time.RFC3339))
+	if exp := got.GetDateTime("expires_at").Time(); !exp.Equal(freshExpiry) {
+		t.Errorf("expires_at = %s, want %s (fresh renewal kept, not stale snapshot)",
+			exp.Format(time.RFC3339), freshExpiry.Format(time.RFC3339))
 	}
 }

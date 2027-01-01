@@ -45,7 +45,8 @@ fn setup() -> Connection {
     let conn = migrations::fresh_db();
     migrations::seed_provisioned_baseline(&conn);
     // The seed names its workspaces `default-store-pos` / `default-restaurant-pos` /
-    // `default-warehouse` (migrations.rs:507-511) and NEVER a bare `default`, but
+    // `default-warehouse` (crates/kasirmu-core/src/migrations.rs:835-851) and
+    // NEVER a bare `default`, but
     // `sales_checkout.rs:88` defaults its `workspace_instance_id` argument to exactly
     // that bare id. So the seed alone still leaves the lookup failing with
     // `NotFound { entity: "workspace_instance", id: "default" }` — measured, this is

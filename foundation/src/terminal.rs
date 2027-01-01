@@ -42,8 +42,8 @@ pub struct Terminal {
 /// Hand-written `std::fmt::Debug` that redacts `terminal_secret` (MSL-9).
 ///
 /// The derive printed the device secret. The shape mirrors the tree's
-/// existing precedent, `GiftCard`'s manual impl (`modules/loyalty/src/
-/// models.rs:127-144`), with one difference forced by the field being an
+/// existing precedent, `GiftCard`'s manual impl
+/// (`foundation/src/loyalty.rs:246`), with one difference forced by the field being an
 /// `Option`: the redaction is applied through `map`, so `None` still renders
 /// as `None` and a reader keeps the present/absent distinction the credential
 /// itself is not needed for. Every other field stays printed so the row

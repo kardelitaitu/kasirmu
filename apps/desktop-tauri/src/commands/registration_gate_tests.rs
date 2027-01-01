@@ -306,7 +306,32 @@ mod debt;
 /// `local_api_list_webhook_deliveries_scoped` (SETTINGS_READ) and
 /// `local_api_requeue_webhook_delivery_scoped` (SETTINGS_EDIT). Raising
 /// this floor records that they landed; it does not approve them.
-const REGISTERED_FLOOR: usize = 514;
+/// The 514 -> 522 step, 2026-12-31 (general-ledger IPC, `37c04998f`):
+/// eight doors arrived ALREADY GATED in `kasirmu_bridge::ledger` and
+/// moved no debt row -- `ledger::list_ledger_accounts_scoped`,
+/// `ledger::list_ledger_mappings_scoped`,
+/// `ledger::get_ledger_trial_balance_scoped`,
+/// `ledger::get_ledger_income_statement_scoped` and
+/// `ledger::get_ledger_balance_sheet_scoped` on SETTINGS_READ, and
+/// `ledger::seed_ledger_chart_scoped`,
+/// `ledger::upsert_ledger_mapping_scoped` and
+/// `ledger::set_ledger_mapping_active_scoped` on SETTINGS_EDIT. The
+/// generated ledger was regenerated in the same pass (REGISTERED_TOTAL
+/// 497 -> 522; debt rows unchanged), because 522 - 497 exceeds
+/// REGISTERED_SLACK. Raising this floor records that they landed; it
+/// does not approve them.
+/// The 522 -> 525 step, 2026-12-31 (journal inspection/reversal doors,
+/// `ae5de1a1c`, carried in by the PR #191 main merge): three doors arrived
+/// ALREADY GATED in `kasirmu_bridge::ledger` and moved no debt row --
+/// `ledger::list_ledger_journals_scoped` and
+/// `ledger::get_ledger_journal_scoped` on SETTINGS_READ, and
+/// `ledger::reverse_ledger_journal_scoped` on SETTINGS_EDIT. The branch
+/// registered them without raising this floor (514 there; 522 on main after
+/// the eight-door step above), so the merged tree measures 525 and neither
+/// parent pin described it. The generated ledger was regenerated in the
+/// same pass (REGISTERED_TOTAL 522 -> 525; debt rows unchanged). Raising
+/// this floor records that they landed; it does not approve them.
+const REGISTERED_FLOOR: usize = 525;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
@@ -3237,7 +3262,7 @@ fn pin_classifies_a_computed_name_built_behind_the_wrapper() {
     // suppresses only the offender.
     let (sites, _, offenders) = classify_invoke_surface(computed, true);
     assert_eq!(sites, 1, "toleration must not shrink the denominator");
-    assert!(offenders.is_empty());
+    assert_eq!(offenders, [] as [usize; 0]);
 
     // Toleration is a claim about a PATH, so it is tested as one. The four surviving
     // production computed sites live in two real files, and a fix that stopped tolerating

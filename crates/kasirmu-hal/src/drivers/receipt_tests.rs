@@ -1653,8 +1653,8 @@ fn wrap_text_preserves_existing_wrapping() {
         [32, 32, 6]
     );
     assert_eq!(lines.concat(), accented);
-    assert!(wrap_text("", 32).is_empty());
-    assert!(wrap_text("   ", 32).is_empty());
+    assert_eq!(wrap_text("", 32), [] as [std::string::String; 0]);
+    assert_eq!(wrap_text("   ", 32), [] as [std::string::String; 0]);
 }
 
 fn assert_refused(data: &[u8], what: &str) {

@@ -538,9 +538,9 @@ fn re_merging_distinct_envelopes_keeps_every_delta() {
 /// Rejected { reason: "duplicate id: ..." }. ALL FOUR appliers now share
 /// is_duplicate_id_rejection and route it to synced:
 ///   * consumer 1, sync_client::apply_sync_outcomes (crates/kasirmu-core/src/sync_client.rs:105)
-///   * the SQLite daemon, daemon::apply_push_results (platform/sync/src/daemon.rs:644)
+///   * the SQLite daemon, daemon::apply_push_results (platform/sync/src/daemon.rs:657)
 ///   * the PostgreSQL daemon, pg_daemon::apply_push_outcomes (platform/sync/src/pg_daemon.rs:1276)
-///   * the embedder, lib.rs::apply_push_outcomes (platform/sync/src/lib.rs:438)
+///   * the embedder, lib.rs::apply_push_outcomes (platform/sync/src/lib.rs:486)
 ///
 /// The two gaps this note USED to record as open are now closed, and each is
 /// pinned by a test rather than by reading:

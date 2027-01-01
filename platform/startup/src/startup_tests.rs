@@ -671,7 +671,7 @@ fn report_sales_projection_stays_removed() {
     // mention the table are: modules/reporting (its docs are `//!` block
     // comments and so are stripped, but the emptied handlers module keeps the
     // word in its header), this pin itself, and one unrelated export test
-    // whose *function name* `custom_report_sales_basic` contains the
+    // whose *function names* (`custom_report_sales_*`) contain the
     // substring. Everything else is a new writer and fails.
     //
     // Note the exempted set is deliberately tiny and contains no file that
@@ -681,6 +681,7 @@ fn report_sales_projection_stays_removed() {
         (p.contains("modules") && p.contains("reporting"))
             || norm.ends_with("platform/startup/src/startup_tests.rs")
             || norm.ends_with("kasirmu-core/src/export_tests.rs")
+            || norm.ends_with("kasirmu-export/src/lib_tests.rs")
     };
     let offenders: Vec<String> = hits.into_iter().filter(|p| !permitted(p)).collect();
     assert!(

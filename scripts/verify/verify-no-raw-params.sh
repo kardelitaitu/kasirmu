@@ -161,8 +161,14 @@ grade_shell() {
     fi
 
     while IFS= read -r file; do
-        # Collect all _scoped function names in this file.
-        scoped_funcs=$(grep -oE 'pub async fn [a-z_]+_scoped' "$file" 2>/dev/null | awk '{print $NF}' || true)
+        # Collect all _scoped function names in this file. Restricted
+        # visibility (`pub(super)`, `pub(crate)`) counts: the legacy
+        # workspace-assignment seams are `pub(super)` test-only fns whose
+        # _scoped twins are the registered commands, and an extractor that
+        # only knew bare `pub` resolved their owner to "" -- an unknown
+        # caller, which the classifier rightly fails -- so the gate
+        # reported 3 violations on fns that have twins.
+        scoped_funcs=$(grep -oE 'pub(\([^)]*\))? async fn [a-z_]+_scoped' "$file" 2>/dev/null | awk '{print $NF}' || true)
 
         while IFS= read -r line; do
             line_num=$(echo "$line" | cut -d: -f1)
@@ -197,7 +203,8 @@ grade_shell() {
                 continue
             fi
 
-            # Extract function name: look backwards through file for "pub async fn <name>".
+            # Extract function name: look backwards through file for the
+            # nearest "(pub|pub(super)|pub(crate)) async fn <name>".
             #
             # This was `head -n N | tac | grep | head -1` until 2026-12-08, when the
             # gate failed on macOS with 22 phantom violations: `tac` is GNU coreutils
@@ -211,9 +218,9 @@ grade_shell() {
             # line -- with one process instead of four, and no GNU dependency.
             func_name=$(awk -v n="$line_num" '
                 NR > n { exit }
-                /pub async fn [a-z_]+/ {
+                /pub(\([^)]*\))? async fn [a-z_]+/ {
                     s = $0
-                    sub(/.*pub async fn /, "", s)
+                    sub(/.*async fn /, "", s)
                     sub(/[^a-z_].*$/, "", s)
                     if (s != "") name = s
                 }

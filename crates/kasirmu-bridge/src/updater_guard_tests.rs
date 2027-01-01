@@ -25,7 +25,7 @@ fn update_urls_must_be_https_outside_loopback() {
         "http://example.com/a.apk",
         "http://192.168.1.10/a.apk",
         "ftp://example.com/a.apk",
-        "file:///data/local/tmp/a.apk",
+        "file:///data/local/a.apk",
         "https://user:pass@example.com/a.apk",
         // Credentials refuse even on loopback HTTP: the guard is
         // credential-free first, loopback second.

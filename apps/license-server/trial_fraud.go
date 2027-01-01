@@ -310,23 +310,33 @@ func hasClaimedDevice(devices []string) bool {
 // that is only a +tag) is returned lowercased/trimmed unchanged rather
 // than folded into a shared bucket. No IDN/punycode conversion and no
 // unicode normalization: those spellings hash distinctly.
+func stripPlusTag(local string) (string, bool) {
+	base, _, tagged := strings.Cut(local, "+")
+	if !tagged {
+		return local, true
+	}
+	return base, base != ""
+}
+
+func foldGmailDomain(local, domain string) (string, string) {
+	if domain == "gmail.com" || domain == "googlemail.com" {
+		return strings.ReplaceAll(local, ".", ""), "gmail.com"
+	}
+	return local, domain
+}
+
 func canonicalTrialFraudEmail(email string) string {
 	email = normalizeEmail(email)
 	local, domain, ok := strings.Cut(email, "@")
 	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
 		return email
 	}
-	if base, _, tagged := strings.Cut(local, "+"); tagged {
-		if base == "" {
-			return email
-		}
-		local = base
+	local, ok = stripPlusTag(local)
+	if !ok {
+		return email
 	}
 	domain = strings.TrimSuffix(domain, ".")
-	if domain == "gmail.com" || domain == "googlemail.com" {
-		local = strings.ReplaceAll(local, ".", "")
-		domain = "gmail.com"
-	}
+	local, domain = foldGmailDomain(local, domain)
 	if local == "" || domain == "" {
 		return email
 	}
@@ -340,22 +350,23 @@ func canonicalTrialFraudEmail(email string) string {
 // claim checks query the hw_ form, so both must hash identically).
 // Anything else is garbage: it retains no device/pair row and blocks
 // nobody, instead of over-retaining a hash of an unvalidated string.
+func isLowerHex(v string) bool {
+	for _, c := range v {
+		if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return len(v) > 0
+}
+
 func normalizeTrialFraudDevice(device string) (string, bool) {
 	device = strings.ToLower(strings.TrimSpace(device))
-	isHex := func(v string) bool {
-		for _, c := range v {
-			if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) {
-				return false
-			}
-		}
-		return len(v) > 0
-	}
 	switch {
-	case len(device) == 15 && isHex(device):
+	case len(device) == 15 && isLowerHex(device):
 		return device, true
-	case len(device) == 64 && isHex(device):
+	case len(device) == 64 && isLowerHex(device):
 		return "hw_" + device, true
-	case strings.HasPrefix(device, "hw_") && len(device) == 67 && isHex(device[3:]):
+	case strings.HasPrefix(device, "hw_") && len(device) == 67 && isLowerHex(device[3:]):
 		return device, true
 	}
 	return "", false
@@ -391,24 +402,26 @@ func trialFraudEntries(email string, devices []string) []trialFraudEntry {
 // email spelling differs, its email/pair entries, so rows retained
 // under the legacy spelling still block that spelling.
 func trialFraudCheckEntries(email, device string) []trialFraudEntry {
-	entries := []trialFraudEntry{}
 	canonical := canonicalTrialFraudEmail(email)
 	legacy := normalizeEmail(email)
-	dev, devOK := normalizeTrialFraudDevice(device)
-	if canonical != "" {
-		entries = append(entries, trialFraudEntry{"email", canonical})
-	}
+	spellings := []string{canonical}
 	if legacy != "" && legacy != canonical {
-		entries = append(entries, trialFraudEntry{"email", legacy})
+		spellings = append(spellings, legacy)
+	}
+	dev, devOK := normalizeTrialFraudDevice(device)
+	entries := []trialFraudEntry{}
+	for _, spelling := range spellings {
+		if spelling != "" {
+			entries = append(entries, trialFraudEntry{"email", spelling})
+		}
 	}
 	if devOK {
 		entries = append(entries, trialFraudEntry{"device", dev})
-	}
-	if devOK && canonical != "" {
-		entries = append(entries, trialFraudEntry{"pair", canonical + "|" + dev})
-	}
-	if devOK && legacy != "" && legacy != canonical {
-		entries = append(entries, trialFraudEntry{"pair", legacy + "|" + dev})
+		for _, spelling := range spellings {
+			if spelling != "" {
+				entries = append(entries, trialFraudEntry{"pair", spelling + "|" + dev})
+			}
+		}
 	}
 	return entries
 }
@@ -461,13 +474,7 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 		// nothing rather than failing the erasure (see the asymmetry
 		// note above). The dropped lock is loud and counted by kind,
 		// with no email or device values in the log.
-		counts := map[string]int{}
-		entries := trialFraudEntries(email, devices)
-		for _, e := range entries {
-			counts[e.kind]++
-		}
-		log.Printf("WARNING trial fraud: %s collection absent, retention skipped and trial lock dropped for this erasure: %d entries not retained (%d email, %d device, %d pair); erasure proceeds because it must not fail on an unprovisioned fraud collection",
-			trialFraudCollection, len(entries), counts["email"], counts["device"], counts["pair"])
+		logAbsentTrialFraudCollection(email, devices)
 		return 0, nil
 	}
 	if err := ensureTrialFraudSalt(txApp); err != nil {
@@ -484,8 +491,22 @@ func retainTrialFraudHashes(txApp core.App, email string, devices []string) (int
 	if _, err := purgeExpiredTrialFraudHashes(txApp); err != nil {
 		return 0, err
 	}
+	return retainTrialFraudEntries(txApp, coll, salt, trialFraudEntries(email, devices))
+}
+
+func logAbsentTrialFraudCollection(email string, devices []string) {
+	counts := map[string]int{}
+	entries := trialFraudEntries(email, devices)
+	for _, e := range entries {
+		counts[e.kind]++
+	}
+	log.Printf("WARNING trial fraud: %s collection absent, retention skipped and trial lock dropped for this erasure: %d entries not retained (%d email, %d device, %d pair); erasure proceeds because it must not fail on an unprovisioned fraud collection",
+		trialFraudCollection, len(entries), counts["email"], counts["device"], counts["pair"])
+}
+
+func retainTrialFraudEntries(txApp core.App, coll *core.Collection, salt string, entries []trialFraudEntry) (int, error) {
 	retained := 0
-	for _, e := range trialFraudEntries(email, devices) {
+	for _, e := range entries {
 		added, err := retainTrialFraudEntry(txApp, coll, salt, e)
 		if err != nil {
 			return retained, err

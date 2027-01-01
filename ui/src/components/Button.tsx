@@ -37,6 +37,107 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 // ── Component ─────────────────────────────────────────────────────
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function useSpinnerExit(isProcessing: boolean) {
+  // ── T6: spinner exit animation ──────────────────────────────────
+  // When isProcessing flips true→false the spinner fades+scales out
+  // over 150 ms instead of snapping away. `spinnerExiting` keeps it
+  // mounted for the duration of the exit animation, then unmounts it.
+  const [spinnerMounted, setSpinnerMounted] = useState(isProcessing);
+  const [spinnerExiting, setSpinnerExiting] = useState(false);
+  const spinnerExitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (isProcessing) {
+      // Processing started: cancel any in-flight exit, show spinner.
+      if (spinnerExitTimer.current !== null) {
+        clearTimeout(spinnerExitTimer.current);
+        spinnerExitTimer.current = null;
+      }
+      setSpinnerExiting(false);
+      setSpinnerMounted(true);
+    } else if (spinnerMounted) {
+      // Processing ended: run exit animation then unmount.
+      setSpinnerExiting(true);
+      spinnerExitTimer.current = setTimeout(() => {
+        setSpinnerMounted(false);
+        setSpinnerExiting(false);
+        spinnerExitTimer.current = null;
+      }, animDuration(150));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isProcessing]);
+
+  // Cancel timer on unmount — never setState against an unmounted component.
+  useEffect(() => {
+    return () => {
+      if (spinnerExitTimer.current !== null) {
+        clearTimeout(spinnerExitTimer.current);
+      }
+    };
+  }, []);
+
+  return { spinnerMounted, spinnerExiting };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buttonClassNames(
+  unstyled: boolean | undefined,
+  variant: ButtonVariant,
+  size: ButtonSize,
+  iconOnly: boolean | undefined,
+  isSuccess: boolean,
+  className: string | undefined,
+): string {
+  return [
+    unstyled ? 'btn--unstyled' : 'btn',
+    !unstyled && `btn--${variant}`,
+    !unstyled && `btn--${size}`,
+    iconOnly && 'btn--icon-only',
+    isSuccess && 'btn--success-state',
+    className ?? '',
+  ]
+    .filter((v): v is string => Boolean(v))
+    .join(' ');
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ButtonLeadingIcon({
+  spinnerMounted,
+  spinnerExiting,
+  isSuccess,
+  icon,
+}: {
+  spinnerMounted: boolean;
+  spinnerExiting: boolean;
+  isSuccess: boolean;
+  icon: ReactNode;
+}) {
+  if (spinnerMounted) {
+    return (
+      <span
+        className={`btn__spinner${spinnerExiting ? ' btn__spinner--exiting' : ''}`}
+        aria-hidden="true"
+      />
+    );
+  }
+  if (isSuccess) {
+    return (
+      <svg className="btn__check" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <polyline points="20 6 9 17 4 12" />
+      </svg>
+    );
+  }
+  if (icon) {
+    return (
+      <span className="btn__icon" aria-hidden="true">
+        {icon}
+      </span>
+    );
+  }
+  return null;
+}
+
 /**
  * Reusable button using design tokens.
  *
@@ -71,54 +172,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     const isSuccess = state === 'success';
     const isDisabled = disabled || isProcessing || isSuccess;
 
-    // ── T6: spinner exit animation ──────────────────────────────────
-    // When isProcessing flips true→false the spinner fades+scales out
-    // over 150 ms instead of snapping away. `spinnerExiting` keeps it
-    // mounted for the duration of the exit animation, then unmounts it.
-    const [spinnerMounted, setSpinnerMounted] = useState(isProcessing);
-    const [spinnerExiting, setSpinnerExiting] = useState(false);
-    const spinnerExitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const { spinnerMounted, spinnerExiting } = useSpinnerExit(isProcessing);
 
-    useEffect(() => {
-      if (isProcessing) {
-        // Processing started: cancel any in-flight exit, show spinner.
-        if (spinnerExitTimer.current !== null) {
-          clearTimeout(spinnerExitTimer.current);
-          spinnerExitTimer.current = null;
-        }
-        setSpinnerExiting(false);
-        setSpinnerMounted(true);
-      } else if (spinnerMounted) {
-        // Processing ended: run exit animation then unmount.
-        setSpinnerExiting(true);
-        spinnerExitTimer.current = setTimeout(() => {
-          setSpinnerMounted(false);
-          setSpinnerExiting(false);
-          spinnerExitTimer.current = null;
-        }, animDuration(150));
-      }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isProcessing]);
-
-    // Cancel timer on unmount — never setState against an unmounted component.
-    useEffect(() => {
-      return () => {
-        if (spinnerExitTimer.current !== null) {
-          clearTimeout(spinnerExitTimer.current);
-        }
-      };
-    }, []);
-
-    const classNames = [
-      unstyled ? 'btn--unstyled' : 'btn',
-      !unstyled && `btn--${variant}`,
-      !unstyled && `btn--${size}`,
-      iconOnly && 'btn--icon-only',
-      isSuccess && 'btn--success-state',
-      className ?? '',
-    ]
-      .filter((v): v is string => Boolean(v))
-      .join(' ');
+    const classNames = buttonClassNames(unstyled, variant, size, iconOnly, isSuccess, className);
 
     return (
       <button
@@ -136,20 +192,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         aria-disabled={isDisabled || undefined}
         aria-busy={isProcessing || undefined}
       >
-        {spinnerMounted ? (
-          <span
-            className={`btn__spinner${spinnerExiting ? ' btn__spinner--exiting' : ''}`}
-            aria-hidden="true"
-          />
-        ) : isSuccess ? (
-          <svg className="btn__check" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <polyline points="20 6 9 17 4 12" />
-          </svg>
-        ) : icon ? (
-          <span className="btn__icon" aria-hidden="true">
-            {icon}
-          </span>
-        ) : null}
+        <ButtonLeadingIcon spinnerMounted={spinnerMounted} spinnerExiting={spinnerExiting} isSuccess={isSuccess} icon={icon} />
         {isProcessing || isSuccess ? <span className="sr-only">{children}</span> : children}
       </button>
     );

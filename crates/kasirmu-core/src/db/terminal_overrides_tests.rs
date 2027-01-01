@@ -84,7 +84,7 @@ fn list_overrides_empty_when_none_exist() {
     let conn = fresh();
     seed_terminal(&conn);
     let overrides = store(&conn).list_terminal_overrides("term-1").unwrap();
-    assert!(overrides.is_empty());
+    assert_eq!(overrides, []);
 }
 
 #[test]
@@ -167,8 +167,8 @@ fn set_override_updates_existing_row() {
         .unwrap()
         .unwrap();
     assert!(o.enabled);
-    assert!(!o.created_at.is_empty());
-    assert!(!o.updated_at.is_empty());
+    assert_ne!(o.created_at, "");
+    assert_ne!(o.updated_at, "");
 }
 
 // ── delete_terminal_override ─────────────────────────────────────
@@ -214,7 +214,7 @@ fn clear_overrides_removes_all() {
         .unwrap();
     s.clear_terminal_overrides("term-1").unwrap();
     let overrides = s.list_terminal_overrides("term-1").unwrap();
-    assert!(overrides.is_empty());
+    assert_eq!(overrides, []);
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn list_overrides_for_nonexistent_terminal_returns_empty() {
     let conn = fresh();
     let s = store(&conn);
     let overrides = s.list_terminal_overrides("no-such-terminal").unwrap();
-    assert!(overrides.is_empty());
+    assert_eq!(overrides, []);
 }
 
 #[test]

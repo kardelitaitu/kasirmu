@@ -94,8 +94,8 @@ toml = { version = "1.1", optional = true }
 # Direct dep for kasirpkg_parse: its reference oracle opens the same
 # bytes with the zip crate production uses (container layer shared,
 # policy layer re-derived in the harness). Must match the root
-# workspace pin (zip = "4").
-zip = { version = "4", optional = true }
+# workspace pin (zip = "9").
+zip = { version = "9", optional = true }
 
 [[bin]]
 name = "sku_parse"

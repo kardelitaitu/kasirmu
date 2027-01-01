@@ -57,7 +57,7 @@ fn serial_discover_does_not_panic() {
     for drawer in SerialCashDrawer::discover_all() {
         assert_eq!(drawer.baud_rate, DRAWER_DEFAULT_BAUD);
         assert_eq!(drawer.device_info().vendor, "SerialDrawer");
-        assert!(!drawer.port_name.is_empty());
+        assert_ne!(drawer.port_name, "");
     }
 }
 

@@ -915,6 +915,22 @@ fn seed_session(state: &mut AppState, token: &str, store_id: &str, user_id: &str
     );
 }
 
+/// Seed a live roster row for `user_id` in the global identity DB.
+/// The own-preferences doors re-check the holder against that roster
+/// (`deleted_at IS NULL AND is_active = 1`), so a bare seeded session
+/// whose user has no roster row is refused `InvalidSession` — as a
+/// trashed/deactivated holder's pre-existing session must be. A real
+/// session is only minted for a live user; the fixture must say so.
+fn seed_live_user(conn: &Connection, user_id: &str) {
+    Store::new(conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES (?1, ?1, 'hash', ?1, 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [user_id],
+    )
+    .unwrap();
+}
+
 fn pref(key: &str, value: &str) -> UserPrefEntry {
     UserPrefEntry {
         key: key.into(),
@@ -944,21 +960,8 @@ async fn scoped_user_preferences_rejects_invalid_token() {
 #[tokio::test]
 async fn scoped_user_preferences_roundtrip_targets_session_store_and_user() {
     let conn = kasirmu_core::migrations::fresh_db();
-    // A session is only as live as its account: BridgeCtx::resolve_session
-    // revalidates the token's user against the identity DB and revokes the
-    // session for a missing or inactive row. These two cashiers therefore
-    // have to exist, not just the tokens that name them.
-    {
-        kasirmu_core::Store::new(&conn)
-            .seed_default_roles()
-            .unwrap();
-        conn.execute_batch(
-            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
-                ('cashier-a', 'cashier-a', 'hash', 'Cashier A', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
-                ('cashier-b', 'cashier-b', 'hash', 'Cashier B', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
-        )
-        .unwrap();
-    }
+    seed_live_user(&conn, "cashier-a");
+    seed_live_user(&conn, "cashier-b");
     let temp_dir = tempdir();
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager =
@@ -1604,10 +1607,10 @@ fn decision_pin_both_read_doors_on_both_shells_reach_the_refused_function() {
 #[test]
 fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
     // ui/src/api/settings.ts:78 — CreditSaleDto. The renderer reads it as
-    // camelCase in three places: features/retail/RetailModals.tsx:375-389
+    // camelCase in three places: features/retail/RetailModals.tsx:419-435
     // (`c.saleId` as the row key and again for Settle, `c.customerName`,
-    // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:1274
-    // and :1286 (`!c.settledAt`, `c.saleId !== saleId`).
+    // `c.totalMinor`, `c.createdAt`) and features/retail/RetailPosScreen.tsx:2937
+    // and :2970 (`!c.settledAt`, `c.saleId !== saleId`).
     //
     // The struct carried no `rename_all` in ANY of its three definitions
     // (kasirmu-bridge, the desktop re-export of it, and this shell's own copy), so it
@@ -1616,7 +1619,7 @@ fn wire_pin_credit_sale_carries_every_key_the_renderer_declares() {
     // for the date; Settle sent `sale_id: undefined`; and the quiet one — the
     // `!c.settledAt` filter passed EVERY row, so a settled tab stayed on the
     // unpaid list forever. Invisible because
-    // `ui/src/dev-mock/handlers/payment.ts:231-232` answers both
+    // `ui/src/dev-mock/handlers/payment.ts:429-430` answers both
     // `list_credit_sales` variants with `[]`, and because nothing in the repo
     // had serialized this type in a test before this one.
     let dto = CreditSaleDto {
@@ -1824,10 +1827,10 @@ fn wire_pin_gateway_status_entry_carries_every_key_the_renderer_declares() {
 //
 // `set_settings_scoped` is registered on this shell because three workspace
 // settings cards call it —
-// `ui/src/features/settings/workspace-cards/WorkspaceRestaurantPosSettings.tsx:114`,
-// `WorkspaceKdsSettings.tsx:136`, `WorkspaceInventorySettings.tsx:97` — and the
+// `ui/src/features/settings/workspace-cards/WorkspaceRestaurantPosSettings.tsx:345`,
+// `WorkspaceKdsSettings.tsx:184`, `WorkspaceInventorySettings.tsx:122` — and the
 // tablet mounts the same `WorkspaceSettingsModal` the desktop shell does
-// (`TabletAppShell.tsx:71-91`, `:125`). Before it existed those three cards
+// (`TabletAppShell.tsx:253-262`). Before it existed those three cards
 // could not save on a tablet at all, and the name sat in
 // `scripts/ipc-parity-allowlist.json` as the record of that gap.
 

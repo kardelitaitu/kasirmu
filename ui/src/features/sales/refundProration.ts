@@ -3,7 +3,7 @@
 // `process_refund` takes no total: the bridge sums the line claims
 // (crates/kasirmu-bridge/src/refunds.rs:143-158) and the core bounds that sum by
 // `sales.total_minor` — the amount the customer actually PAID
-// (crates/kasirmu-core/src/db/refunds.rs:119-142). A sale's line totals are NOT that
+// (crates/kasirmu-core/src/db/refunds.rs:366-385). A sale's line totals are NOT that
 // amount. `Sale.subtotal` is documented 'Subtotal before discount (sum of line totals)'
 // (foundation/src/sales.rs:121-123), while `compute_sale_tax_for_location` builds the
 // paid total on top of the subtotal: the cart discount is subtracted at sale level and
@@ -16,7 +16,7 @@
 //  - TAXED/TIPPED sale → Σ lines < paid → the customer is short-changed by the charges.
 //
 // The second arm cannot be expressed through the command at all: each line claim is
-// capped at its own gross share by the core's per-line ceiling (refunds.rs:391-420), so
+// capped at its own gross share by the core's per-line ceiling (refunds.rs:598-665), so
 // a claim above the line total is refused. This module therefore scales claims DOWN to
 // the paid share and returns the gross shares untouched when the paid total is the
 // larger figure; the caller discloses the difference instead of pretending it travelled.

@@ -585,9 +585,9 @@ fn image_push_starts_only_on_an_absolute_cache_dir() {
 
 /// The daemon wiring itself, driven over a mock runtime.
 ///
-/// Every daemon below takes only App::state and App::handle, so the
+/// Every daemon below takes only `App::state` and `App::handle`, so the
 /// concrete Wry type was a call-site accident. Generalising configure
-/// to R: tauri::Runtime lets the REAL body run here instead of being
+/// to `R: tauri::Runtime` lets the REAL body run here instead of being
 /// trusted: if a spawn is dropped, or a lock is taken in the wrong
 /// order, this test sees it. The daemons tick on their own intervals
 /// (polling, not sleeping work), so the test does not wait for any of
@@ -603,7 +603,7 @@ fn configure_spawns_every_daemon_over_a_mock_runtime() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure spawns every daemon");
+    configure(&mut app);
 
     assert!(
         app.try_state::<AppState>().is_some(),
@@ -636,7 +636,7 @@ fn configure_does_not_report_the_prune_launcher_as_a_dead_daemon() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure spawns every daemon");
+    configure(&mut app);
 
     let registry = platform_startup::daemon_registry();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

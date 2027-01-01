@@ -1107,7 +1107,11 @@ fn create_receivable_refuses_an_erased_customer() {
 }
 
 /// Configure the standard chart plus settlement mappings for tenant `default`.
-fn configure_settlement_ledger(conn: &Connection, control_code: &str, purpose: crate::ledger_mapping::LedgerMappingKey) {
+fn configure_settlement_ledger(
+    conn: &Connection,
+    control_code: &str,
+    purpose: crate::ledger_mapping::LedgerMappingKey,
+) {
     crate::ledger_seed::seed_chart_of_accounts(conn, "default", "IDR").unwrap();
     let account = |code: &str| -> String {
         conn.query_row(

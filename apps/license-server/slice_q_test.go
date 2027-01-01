@@ -538,8 +538,8 @@ func TestSliceQ_StatusRefusalsAndFaultFallbacks(t *testing.T) {
 		t.Errorf("subscription fault body = %v, want generic error with no tier verdict", body)
 	}
 
-	// A revoke whose save fails must report device_revoked=false and
-	// leave the machine unrevoked in the DB: claiming a revocation
+	// A revoke whose save fails must fail closed (500, no token minted)
+	// and leave the machine unrevoked in the DB: claiming a revocation
 	// that did not persist would strand the operator's lockout.
 	seedMachine(t, app, "aaaa00000000009", "statqactive0001")
 	saveFault := &sliceQFaultApp{App: app, failSave: "tenant_machines"}
@@ -547,11 +547,11 @@ func TestSliceQ_StatusRefusalsAndFaultFallbacks(t *testing.T) {
 		"Bearer statq-active-key-01",
 		strings.NewReader(`{"machine_id":"aaaa00000000009","revoke":true}`))
 	_ = handleStatus(saveFault)(e)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("revoke save fault: got %d, want 200: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("revoke save fault: got %d, want 500 fail-closed: %s", rec.Code, rec.Body.String())
 	}
-	if body := sliceQDecode(t, rec); body["device_revoked"] != false || body["revoke_performed"] != false {
-		t.Errorf("revoke save fault body = %v, want revoked/performed false", body)
+	if body := sliceQDecode(t, rec); body["error"] != "machine revoke failed" || body["hardware_token"] != nil {
+		t.Errorf("revoke save fault body = %v, want generic error with no hardware token", body)
 	}
 	machine, err := app.FindFirstRecordByData("tenant_machines", "machine_id", "aaaa00000000009")
 	if err != nil {
@@ -651,6 +651,25 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "revq@test.com")
 
+	checkRevenueEventFaults(t, app, tenantID)
+	checkRevenueAdjustmentFaults(t, app, tenantID)
+
+	// The no-rows classifier: nil is not "no rows", a genuine query
+	// failure is not "no rows" — only the not-found shapes are.
+	if isNoRowsError(nil) {
+		t.Error("isNoRowsError(nil) must be false")
+	}
+	if isNoRowsError(errors.New("database is locked")) {
+		t.Error("isNoRowsError must not swallow real failures")
+	}
+	if !isNoRowsError(errors.New("sql: no rows in result set")) {
+		t.Error("isNoRowsError must recognise the sql no-rows shape")
+	}
+}
+
+// checkRevenueEventFaults pins saveRevenueEvent fault arms.
+func checkRevenueEventFaults(t *testing.T, app core.App, tenantID string) {
+	t.Helper()
 	event := func(id string) revenueEvent {
 		return revenueEvent{
 			Provider: "paddle", EventID: id, TenantID: tenantID,
@@ -683,6 +702,11 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 		}
 	}
 
+}
+
+// checkRevenueAdjustmentFaults pins saveRevenueAdjustment fault arms.
+func checkRevenueAdjustmentFaults(t *testing.T, app core.App, tenantID string) {
+	t.Helper()
 	adjustment := func(id string) revenueAdjustment {
 		return revenueAdjustment{
 			Provider: "paddle", EventID: id, TenantID: tenantID,
@@ -690,7 +714,7 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 		}
 	}
 	adjLookupFault := &sliceQFaultApp{App: app, failData: "revenue_adjustments"}
-	saved, err = saveRevenueAdjustment(adjLookupFault, adjustment("adj-q-lookup-fault"))
+	saved, err := saveRevenueAdjustment(adjLookupFault, adjustment("adj-q-lookup-fault"))
 	if err != nil || !saved {
 		t.Fatalf("adjustment lookup fault: saved=%v err=%v, want recorded", saved, err)
 	}
@@ -706,18 +730,6 @@ func TestSliceQ_RevenueLedgerFaults(t *testing.T) {
 		if row, _ := app.FindFirstRecordByData("revenue_adjustments", "event_id", id); row != nil {
 			t.Errorf("adjustment %s fault still recorded a row", name)
 		}
-	}
-
-	// The no-rows classifier: nil is not "no rows", a genuine query
-	// failure is not "no rows" — only the not-found shapes are.
-	if isNoRowsError(nil) {
-		t.Error("isNoRowsError(nil) must be false")
-	}
-	if isNoRowsError(errors.New("database is locked")) {
-		t.Error("isNoRowsError must not swallow real failures")
-	}
-	if !isNoRowsError(errors.New("sql: no rows in result set")) {
-		t.Error("isNoRowsError must recognise the sql no-rows shape")
 	}
 }
 

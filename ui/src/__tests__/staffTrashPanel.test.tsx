@@ -22,7 +22,7 @@ const tokenStore = vi.hoisted(() => {
   };
 });
 
-const api = vi.hoisted(() => ({
+const staffTrashApiMocks = vi.hoisted(() => ({
   staffTrash: vi.fn(),
   roleTrash: vi.fn(),
   restoreStaff: vi.fn(),
@@ -37,10 +37,10 @@ vi.mock('@/contexts/WorkspaceContext', async () => {
 });
 
 vi.mock('@/api/staff', () => ({
-  listStaffTrashScoped: api.staffTrash,
-  listRoleTrashScoped: api.roleTrash,
-  restoreStaffScoped: api.restoreStaff,
-  restoreRoleScoped: api.restoreRole,
+  listStaffTrashScoped: staffTrashApiMocks.staffTrash,
+  listRoleTrashScoped: staffTrashApiMocks.roleTrash,
+  restoreStaffScoped: staffTrashApiMocks.restoreStaff,
+  restoreRoleScoped: staffTrashApiMocks.restoreRole,
 }));
 
 import { StaffTrashPanel } from '@/features/staff/components/StaffTrashPanel';
@@ -74,23 +74,23 @@ const toastText = () => document.querySelector('.toast__message')?.textContent ?
 
 beforeEach(() => {
   tokenStore.reset();
-  api.staffTrash.mockReset();
-  api.roleTrash.mockReset();
-  api.restoreStaff.mockReset();
-  api.restoreRole.mockReset();
-  api.staffTrash.mockResolvedValue([member({})]);
-  api.roleTrash.mockResolvedValue([role({})]);
-  api.restoreStaff.mockResolvedValue(null);
-  api.restoreRole.mockResolvedValue(null);
+  staffTrashApiMocks.staffTrash.mockReset();
+  staffTrashApiMocks.roleTrash.mockReset();
+  staffTrashApiMocks.restoreStaff.mockReset();
+  staffTrashApiMocks.restoreRole.mockReset();
+  staffTrashApiMocks.staffTrash.mockResolvedValue([member({})]);
+  staffTrashApiMocks.roleTrash.mockResolvedValue([role({})]);
+  staffTrashApiMocks.restoreStaff.mockResolvedValue(null);
+  staffTrashApiMocks.restoreRole.mockResolvedValue(null);
 });
 
 describe('StaffTrashPanel', () => {
   it('counts the retention window per row and floors a missing or unparsable stamp at zero', async () => {
-    api.staffTrash.mockResolvedValue([
+    staffTrashApiMocks.staffTrash.mockResolvedValue([
       member({ id: 'u-1', display_name: 'Jane', deleted_at: daysAgo(3) }),
       member({ id: 'u-2', display_name: 'NoStamp', deleted_at: null }),
     ]);
-    api.roleTrash.mockResolvedValue([role({ id: 'role-9', deleted_at: 'not-a-date' })]);
+    staffTrashApiMocks.roleTrash.mockResolvedValue([role({ id: 'role-9', deleted_at: 'not-a-date' })]);
     mount();
 
     await waitFor(() => expect(screen.getByText('Jane')).toBeInTheDocument());
@@ -103,7 +103,7 @@ describe('StaffTrashPanel', () => {
   it('renders the staff half only, and reads no roles, without the role grant', async () => {
     mount(false);
     await waitFor(() => expect(screen.getByText('Jane')).toBeInTheDocument());
-    expect(api.roleTrash).not.toHaveBeenCalled();
+    expect(staffTrashApiMocks.roleTrash).not.toHaveBeenCalled();
     expect(screen.queryByText('Barista')).toBeNull();
   });
 
@@ -111,8 +111,8 @@ describe('StaffTrashPanel', () => {
     tokenStore.set(null);
     mount();
     expect(document.querySelector('.staff-mgmt-trash-loading')).toBeTruthy();
-    expect(api.staffTrash).not.toHaveBeenCalled();
-    expect(api.roleTrash).not.toHaveBeenCalled();
+    expect(staffTrashApiMocks.staffTrash).not.toHaveBeenCalled();
+    expect(staffTrashApiMocks.roleTrash).not.toHaveBeenCalled();
     expect(document.querySelector('[data-testid="staff-trash-empty"]')).toBeNull();
   });
 
@@ -122,9 +122,9 @@ describe('StaffTrashPanel', () => {
 
     fireEvent.click(screen.getByTestId('staff-trash-restore-u-1'));
     await waitFor(() => expect(toastText()).toContain('Jane restored'));
-    expect(api.restoreStaff).toHaveBeenCalledWith('tok-1', 'u-1');
+    expect(staffTrashApiMocks.restoreStaff).toHaveBeenCalledWith('tok-1', 'u-1');
     expect(onRestored).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(api.staffTrash).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(staffTrashApiMocks.staffTrash).toHaveBeenCalledTimes(2));
   });
 
   it('restores a member once for a double tap', async () => {
@@ -136,19 +136,19 @@ describe('StaffTrashPanel', () => {
       fireEvent.click(button);
       fireEvent.click(button);
     });
-    await waitFor(() => expect(api.restoreStaff).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(staffTrashApiMocks.restoreStaff).toHaveBeenCalledTimes(1));
   });
 
   it('claims the empty state only when neither half has a row', async () => {
-    api.staffTrash.mockResolvedValue([]);
-    api.roleTrash.mockResolvedValue([]);
+    staffTrashApiMocks.staffTrash.mockResolvedValue([]);
+    staffTrashApiMocks.roleTrash.mockResolvedValue([]);
     mount();
     await waitFor(() => expect(screen.getByTestId('staff-trash-empty')).toBeInTheDocument());
     expect(screen.getByText('Nothing in the trash')).toBeInTheDocument();
   });
 
   it('reports a refused member restore and leaves the live lists alone', async () => {
-    api.restoreStaff.mockRejectedValueOnce(new Error('db is locked'));
+    staffTrashApiMocks.restoreStaff.mockRejectedValueOnce(new Error('db is locked'));
     const { onRestored } = mount();
     await waitFor(() => expect(screen.getByText('Jane')).toBeInTheDocument());
 
@@ -156,7 +156,7 @@ describe('StaffTrashPanel', () => {
     await waitFor(() => expect(toastText()).toContain('Could not restore. Try again.'));
     expect(document.body.textContent).not.toContain('db is locked');
     expect(onRestored).not.toHaveBeenCalled();
-    expect(api.staffTrash).toHaveBeenCalledTimes(1);
+    expect(staffTrashApiMocks.staffTrash).toHaveBeenCalledTimes(1);
   });
 
   it('releases the member latch when the session lapses, so a later tap still restores', async () => {
@@ -165,13 +165,13 @@ describe('StaffTrashPanel', () => {
 
     act(() => tokenStore.set(null));
     fireEvent.click(screen.getByTestId('staff-trash-restore-u-1'));
-    expect(api.restoreStaff).not.toHaveBeenCalled();
+    expect(staffTrashApiMocks.restoreStaff).not.toHaveBeenCalled();
 
     act(() => tokenStore.set('tok-2'));
     // A new token re-runs the read, so the list is briefly a skeleton again.
     await waitFor(() => expect(screen.getByTestId('staff-trash-restore-u-1')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('staff-trash-restore-u-1'));
-    await waitFor(() => expect(api.restoreStaff).toHaveBeenCalledWith('tok-2', 'u-1'));
+    await waitFor(() => expect(staffTrashApiMocks.restoreStaff).toHaveBeenCalledWith('tok-2', 'u-1'));
   });
 
   it('restores a role once for a double tap and reports the role name', async () => {
@@ -184,8 +184,8 @@ describe('StaffTrashPanel', () => {
       fireEvent.click(button);
     });
     await waitFor(() => expect(toastText()).toContain('Restored the Barista role.'));
-    expect(api.restoreRole).toHaveBeenCalledTimes(1);
-    expect(api.restoreRole).toHaveBeenCalledWith('tok-1', 'role-9');
+    expect(staffTrashApiMocks.restoreRole).toHaveBeenCalledTimes(1);
+    expect(staffTrashApiMocks.restoreRole).toHaveBeenCalledWith('tok-1', 'role-9');
     expect(onRestored).toHaveBeenCalledTimes(1);
   });
 
@@ -195,16 +195,16 @@ describe('StaffTrashPanel', () => {
 
     act(() => tokenStore.set(null));
     fireEvent.click(screen.getByTestId('staff-trash-restore-role-9'));
-    expect(api.restoreRole).not.toHaveBeenCalled();
+    expect(staffTrashApiMocks.restoreRole).not.toHaveBeenCalled();
 
     act(() => tokenStore.set('tok-2'));
     await waitFor(() => expect(screen.getByTestId('staff-trash-restore-role-9')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('staff-trash-restore-role-9'));
-    await waitFor(() => expect(api.restoreRole).toHaveBeenCalledWith('tok-2', 'role-9'));
+    await waitFor(() => expect(staffTrashApiMocks.restoreRole).toHaveBeenCalledWith('tok-2', 'role-9'));
   });
 
   it('reports a refused role restore', async () => {
-    api.restoreRole.mockRejectedValueOnce(new Error('nope'));
+    staffTrashApiMocks.restoreRole.mockRejectedValueOnce(new Error('nope'));
     mount();
     await waitFor(() => expect(screen.getByText('Barista')).toBeInTheDocument());
 
@@ -213,13 +213,13 @@ describe('StaffTrashPanel', () => {
   });
 
   it('reports a refused load and retries it', async () => {
-    api.staffTrash.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([member({})]);
+    staffTrashApiMocks.staffTrash.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([member({})]);
     mount();
     await waitFor(() => expect(document.querySelector('.staff-mgmt-load-error')).toBeTruthy());
     expect(document.querySelector('.staff-mgmt-load-error-message')?.textContent).toBe('Could not load the trash');
 
     fireEvent.click(screen.getByTestId('staff-trash-retry-btn'));
     await waitFor(() => expect(screen.getByText('Jane')).toBeInTheDocument());
-    expect(api.staffTrash).toHaveBeenCalledTimes(2);
+    expect(staffTrashApiMocks.staffTrash).toHaveBeenCalledTimes(2);
   });
 });

@@ -92,11 +92,15 @@ function pngColourType(file: string): number {
   return fs.readFileSync(file).readUInt8(25);
 }
 
-function uniqueColours(file: string): number {
-  const buf = fs.readFileSync(file);
-  // Full decode is out of scope; inflate the IDAT and count distinct RGBA tuples
-  // is not needed either. Vitest runs in node, so use the built-in zlib to
-  // inflate, then walk the scanlines.
+interface PngChunks {
+  width: number;
+  height: number;
+  colourType: number;
+  idat: Buffer[];
+}
+
+/** Walk the PNG chunk list, collecting the IHDR geometry and the IDAT payload. */
+function readPngChunks(buf: Buffer): PngChunks {
   let pos = 8; // skip signature
   let width = 0;
   let height = 0;
@@ -117,11 +121,65 @@ function uniqueColours(file: string): number {
     }
     pos += 12 + len;
   }
-  // Colour types: 0 grey, 2 RGB, 3 palette, 4 grey+alpha, 6 RGBA.
-  // 0/4 are legitimate here — the MONOCHROME logos are single-ink artwork, and
-  // ImageMagick emits them as grey+alpha (4). Rejecting those would fail on a
-  // supported output.
-  const channels = colourType === 6 ? 4 : colourType === 2 ? 3 : colourType === 4 ? 2 : colourType === 0 ? 1 : 0;
+  return { width, height, colourType, idat };
+}
+
+/** Channels per pixel for a PNG colour type; 0 for a type this helper cannot
+ *  score (palette). Colour types: 0 grey, 2 RGB, 3 palette, 4 grey+alpha,
+ *  6 RGBA. 0/4 are legitimate here — the MONOCHROME logos are single-ink
+ *  artwork, and ImageMagick emits them as grey+alpha (4). Rejecting those
+ *  would fail on a supported output. */
+function pngChannels(colourType: number): number {
+  return colourType === 6 ? 4 : colourType === 2 ? 3 : colourType === 4 ? 2 : colourType === 0 ? 1 : 0;
+}
+
+/** Undo one scanline's PNG filter in place, enough to compare pixels. Only
+ *  0/1/2/3/4 exist in PNG; 4 (Paeth) is what ImageMagick emits, so implement it. */
+function unfilterScanline(line: Buffer, prev: Buffer, filter: number | undefined, channels: number): void {
+  for (let i = 0; i < line.length; i += 1) {
+    // `?? 0` keeps these plain numbers under noUncheckedIndexedAccess; a
+    // missing byte in a PNG scanline would be a decoder bug, and 0 is the
+    // filter-neutral value, so the read stays total either way.
+    const a = i >= channels ? (line[i - channels] ?? 0) : 0;
+    const b = prev[i] ?? 0;
+    const c = i >= channels ? (prev[i - channels] ?? 0) : 0;
+    let v = line[i] ?? 0;
+    if (filter === 1) v += a;
+    else if (filter === 2) v += b;
+    else if (filter === 3) v += Math.floor((a + b) / 2);
+    else if (filter === 4) {
+      const p = a + b - c;
+      const pa = Math.abs(p - a);
+      const pb = Math.abs(p - b);
+      const pc = Math.abs(p - c);
+      v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+    }
+    line[i] = v & 0xff;
+  }
+}
+
+/** Add one unfiltered scanline's pixels to `seen`, normalised to RGBA tuples
+ *  so the counts are comparable across RGB, RGBA, grey and grey+alpha exports. */
+function collectScanlineColours(line: Buffer, channels: number, seen: Set<string>): void {
+  for (let x = 0; x < line.length; x += channels) {
+    const r = line[x] ?? 0;
+    const rgb =
+      channels === 1
+        ? `${r},${r},${r},255`
+        : channels === 2
+          ? `${r},${r},${r},${line[x + 1] ?? 0}`
+          : `${r},${line[x + 1] ?? 0},${line[x + 2] ?? 0},${channels === 4 ? (line[x + 3] ?? 0) : 255}`;
+    seen.add(rgb);
+  }
+}
+
+function uniqueColours(file: string): number {
+  const buf = fs.readFileSync(file);
+  // Full decode is out of scope; inflate the IDAT and count distinct RGBA tuples
+  // is not needed either. Vitest runs in node, so use the built-in zlib to
+  // inflate, then walk the scanlines.
+  const { width, height, colourType, idat } = readPngChunks(buf);
+  const channels = pngChannels(colourType);
   // THROW rather than return a sentinel. A palette-mode PNG (colour type 3) is
   // exactly what the buggy exporter produced for @1x, and returning 0 for it
   // made the ratio Infinity — the test failed, but by accident and with a
@@ -144,42 +202,8 @@ function uniqueColours(file: string): number {
     offset += 1;
     const line = Buffer.from(raw.subarray(offset, offset + stride));
     offset += stride;
-    // Undo the per-scanline filter, enough to compare pixels. Only 0/1/2/3/4
-    // exist in PNG; 4 (Paeth) is what ImageMagick emits, so implement it.
-    for (let i = 0; i < stride; i += 1) {
-      // `?? 0` keeps these plain numbers under noUncheckedIndexedAccess; a
-      // missing byte in a PNG scanline would be a decoder bug, and 0 is the
-      // filter-neutral value, so the read stays total either way.
-      const a = i >= channels ? (line[i - channels] ?? 0) : 0;
-      const b = prev[i] ?? 0;
-      const c = i >= channels ? (prev[i - channels] ?? 0) : 0;
-      let v = line[i] ?? 0;
-      if (filter === 1) v += a;
-      else if (filter === 2) v += b;
-      else if (filter === 3) v += Math.floor((a + b) / 2);
-      else if (filter === 4) {
-        const p = a + b - c;
-        const pa = Math.abs(p - a);
-        const pb = Math.abs(p - b);
-        const pc = Math.abs(p - c);
-        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-      }
-      line[i] = v & 0xff;
-    }
-    for (let x = 0; x < stride; x += channels) {
-      // Normalise every colour type to one RGBA tuple so the counts are
-      // comparable across RGB, RGBA, grey and grey+alpha exports.
-      const r = line[x] ?? 0;
-      const rgb =
-        channels === 1
-          ? `${r},${r},${r},255`
-          : channels === 2
-            ? `${r},${r},${r},${line[x + 1] ?? 0}`
-            : `${r},${line[x + 1] ?? 0},${line[x + 2] ?? 0},${
-                channels === 4 ? (line[x + 3] ?? 0) : 255
-              }`;
-      seen.add(rgb);
-    }
+    unfilterScanline(line, prev, filter, channels);
+    collectScanlineColours(line, channels, seen);
     line.copy(prev);
   }
   return seen.size;

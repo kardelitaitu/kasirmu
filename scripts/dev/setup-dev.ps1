@@ -94,6 +94,7 @@ step -Label "Prerequisites" -Block {
             }
         } catch {
             # Candidate not installed; try the next one.
+            Write-Verbose "Python candidate '$candidate' not usable: $_"
         }
     }
     if (-not $pythonOk) { throw "Python >= 3.12 not found -- install from https://www.python.org/downloads/ (gate scripts need it)" }
