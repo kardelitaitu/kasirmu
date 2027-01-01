@@ -848,6 +848,21 @@ impl PgTransport {
         }
 
         for chunk in accepted.chunks(PG_INSERT_CHUNK_ROWS) {
+            // One SAVEPOINT per chunk, because every chunk shares this
+            // transaction and PostgreSQL aborts the WHOLE transaction on
+            // any statement error. Without it, a poison item in a later
+            // chunk turned COMMIT into a rollback (COMMIT of an aborted
+            // transaction is not an error) over earlier chunks whose
+            // outcomes already said `Accepted` — the daemon marked them
+            // synced and the mutations were silently lost, and every
+            // chunk after the failure was rejected by the aborted
+            // transaction rather than on its own merits (measured:
+            // 1,005 accepted, 0 stored). Rolling back to the chunk's
+            // savepoint confines the failure to the chunk that earned
+            // it; its neighbours stay durable and report honestly.
+            tx.batch_execute("SAVEPOINT pg_push_chunk")
+                .await
+                .map_err(|e| SyncError::Transport(format!("pg savepoint failed: {e}")))?;
             // Same shape as the per-item INSERT, widened to one `($n, ...)`
             // tuple per chunk row. `status` stays the literal
             // `'pending'` (not a bind) and the upsert stays
@@ -865,11 +880,35 @@ impl PgTransport {
 
             match result {
                 Ok(_) => {
+                    // Releasing cannot fail on a healthy transaction; if
+                    // it does, no outcome in this push is trustworthy,
+                    // so the whole push errors and every item stays
+                    // pending for retry rather than reporting verdicts
+                    // the commit may not keep.
+                    tx.batch_execute("RELEASE SAVEPOINT pg_push_chunk")
+                        .await
+                        .map_err(|e| {
+                            SyncError::Transport(format!("pg savepoint release failed: {e}"))
+                        })?;
                     for &index in chunk {
                         outcomes[index] = super::transport::PushOutcome::Accepted;
                     }
                 }
                 Err(e) => {
+                    // Undo ONLY this chunk and clear the aborted state.
+                    // If even that fails (connection lost), the push
+                    // errors whole: earlier `Accepted` verdicts must
+                    // not reach the daemon over a transaction whose
+                    // fate is unknown.
+                    tx.batch_execute(
+                        "ROLLBACK TO SAVEPOINT pg_push_chunk; RELEASE SAVEPOINT pg_push_chunk",
+                    )
+                    .await
+                    .map_err(|rollback_error| {
+                        SyncError::Transport(format!(
+                            "pg insert failed: {e}; savepoint rollback failed: {rollback_error}"
+                        ))
+                    })?;
                     for &index in chunk {
                         outcomes[index] = super::transport::PushOutcome::Rejected {
                             reason: format!("pg insert failed: {e}"),
