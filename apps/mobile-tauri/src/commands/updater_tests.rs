@@ -74,6 +74,62 @@ fn test_select_platform_asset_missing() {
 }
 
 #[test]
+fn an_impossible_size_asset_does_not_shadow_the_universal_build() {
+    // The size is part of the trust boundary the URL and digest
+    // already form: the generator always emits the real byte count,
+    // so 0 names an empty file the install step refuses as not a
+    // managed APK, and past MAX_APK_DOWNLOAD_BYTES the download cap
+    // refuses the body before the checksum can ever pass. Offering
+    // either as this device's update -- and letting it shadow a
+    // universal build that could install -- strands the tablet on
+    // a download that cannot finish.
+    for size_bytes in [0, MAX_APK_DOWNLOAD_BYTES + 1] {
+        let mut platforms = HashMap::new();
+        platforms.insert(
+            "android-arm64-v8a".to_string(),
+            AndroidPlatformAsset {
+                url: "https://example.com/arm64.apk".to_string(),
+                sha256: "a".repeat(64),
+                size_bytes,
+            },
+        );
+        platforms.insert(
+            "android-universal".to_string(),
+            AndroidPlatformAsset {
+                url: "https://example.com/universal.apk".to_string(),
+                sha256: "b".repeat(64),
+                size_bytes: 80_000_000,
+            },
+        );
+        let (key, asset) = select_platform_asset(&platforms, "android-arm64-v8a")
+            .expect("the universal build must still serve the device");
+        assert_eq!(
+            key, "android-universal",
+            "size {size_bytes} must not shadow"
+        );
+        assert_eq!(asset.size_bytes, 80_000_000);
+
+        platforms.remove("android-universal");
+        assert!(
+            select_platform_asset(&platforms, "android-arm64-v8a").is_none(),
+            "size {size_bytes} alone is no installable asset"
+        );
+    }
+    // The cap itself stays installable: the download cap admits a
+    // body of exactly MAX_APK_DOWNLOAD_BYTES.
+    let mut platforms = HashMap::new();
+    platforms.insert(
+        "android-arm64-v8a".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/arm64.apk".to_string(),
+            sha256: "a".repeat(64),
+            size_bytes: MAX_APK_DOWNLOAD_BYTES,
+        },
+    );
+    assert!(select_platform_asset(&platforms, "android-arm64-v8a").is_some());
+}
+
+#[test]
 fn an_unsatisfiable_range_restarts_instead_of_failing_forever() {
     use reqwest::StatusCode;
     // The wedge: `416` for a partial file that is already as long as the

@@ -243,16 +243,23 @@ pub fn detect_device_abi() -> &'static str {
 
 /// Select matching asset from platforms map: exact ABI -> android-universal.
 ///
-/// Only assets inside the trust boundary (trusted URL, well-formed digest)
-/// are candidates, in that order: an untrusted exact-ABI entry must not
-/// shadow a trusted universal build the device could install instead.
+/// Only assets inside the trust boundary (trusted URL, well-formed digest,
+/// installable size) are candidates, in that order: an untrusted exact-ABI
+/// entry must not shadow a trusted universal build the device could
+/// install instead. The size belongs to that boundary -- the generator
+/// always emits the real byte count, so 0 names an empty file the install
+/// step refuses, and past `MAX_APK_DOWNLOAD_BYTES` the download cap
+/// refuses the body before the checksum can pass; offering either strands
+/// the tablet on a download that cannot finish.
 pub fn select_platform_asset(
     platforms: &HashMap<String, AndroidPlatformAsset>,
     device_abi: &str,
 ) -> Option<(String, AndroidPlatformAsset)> {
     for abi in [device_abi, "android-universal"] {
         if let Some(asset) = platforms.get(abi).filter(|asset| {
-            update_url_is_trusted(&asset.url) && sha256_hex_is_well_formed(&asset.sha256)
+            update_url_is_trusted(&asset.url)
+                && sha256_hex_is_well_formed(&asset.sha256)
+                && (1..=MAX_APK_DOWNLOAD_BYTES).contains(&asset.size_bytes)
         }) {
             return Some((abi.to_string(), asset.clone()));
         }
@@ -482,7 +489,8 @@ pub fn decide_update(
     device_abi: &str,
 ) -> UpdateCheckResult {
     let newer = is_version_newer(current_version, &manifest.version);
-    // An asset outside the trust boundary (plain-HTTP url, malformed digest)
+    // An asset outside the trust boundary (plain-HTTP url, malformed
+    // digest, impossible size)
     // is not installable: offering it would let a rewritten manifest verify
     // its own APK. Selection skips such assets, so a trusted universal build
     // still serves the device; with none trusted it reads as
