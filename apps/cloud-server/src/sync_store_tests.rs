@@ -1317,6 +1317,50 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         .unwrap()
         .get(0);
     assert_eq!(other_count, 0);
+
+    let invalid_child = crate::sync_store::materialize::LedgerAccountPayload {
+        id: "child-invalid".into(),
+        code: "1001".into(),
+        name: "Child".into(),
+        account_type: "asset".into(),
+        currency: "IDR".into(),
+        parent_id: Some("missing-parent".into()),
+        active: true,
+    };
+    let tx = client.transaction().await.unwrap();
+    assert!(
+        crate::sync_store::materialize::materialize_ledger_account_pg(&tx, &tenant, &invalid_child)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+
+    let parent = crate::sync_store::materialize::LedgerAccountPayload {
+        id: "parent-pg".into(),
+        code: "1000".into(),
+        name: "Parent".into(),
+        account_type: "asset".into(),
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    let child = crate::sync_store::materialize::LedgerAccountPayload {
+        id: "child-pg".into(),
+        code: "1001".into(),
+        name: "Child".into(),
+        account_type: "asset".into(),
+        currency: "IDR".into(),
+        parent_id: Some("parent-pg".into()),
+        active: true,
+    };
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_account_pg(&tx, &tenant, &parent)
+        .await
+        .unwrap();
+    crate::sync_store::materialize::materialize_ledger_account_pg(&tx, &tenant, &child)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     drop(client);
     drop(pool);
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
