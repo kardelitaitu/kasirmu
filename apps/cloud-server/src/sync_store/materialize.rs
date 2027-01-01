@@ -903,6 +903,12 @@ fn validate_ledger_period(p: &LedgerPeriodPayload) -> Result<String, String> {
     if p.closed_by.as_ref().is_some_and(|v| v.trim().is_empty()) {
         return Err("invalid ledger period closer".into());
     }
+    if p.closed_at
+        .as_ref()
+        .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+    {
+        return Err("invalid ledger period close timestamp".into());
+    }
     Ok(currency)
 }
 

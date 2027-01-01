@@ -1110,6 +1110,9 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
         closed_by: None,
     };
     assert!(validate_ledger_period(&malformed_period).is_err());
+    let mut bad_timestamp = anonymous_close.clone();
+    bad_timestamp.closed_at = Some("not-a-timestamp".into());
+    assert!(validate_ledger_period(&bad_timestamp).is_err());
     assert!(
         parse_ledger_account_item("ledger.account.upsert", "{}")
             .unwrap()
