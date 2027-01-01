@@ -39,7 +39,7 @@ use foundation::webhook_destination::{IpClass, classify_ip};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
-use crate::webhook_destination::{DestinationClass, validate_destination_shape};
+use crate::webhook_destination::{DestinationClass, is_loopback_ip, validate_destination_shape};
 
 /// Total per-attempt timeout (ADR-89 D5).
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -362,6 +362,17 @@ impl<R: Resolver> ReqwestSender<R> {
                 SendOutcome::Transport { code }
             } else {
                 SendOutcome::Refused { code }
+            };
+        }
+        // Own-listener refusal must judge the resolved answers, not
+        // only the host spelling shape validation saw: a hostname
+        // (e.g. the register's own .local name) resolving to
+        // loopback on an own port is the register calling itself,
+        // exactly what the literal/localhost shape check refuses.
+        if req.own_ports.contains(&destination.port) && answers.iter().any(|ip| is_loopback_ip(*ip))
+        {
+            return SendOutcome::Refused {
+                code: "own_listener_port",
             };
         }
         let mut addrs: Vec<SocketAddr> = answers

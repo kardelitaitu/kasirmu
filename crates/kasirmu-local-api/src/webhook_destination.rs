@@ -264,7 +264,7 @@ fn authority_has_at(raw: &str) -> bool {
 
 /// Loopback under every spelling: 127.0.0.0/8, `::1`, IPv4-mapped
 /// loopback, and 6to4/NAT64 prefixes embedding a loopback target.
-fn is_loopback_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_loopback_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
         IpAddr::V6(v6) => {

@@ -150,6 +150,46 @@ async fn sender_refuses_mixed_dns_and_metadata_without_connecting() {
     );
 }
 
+#[tokio::test]
+async fn sender_refuses_hostname_resolving_to_loopback_on_own_listener_port() {
+    // Shape validation only sees the name: a .local (or any) hostname
+    // that resolves to loopback must not reach the register itself
+    // merely because the loopback spelling is a DNS answer rather
+    // than a literal/localhost host.
+    let (port, captured) = receiver(200, "").await;
+    assert_ne!(port, 3099);
+    let mut answers = HashMap::new();
+    answers.insert(
+        "hooks.local".to_string(),
+        vec!["127.0.0.1".parse().unwrap()],
+    );
+    let sender = ReqwestSender::new(FakeResolver {
+        answers: Arc::new(answers),
+    });
+    let mut own = req(
+        &format!("http://hooks.local:{port}/hook"),
+        DestinationClass::Private,
+    );
+    own.own_ports = vec![port];
+    let out = sender.send(own).await;
+    assert_eq!(
+        out,
+        SendOutcome::Refused {
+            code: "own_listener_port"
+        }
+    );
+    assert!(captured.lock().unwrap().is_empty());
+    // Same name and loopback answer on a non-own port still delivers:
+    // the refusal is the own-listener port, not loopback itself.
+    let out = sender
+        .send(req(
+            &format!("http://hooks.local:{port}/hook"),
+            DestinationClass::Private,
+        ))
+        .await;
+    assert_eq!(out, SendOutcome::Delivered { status: 200 });
+}
+
 async fn receiver(status: u16, extra_headers: &'static str) -> (u16, Arc<Mutex<String>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
