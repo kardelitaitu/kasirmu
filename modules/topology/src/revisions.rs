@@ -300,13 +300,19 @@ fn unpinned_cutoff_revision(
     branch_id: &str,
     keep_restorable: usize,
 ) -> Result<Option<i64>, TopologyError> {
+    // Saturate, never wrap: a budget above `i64::MAX` cast `as i64` goes
+    // negative, SQLite treats a negative OFFSET as 0, and the newest
+    // revision becomes the cutoff — deflating every unpinned snapshot
+    // instead of keeping them all. `i64::MAX` as OFFSET matches no row,
+    // so an unbounded budget correctly reports "inside its budget".
+    let offset = i64::try_from(keep_restorable).unwrap_or(i64::MAX);
     Ok(conn
         .query_row(
             "SELECT revision FROM topology_revisions
              WHERE branch_id = ?1 AND pinned = 0
              ORDER BY revision DESC
              LIMIT 1 OFFSET ?2",
-            params![branch_id, keep_restorable as i64],
+            params![branch_id, offset],
             |r| r.get(0),
         )
         .optional()?)
