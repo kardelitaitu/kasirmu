@@ -30,6 +30,20 @@ pub const MAX_PLUGINS: usize = 128;
 /// disarming their rules.
 pub const MAX_TOTAL_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Maximum entries scanned in the plugins directory itself.
+/// [`MAX_PLUGINS`] counts only plugins that load: junk entries,
+/// manifest-less directories, and plugins skipped for unsafe
+/// scripts never increment it, yet each still costs scan work
+/// (stat per entry; manifest parse and script reads for skipped
+/// plugins) before any signature gate can refuse the set. Without
+/// an entry bound that pre-authentication work is unbounded. Past
+/// the cap the load refuses whole rather than truncating the
+/// scan: iteration order is filesystem order, so truncation could
+/// silently drop a real plugin and disarm its rules. 1024 is 8x
+/// the plugin cap, leaving ample room for the grants store and
+/// stray files beside a full plugin set.
+pub const MAX_PLUGIN_DIR_ENTRIES: usize = 1024;
+
 /// One plugin script, read from disk exactly once.
 ///
 /// The loader reads each declared script into `contents` at resolve
@@ -303,7 +317,12 @@ fn read_script_once(canonical: &Path, script: &str) -> Result<Vec<u8>, PluginErr
 
 /// Scan a directory for plugin manifests and load them.
 pub fn load_plugins(plugins_dir: &Path) -> Result<PluginRegistry, PluginError> {
-    load_plugins_capped(plugins_dir, MAX_PLUGINS, MAX_TOTAL_SCRIPT_BYTES)
+    load_plugins_capped(
+        plugins_dir,
+        MAX_PLUGINS,
+        MAX_TOTAL_SCRIPT_BYTES,
+        MAX_PLUGIN_DIR_ENTRIES,
+    )
 }
 
 /// [`load_plugins`] with the aggregate caps injected, so the byte
@@ -312,6 +331,7 @@ fn load_plugins_capped(
     plugins_dir: &Path,
     max_plugins: usize,
     max_total_script_bytes: u64,
+    max_dir_entries: usize,
 ) -> Result<PluginRegistry, PluginError> {
     let mut registry = PluginRegistry::new();
     let mut total_script_bytes: u64 = 0;
@@ -324,7 +344,17 @@ fn load_plugins_capped(
         return Ok(registry);
     }
 
+    let mut dir_entries: usize = 0;
     for entry in std::fs::read_dir(plugins_dir)? {
+        // Entry cap (see MAX_PLUGIN_DIR_ENTRIES): every entry
+        // counts, plugin or not, checked before any per-entry
+        // work so the excess entry is never even stat'ed.
+        dir_entries += 1;
+        if dir_entries > max_dir_entries {
+            return Err(PluginError::Manifest(format!(
+                "plugins directory exceeds the maximum of {max_dir_entries} entries — refused"
+            )));
+        }
         let entry = entry?;
         let path = entry.path();
         // Judge the entry itself before following it: `Path::is_dir`

@@ -788,13 +788,14 @@ fn total_script_bytes_over_cap_refuses_at_cap_loads() {
         .unwrap();
         std::fs::write(plugin_dir.join("main.lua"), "0123456789").unwrap();
     }
-    let err = load_plugins_capped(dir.path(), MAX_PLUGINS, 19)
+    let err = load_plugins_capped(dir.path(), MAX_PLUGINS, 19, MAX_PLUGIN_DIR_ENTRIES)
         .expect_err("20 retained script bytes must refuse past a 19-byte cap");
     assert!(
         matches!(err, PluginError::Manifest(_)),
         "expected Manifest refusal, got {err:?}"
     );
-    let registry = load_plugins_capped(dir.path(), MAX_PLUGINS, 20).unwrap();
+    let registry =
+        load_plugins_capped(dir.path(), MAX_PLUGINS, 20, MAX_PLUGIN_DIR_ENTRIES).unwrap();
     assert_eq!(registry.len(), 2, "exactly at the byte cap stays legal");
 }
 
@@ -851,4 +852,42 @@ fn script_declared_via_symlink_alias_refuses_the_plugin() {
         registry.is_empty(),
         "a script declared under two names resolving to one file must be refused"
     );
+}
+
+/// Directory-entry cap: entries that never become plugins (junk
+/// files/dirs, manifest-less dirs, plugins skipped for unsafe
+/// scripts) never count toward MAX_PLUGINS, so without an entry
+/// bound the startup scan -- stat per entry, manifest parse and
+/// script reads for skipped plugins -- is unbounded work done
+/// before any signature gate can refuse the set. Past the cap the
+/// whole load refuses: truncating the scan could silently drop a
+/// real plugin (iteration order is filesystem order) and disarm
+/// its rules while the rest looks healthy.
+#[test]
+fn plugin_dir_entries_over_cap_refuse_whole_load() {
+    let dir = kasirmu_test_support::tempdir();
+    for i in 0..=MAX_PLUGIN_DIR_ENTRIES {
+        std::fs::create_dir(dir.path().join(format!("junk-{i}"))).unwrap();
+    }
+    let err = load_plugins(dir.path())
+        .expect_err("entries past the entry cap must refuse the whole load");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
+
+/// The entry cap boundary itself stays legal: exactly
+/// MAX_PLUGIN_DIR_ENTRIES entries (one real plugin among junk)
+/// still load (kills an off-by-one tightening of the cap).
+#[test]
+fn plugin_dir_entries_at_cap_still_load() {
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(dir.path(), "good", &["main.lua"], &[("main.lua", "-- ok")]);
+    for i in 1..MAX_PLUGIN_DIR_ENTRIES {
+        std::fs::create_dir(dir.path().join(format!("junk-{i}"))).unwrap();
+    }
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(registry.plugins[0].manifest.plugin.name, "good");
 }
