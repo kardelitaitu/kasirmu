@@ -2211,6 +2211,79 @@ fn stop_all_after_a_partial_load_stops_only_the_loaded_modules() {
     );
 }
 
+/// Regression coverage for retrying a partial module start.
+#[test]
+fn start_all_retry_skips_modules_started_before_a_later_failure() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryModule {
+        id: &'static str,
+        fail: Arc<AtomicBool>,
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl Module for RetryModule {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn on_start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient start failure"))
+            } else {
+                Ok(())
+            }
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    let fail_b = Arc::new(AtomicBool::new(true));
+    let starts_a = Arc::new(AtomicUsize::new(0));
+    let starts_b = Arc::new(AtomicUsize::new(0));
+    kernel
+        .register(Box::new(RetryModule {
+            id: "a",
+            fail: Arc::new(AtomicBool::new(false)),
+            starts: starts_a.clone(),
+        }))
+        .unwrap();
+    kernel
+        .register(Box::new(RetryModule {
+            id: "b",
+            fail: fail_b.clone(),
+            starts: starts_b.clone(),
+        }))
+        .unwrap();
+
+    assert!(kernel.start_all().is_err(), "first start must fail at b");
+    assert_eq!(kernel.module_status("a"), Some(ModuleStatus::Started));
+    fail_b.store(false, Ordering::SeqCst);
+
+    kernel
+        .start_all()
+        .expect("retry should start the failed module");
+    assert_eq!(
+        starts_a.load(Ordering::SeqCst),
+        1,
+        "already-started module must not run on_start twice"
+    );
+    assert_eq!(
+        starts_b.load(Ordering::SeqCst),
+        2,
+        "failed module should be retried"
+    );
+}
+
 /// A restart whose reload succeeds but whose `on_start` fails has still
 /// completed the load half of the cycle: the module is Loaded, not
 /// Stopped. Leaving it Stopped makes the retry re-run `on_load`,

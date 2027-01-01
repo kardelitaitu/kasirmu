@@ -422,6 +422,13 @@ impl Kernel {
                 .get(id)
                 .copied()
                 .unwrap_or(ModuleStatus::Registered);
+            // A prior start_all may have started this module before a later
+            // module or service failed. Retrying must preserve that progress
+            // and start only the unfinished items.
+            if current_status == ModuleStatus::Started {
+                debug!(module = id, "module already started — skipping on retry");
+                continue;
+            }
             if current_status != ModuleStatus::Loaded && current_status != ModuleStatus::Stopped {
                 let msg = format!(
                     "module '{id}' is in state {current_status:?}, expected Loaded or Stopped"
