@@ -209,6 +209,30 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
         );
         return false;
     }
+    // The stamp is the stale-recall guard's only input: core
+    // discards a recall no newer than `served_at`, and an
+    // unreadable stamp counts as not newer -- but a far-future
+    // stamp defeats the guard outright, so a recall generated
+    // before the ticket was served, buffered by a peer whose
+    // clock is broken far ahead, read as newer than any
+    // `served_at` and un-served the finished ticket. The
+    // pending -> preparing spelling has no core stamp check at
+    // all. Refuse an unbelievable stamp whole, mirroring the
+    // desktop recall arm; the foundation default tolerance
+    // (24h) still admits a peer clock minutes fast, and the
+    // canonical spelling is what core compares.
+    let occurred_at = match foundation::timestamp::bounded_stamp(&recalled.occurred_at) {
+        Ok(stamp) => stamp,
+        Err(fault) => {
+            tracing::warn!(
+                order = %recalled.kds_order_id,
+                occurred_at = %recalled.occurred_at,
+                fault = %fault,
+                "refusing a KDS recall with an unbelievable stamp"
+            );
+            return false;
+        }
+    };
     let store = kasirmu_core::db::Store::new(db);
     // KDS-03: a served ticket must take the recall writer, not the
     // forward-only one. The writer also returns Ok with the unchanged
@@ -223,7 +247,7 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
     match store.apply_remote_kds_recall_at(
         &recalled.kds_order_id,
         &recalled.recall_to,
-        Some(recalled.occurred_at.as_str()),
+        Some(occurred_at.as_str()),
     ) {
         Ok(order) => before.as_deref() != Some(order.status.as_str()),
         Err(e) => {

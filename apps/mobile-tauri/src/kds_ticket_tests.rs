@@ -267,6 +267,59 @@ fn recall_with_an_implausible_target_status_moves_nothing() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+#[test]
+fn recall_with_an_unbelievable_stamp_moves_nothing() {
+    // The stamp is the stale-recall guard's only input: core discards
+    // a recall no newer than `served_at`, and an unreadable stamp
+    // counts as not newer -- but a far-future stamp defeats the
+    // guard outright, so a recall generated before the ticket was
+    // served, buffered by a peer whose clock is broken far ahead,
+    // read as newer than any `served_at` and un-served the finished
+    // ticket on this board. The pending -> preparing spelling has
+    // no core stamp check at all, so a garbled stamp moved it too.
+    // Refuse an unbelievable stamp whole, mirroring the desktop
+    // recall arm; the foundation default tolerance (24h) still
+    // admits a peer clock minutes fast.
+    for stamp in [
+        "9999-12-31T23:59:59Z",
+        "not-a-timestamp",
+        "1999-12-31T23:59:59Z",
+        "",
+        " 2026-12-28T10:00:00Z",
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        let mut event = recalled(None);
+        event.occurred_at = stamp.into();
+        assert!(
+            !apply_recalled(&db, &event),
+            "stamp {stamp:?} must not report a board change"
+        );
+        assert_eq!(
+            ticket_status(&db),
+            "served",
+            "stamp {stamp:?} must not un-serve the ticket"
+        );
+    }
+    // No core stamp check guards the forward spelling either.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    let mut event = recalled(None);
+    event.occurred_at = "not-a-timestamp".into();
+    assert!(!apply_recalled(&db, &event));
+    assert_eq!(ticket_status(&db), "pending");
+    // A believable stamp still applies.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    assert!(apply_recalled(&db, &recalled(None)));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
 fn seed_pending_ticket(db: &rusqlite::Connection, order_id: &str, line_id: &str) {
     let mut order = discovered(1);
     order.id = order_id.into();
