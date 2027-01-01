@@ -981,3 +981,115 @@ fn get_terminal_refuses_invisible_only_identity() {
     assert_eq!(visible.name, "POS-visible");
     assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
 }
+
+/// A refusal must never disclose the stored secret: this lookup
+/// withholds the credential on every refusal door, but an error
+/// that embedded the row (or the secret) for operator context
+/// would hand it straight back through any log line that prints
+/// the error — the leak the redacting `Terminal` Debug impl
+/// (MSL-9) exists to prevent on the success path. Each door names
+/// its field or column and nothing more, in Display and Debug
+/// alike. The healthy row proves the secret really is stored, so
+/// the absence assertions cannot pass vacuously.
+#[test]
+fn get_terminal_refusals_never_disclose_the_stored_secret() {
+    const SECRET: &str = "do-not-leak-this-secret";
+
+    let assert_no_secret = |err: &TerminalError, door: &str| {
+        assert!(
+            !format!("{err}").contains(SECRET),
+            "{door}: refusal Display must not carry the stored secret, got {err}"
+        );
+        assert!(
+            !format!("{err:?}").contains(SECRET),
+            "{door}: refusal Debug must not carry the stored secret, got {err:?}"
+        );
+    };
+
+    let conn = fresh();
+    // The boolean CHECK refuses planting is_active = 2; bypass it
+    // to prove the corrupt-flag door on a tampered/restored row.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for (id, name, device, is_active) in [
+        ("t-healthy", "POS", "dev-healthy", 1_i64),
+        ("t-blank-name", "", "dev-a", 1),
+        ("t-blank-device", "POS", "", 1),
+        ("t-two", "POS", "dev-c", 2),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, name, device, SECRET, is_active],
+        )
+        .unwrap();
+    }
+    // A mistyped (BLOB) secret refuses naming the column; the
+    // refusal must not echo the blob's bytes back either.
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES ('t-blob-secret', 'POS', 'dev-d', CAST(?1 AS BLOB), 1)",
+        rusqlite::params![SECRET],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    // Setup proof: the secret is stored and projects on the
+    // healthy row, so its absence from refusals is meaningful.
+    assert_eq!(
+        repo.get_terminal("t-healthy")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some(SECRET)
+    );
+
+    for (id, field) in [
+        ("t-blank-name", "name"),
+        ("t-blank-device", "device_id"),
+        ("t-two", "is_active"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected Validation on {field}, got {err:?}"
+        );
+        assert_no_secret(&err, id);
+    }
+
+    let err = repo.get_terminal("t-blob-secret").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Namespace(_) | TerminalError::Db(_)),
+        "mistyped secret must refuse, got {err:?}"
+    );
+    assert_no_secret(&err, "t-blob-secret");
+
+    // The duplicate-identity door refuses two rows that can
+    // disagree on the secret; naming the ambiguity must not name
+    // either row's credential.
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO terminals VALUES
+             ('t-dup', 'POS', 'dev-a', ?1, 1, NULL, NULL, 'c', 'u'),
+             ('t-dup', 'POS', 'dev-b', ?1, 0, NULL, NULL, 'c', 'u')",
+        rusqlite::params![SECRET],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+    let err = repo.get_terminal("t-dup").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+        "duplicate id rows must refuse as ambiguous identity, got {err:?}"
+    );
+    assert_no_secret(&err, "t-dup");
+}

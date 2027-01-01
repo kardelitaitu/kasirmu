@@ -126,6 +126,13 @@ impl<'a> TerminalRepository<'a> {
     /// whichever row scans first could present a deactivated
     /// register as active, secret included. The query reads at most
     /// two rows, which is all the ambiguity verdict needs.
+    ///
+    /// A refusal never carries the stored secret: every error this
+    /// door returns names the field, column, or stored flag value
+    /// that refused, never the credential stored beside it, so a
+    /// refusal logged verbatim cannot leak the very secret the
+    /// lookup withholds — the same redaction the `Terminal` Debug
+    /// impl applies on the success path (MSL-9).
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
         validate_terminal_identity("id", id)?;
         let rows: Vec<(Terminal, i64)> = self.ns.own().query(
