@@ -21187,3 +21187,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lin
 Added create_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture creates a product with a nonzero cost, exercising the conditional products:edit_cost permission check before the store write.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 537/581 (92.43%) to 538/581 (92.60%). Focused suites passed 45 before and 46 after.
+
+## Round 518 — product update cost permission gate
+
+Added update_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture updates LATTE with a nonzero cost, exercising the conditional products:edit_cost permission check in update_product_scoped.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 538/581 (92.60%) to 539/581 (92.77%). Focused suites passed 46 before and 47 after.

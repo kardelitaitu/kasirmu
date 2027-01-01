@@ -1209,6 +1209,18 @@ async fn a_stock_adjustment_normalises_the_session_terminal_identity() {
 // ── Command bodies still uncalled by the lifecycle suite ─────────────
 
 #[tokio::test]
+async fn update_product_with_cost_runs_the_edit_cost_gate() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+    let mut args = update_args("LATTE", "Latte Costed");
+    args.cost_minor = Some(250);
+    let updated = update_product_scoped("owner-token".into(), args, app.state())
+        .await
+        .expect("owner may update a product cost");
+    assert_eq!(updated.sku, "LATTE");
+}
+
+#[tokio::test]
 async fn create_product_with_cost_runs_the_edit_cost_gate() {
     use tauri::Manager as _;
     let (app, _dir) = products_owner_app();
