@@ -2038,7 +2038,9 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
 
     let parent = crate::sync_store::materialize::LedgerAccountPayload {
         id: "parent-pg".into(),
-        code: "1000".into(),
+        // Not 1000: cash-pg already holds that code for this tenant,
+        // and a second id claiming it is refused.
+        code: "1100".into(),
         name: "Parent".into(),
         account_type: "asset".into(),
         currency: "IDR".into(),
@@ -2047,7 +2049,7 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
     };
     let child = crate::sync_store::materialize::LedgerAccountPayload {
         id: "child-pg".into(),
-        code: "1001".into(),
+        code: "1101".into(),
         name: "Child".into(),
         account_type: "asset".into(),
         currency: "IDR".into(),
