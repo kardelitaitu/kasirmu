@@ -1001,6 +1001,17 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 tx.order_id
             )));
         }
+        // Currency twin of refund/receipt/duplicate-sale: capture
+        // hardcoded IDR onto the settled gross_amount, so a body
+        // settling in another currency booked its bare minor units
+        // as rupiah. An absent currency stays acceptable (older
+        // bodies omit it); a stated non-IDR one is not this charge.
+        if !tx.currency.is_empty() && tx.currency != "IDR" {
+            return Err(PaymentError::InvalidResponse(format!(
+                "capture currency {} is not IDR for {transaction_id}",
+                tx.currency
+            )));
+        }
 
         let amount = Money {
             minor_units: Self::require_gateway_amount(
