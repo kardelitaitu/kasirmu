@@ -40,12 +40,13 @@ use crate::error::KitchenError;
 /// exist, [`KitchenError::Validation`] when stored active rules
 /// contradict at equal rank for a line of this order, or carry a
 /// padded/control matcher or station spelling that bears on a line
-/// of this order (the save door refuses both shapes, but a set
-/// stored before those gates or written by another path must not
-/// route by list-order coin flip, silently fall back to the zone
-/// default, or broadcast to every display through the
-/// unclaimed-station catch-all), and propagates
-/// [`KitchenError::Core`] from the store reads.
+/// of this order, or when an active device's stored `station_ids`
+/// carry a padded/control spelling of a station a line resolves
+/// to without also claiming it exactly (registration refuses that
+/// shape, but a row stored before that gate or written by another
+/// path must not silently miss its ticket or broadcast it to
+/// every display through the unclaimed-station catch-all), and
+/// propagates [`KitchenError::Core`] from the store reads.
 pub fn resolve_targets(
     conn: &Connection,
     restaurant_pos_id: &str,
@@ -120,6 +121,10 @@ pub fn resolve_targets(
     //    to every display instead of the named station. A
     //    lower-ranked disagreement or inexact station stays
     //    legitimate because it cannot win the line.
+    //
+    // The stations lines actually resolve to are collected along
+    // the way for the device-side twin gate below.
+    let mut needed_stations: Vec<String> = Vec::new();
     for item in &line_items {
         for rule in rules.iter().filter(|rule| rule.is_active) {
             let fact = match rule.matcher {
@@ -172,6 +177,11 @@ pub fn resolve_targets(
             )
         };
         let Some(top) = matching.iter().map(|rule| rank(rule)).min() else {
+            if let Some(zone) = sku_to_station.get(&item.sku).cloned().flatten()
+                && !needed_stations.contains(&zone)
+            {
+                needed_stations.push(zone);
+            }
             continue;
         };
         if matching
@@ -197,16 +207,45 @@ pub fn resolve_targets(
             .iter()
             .filter(|rule| rank(rule) == top)
             .map(|rule| rule.target_station.as_str());
-        if let Some(first) = stations.next()
-            && stations.any(|station| station != first)
-        {
-            return Err(KitchenError::Validation {
-                field: "priority",
-                message: format!(
-                    "stored routing rules contradict at the same priority for {}; re-save the rule set with distinct priorities",
-                    item.sku
-                ),
-            });
+        if let Some(first) = stations.next() {
+            if stations.any(|station| station != first) {
+                return Err(KitchenError::Validation {
+                    field: "priority",
+                    message: format!(
+                        "stored routing rules contradict at the same priority for {}; re-save the rule set with distinct priorities",
+                        item.sku
+                    ),
+                });
+            }
+            if !needed_stations.iter().any(|station| station == first) {
+                needed_stations.push(first.to_owned());
+            }
+        }
+    }
+
+    // Device-side twin of the stored-rule gates: an active device
+    // whose stored `station_ids` spell a needed station inexactly
+    // (padded/control) without also claiming it exactly claims
+    // nothing verbatim, so the ticket either broadcasts to every
+    // display through the unclaimed-station catch-all or never
+    // reaches the display bound to that station. Refuse instead.
+    // An unrelated inexact entry, an inactive device, and an
+    // inexact entry shadowed by an exact claim on the same device
+    // stay legitimate because none of them misroutes this order.
+    for device in &active_devices {
+        for station_id in &device.station_ids {
+            let trimmed = station_id.trim();
+            if needed_stations.iter().any(|station| station == trimmed)
+                && !device.station_ids.iter().any(|claim| claim == trimmed)
+                && foundation::identity::validate_identity_exact("station_ids", station_id).is_err()
+            {
+                return Err(KitchenError::Validation {
+                    field: "station_ids",
+                    message: format!(
+                        "stored KDS device station {station_id:?} is padded or control-bearing and claims no station; re-register the device with the exact spelling"
+                    ),
+                });
+            }
         }
     }
 
