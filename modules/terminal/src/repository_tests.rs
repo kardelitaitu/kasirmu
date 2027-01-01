@@ -730,3 +730,108 @@ fn get_terminal_refuses_null_required_columns() {
     assert_eq!(optional.metadata, None);
     assert!(optional.is_active);
 }
+
+/// Two rows carrying one id is an ambiguous identity, never a
+/// first-row-wins lookup: the schema declares `id` the primary key,
+/// so duplicates mean the table was rebuilt/restored outside the
+/// writers, and the rows can disagree on exactly the fields a caller
+/// trusts — one active with one secret, its twin deactivated with
+/// another. Picking whichever row the scan returns first would
+/// present a deactivated register as active (secret included) or
+/// withhold a live one, nondeterministically. Identical duplicates
+/// refuse too: the identity is ambiguous even when today's rows
+/// happen to agree. A single row on the same rebuilt schema still
+/// resolves, so the refusal is the multiplicity, not the schema.
+#[test]
+fn get_terminal_refuses_duplicate_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-dup', 'POS', 'dev-a', 'live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-dup', 'POS', 'dev-b', 'dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-same', 'POS', 'dev-c', 'same-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-same', 'POS', 'dev-c', 'same-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-single', 'POS', 'dev-d', 'only-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["t-dup", "t-same"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "{id}: duplicate id rows must refuse as ambiguous identity, got {err:?}"
+        );
+    }
+
+    let single = repo.get_terminal("t-single").unwrap().unwrap();
+    assert!(single.is_active);
+    assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
+}
+
+/// The exact-id match must not depend on the column collation a
+/// rebuilt/restored table happens to declare: under `COLLATE NOCASE`
+/// a case-variant spelling would otherwise resolve the row (secret
+/// included), and under `COLLATE RTRIM` a trailing-space stored id
+/// would resolve for the unpadded spelling — both spellings the
+/// exact-match pin above says resolve nothing, and the padded row is
+/// material the mint doors refuse. The exact spelling still resolves
+/// on the same rebuilt schema, so the refusal is the spelling, not
+/// the schema.
+#[test]
+fn get_terminal_exact_match_ignores_column_collation() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT COLLATE NOCASE, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-1', 'POS', 'dev-a', 'case-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    assert!(
+        repo.get_terminal("T-1").unwrap().is_none(),
+        "case-variant id must resolve nothing even under COLLATE NOCASE"
+    );
+    let exact = repo.get_terminal("t-1").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("case-secret"));
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT COLLATE RTRIM, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-2 ', 'POS', 'dev-b', 'padded-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-3', 'POS', 'dev-c', 'exact-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    assert!(
+        repo.get_terminal("t-2").unwrap().is_none(),
+        "unpadded spelling must not resolve a trailing-space stored id under COLLATE RTRIM"
+    );
+    let exact = repo.get_terminal("t-3").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("exact-secret"));
+}

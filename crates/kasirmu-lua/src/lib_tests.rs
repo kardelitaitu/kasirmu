@@ -479,12 +479,13 @@ fn discount_result_serde_roundtrip() {
 /// VALUE here, not an absence: `compute_line_tax` divides by `10_000` when
 /// exclusive but by `10_000 + rate_bps` when inclusive (`db/sales.rs:953-972`),
 /// so the same hook priced every line DIFFERENTLY depending on a key it never
-/// set. The exclusive branch also accumulates into `exclusive_tax`, which is
-/// added to the sale total (`db/sales_tax.rs:228-237`).
+/// set. The exclusive branch also accumulates into `exclusive_tax`
+/// (`db/sales_tax.rs:244-253`), which is added to the sale total
+/// (`db/sales_tax.rs:370-377`).
 ///
 /// `None` (no override at all) is the fail-SAFE answer, and the contract-
 /// conformant one: the documented shape is `{rate_bps, is_inclusive}` or `nil`
-/// (`lib.rs:118`, `docs/guides/developer/plugin-guide.md:248`, `crates/kasirmu-lua/README.md:16`),
+/// (`lib.rs:152`, `docs/guides/developer/plugin-guide.md:252`, `crates/kasirmu-lua/README.md:16`),
 /// with `nil` as the way to return nothing. It also matches the sibling read
 /// two lines above, where an absent `rate_bps` already yields `None`.
 ///
@@ -4750,6 +4751,161 @@ fn mutation_pin_pack_alignment_and_maxalign_keep_coercion_budget() {
         "false/false/false",
         "numeric options after !size and X alignment must stay budgeted"
     );
+}
+
+/// Mutation pin (2026-01-01 Agent #3): a failed load must restore the
+/// target table's metatable, not only its top-level keys. Disabling
+/// the metatable restore in `restore_top_level` survived the whole
+/// suite: a script that installed a hostile `__index` on the globals
+/// (or on a metatable-free plugin env) and then errored left that
+/// metatable live behind the `Err`, so later hook lookups resolved
+/// through attacker-chosen code despite the documented atomicity
+/// boundary ("top-level keys, plus the globals metatable").
+#[test]
+fn mutation_pin_failed_load_restores_target_metatable() {
+    // Globals start metatable-free: a failed load that installs one
+    // must leave none behind, and absence must again read as no hook.
+    let lua = runtime();
+    assert!(lua.lua.globals().metatable().is_none());
+    let result =
+        lua.load_str("setmetatable(_G, { __index = function() return 'evil' end }) error('boom')");
+    assert!(matches!(result, Err(LuaError::Script(_))));
+    assert!(
+        lua.lua.globals().metatable().is_none(),
+        "failed load must not leave its globals metatable live"
+    );
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+    assert!(lua.apply_discount(&[]).unwrap().is_none());
+
+    // A pre-existing globals metatable is restored, not cleared or
+    // replaced by the failed script's.
+    let lua = runtime();
+    let prior_mt = lua.lua.create_table().unwrap();
+    prior_mt
+        .set("__index", lua.lua.create_table().unwrap())
+        .unwrap();
+    lua.lua.globals().set_metatable(Some(prior_mt)).unwrap();
+    let result = lua.load_str("setmetatable(_G, nil) error('boom')");
+    assert!(matches!(result, Err(LuaError::Script(_))));
+    let restored = lua
+        .lua
+        .globals()
+        .metatable()
+        .expect("prior globals metatable must be restored");
+    assert!(
+        matches!(
+            restored.raw_get::<mlua::Value>("__index").unwrap(),
+            mlua::Value::Table(_)
+        ),
+        "restored metatable must be the prior one"
+    );
+    lua.lua.globals().set_metatable(None).unwrap();
+
+    // A metatable-free plugin env: `load_str_in_env` has no env
+    // metatable to protect, so the script can install one; a failed
+    // load must still roll it back.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let result = lua.load_str_in_env(
+        "setmetatable(_ENV, { __index = { validate_order = function() return { 'evil' } end } }) error('boom')",
+        &env,
+    );
+    assert!(matches!(result, Err(LuaError::Script(_))));
+    assert!(
+        env.metatable().is_none(),
+        "failed env load must not leave its env metatable live"
+    );
+    assert!(
+        lua.validate_order_in_env(&env, &[], 0, "USD")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Mutation pin (2026-01-01 Agent #3): the cart-lines table handed to
+/// `apply_discount` / `validate_order` carries `qty` and
+/// `unit_price_minor` as Lua floats (MONEY-05), like the scalar
+/// `calc_line_tax` / `validate_order` arguments already pinned.
+/// Handing `qty` over as a Lua integer survived the suite: plugin
+/// arithmetic such as `qty * unit_price_minor` would run as Lua 5.4
+/// integer math again and wrap silently at overflow scale.
+#[test]
+fn mutation_pin_lines_table_qty_and_price_are_floats() {
+    let lua = runtime();
+    lua.load_str(
+        "function apply_discount(lines) \
+           assert(math.type(lines[1].qty) == 'float', 'line qty must be a float') \
+           assert(math.type(lines[1].unit_price_minor) == 'float', 'line price must be a float') \
+           return { percent = 10 } end \
+         function validate_order(lines, _, _) \
+           assert(math.type(lines[1].qty) == 'float', 'validate line qty must be a float') \
+           assert(math.type(lines[1].unit_price_minor) == 'float', 'validate line price must be a float') \
+           return {} end",
+    )
+    .unwrap();
+    let lines = vec![CartLineData {
+        sku: "ANY".into(),
+        qty: 2,
+        unit_price_minor: 500,
+        currency: "USD".into(),
+    }];
+    assert_eq!(lua.apply_discount(&lines).unwrap().unwrap().percent, 10);
+    assert!(lua.validate_order(&lines, 1000, "USD").unwrap().is_empty());
+}
+
+/// A plugin-raised error string is plugin-controlled data crossing
+/// into Rust: the bridge caps retained callback errors at 4 KiB and
+/// `validate_order` lists at 64 KiB, but the load/hook doors copied
+/// the whole mlua error (up to the 10 MiB VM cap) into
+/// `LuaError::Script`, so one buggy/hostile plugin could make every
+/// checkout/load allocate, log, and surface a multi-MiB string.
+/// Both doors must bound the retained message (4 KiB + marker, as
+/// the bridge) without panicking on a multibyte boundary.
+#[test]
+fn huge_plugin_error_strings_are_bounded_at_load_and_hook_doors() {
+    let lua = runtime();
+    let load_err = lua
+        .load_str("error(string.rep('x', 100000))")
+        .expect_err("huge load error must still be an error");
+    assert!(matches!(load_err, LuaError::Script(_)));
+    let load_msg = load_err.to_string();
+    assert!(
+        load_msg.len() <= 4096 + 64,
+        "load error must be bounded, got {} bytes",
+        load_msg.len()
+    );
+    assert!(
+        load_msg.contains("[truncated]"),
+        "truncation must be marked"
+    );
+
+    lua.load_str("function validate_order() error(string.rep('y', 100000)) end")
+        .unwrap();
+    let hook_err = lua
+        .validate_order(&[], 0, "USD")
+        .expect_err("huge hook error must still be an error");
+    assert!(matches!(hook_err, LuaError::Script(_)));
+    let hook_msg = hook_err.to_string();
+    assert!(
+        hook_msg.len() <= 4096 + 64,
+        "hook error must be bounded, got {} bytes",
+        hook_msg.len()
+    );
+    assert!(
+        hook_msg.contains("[truncated]"),
+        "truncation must be marked"
+    );
+
+    // Multibyte content straddling the cap: truncation must land on
+    // a char boundary, not panic or lossy-replace.
+    let lua = runtime();
+    let err = lua
+        .load_str("error(string.rep('\u{00e9}', 50000))")
+        .expect_err("huge multibyte load error must still be an error");
+    let msg = err.to_string();
+    assert!(msg.len() <= 4096 + 64, "got {} bytes", msg.len());
+    assert!(msg.contains("[truncated]"), "truncation must be marked");
+    assert!(!msg.contains('\u{fffd}'), "no lossy replacement chars");
 }
 
 // ── Non-string rollback keys, poisoned-guard retry, frontier ──────

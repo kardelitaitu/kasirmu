@@ -957,3 +957,81 @@ async fn release_naming_a_foreign_cart_publishes_no_foreign_release() {
     assert_eq!(lease_holder(state.inner(), "Table 7"), None);
     assert_eq!(released_table_ids(&captured), vec!["Table 7".to_string()]);
 }
+
+fn sync_table() -> Table {
+    Table {
+        id: "table-1".into(),
+        name: "Table 1".into(),
+        capacity: 4,
+        pos_x: 10.0,
+        pos_y: 20.0,
+        shape: "circle".into(),
+        width: 12.0,
+        height: 12.0,
+        status: "occupied".into(),
+        active_sale_id: Some("sale-42".into()),
+        section: "Indoor".into(),
+        active: true,
+        sort_order: 0,
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+fn published_table(table: &Table) -> Option<Table> {
+    match table_status_event(table, "2027-01-01T01:46:00.000Z".into())? {
+        kasirmu_lan::TableSyncEvent::StatusChanged(changed) => Some(changed.table),
+        other => panic!("expected StatusChanged, got {other:?}"),
+    }
+}
+
+/// A legacy row holding padded identities publishes them trimmed:
+/// peers apply the frame by exact `table.id` lookup and store
+/// `active_sale_id` verbatim, so the padded spellings matched no peer
+/// row -- or wedged the peer row to a sale no peer holds -- while the
+/// local transition answered Ok.
+#[test]
+fn table_status_normalises_padded_carried_identities() {
+    let mut table = sync_table();
+    table.id = "  table-1\n".into();
+    table.active_sale_id = Some("\tsale-42 ".into());
+    let published = published_table(&table).expect("padded identities still publish, trimmed");
+    assert_eq!(published.id, "table-1");
+    assert_eq!(published.active_sale_id.as_deref(), Some("sale-42"));
+}
+
+/// A blank or garbled carried identity names no row or sale a peer
+/// holds, so nothing publishes. A present-but-blank sale link must
+/// not publish as absent either: that would hand peers an occupied
+/// row with no sale.
+#[test]
+fn table_status_with_blank_or_garbled_identity_publishes_nothing() {
+    for id in ["", "   ", "table-\u{7}1"] {
+        let mut table = sync_table();
+        table.id = id.into();
+        assert!(
+            published_table(&table).is_none(),
+            "table id {id:?} must publish nothing"
+        );
+    }
+    for sale in ["", "   ", "sale-\u{7}42"] {
+        let mut table = sync_table();
+        table.active_sale_id = Some(sale.into());
+        assert!(
+            published_table(&table).is_none(),
+            "active_sale_id {sale:?} must publish nothing"
+        );
+    }
+}
+
+/// No sale link is legitimate for a free table and publishes as
+/// absent -- the identity gate must not refuse the unlinked row.
+#[test]
+fn table_status_without_sale_link_publishes_absent_link() {
+    let mut table = sync_table();
+    table.status = "available".into();
+    table.active_sale_id = None;
+    let published = published_table(&table).expect("unlinked table still publishes");
+    assert_eq!(published.status, "available");
+    assert_eq!(published.active_sale_id, None);
+}

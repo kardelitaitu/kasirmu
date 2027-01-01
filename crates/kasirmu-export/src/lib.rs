@@ -1138,9 +1138,11 @@ pub fn get_report_schedule<S: SettingsStore>(
 
 /// Build a custom report from user-selected columns and filters.
 ///
-/// Column names are validated against a per-dataset whitelist — unrecognized
-/// columns are silently dropped. This prevents SQL injection while allowing
-/// flexible column selection from predefined options.
+/// Column names are validated against a per-dataset whitelist — an
+/// unrecognized column refuses the request. This prevents SQL injection
+/// while allowing flexible column selection from predefined options. A
+/// date bound on a dataset with no date filter likewise refuses, rather
+/// than returning the whole table under a date-scoped request.
 ///
 /// # Supported datasets
 ///
@@ -1214,6 +1216,32 @@ pub fn build_custom_report<S: CustomReportStore>(
         });
     }
 
+    // A bound this dataset cannot apply must refuse, not vanish:
+    // inventory/staff/tax_rates have no date filter, so honouring
+    // neither bound returned the whole table under a request that
+    // reads as date-scoped -- silent widening, the BR-C3 shape, and
+    // the opposite of the unknown-column refusal above. The UI sends
+    // null bounds for these datasets, so only a caller naming a
+    // window it cannot get is refused, with the bound named.
+    if !dataset.has_date_filter
+        && let Some(field) = if req.start_date.is_some() {
+            Some("start_date")
+        } else if req.end_date.is_some() {
+            Some("end_date")
+        } else {
+            None
+        }
+    {
+        return Err(ExportError::Validation {
+            field,
+            message: format!(
+                "dataset '{}' has no date filter; remove {field} instead of                  exporting the whole table as if it were date-scoped",
+                req.dataset
+            ),
+        }
+        .into());
+    }
+
     // Apply limit and offset (clamped to MAX_LIMIT)
     let limit = req.limit.map_or(MAX_LIMIT, |l| l.min(MAX_LIMIT));
     let offset = req.offset.unwrap_or(0);
@@ -1237,6 +1265,22 @@ pub fn build_custom_report<S: CustomReportStore>(
         }
         if let Some(end) = req.end_date.as_deref() {
             store.check_date_bound("end_date", end)?;
+        }
+        // An inverted range matches nothing by construction, so it
+        // would return an empty report that reads as "no rows in
+        // range" rather than naming the caller's typo — the CLI and
+        // API report doors refuse it, and this door must not be the
+        // twin that silently empties. Both bounds just passed
+        // `check_date_bound`, so they are `YYYY-MM-DD` and compare
+        // correctly as strings; equal bounds stay a single-day report.
+        if let (Some(start), Some(end)) = (req.start_date.as_deref(), req.end_date.as_deref())
+            && start > end
+        {
+            return Err(ExportError::Validation {
+                field: "start_date",
+                message: format!("start_date {start} is after end_date {end}"),
+            }
+            .into());
         }
         let start = req
             .start_date

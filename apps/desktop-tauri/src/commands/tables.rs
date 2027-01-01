@@ -9,7 +9,8 @@
 // gate on sales:process|sales:view in the bridge; the six write commands keep
 // their TABLES_* gates in the bridge fn. The lease claim door and the LAN
 // table-sync publish seam moved to the bridge too (the shell passes its lease
-// tracker in). The lease RELEASE door stays in the shell for now: its
+// tracker in); the publish identity gate stays in the shell (below) because
+// the bridge publish carries the table verbatim. The lease RELEASE door stays in the shell for now: its
 // exactly-one-own-lease refusal (below) is stricter than the bridge copy's
 // first-match-any-holder resolution, and a shim-side pre-check could not
 // stop the bridge from resolving a foreign lease first, so the strict body
@@ -68,6 +69,49 @@ pub async fn list_sections_scoped(
 
 // ── Write Commands ───────────────────────────────────────────────────
 
+/// The sync event for one committed table change, if it may publish.
+/// Peers replace their floor-plan row with the carried table verbatim,
+/// applying by exact `table.id` lookup and storing `active_sale_id`
+/// as carried, so the carried identities get the same normalisation
+/// as the mobile status uplink: a legacy row holding padded spellings
+/// published a frame no peer could match -- or wedged the peer row to
+/// a sale no peer holds -- while the local transition answered Ok,
+/// and a blank/garbled identity names no row or sale a peer holds,
+/// so nothing publishes. An absent sale link stays absent (a free
+/// table); a present-but-blank link is not published as absent, which
+/// would hand peers an occupied row with no sale.
+fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan::TableSyncEvent> {
+    let mut table = table.clone();
+    table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
+    table.active_sale_id = match table.active_sale_id {
+        Some(sale_id) => Some(foundation::identity::trimmed_identity_strict_control(
+            Some(sale_id),
+        )?),
+        None => None,
+    };
+    Some(kasirmu_lan::TableSyncEvent::StatusChanged(
+        kasirmu_lan::TableStatusChanged { table, occurred_at },
+    ))
+}
+
+/// Publish one Table sync event on the kernel bus, best-effort.
+/// The bridge owns the bus publish (main); the identity gate above
+/// stays in the shell because the bridge publish carries the table
+/// verbatim, so only the normalised table -- or nothing, for a
+/// blank/garbled identity -- reaches it.
+async fn publish_table_sync(state: &AppState, table: &Table) {
+    let occurred_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let Some(event) = table_status_event(table, occurred_at) else {
+        tracing::warn!("table.sync not published: carried identity names no peer row or sale");
+        return;
+    };
+    let kasirmu_lan::TableSyncEvent::StatusChanged(changed) = event else {
+        return;
+    };
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::tables::publish_table_sync(&ctx, &changed.table).await;
+}
+
 /// Create a table in the store resolved from a session token. ADR #7.
 #[tauri::command]
 #[specta::specta]
@@ -80,7 +124,7 @@ pub async fn create_table_scoped(
     let res = kasirmu_bridge::tables::create_table_scoped(&ctx, &session_token, table)
         .await
         .map_err(AppError::from)?;
-    kasirmu_bridge::tables::publish_table_sync(&ctx, &res).await;
+    publish_table_sync(&state, &res).await;
     Ok(res)
 }
 
@@ -96,7 +140,7 @@ pub async fn update_table_scoped(
     let res = kasirmu_bridge::tables::update_table_scoped(&ctx, &session_token, table)
         .await
         .map_err(AppError::from)?;
-    kasirmu_bridge::tables::publish_table_sync(&ctx, &res).await;
+    publish_table_sync(&state, &res).await;
     Ok(res)
 }
 
@@ -128,7 +172,7 @@ pub async fn update_table_status_scoped(
         kasirmu_bridge::tables::update_table_status_scoped(&ctx, &session_token, &id, &status)
             .await
             .map_err(AppError::from)?;
-    kasirmu_bridge::tables::publish_table_sync(&ctx, &res).await;
+    publish_table_sync(&state, &res).await;
     Ok(res)
 }
 
@@ -150,7 +194,7 @@ pub async fn assign_table_order_scoped(
     )
     .await
     .map_err(AppError::from)?;
-    kasirmu_bridge::tables::publish_table_sync(&ctx, &res).await;
+    publish_table_sync(&state, &res).await;
     Ok(res)
 }
 
@@ -166,7 +210,7 @@ pub async fn release_table_scoped(
     let res = kasirmu_bridge::tables::release_table_scoped(&ctx, &session_token, &table_id)
         .await
         .map_err(AppError::from)?;
-    kasirmu_bridge::tables::publish_table_sync(&ctx, &res).await;
+    publish_table_sync(&state, &res).await;
     Ok(res)
 }
 

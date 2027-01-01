@@ -705,7 +705,10 @@ func parseActivateRequest(
 ) (handled bool, err error, req ActivateRequest, keyRecord *core.Record, keyStatus string) {
 	// Cap request body at 64KB to prevent OOM via oversized JSON payloads (M4 audit).
 	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
-	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+	if !decodeStrictJSONBody(e.Request.Body, &req,
+		"key", "tenant_id", "machine_id", "email", "phone",
+		"trial_vertical", "bundle_id", "hardware_fingerprint",
+		"api_key", "recovery_code") {
 		return true, e.JSON(http.StatusBadRequest, map[string]any{
 			"error": "invalid request body",
 		}), req, nil, ""
@@ -746,6 +749,14 @@ func parseActivateRequest(
 	// store them in canonical form to avoid creating duplicate
 	// tenants for the same human.
 	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+
+	// Canonicalize the machine identity the same way pairing/start
+	// does: a whitespace-only machine_id is no identity (it passed
+	// the required check below, minted a payload, and then could
+	// not be stored as a seat, so re-activations read an empty
+	// seat count), and a padded id must name the same seat as its
+	// trimmed form rather than an unregistrable padded row.
+	req.MachineID = strings.TrimSpace(req.MachineID)
 
 	// ── Validate required fields ──────────────────────────────
 	if req.Key == "" || req.Email == "" || req.MachineID == "" {

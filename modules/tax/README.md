@@ -49,7 +49,7 @@ through signed division. `TaxRateScope::classify` refuses a present-but-blank
 entity/location id exactly as it refuses the both-set pair; only NULL means
 tenant-global. The command door (`scoped_scope`) names the blank target
 first when both are set, so the operator is sent to the garbled field
-rather than the mutual-exclusion fault. `TaxRepository` get/list refuse a stored `rate_bps` outside `0..=1_000_000` outright; `display_rate` sign-awareness covers wire/display values only.
+rather than the mutual-exclusion fault, and the category/rate-batch doors likewise name the garbled field (`category_id`, `rate_ids`) in the refusal message itself. `TaxRepository` get/list refuse a stored `rate_bps` outside `0..=1_000_000` outright; `display_rate` sign-awareness covers wire/display values only.
 
 ## Currently Owns
 

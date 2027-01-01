@@ -311,7 +311,18 @@ fn handle_uplink_table_frame(
             if let Some(TableLeaseAnnouncement::Acquired(lock)) =
                 apply_uplink_table_lease(ctx.table_leases, event, now_ms)
             {
-                (ctx.broadcast)(raw_msg.to_string());
+                // Re-broadcast the grant that landed, not the
+                // raw wire frame: the wire ttl may be the
+                // unclamped value try_acquire refused to
+                // install and its label the garbled one
+                // cleaned above, so forwarding it verbatim
+                // told peers a lease this terminal does not
+                // hold. Same landed value the UI emit carries.
+                if let Ok(frame) = serde_json::to_string(
+                    &crate::lan_server::TableSyncEvent::LockAcquired(lock.clone()),
+                ) {
+                    (ctx.broadcast)(frame);
+                }
                 (ctx.emit)(
                     "tables:lock-acquired",
                     serde_json::to_value(&lock).unwrap_or(serde_json::Value::Null),
@@ -322,7 +333,19 @@ fn handle_uplink_table_frame(
             if let Some(TableLeaseAnnouncement::Released(rel)) =
                 apply_uplink_table_lease(ctx.table_leases, event, now_ms)
             {
-                (ctx.broadcast)(raw_msg.to_string());
+                // Re-broadcast the release that landed, not
+                // the raw wire frame: a cart-keyed release
+                // resolved to its table here, and a peer
+                // re-judging the cart key could refuse it
+                // (same cart on two tables in its replica,
+                // or no held-cart mapping), leaving the
+                // lease live there to TTL. Same resolved
+                // value the UI emit carries.
+                if let Ok(frame) = serde_json::to_string(
+                    &crate::lan_server::TableSyncEvent::LockReleased(rel.clone()),
+                ) {
+                    (ctx.broadcast)(frame);
+                }
                 (ctx.emit)(
                     "tables:lock-released",
                     serde_json::to_value(&rel).unwrap_or(serde_json::Value::Null),
@@ -331,9 +354,9 @@ fn handle_uplink_table_frame(
         }
         crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
             // Announce -- and re-broadcast, deferred above -- only a
-            // claim that names a table, a requester, and a parseable
+            // claim that names a table, a requester, and a believable
             // request time.
-            if table_claim_should_announce(claim) {
+            if table_claim_should_announce(claim, now_ms) {
                 (ctx.broadcast)(raw_msg.to_string());
                 (ctx.emit)(
                     "tables:claim-requested",
@@ -372,6 +395,25 @@ fn apply_uplink_table_status(
     // of a duplicated id -- an ambiguous id moves neither row.
     // A store that cannot be read withholds only itself, matching
     // discovery's partial-union rule.
+    // The stamp must parse: core's freshness rule
+    // falls back to text order for an unparseable
+    // stamp, so one that sorts after the stored
+    // stamp ("zzzz..." beats every RFC-3339 year)
+    // applied, stored itself as `updated_at`, and
+    // beat every later legitimate transition the
+    // same way, wedging the floor plan on the
+    // garbled frame's status. No producer mints a
+    // non-RFC-3339 stamp. A parseable stamp keeps
+    // core's rule whole, including its five-minute
+    // future clamp, so only parseability gates here.
+    let stamp_parseable = foundation::timestamp::parse_stamp(&change.occurred_at).is_some();
+    if !stamp_parseable {
+        tracing::warn!(
+            table_id = %change.table.id,
+            occurred_at = %change.occurred_at,
+            "refusing a replicated table status transition with a garbled stamp"
+        );
+    }
     let mut holders = Vec::new();
     for store_id in ctx.db_manager.open_store_ids() {
         let holder = ctx.db_manager.open_store(&store_id).ok().and_then(|conn| {
@@ -404,7 +446,8 @@ fn apply_uplink_table_status(
             "refusing a replicated table status transition: the table id is claimed by two stores and the frame names no store"
         );
         outcomes.push(TableStatusStoreOutcome::NotApplied);
-    } else if let Some(store_id) = holders.first()
+    } else if stamp_parseable
+        && let Some(store_id) = holders.first()
         && let Ok(conn) = ctx.db_manager.open_store(store_id)
         && let Ok(db) = conn.lock()
     {
@@ -561,14 +604,30 @@ pub(crate) fn kds_event_should_announce(
 /// only when it names a table and a requesting terminal in the
 /// producer identity shape (matched verbatim downstream, so a
 /// blank or padded spelling names nothing a holder can act on)
-/// and carries a parseable request time. A claim is a request,
+/// and carries a believable request time. A claim is a request,
 /// not a state change, so no tracker or store verdict applies --
 /// plausibility is the whole gate, and an implausible claim
-/// announces and propagates nothing.
-pub(crate) fn table_claim_should_announce(claim: &crate::lan_server::TableClaimRequested) -> bool {
+/// announces and propagates nothing. Believable means the same
+/// bound the lease doors apply: parseable, at or after the stamp
+/// floor, and no more than the table-status family's five-minute
+/// skew tolerance ahead of this clock -- a far-future claim is
+/// not a request anyone minted honestly.
+pub(crate) fn table_claim_should_announce(
+    claim: &crate::lan_server::TableClaimRequested,
+    now_ms: u64,
+) -> bool {
     foundation::identity::classify_identity(&claim.table_id).is_ok()
         && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
-        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
+        && stamp_believable(&claim.requested_at, now_ms)
+}
+
+/// Whether a replicated table-family stamp may be believed:
+/// parseable, at or after the stamp floor, and no more than the
+/// family's five-minute skew tolerance ahead of this clock. The
+/// acquire, release, and claim doors all judge by this one bound.
+fn stamp_believable(stamp: &str, now_ms: u64) -> bool {
+    chrono::DateTime::from_timestamp_millis(now_ms as i64)
+        .is_some_and(|now| foundation::timestamp::bounded_stamp_at(stamp, now, 300).is_ok())
 }
 
 /// A table-lease transition the tracker accepted, to announce to the UI.
@@ -576,6 +635,27 @@ pub(crate) fn table_claim_should_announce(claim: &crate::lan_server::TableClaimR
 pub(crate) enum TableLeaseAnnouncement {
     Acquired(crate::lan_server::TableLockAcquired),
     Released(crate::lan_server::TableLockReleased),
+}
+
+/// The holder label a lease may carry into the tracker, the UI
+/// announcement, and the discovery payload served from the tracker,
+/// or `None` when the wire label is garbled.
+///
+/// `terminal_label` is display-only -- no tracker verdict keys on
+/// it, and the UI falls back to `terminal_id` when it is absent --
+/// so unlike a garbled stamp or held cart it must not refuse the
+/// lease whole: the table would read free while the holder edits.
+/// But a present-but-blank/padded/control label is not a name: a
+/// whitespace-only label is truthy in the UI, so the conflict
+/// warning named an invisible holder staff cannot find, and a
+/// control/newline label can forge extra warning text. Drop such
+/// labels to absent; interior whitespace ("Waiter Tablet 1") is a
+/// legitimate label and survives verbatim. The mobile lease door
+/// applies the same rule on its receive and discovery arms.
+fn clean_terminal_label(label: Option<String>) -> Option<String> {
+    label.filter(|label| {
+        validate_optional_identity_exact("terminal_label", Some(label.as_str())).is_ok()
+    })
 }
 
 /// Apply one replicated table-lease event to the lease tracker.
@@ -623,21 +703,43 @@ pub(crate) fn apply_uplink_table_lease(
             // mints a non-RFC-3339 stamp, so refusing whole loses
             // no legitimate claim; a garbled renewal likewise
             // leaves the live lease and its parseable epoch intact.
+            // A parseable stamp must also be believable: one far
+            // ahead of this clock (or before the stamp floor)
+            // installs an epoch the holder's real-stamped renewal
+            // and release both lose against, wedging the table to
+            // TTL while the announcement, re-broadcast, and
+            // discovery payload carry the future stamp -- the
+            // bound is the table-status family's five-minute skew
+            // tolerance, refused whole like the garbled stamp.
             // Likewise a present held_cart_id, matched verbatim
             // downstream, must name a tab: blank/padded/control
             // refuses whole instead of squatting uncheckably.
-            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none()
+            if !stamp_believable(&lock.acquired_at, now_ms)
                 || validate_optional_identity_exact("cart", lock.held_cart_id.as_deref()).is_err()
             {
                 tracing::warn!(
                     table_id = %lock.table_id,
                     acquired_at = %lock.acquired_at,
-                    "refusing a replicated table acquire with a garbled stamp or held cart id"
+                    "refusing a replicated table acquire with an unbelievable stamp or held cart id"
                 );
                 return None;
             }
+            let mut lock = lock.clone();
+            lock.terminal_label = clean_terminal_label(lock.terminal_label);
             match trk.try_acquire(lock.clone(), now_ms) {
-                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
+                Ok(granted) => {
+                    // Announce the grant the tracker actually holds,
+                    // not the wire ttl: zero defaults and an
+                    // over-long ttl clamps in try_acquire, and the
+                    // UI counts the announced lease_ttl_ms from
+                    // receipt -- announcing the raw value disagreed
+                    // with the installed lease in both directions.
+                    // The mobile live arm already announces the
+                    // granted ttl; this arm must match it.
+                    let mut lock = lock;
+                    lock.lease_ttl_ms = granted.lease_ttl_ms;
+                    Some(TableLeaseAnnouncement::Acquired(lock))
+                }
                 Err(holder) => {
                     tracing::warn!(
                         table_id = %lock.table_id,
@@ -650,8 +752,8 @@ pub(crate) fn apply_uplink_table_lease(
             }
         }
         crate::lan_server::TableSyncEvent::LockReleased(rel) => {
-            if release_tracked_lease(&mut trk, rel, now_ms) {
-                Some(TableLeaseAnnouncement::Released(rel.clone()))
+            if let Some(released) = release_tracked_lease(&mut trk, rel, now_ms) {
+                Some(TableLeaseAnnouncement::Released(released))
             } else {
                 tracing::warn!(
                     table_id = %rel.table_id,
@@ -692,29 +794,39 @@ pub(crate) fn apply_uplink_table_lease(
 /// whole; the leases linger until a table-keyed release or TTL
 /// expiry, the safe side.
 ///
-/// The stamp must parse, like the claim gate's requested_at: the
-/// tracker fails open on an unparseable `released_at` (it proves no
+/// The stamp must be believable, like the claim gate's
+/// requested_at and the acquire gate's acquired_at: the tracker
+/// fails open on an unparseable `released_at` (it proves no
 /// stale-replay ordering), so a garbled stamp cleared the live
 /// lease and was announced and re-broadcast even though no
 /// producer mints a non-RFC-3339 stamp and the frame cannot prove
-/// which lease epoch it belongs to. Refusing whole leaves the
-/// lease to TTL, the same safe side as the cases above.
+/// which lease epoch it belongs to. A far-future stamp proves no
+/// more -- it passes the tracker's predates-the-lease ordering
+/// against every epoch -- and no producer stamps beyond the
+/// family's five-minute skew tolerance (a holder whose clock ran
+/// that far ahead had its acquire refused whole). Refusing whole
+/// leaves the lease to TTL, the same safe side as the cases
+/// above.
+/// Returns the release to announce -- naming the table that
+/// actually freed, which for a cart-keyed frame is the resolved
+/// table, not the cart key the frame carried -- or `None` when
+/// the frame was refused whole.
 fn release_tracked_lease(
     tracker: &mut crate::lan_server::TableLeaseTracker,
     rel: &crate::lan_server::TableLockReleased,
     now_ms: u64,
-) -> bool {
-    if foundation::timestamp::parse_stamp(&rel.released_at).is_none() {
+) -> Option<crate::lan_server::TableLockReleased> {
+    if !stamp_believable(&rel.released_at, now_ms) {
         tracing::warn!(
             table_id = %rel.table_id,
             terminal = %rel.terminal_id,
             released_at = %rel.released_at,
-            "refusing a replicated table release with an unparseable stamp"
+            "refusing a replicated table release with an unbelievable stamp"
         );
-        return false;
+        return None;
     }
     if tracker.release(rel) {
-        return true;
+        return Some(rel.clone());
     }
     let active = tracker.active_leases(now_ms);
     if active.iter().any(|lease| lease.table_id == rel.table_id) {
@@ -722,28 +834,27 @@ fn release_tracked_lease(
         // refused (foreign holder, or a stale-stamped replay):
         // that judgement stands, never reinterpret the frame as
         // a cart id.
-        return false;
+        return None;
     }
     let mut matches = active.into_iter().filter(|lease| {
         lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
             && lease.terminal_id == rel.terminal_id
     });
-    let Some(held) = matches.next() else {
-        return false;
-    };
+    let held = matches.next()?;
     if matches.next().is_some() {
         tracing::warn!(
             cart_id = %rel.table_id,
             terminal = %rel.terminal_id,
             "refusing an ambiguous cart-keyed table release matching multiple leases"
         );
-        return false;
+        return None;
     }
-    tracker.release(&crate::lan_server::TableLockReleased {
+    let resolved = crate::lan_server::TableLockReleased {
         table_id: held.table_id,
         terminal_id: rel.terminal_id.clone(),
         released_at: rel.released_at.clone(),
-    })
+    };
+    tracker.release(&resolved).then_some(resolved)
 }
 
 /// The open stores holding the identity a KDS frame names: the

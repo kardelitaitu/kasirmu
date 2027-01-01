@@ -35,8 +35,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ExportError, SettingsStore};
 
+#[path = "cloud_destination_bigquery.rs"]
+mod bigquery;
+
 #[path = "cloud_destination_selection.rs"]
 mod selection;
+
+use bigquery::{bigquery_chunks, bigquery_insert_payload, earlier_batches_note};
 
 #[cfg(test)]
 use selection::CLOUD_REPORT_TYPES;
@@ -459,34 +464,59 @@ impl CloudExporter {
         ndjson: &[serde_json::Value],
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
-        let payload = bigquery_insert_payload(ndjson);
-        // The whole bundle travels in this one insertAll request, so
-        // a transport error after dispatch is an unknown outcome for
-        // every row: it may have landed before the connection
-        // dropped. Like the Snowflake INSERT path, that is a failed
-        // result carrying the confirmed count (zero -- no response
-        // confirmed any row), never a bare error an operator reads
-        // as "nothing was exported" and retries into duplicates.
-        let (status, body) = match http.post_json(url, Some(access_token), &payload).await {
-            Ok(response) => response,
-            Err(e) => {
+        // insertAll is a bounded request (see `bigquery_chunks`), so
+        // the bundle travels in chunks, stopping at the first chunk
+        // that does not fully land -- a refusal, a partial
+        // `insertErrors` chunk, or a transport error, whose outcome
+        // is unknown because the chunk may have landed before the
+        // connection dropped. Like the Snowflake INSERT path, that
+        // is a failed result carrying the confirmed prefix (earlier
+        // chunks plus any rows the failed chunk itself confirmed),
+        // never a bare error or a zero an operator reads as "nothing
+        // was exported" and retries into duplicates. Later chunks are
+        // never sent past an outcome the operator has not seen.
+        let mut exported: u64 = 0;
+        for range in bigquery_chunks(ndjson) {
+            let chunk = &ndjson[range.clone()];
+            let payload = bigquery_insert_payload(chunk, range.start);
+            let (status, body) = match http.post_json(url, Some(access_token), &payload).await {
+                Ok(response) => response,
+                Err(e) => {
+                    return Ok(CloudExportResult {
+                        success: false,
+                        rows_exported: exported,
+                        message: format!(
+                            "BigQuery request failed: {e}; outcome unknown for {} rows \u{2014} check the warehouse before retrying{}",
+                            chunk.len(),
+                            earlier_batches_note(exported)
+                        ),
+                    });
+                }
+            };
+            let result = bigquery_export_result(
+                (200..300).contains(&status),
+                &status_label(status),
+                &body,
+                config,
+                chunk.len(),
+            );
+            if !result.success {
                 return Ok(CloudExportResult {
                     success: false,
-                    rows_exported: 0,
-                    message: format!(
-                        "BigQuery request failed: {e}; outcome unknown for {} rows \u{2014} check the warehouse before retrying",
-                        ndjson.len()
-                    ),
+                    rows_exported: exported + result.rows_exported,
+                    message: format!("{}{}", result.message, earlier_batches_note(exported)),
                 });
             }
-        };
-        Ok(bigquery_export_result(
-            (200..300).contains(&status),
-            &status_label(status),
-            &body,
-            config,
-            ndjson.len(),
-        ))
+            exported += chunk.len() as u64;
+        }
+        Ok(CloudExportResult {
+            success: true,
+            rows_exported: exported,
+            message: format!(
+                "Exported {} rows to BigQuery {}.{}",
+                exported, config.dataset, config.table
+            ),
+        })
     }
 
     /// Send analytics data to Snowflake via the SQL REST API.
@@ -1022,69 +1052,6 @@ fn decode_service_account_key(key_b64: &str) -> Result<String, ExportError> {
     let _key: serde_json::Value = serde_json::from_str(&key_json)
         .map_err(|e| ExportError::Internal(format!("invalid service-account JSON: {e}")))?;
     Ok(key_json)
-}
-
-/// The `tabledata.insertAll` request body for NDJSON `rows`.
-///
-/// Every row carries a deterministic `insertId`: `insertAll`
-/// deduplicates on it, so retrying the same bundle -- the
-/// unknown-outcome transport-error case -- resends the same ids
-/// instead of landing every row twice. The id hashes the row's
-/// canonical JSON (object keys sorted, so key order cannot change
-/// it) together with the row's position, so two identical rows in
-/// one bundle stay distinct while a changed row gets a new id. A
-/// regenerated bundle carries a new `exported_at` stamp in every
-/// row, so it is a new snapshot with new ids, as it should be.
-fn bigquery_insert_payload(rows: &[serde_json::Value]) -> serde_json::Value {
-    serde_json::json!({
-        "kind": "bigquery#tableDataInsertAllRequest",
-        "rows": rows.iter().enumerate().map(|(index, row)| {
-            serde_json::json!({
-                "insertId": bigquery_insert_id(index, row),
-                "json": row,
-            })
-        }).collect::<Vec<_>>(),
-    })
-}
-
-/// The deterministic `insertId` for the row at `index`; see
-/// [`bigquery_insert_payload`].
-fn bigquery_insert_id(index: usize, row: &serde_json::Value) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(b"kasirmu-bigquery-insert-v1");
-    hasher.update(index.to_be_bytes());
-    hasher.update(canonical_json(row).as_bytes());
-    hex::encode(hasher.finalize())
-}
-
-/// `value` as JSON with object keys sorted at every depth, so two
-/// equal rows hash identically regardless of key order (which
-/// depends on how the row was constructed and on feature
-/// unification in the build).
-fn canonical_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(b.0));
-            let inner: Vec<String> = entries
-                .iter()
-                .map(|(key, val)| {
-                    format!(
-                        "{}:{}",
-                        serde_json::to_string(key).unwrap_or_default(),
-                        canonical_json(val)
-                    )
-                })
-                .collect();
-            format!("{{{}}}", inner.join(","))
-        }
-        serde_json::Value::Array(items) => {
-            let inner: Vec<String> = items.iter().map(canonical_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        scalar => serde_json::to_string(scalar).unwrap_or_default(),
-    }
 }
 
 /// Classify a `BigQuery` insertAll response. A non-2xx is a failed

@@ -499,6 +499,39 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun possessiveAbbreviationsNeverTruncateToSmallFigure() {
+        // The multiplier refusal covered the bare and "-an" spellings,
+        // but the possessive "-nya" glued straight onto the
+        // abbreviation slipped past the trailing word-boundary:
+        // "Rp50rbnya" read as a 50-rupiah payment and "Rp1jtnya" as
+        // 1 rupiah. A truncated figure is a wrong amount that could
+        // auto-confirm a mismatched sale, so these abbreviated
+        // figures refuse like the covered spellings.
+        for (text in listOf(
+            "Pembayaran QRIS Rp50rbnya berhasil diterima",
+            "Pembayaran QRIS Rp 50 ribunya berhasil diterima",
+            "Pembayaran QRIS Rp50ribuannya berhasil diterima",
+            "Pembayaran QRIS Rp1jtannya berhasil diterima",
+            "Pembayaran QRIS Rp2Mnya berhasil diterima",
+            "Pembayaran QRIS Rp50knya berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, and "-nya" on a full figure is not a multiplier.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp50rbnya. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Pembayaran QRIS Rp 50.000nya berhasil diterima"))
+    }
+
+    @Test
     fun nonSettledQrisStatesNeverParseAsPayment() {
         // Merchant apps also notify the non-settled states of a QRIS
         // invoice: awaiting payment, processing, failed, cancelled,

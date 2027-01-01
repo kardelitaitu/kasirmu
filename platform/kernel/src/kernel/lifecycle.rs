@@ -466,7 +466,10 @@ impl Kernel {
     /// `start()`. Modules get the same at-most-once-per-cycle treatment:
     /// a module already in [`Stopped`](ModuleStatus::Stopped) state (by
     /// an earlier `stop_all` or `stop_module`) is not stopped again, so
-    /// shutdown is idempotent; its handlers are still unsubscribed.
+    /// shutdown is idempotent, and a module still
+    /// [`Registered`](ModuleStatus::Registered) (never loaded this
+    /// cycle) is not stopped at all; in both cases its handlers are
+    /// still unsubscribed.
     ///
     /// # Errors
     ///
@@ -506,6 +509,23 @@ impl Kernel {
             .map(|(id, _)| *id)
             .collect();
 
+        // Modules that never loaded in this cycle (still Registered:
+        // `stop_all` before any load, or left behind by a partial
+        // load) never entered the cycle being torn down, so they do
+        // not receive `on_stop` either — the module twin of the
+        // started-services rule above, and of `stop_module` refusing
+        // anything not Started. Their status stays Registered (the
+        // update below only moves Started/Loaded), so without this
+        // guard every repeated `stop_all` would call `on_stop` again
+        // and a failing one would surface as a shutdown error for a
+        // module that never ran. Handlers are still unsubscribed.
+        let never_loaded: HashSet<&'static str> = self
+            .statuses
+            .iter()
+            .filter(|(_, status)| **status == ModuleStatus::Registered)
+            .map(|(id, _)| *id)
+            .collect();
+
         // Stop modules in reverse dependency order. If dependency
         // resolution fails (e.g. circular dependency or missing dep),
         // fall back to stopping all modules in arbitrary order rather
@@ -514,6 +534,7 @@ impl Kernel {
             Ok(order) => {
                 for &id in order.iter().rev() {
                     if !already_stopped.contains(id)
+                        && !never_loaded.contains(id)
                         && let Some(module) = self.modules.get_mut(id)
                     {
                         debug!(module = id, "stopping module");
@@ -543,7 +564,7 @@ impl Kernel {
                 // that becomes the first error since it's more specific.
                 first_error.get_or_insert(e);
                 for (id, module) in &mut self.modules {
-                    if already_stopped.contains(id) {
+                    if already_stopped.contains(id) || never_loaded.contains(id) {
                         self.event_bus.unsubscribe_module(id);
                         continue;
                     }
@@ -732,6 +753,10 @@ impl Kernel {
     ///
     /// # Errors
     ///
+    /// Returns [`KernelError::MissingCapability`] if the module's
+    /// current declaration requires a capability it was not granted
+    /// (checked here because declaration can change after `stop_all`
+    /// or a partial load, without `load_all` re-verifying it).
     /// Returns [`KernelError::LifecycleError`] if `on_load` (on
     /// restart) or `on_start` fails, or [`KernelError::Internal`] if
     /// the module is not registered or is in an invalid state.
@@ -752,6 +777,25 @@ impl Kernel {
             return Err(KernelError::Internal(msg));
         }
 
+        // The declaration in force now is not necessarily the one
+        // `load_all` verified: declaration re-opens after `stop_all`
+        // ends a cycle and stays open after a partial (failed) load,
+        // and this entry point can start or restart a module without
+        // `load_all` running again. Verify this module's requirements
+        // against its grants before any hook runs, so an ungranted
+        // requirement refuses here exactly as it refuses `load_all`
+        // instead of starting with a context that was never checked.
+        if let Some(caps) = self.capabilities.get(id) {
+            let missing = caps.missing();
+            if !missing.is_empty() {
+                let names: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
+                return Err(KernelError::MissingCapability {
+                    module: id,
+                    missing: names.join(", "),
+                });
+            }
+        }
+
         // Restart path: a Stopped module must re-run on_load to restore
         // the load-time invariant (handler registration, config
         // validation) before on_start, mirroring how start_all after
@@ -767,6 +811,13 @@ impl Kernel {
             })?;
             let ctx = KernelContext::new(id, &self.capabilities);
             module.on_context(&ctx);
+            // The reload half of the restart has completed, so the
+            // module is Loaded before on_start runs — exactly where
+            // load_all leaves it. If on_start then fails, the status
+            // must stay Loaded: leaving it Stopped would make a
+            // retry re-run on_load and double-register the handlers
+            // this reload just registered.
+            self.statuses.insert(id, ModuleStatus::Loaded);
         }
 
         debug!(module = id, "starting single module");

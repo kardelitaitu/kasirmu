@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAdminGrantSubscription_MisspelledOrNullFieldRefusesInsteadOfGranting(t *testing.T) {
@@ -81,7 +82,7 @@ func TestAdminGrantSubscription_MisspelledOrNullFieldRefusesInsteadOfGranting(t 
 		body  string
 	}{
 		{"grant-field-valid-months@test.com", `{"tier_key":"pro","months":6,"reason":"transfer"}`},
-		{"grant-field-valid-date@test.com", `{"tier_key":"pro","expires_at":"2027-08-01","reason":"transfer"}`},
+		{"grant-field-valid-date@test.com", `{"tier_key":"pro","expires_at":"` + time.Now().UTC().AddDate(0, 7, 0).Format("2006-01-02") + `","reason":"transfer"}`},
 		{"grant-field-valid-default@test.com", `{"tier_key":"pro","reason":"transfer"}`},
 	}
 	for _, tc := range valid {

@@ -1754,6 +1754,71 @@ fn pg_apply_push_outcomes_genuine_rejection_marks_failed() {
     assert_eq!(err, "pg insert failed: deadlock detected");
 }
 
+/// A stale/replayed genuine rejection must not flip a row that already
+/// SYNCED into terminal `failed`: the server holds that item, and a
+/// push-side `failed` row has no requeue path. The lib.rs applier routes
+/// through the compare-and-set `SyncQueue::mark_failed`; this applier
+/// must not diverge by calling the unguarded core mark.
+#[test]
+fn pg_apply_push_outcomes_stale_rejection_never_flips_a_synced_row() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let id = enqueue_item(&conn, "sale.create", "{\"total\":100}");
+    let pending = store.list_pending_offline().unwrap();
+    store.mark_offline_synced(&id).unwrap();
+
+    let results = vec![crate::transport::PushOutcome::Rejected {
+        reason: "stale rejection replayed after the row synced".into(),
+    }];
+    let error = apply_push_outcomes(&queue, &store, &pending, &results);
+
+    assert!(error.is_none(), "stale rejection is absorbed: {error:?}");
+    assert_eq!(
+        status_of(&conn, &id),
+        "synced",
+        "a synced row must stay synced under a stale rejection"
+    );
+    let (retry_count, last_error): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT retry_count, last_error FROM offline_queue WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(retry_count, 0, "no failure may be recorded");
+    assert!(last_error.is_none());
+}
+
+/// The reverse stale order in the PG applier: a genuine rejection
+/// applied first, then the acceptance from the cycle whose push
+/// landed. The server holds the item, so the row must converge to
+/// synced instead of staying terminally `failed` by apply order.
+#[test]
+fn pg_apply_push_outcomes_acceptance_after_rejection_converges_to_synced() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let id = enqueue_item(&conn, "sale.create", "{\"total\":100}");
+    let pending = store.list_pending_offline().unwrap();
+    queue
+        .mark_failed(&store, &id, "pg insert failed: deadlock detected")
+        .unwrap();
+
+    let results = vec![crate::transport::PushOutcome::Accepted];
+    let error = apply_push_outcomes(&queue, &store, &pending, &results);
+
+    assert!(
+        error.is_none(),
+        "late acceptance applies cleanly: {error:?}"
+    );
+    assert_eq!(
+        status_of(&conn, &id),
+        "synced",
+        "an acceptance landing after a rejection must converge to synced"
+    );
+}
+
 /// The predicate is `starts_with`, so it must be ANCHORED: a reason that
 /// merely MENTIONS a duplicate id is still a rejection.
 #[test]

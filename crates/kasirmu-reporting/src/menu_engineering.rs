@@ -98,8 +98,9 @@ pub struct MenuEngineeringRow {
     /// USD line and an IDR line produced one total that was not money in any
     /// currency — and the screen, having no code to read, formatted it with
     /// the workspace default. Rows are now grouped per (product, currency)
-    /// and this field is what lets the UI label them correctly. It is always
-    /// non-empty: `sale_lines.currency` is NOT NULL.
+    /// and this field is what lets the UI label them correctly. It is a
+    /// validated ISO-4217 code: a stored garbage code refuses the report
+    /// rather than denominating the row's money in no currency.
     pub currency: String,
 }
 
@@ -216,7 +217,7 @@ impl MenuEngineeringResult {
 /// // REP-A, C22 and O-M54 comments live at the call site below.
 const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku) AS product_id, sl.sku AS sku,
                 COALESCE(sl.product_name, p.name, sl.sku) AS name,
-                sl.currency AS currency,
+                UPPER(TRIM(sl.currency)) AS currency,
                 COALESCE(SUM(sl.qty), 0) AS total_volume,
                 sl.unit_minor AS unit_price_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
@@ -230,7 +231,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
                                    (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
+         GROUP BY COALESCE(sl.product_id, p.id, sl.sku), UPPER(TRIM(sl.currency)), sl.unit_minor,
                   COALESCE(sl.cost_minor, p.cost_minor, 0),
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC, product_id, sku, currency, name,\
@@ -249,7 +250,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
 /// snapshot when present, one deterministic legacy row otherwise.
 const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS product_id,
                 rl.sku AS sku,
-                rl.currency AS currency,
+                UPPER(TRIM(rl.currency)) AS currency,
                 COALESCE(SUM(rl.qty), 0) AS refunded_volume,
                 COALESCE(SUM(rl.line_minor), 0) AS refunded_revenue_minor,
                 COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * rl.qty), 0) AS refunded_cost_minor
@@ -258,7 +259,22 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS prod
          LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
          LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
          WHERE r.created_at >= ?1 AND r.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), rl.currency, rl.sku";
+         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), UPPER(TRIM(rl.currency)), rl.sku";
+
+/// Refuse a stored currency code that is not a real ISO-4217 shape
+/// (three ASCII letters, the `Currency::from_str` rule) instead of
+/// projecting or silently unmatching the money it denominates.
+fn validate_stored_currency(currency: &str, sku: &str) -> Result<(), CoreError> {
+    currency
+        .parse::<kasirmu_core::Currency>()
+        .map(|_| ())
+        .map_err(|_| CoreError::Validation {
+            field: "currency",
+            message: format!(
+                "menu engineering row for {sku} carries invalid stored currency code {currency:?}"
+            ),
+        })
+}
 
 /// Subtract the refunds processed in the window from the sold totals.
 ///
@@ -285,6 +301,13 @@ fn subtract_refunds(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    // A garbage refund code matches no sale row and would silently
+    // never net, leaving the refunded unit counted as sold at full
+    // margin; refuse it like a garbage sale-line code.
+    for (_, sku, currency, ..) in &refunds {
+        validate_stored_currency(currency, sku)?;
+    }
 
     for row in rows.iter_mut() {
         for (product_id, sku, currency, volume, revenue, cost) in &refunds {
@@ -364,6 +387,14 @@ pub fn query_menu_engineering(
         // `kasirmu_core::db::reports`'s daily aggregates still counted those
         // lines (reproduced: 0 rows after delete_product). `sale_lines.sku` has
         // no foreign key to products.
+        // Currency identity is case/trim-insensitive (`Currency::from_str`
+        // normalises to uppercase; core refund lookups compare via
+        // `UPPER(TRIM(...))`), so both aggregates group on
+        // `UPPER(TRIM(currency))`: grouping on the raw string split one
+        // product in one currency spelled two ways into two half-volume
+        // rows, and a refund in another spelling matched neither row and
+        // never netted. The merge key and the refund match then compare
+        // already-normalised codes.
         // C22: `sl.currency` is part of BOTH the grouping and the ordering key.
         // Without it, USD and IDR amounts were added into one number that is
         // money in no currency, and the row carried no code for the UI to
@@ -388,6 +419,15 @@ pub fn query_menu_engineering(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    // The SQL normalises spelling (`UPPER(TRIM(...))`) but cannot
+    // judge validity: a blank or garbage stored code would project
+    // as a row denominated in no currency (and an empty code
+    // reformats as the workspace default on screen). Refuse by
+    // field name, the margin/CRM stored-currency classification.
+    for row in &rows {
+        validate_stored_currency(&row.currency, &row.sku)?;
+    }
 
     // Merge rows for the same product (same product sold at different prices).
     // Note: merge_same_product_rows already returns rows sorted by total_revenue_minor descending,
@@ -465,12 +505,61 @@ fn store_day_bounds(
         });
     }
     let inverse = negate_offset(&kasirmu_core::db::Store::new(conn).tz_modifier());
-    let bounds = conn.query_row(
+    let (start_instant, end_instant) = conn.query_row(
         "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1 || 'T00:00:00Z', ?3), strftime('%Y-%m-%dT%H:%M:%fZ', ?2 || 'T00:00:00Z', ?3, '+1 day')",
         params![start_date, end_date, inverse],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+            ))
+        },
     )?;
-    Ok(bounds)
+    Ok((
+        representable_instant("start_date", start_date, start_instant)?,
+        representable_instant("end_date", end_date, end_instant)?,
+    ))
+}
+
+/// Refuse a bound whose UTC instant edge cannot be written in the
+/// stored `YYYY-MM-DDTHH:MM:SS.sssZ` shape the lexicographic compare
+/// relies on.
+///
+/// A real calendar day can still have no such edge: the half-open end
+/// of `9999-12-31` in a UTC store is in year 10000, which SQLite
+/// `strftime` returns as NULL (surfacing as a database error), and
+/// the start of `0000-01-01` in a +07:00 store is
+/// `-001-12-31T17:00:00.000Z`, which sorts before every stored
+/// timestamp and would silently widen the window to all history
+/// before the end bound. Both are caller-bound problems, so both
+/// refuse as Validation naming the bound, like a malformed or
+/// reversed bound.
+fn representable_instant(
+    field: &'static str,
+    bound: &str,
+    instant: Option<String>,
+) -> Result<String, CoreError> {
+    let representable = instant.as_deref().is_some_and(|value| {
+        let bytes = value.as_bytes();
+        bytes.len() == 24
+            && bytes.iter().enumerate().all(|(index, byte)| match index {
+                4 | 7 => *byte == b'-',
+                10 => *byte == b'T',
+                13 | 16 => *byte == b':',
+                19 => *byte == b'.',
+                23 => *byte == b'Z',
+                _ => byte.is_ascii_digit(),
+            })
+    });
+    match instant {
+        Some(value) if representable => Ok(value),
+        _ => Err(CoreError::Validation {
+            field,
+            message: format!(
+                "{field} {bound:?} has no representable UTC instant edge in the store zone"
+            ),
+        }),
+    }
 }
 
 /// Refuse a bound that is not a real `YYYY-MM-DD` calendar day.

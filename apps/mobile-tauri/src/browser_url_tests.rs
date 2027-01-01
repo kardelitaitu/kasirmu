@@ -117,6 +117,12 @@ fn browser_url_refuses_local_and_single_label_hosts() {
         "https://printer.local/admin",
         "https://pos.internal/admin",
         "https://router.home.arpa/admin",
+        // The special-use root itself is two labels, so the
+        // single-label arm does not catch it and a suffix-only
+        // `.home.arpa` check misses it: it still names the home
+        // network, never a public producer host.
+        "https://home.arpa/admin",
+        "https://home.arpa./admin",
         "https://localhost../admin",
         "https://example..com/auth",
     ] {

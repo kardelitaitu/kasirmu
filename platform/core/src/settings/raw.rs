@@ -42,6 +42,23 @@ pub const MAX_SETTINGS_KEYS: usize = 8192;
 pub const MAX_SETTINGS_NAMESPACE_KEYS: usize = 2048;
 pub const MAX_SETTINGS_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
+/// The keys [`Settings::validated_value`] types, by exact spelling —
+/// the same arms its match names, through the constants that own the
+/// spellings. When the gate gains a typed arm, this list gains the
+/// key in the same change; the case-variant refusal below reads it.
+const TYPED_SETTING_KEYS: &[&str] = &[
+    crate::settings::keys::DEFAULT_CURRENCY,
+    crate::settings::keys::OLD_DEFAULT_CURRENCY,
+    crate::settings::keys::RATE_SYNC_BASE_CURRENCY,
+    crate::settings::keys::CREDIT_MAX_LIMIT,
+    crate::settings::keys::CREDIT_REMINDER_INTERVAL,
+    crate::settings::keys::RECEIPT_MARGIN_TOP,
+    crate::settings::keys::RECEIPT_MARGIN_BOTTOM,
+    crate::settings::keys::RECEIPT_MARGIN_LEFT,
+    crate::settings::keys::RECEIPT_MARGIN_RIGHT,
+    crate::settings::keys::TAX_ROUNDING_MODE,
+];
+
 /// Key/value shape refusal as a QUESTION: `Some(message)` naming the
 /// key (never the value) when the row is out of bounds.
 pub fn settings_bounds_refusal(key: &str, value: &str) -> Option<String> {
@@ -835,6 +852,24 @@ impl Settings {
             return Err(PlatformError::Validation {
                 field: "key",
                 message: format!("settings key {key:?} is whitespace-padded"),
+            });
+        }
+        // A case variant of a typed key is the padded key's twin: the
+        // match below and every canonical reader name the exact
+        // spelling, so `Credit.Max_Limit` admitted here writes a
+        // distinct inert row — the save succeeds, the ceiling never
+        // takes effect, and the garbage the exact spelling refuses is
+        // stored verbatim. Refuse the variant; case variants of
+        // ordinary keys stay distinct rows in the open namespace.
+        if let Some(canonical) = TYPED_SETTING_KEYS
+            .iter()
+            .find(|typed| **typed != key && typed.eq_ignore_ascii_case(key))
+        {
+            return Err(PlatformError::Validation {
+                field: "key",
+                message: format!(
+                    "settings key {key:?} is a case variant of the typed setting {canonical} — use the exact spelling"
+                ),
             });
         }
         if terminal_id.trim().is_empty() {

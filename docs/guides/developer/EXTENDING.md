@@ -62,7 +62,11 @@ deployment, by design:
   identity DB — create staff accounts through the UI, not scripts;
 - **API writes land in the served store's audit log** (`api.write`
   entries with method, path, status, and the minted token's label), so
-  script mutations are visible in the merchant's audit review UI;
+  script mutations are visible in the merchant's audit review UI. The
+  created resource's id is captured best-effort: only a JSON creation
+  body of known size up to 64 KiB is read for it — an oversize or
+  unknown-size (streaming) body is passed through untouched and only
+  the id capture is skipped, never the event or the response;
 - tokens are signed with a **per-install secret** generated on first
   enable (persisted, so they survive restarts); a token forged with the
   known dev fallback constant is rejected;
@@ -146,6 +150,8 @@ undocumented).
 | POST | `/api/v1/terminals` | same | register a terminal, returns `device_secret` **once**; re-register **rotates** the secret |
 | PUT | `/api/v1/tenants/{tenant_id}/plan` | same | set tenant plan `free`/`pro` |
 | GET/PUT | `/api/v1/settings` | same (checked inside the handler) | per-tenant SMTP/report-schedule/store-name provisioning |
+
+Send exactly one `X-Admin-Key` header: a repeated admin-key header is refused wherever the key is configured (the duplicate-credential rule the `Authorization` doors apply, §4.3); with no key configured (dev mode) the gate stays open.
 
 ### 3.2 JWT-protected endpoints
 
@@ -399,7 +405,7 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 | `error` | Meaning | Client action |
 |---|---|---|
 | `missing_token` | no `Authorization: Bearer` header | fix config |
-| `invalid_token` | signature/claims rejected | fix config |
+| `invalid_token` | signature/claims rejected, or a repeated `Authorization` header (exactly one credential header; duplicates refuse even when the first value is valid) | fix config |
 | `token_expired` | past `exp` | **re-mint** — the only refresh-worthy code |
 | `token_revoked` | named API key revoked (local mount) | fix config — do not refresh |
 
@@ -535,6 +541,11 @@ handler's terminal-identity check is its gate).
   create whose pair is the same currency after case normalization
   (`usd`→`USD`) is refused 400 (`from_currency and to_currency must
   differ`) and stores nothing, on both the Postgres and SQLite paths.
+  Reads never serve a stored non-positive rate: a legacy/foreign
+  `rate_millionths <= 0` row reads as absent in history, latest-per-pair,
+  and pair lookup — a newer zero does not shadow the pair's valid rate,
+  and a pair with only non-positive rows 404s — on the Postgres path as
+  on SQLite.
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
 - **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
   with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).
@@ -548,7 +559,7 @@ handler's terminal-identity check is its gate).
   `1..=500`), and an opaque `after` cursor freezing `(timestamp, id)`;
   sales also take a `status` comma-list of raw stored values (refunds
   have no status — passing `status` there is a 400, not an ignored
-  filter). The envelope is `{sales|refunds, has_more, next_after}`,
+  filter). Bounds are judged at the exact instant named: stored stamps carry millisecond precision, so a sub-millisecond bound rounds **up** to the next stored millisecond for both `since` and `until` (`.123456` → `.124` — a row stored at `.123` is before that `since` and inside that `until`); an exact-millisecond bound is unchanged, a `since` after `until` inside one stored millisecond is still a 400 inverted window, and a bound whose rounded form needs a five-digit year refuses 400 out of range. The envelope is `{sales|refunds, has_more, next_after}`,
   sale status is the raw stored string, and delivery is at-least-once:
   restart each poll slightly **before** your watermark (overlap
   re-read) and upsert by `id`. Sales and refunds are separate feeds
@@ -577,8 +588,9 @@ handler's terminal-identity check is its gate).
   keys (empty `required` on admin-only/unmapped writes); 401
   `token_revoked` (revoked key or token — fix config, do not
   refresh), `token_expired` (re-mint), `invalid_token` (bad
-  signature, unknown/malformed key, **or a key bound to another
-  store** — deliberately indistinguishable, no store oracle), and
+  signature, unknown/malformed key, a repeated `Authorization`
+  header, **or a key bound to another store** — deliberately
+  indistinguishable, no store oracle), and
   `missing_token`; 422 at mint: `conflicting_scope_fields`,
   `empty_permissions`, `unknown_preset`, `unknown_permission` (with
   `rejected` naming the refused keys); 400 for bad list/report
@@ -1090,6 +1102,10 @@ binding, see the envelope note above), and
 HMAC-SHA256 over `"<t>.<raw body>"` with the endpoint secret,
 re-signed per attempt. Verify in constant time over the **raw**
 body — never re-serialised JSON — and reject `t` outside ±300 s.
+The header carries exactly one `t` and one `v1`: reject a header
+with a duplicate of either key, even if the copies agree —
+collapsing duplicates last-wins would let a stale first copy hide
+behind a fresh second one.
 Delivery is **at-least-once** and ordering is **not guaranteed**
 (a delivery in backoff does not block newer ones, so `sale.voided`
 can arrive before `sale.completed`). Dedupe splits by class:
@@ -1160,7 +1176,10 @@ SECRET = os.environ["WEBHOOK_SECRET"]  # whsec_… shown once at creation
 seen = set()  # persist: money dedupes on (type, entity_id), v1.1/ping on event id
 
 def verify(raw_body, header):
-    parts = dict(p.split("=", 1) for p in header.split(","))
+    pairs = [p.split("=", 1) for p in header.split(",")]
+    if sum(k == "t" for k, _ in pairs) != 1 or sum(k == "v1" for k, _ in pairs) != 1:
+        return False
+    parts = dict(pairs)
     t, v1 = parts.get("t", ""), parts.get("v1", "")
     if abs(time.time() - int(t)) > 300:
         return False
@@ -1195,8 +1214,10 @@ const SECRET = process.env.WEBHOOK_SECRET; // whsec_… shown once
 const seen = new Set(); // persist: money (type, entity_id), v1.1/ping event id
 
 function verify(rawBody, header) {
-  const parts = Object.fromEntries(
-    header.split(",").map((p) => p.split(/=(.*)/s).slice(0, 2)));
+  const pairs = header.split(",").map((p) => p.split(/=(.*)/s).slice(0, 2));
+  if (pairs.filter(([k]) => k === "t").length !== 1 ||
+      pairs.filter(([k]) => k === "v1").length !== 1) return false;
+  const parts = Object.fromEntries(pairs);
   if (Math.abs(Date.now() / 1000 - Number(parts.t)) > 300) return false;
   const expected = createHmac("sha256", SECRET)
     .update(`${parts.t}.`).update(rawBody).digest("hex");

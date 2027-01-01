@@ -1,0 +1,1 @@
+{"type":"table.status_changed","table":{"id":"t1","name":"Table 1","capacity":4.5,"pos_x":10,"pos_y":20,"shape":"rectangle","width":8,"height":6,"status":"occupied","section":"Indoor","active":true,"sort_order":1},"occurred_at":"2026-12-30T00:00:00Z"}

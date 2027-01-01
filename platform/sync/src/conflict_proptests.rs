@@ -53,9 +53,9 @@ const LADDER: &[&str] = &["active", "pending", "completed", "voided", "refunded"
 
 /// An ISO-8601-ish timestamp drawn from a small ordered set.
 ///
-/// The set is small and lexicographically ordered on purpose: `created_at`
-/// is compared as a STRING (`local.created_at > remote.created_at`), so
-/// the only thing the resolver can distinguish is lexical order. Random
+/// The set is small and ordered on purpose: canonical UTC `Z`
+/// stamps order identically by instant and by spelling, so the
+/// resolver's instant comparison sees exactly this order. Random
 /// ISO strings would add entropy the comparison discards while making
 /// ties vanishingly rare — and ties are exactly where the
 /// remote-authoritative rule lives.

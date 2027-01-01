@@ -121,9 +121,12 @@ fn non_owner_table_release_is_not_announced_as_released() {
 fn release_keyed_by_held_cart_clears_the_tracked_lease() {
     // The tablet release door carries only the cart/tab id, while a claim
     // is keyed by the table id and names the cart in `held_cart_id`. A
-    // holder release in that shape must still clear the replica (and be
-    // announced with its original payload, which is what the UI keys on);
-    // a foreign release in the same shape must not.
+    // holder release in that shape must still clear the replica; a
+    // foreign release in the same shape must not. The announcement must
+    // name the table that actually freed, not the cart key the frame
+    // carried: the UI keys its table-to-lease mapping by table_id, so
+    // announcing "cart-1" left that mapping stale while the tracker
+    // freed "table-lease-1" (mirrors the desktop uplink arm).
     let mut tracker = TableLeaseTracker::new();
     assert!(matches!(
         apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
@@ -145,7 +148,7 @@ fn release_keyed_by_held_cart_clears_the_tracked_lease() {
         NOW_MS + 2_000,
     ) {
         Some(TableLeaseAnnouncement::Released(rel)) => {
-            assert_eq!(rel.table_id, "cart-1");
+            assert_eq!(rel.table_id, "table-lease-1");
             assert_eq!(rel.terminal_id, "terminal-a");
         }
         other => panic!("expected the holder release to be announced, got {other:?}"),
@@ -345,4 +348,286 @@ fn cart_fallback_never_announces_a_release_for_a_live_foreign_table() {
     let leases = tracker.active_leases(NOW_MS + 2_000);
     assert_eq!(leases.len(), 1);
     assert_eq!(leases[0].terminal_id, "terminal-a");
+}
+
+#[test]
+fn discovery_snapshot_refuses_garbled_stamp_or_held_cart_leases() {
+    // The direct receive arms refuse a garbled `acquired_at` (the
+    // tracker ordering guards fail open against an unparseable epoch)
+    // and a present-but-blank/padded `held_cart_id` (matched verbatim
+    // downstream, so it squats uncheckably). A discovery snapshot is
+    // equally wire-supplied: reconciling such entries installed and
+    // announced a phantom holder refusing rivals until expiry, with
+    // no cart-keyed release able to clear the garbled-cart lease.
+    // Refuse those entries whole; a legitimate lease with an absent
+    // cart still reconciles and announces.
+    let mut garbled_stamp = discovered_lease("terminal-a", NOW_MS + 60_000);
+    garbled_stamp.acquired_at = "not-a-stamp".to_string();
+    let mut garbled_cart = discovered_lease("terminal-b", NOW_MS + 60_000);
+    garbled_cart.table_id = "table-lease-2".to_string();
+    garbled_cart.held_cart_id = Some(" cart-2 ".to_string());
+    let mut legitimate = discovered_lease("terminal-c", NOW_MS + 60_000);
+    legitimate.table_id = "table-lease-3".to_string();
+    legitimate.held_cart_id = None;
+    let snapshot = vec![garbled_stamp, garbled_cart, legitimate];
+    let mut tracker = TableLeaseTracker::new();
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS);
+    assert_eq!(announced.len(), 1, "only the legitimate lease announces");
+    assert_eq!(announced[0].table_id, "table-lease-3");
+    let leases = tracker.active_leases(NOW_MS);
+    assert_eq!(leases.len(), 1, "garbled snapshot entries install nothing");
+    assert_eq!(leases[0].terminal_id, "terminal-c");
+    // The refused tables stay free for a real holder.
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-d"), NOW_MS + 1_000),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
+
+#[test]
+fn garbled_terminal_label_drops_to_none_but_lease_still_holds() {
+    // `terminal_label` is display-only: the UI names the holder from
+    // it (`terminal_label || terminal_id`), and no tracker verdict
+    // keys on it. A whitespace-only label is truthy in the UI, so
+    // the conflict warning named an invisible holder staff cannot
+    // find to ask or take over from; a control/newline label can
+    // forge extra warning text. Refusing the lease whole over a
+    // display field would be worse -- the table would read free
+    // while the holder edits, inviting the duplicate edit the lease
+    // exists to prevent. So a present-but-blank/padded/control
+    // label drops to absent (the UI falls back to `terminal_id`),
+    // the lease still installs and refuses rivals, and a
+    // legitimate interior-whitespace label survives verbatim.
+    let mut tracker = TableLeaseTracker::new();
+    let mut blank = lock_event("terminal-a");
+    if let TableSyncEvent::LockAcquired(lock) = &mut blank {
+        lock.terminal_label = Some("   ".to_string());
+    }
+    let announced = apply_table_lease_event(&mut tracker, &blank, NOW_MS);
+    let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+        panic!("a garbled label must not refuse the lease");
+    };
+    assert_eq!(lock.terminal_label, None, "blank label drops to absent");
+    assert_eq!(tracker.active_leases(NOW_MS)[0].terminal_label, None);
+    assert_eq!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 1_000),
+        None,
+        "the cleaned lease still refuses a rival"
+    );
+
+    // Same rule on the discovery snapshot, and a real label is kept.
+    let mut control = discovered_lease("terminal-c", NOW_MS + 60_000);
+    control.terminal_label = Some("Counter\n1 is free".to_string());
+    let mut legitimate = discovered_lease("terminal-d", NOW_MS + 60_000);
+    legitimate.table_id = "table-lease-2".to_string();
+    legitimate.terminal_label = Some("Waiter Tablet 1".to_string());
+    let mut snapshot_tracker = TableLeaseTracker::new();
+    let announced =
+        reconcile_discovered_leases(&mut snapshot_tracker, &[control, legitimate], NOW_MS);
+    assert_eq!(announced.len(), 2, "both snapshot leases still hold");
+    assert_eq!(announced[0].terminal_label, None, "control label drops");
+    assert_eq!(
+        announced[1].terminal_label.as_deref(),
+        Some("Waiter Tablet 1"),
+        "a legitimate label survives verbatim"
+    );
+    let held = snapshot_tracker.active_leases(NOW_MS);
+    assert_eq!(held.len(), 2);
+    assert!(
+        held.iter()
+            .all(|lease| lease.terminal_label.as_deref() != Some("Counter\n1 is free")),
+        "the tracker replica never stores the garbled label"
+    );
+}
+
+#[test]
+fn announced_lease_ttl_matches_the_granted_lease() {
+    // The announcement is what the UI counts the conflict warning
+    // from, so it must carry the ttl the tracker actually granted,
+    // not the wire value: a zero ttl states no duration and the
+    // tracker defaults it, and an over-long ttl clamps to the
+    // remote ceiling. Announcing the raw wire value disagreed with
+    // the installed lease in both directions -- zero announced a
+    // lease already lapsed while the replica still refused rivals,
+    // and a huge ttl announced a phantom holder long after the
+    // replica lease lapses. The discovery arm already announces
+    // the granted ttl; the live arm must match it.
+    for (wire_ttl_ms, granted_ttl_ms) in [(0, 300_000), (u64::MAX, 600_000)] {
+        let mut tracker = TableLeaseTracker::new();
+        let mut event = lock_event("terminal-a");
+        if let TableSyncEvent::LockAcquired(lock) = &mut event {
+            lock.lease_ttl_ms = wire_ttl_ms;
+        }
+        let announced = apply_table_lease_event(&mut tracker, &event, NOW_MS);
+        let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+            panic!("a normalised ttl must not refuse the lease");
+        };
+        assert_eq!(
+            lock.lease_ttl_ms, granted_ttl_ms,
+            "announced ttl must be the granted ttl for wire ttl {wire_ttl_ms}"
+        );
+        let held = tracker.active_leases(NOW_MS);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].lease_ttl_ms, granted_ttl_ms);
+        assert_eq!(held[0].expires_at_epoch_ms, NOW_MS + granted_ttl_ms);
+    }
+}
+
+#[test]
+fn garbled_label_renewal_drops_label_but_keeps_lease_and_granted_ttl() {
+    // Renewal is the re-broadcast shape: the holder re-announces the
+    // same lease (equal stamp, heartbeat resend) and the replica
+    // replaces the stored lease wholesale. A garbled label arriving
+    // on that renewal must not resurrect in the stored lease or the
+    // announcement just because a legitimate label was there before,
+    // and the announced ttl must stay the granted ttl (zero defaults,
+    // over-long clamps), not the wire value. The lease itself still
+    // holds and refuses rivals throughout.
+    let mut tracker = TableLeaseTracker::new();
+    let mut acquire = lock_event("terminal-a");
+    if let TableSyncEvent::LockAcquired(lock) = &mut acquire {
+        lock.terminal_label = Some("Waiter Tablet 1".to_string());
+    }
+    let announced = apply_table_lease_event(&mut tracker, &acquire, NOW_MS);
+    let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+        panic!("the initial acquire must be announced");
+    };
+    assert_eq!(lock.terminal_label.as_deref(), Some("Waiter Tablet 1"));
+
+    for (offset_ms, garbled, wire_ttl_ms, granted_ttl_ms) in [
+        (1_000, "Counter\n1 is free", u64::MAX, 600_000),
+        (2_000, "   ", 0, 300_000),
+    ] {
+        let mut renewal = lock_event("terminal-a");
+        if let TableSyncEvent::LockAcquired(lock) = &mut renewal {
+            lock.terminal_label = Some(garbled.to_string());
+            lock.lease_ttl_ms = wire_ttl_ms;
+        }
+        let announced = apply_table_lease_event(&mut tracker, &renewal, NOW_MS + offset_ms);
+        let Some(TableLeaseAnnouncement::Acquired(lock)) = announced else {
+            panic!("a garbled label must not refuse the renewal");
+        };
+        assert_eq!(
+            lock.terminal_label, None,
+            "renewal garbled label drops to absent, not the prior label"
+        );
+        assert_eq!(
+            lock.lease_ttl_ms, granted_ttl_ms,
+            "renewal announces the granted ttl, not wire ttl {wire_ttl_ms}"
+        );
+        let held = tracker.active_leases(NOW_MS + offset_ms);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].terminal_label, None);
+        assert_eq!(held[0].lease_ttl_ms, granted_ttl_ms);
+        assert_eq!(
+            held[0].expires_at_epoch_ms,
+            NOW_MS + offset_ms + granted_ttl_ms
+        );
+        assert_eq!(
+            apply_table_lease_event(
+                &mut tracker,
+                &lock_event("terminal-b"),
+                NOW_MS + offset_ms + 1,
+            ),
+            None,
+            "the renewed lease still refuses a rival"
+        );
+    }
+}
+
+#[test]
+fn unbelievable_acquire_stamp_is_refused_whole_and_table_stays_free() {
+    // NOW_MS is 2027-01-15T08:00:00Z. A parseable stamp far ahead of
+    // this clock (or before the 2000 floor) installs an epoch the
+    // holder's real-stamped renewal and release both lose against,
+    // wedging the table to TTL -- the desktop uplink arm refuses
+    // such stamps whole (300s skew tolerance); the replica must too.
+    // A stamp inside the tolerance is legitimate clock skew.
+    for acquired_at in ["9999-01-01T00:00:00Z", "1999-12-31T23:59:59Z"] {
+        let mut tracker = TableLeaseTracker::new();
+        let TableSyncEvent::LockAcquired(mut lock) = lock_event("terminal-a") else {
+            panic!("lock_event builds an acquire");
+        };
+        lock.acquired_at = acquired_at.to_string();
+        assert_eq!(
+            apply_table_lease_event(&mut tracker, &TableSyncEvent::LockAcquired(lock), NOW_MS),
+            None,
+            "acquire stamped {acquired_at} must not announce"
+        );
+        assert!(
+            tracker.active_leases(NOW_MS).is_empty(),
+            "acquire stamped {acquired_at} installs nothing"
+        );
+        assert!(matches!(
+            apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    let mut tracker = TableLeaseTracker::new();
+    let TableSyncEvent::LockAcquired(mut lock) = lock_event("terminal-a") else {
+        panic!("lock_event builds an acquire");
+    };
+    lock.acquired_at = "2027-01-15T08:05:00Z".to_string();
+    assert!(
+        matches!(
+            apply_table_lease_event(&mut tracker, &TableSyncEvent::LockAcquired(lock), NOW_MS),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ),
+        "a stamp exactly at the 300s skew bound still acquires"
+    );
+}
+
+#[test]
+fn future_dated_release_does_not_clear_the_lease() {
+    // A release stamped far in the future never predates any epoch,
+    // so replayed after the holder re-claims it would clear the
+    // newer lease mid-edit. Refuse it whole; the holder's
+    // real-stamped release still clears.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let future_release = TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "table-lease-1".to_string(),
+        terminal_id: "terminal-a".to_string(),
+        released_at: "9999-01-01T00:00:00Z".to_string(),
+    });
+    assert_eq!(
+        apply_table_lease_event(&mut tracker, &future_release, NOW_MS + 1_000),
+        None,
+        "a future-dated release must not announce"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000).len(),
+        1,
+        "the lease survives a future-dated release"
+    );
+    assert!(matches!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-1", "terminal-a"),
+            NOW_MS + 2_000,
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+}
+
+#[test]
+fn discovery_snapshot_refuses_future_dated_lease() {
+    // Same bound on the snapshot door: a future-stamped entry would
+    // install the wedged epoch at (re)connect and announce a holder
+    // whose real renewal/release then lose against it.
+    let mut future = discovered_lease("terminal-a", NOW_MS + 60_000);
+    future.acquired_at = "9999-01-01T00:00:00Z".to_string();
+    let mut tracker = TableLeaseTracker::new();
+    let announced = reconcile_discovered_leases(&mut tracker, &[future], NOW_MS);
+    assert!(
+        announced.is_empty(),
+        "future-stamped snapshot entry announces nothing"
+    );
+    assert!(
+        tracker.active_leases(NOW_MS).is_empty(),
+        "future-stamped snapshot entry installs nothing"
+    );
 }

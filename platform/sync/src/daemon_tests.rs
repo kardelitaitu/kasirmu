@@ -4112,6 +4112,94 @@ async fn nudge_triggers_a_tick_before_the_interval_elapses() {
     assert!(!daemon.is_running().await);
 }
 
+/// A stale/replayed genuine rejection must not flip a row that already
+/// SYNCED into terminal `failed`: the server holds that item, and a
+/// push-side `failed` row has no requeue path. The lib.rs applier routes
+/// through the compare-and-set `SyncQueue::mark_failed`; this applier
+/// must not diverge by calling the unguarded core mark.
+#[tokio::test]
+async fn apply_push_results_stale_rejection_never_flips_a_synced_row() {
+    let db = setup_db();
+    let pending = {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let item = store
+            .enqueue_offline("complete_sale", r#"{"sale_id":"stale-rejection"}"#)
+            .unwrap();
+        let pending = store.list_pending_offline().unwrap();
+        store.mark_offline_synced(&item.id).unwrap();
+        pending
+    };
+    let id = pending[0].id.clone();
+
+    let error = apply_push_results(
+        &db,
+        pending,
+        vec![PushOutcome::Rejected {
+            reason: "stale rejection replayed after the row synced".to_owned(),
+        }],
+    )
+    .await;
+
+    assert!(error.is_none(), "stale rejection is absorbed: {error:?}");
+    let conn = db.lock().await;
+    let (status, retry_count, last_error): (String, i64, Option<String>) = conn
+        .query_row(
+            "SELECT status, retry_count, last_error FROM offline_queue WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "synced",
+        "a synced row must stay synced under a stale rejection"
+    );
+    assert_eq!(retry_count, 0, "no failure may be recorded");
+    assert!(last_error.is_none());
+}
+
+/// The reverse stale order in the daemon applier: a genuine
+/// rejection applied first, then the acceptance from the cycle whose
+/// push landed. The server holds the item, so the row must converge
+/// to synced instead of staying terminally `failed` by apply order.
+#[tokio::test]
+async fn apply_push_results_acceptance_after_rejection_converges_to_synced() {
+    let db = setup_db();
+    let pending = {
+        let conn = db.lock().await;
+        let store = Store::new(&conn);
+        let item = store
+            .enqueue_offline("complete_sale", r#"{"sale_id":"late-acceptance"}"#)
+            .unwrap();
+        let pending = store.list_pending_offline().unwrap();
+        SyncQueue::new()
+            .mark_failed(&store, &item.id, "pg insert failed: deadlock detected")
+            .unwrap();
+        pending
+    };
+    let id = pending[0].id.clone();
+
+    let error = apply_push_results(&db, pending, vec![PushOutcome::Accepted]).await;
+
+    assert!(
+        error.is_none(),
+        "late acceptance applies cleanly: {error:?}"
+    );
+    let conn = db.lock().await;
+    let (status, synced_at): (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, synced_at FROM offline_queue WHERE id = ?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "synced",
+        "an acceptance landing after a rejection must converge to synced"
+    );
+    assert!(synced_at.is_some());
+}
+
 /// A push-apply write failure must surface as the cycle error, not a
 /// log line behind a clean status: the server accepted the item, the
 /// local row could not be marked synced, and the operator's status

@@ -38,6 +38,48 @@ fn instants_normalize_to_utc_millis() {
 }
 
 #[test]
+fn sub_millisecond_bounds_are_judged_at_the_instant_named() {
+    // Stored stamps carry millisecond precision, but the bound a
+    // client names is the exact RFC3339 instant: `until` is
+    // exclusive, so a row stored at .123 is inside a window ending
+    // at .123456 and must not be truncated out of it; `since` is
+    // inclusive, so that same row is before a window starting at
+    // .123456. Both bounds therefore round UP to the first stored
+    // millisecond they can still name. An exact-millisecond bound
+    // is unchanged.
+    let q = parse_list_query(
+        &params(&[
+            ("since", "2026-01-01T00:00:00.123456Z"),
+            ("until", "2026-01-02T00:00:00.123456Z"),
+        ]),
+        true,
+    )
+    .unwrap();
+    assert_eq!(q.since.as_deref(), Some("2026-01-01T00:00:00.124Z"));
+    assert_eq!(q.until.as_deref(), Some("2026-01-02T00:00:00.124Z"));
+    let exact =
+        parse_list_query(&params(&[("until", "2026-01-01T00:00:00.123000Z")]), true).unwrap();
+    assert_eq!(exact.until.as_deref(), Some("2026-01-01T00:00:00.123Z"));
+    // Inversion inside one stored millisecond is still inversion:
+    // judging the truncated strings would wave it through as an
+    // empty window.
+    assert!(
+        parse_list_query(
+            &params(&[
+                ("since", "2026-01-01T00:00:00.123900Z"),
+                ("until", "2026-01-01T00:00:00.123100Z"),
+            ]),
+            true,
+        )
+        .is_err()
+    );
+    // A bound whose first nameable stored millisecond falls in a
+    // five-digit year cannot be written in the stored format, so
+    // it is refused rather than compared as text that sorts wrong.
+    assert!(parse_list_query(&params(&[("until", "9999-12-31T23:59:59.999900Z")]), true,).is_err());
+}
+
+#[test]
 fn cursor_round_trips_and_rejects_forgeries() {
     let cursor = encode_cursor("2026-01-01T00:00:00.000Z", "sale-1");
     assert_ne!(cursor, "sale-1");

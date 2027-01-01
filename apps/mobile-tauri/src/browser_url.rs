@@ -59,9 +59,10 @@ pub(crate) fn validated_browser_url(url: &str) -> Result<String, AppError> {
 /// included. So are the other names that can only mean this
 /// machine or its LAN: a single label resolves through search
 /// domains / the hosts file, `.local` is mDNS, `.internal` is
-/// reserved for private use, `.home.arpa` is the home-network
-/// special-use domain, and an empty label is not a well-formed
-/// public name at all. Any other domain is left to DNS, which
+/// reserved for private use, `home.arpa` (root included -- it is
+/// two labels, so the single-label arm cannot catch it) is the
+/// home-network special-use domain, and an empty label is not a
+/// well-formed public name at all. Any other domain is left to DNS, which
 /// this gate does not second-guess.
 fn host_is_public(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
@@ -76,6 +77,7 @@ fn host_is_public(host: &str) -> bool {
                 && name.contains('.')
                 && !name.ends_with(".local")
                 && !name.ends_with(".internal")
+                && name != "home.arpa"
                 && !name.ends_with(".home.arpa")
         }
     }

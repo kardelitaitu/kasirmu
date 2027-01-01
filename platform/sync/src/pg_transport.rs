@@ -299,14 +299,35 @@ const PG_INSERT_HEAD: &str = "INSERT INTO offline_queue (id, action, payload, st
 const PG_INSERT_TAIL: &str = "\n     ON CONFLICT (id) DO NOTHING";
 
 /// Classify whether a pull's durable anchor predates the retained remote data.
+///
+/// The comparison is by instant, in canonical form
+/// (`queue::canonical_anchor_stamp`): a durable anchor in offset
+/// spelling sorts after the oldest retained row as text while
+/// naming an instant before it, and reading the spelling pulled
+/// from that anchor and silently skipped the pruned gap instead of
+/// recovering through the snapshot. A stamp the canonicaliser
+/// refuses (garbage or far-future) keeps the verbatim comparison,
+/// so a poisoned boundary still classifies exactly as before.
 fn classify_anchor_expiry(
     since: Option<&str>,
     cursor: Option<&str>,
     oldest_available: Option<&str>,
 ) -> Option<SyncError> {
+    let expired = match (since, oldest_available) {
+        (Some(since), Some(oldest_available)) => {
+            match (
+                crate::queue::canonical_anchor_stamp(since),
+                crate::queue::canonical_anchor_stamp(oldest_available),
+            ) {
+                (Some(since), Some(oldest_available)) => since < oldest_available,
+                _ => since < oldest_available,
+            }
+        }
+        _ => false,
+    };
     if cursor.is_none()
-        && let (Some(since), Some(oldest_available)) = (since, oldest_available)
-        && since < oldest_available
+        && expired
+        && let Some(oldest_available) = oldest_available
     {
         return Some(SyncError::AnchorExpired {
             oldest_available: Some(oldest_available.to_owned()),

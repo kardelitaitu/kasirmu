@@ -379,12 +379,12 @@ impl LanRateLimiter {
         state.failure.tokens_milli = state.failure.tokens_milli.saturating_sub(1000);
 
         if let Some(window) = &mut state.window
-            && deadline_verdict(
+            && !deadline_expired(
                 now,
-                window.started + config.aggregation_window,
+                window.started,
+                config.aggregation_window,
                 Boundary::Exclusive,
             )
-            .is_live()
         {
             window.pending += 1;
             window.last_at = now_epoch;
@@ -435,12 +435,12 @@ impl LanRateLimiter {
             state.refill(&config, now);
             events.append(&mut state.queued_summaries);
             let expired = state.window.as_ref().is_some_and(|window| {
-                deadline_verdict(
+                deadline_expired(
                     now,
-                    window.started + config.aggregation_window,
+                    window.started,
+                    config.aggregation_window,
                     Boundary::Exclusive,
                 )
-                .is_expired()
             });
             if expired
                 && let Some(window) = state.window.take()
@@ -484,17 +484,30 @@ impl Default for LanRateLimiter {
     }
 }
 
+/// True when `start + duration` has been reached at `now` under
+/// `boundary`. An unrepresentable deadline (an extreme configured
+/// duration overflowing `Instant`) is never reached: plain
+/// `start + duration` panics there, and the panic would land in
+/// the middleware on every LAN request, turning a degenerate
+/// config into a dead mount. "Never" is the honest reading of a
+/// window that outlasts the clock's own range.
+fn deadline_expired(now: Instant, start: Instant, duration: Duration, boundary: Boundary) -> bool {
+    match start.checked_add(duration) {
+        Some(deadline) => deadline_verdict(now, deadline, boundary).is_expired(),
+        None => false,
+    }
+}
+
 /// True when `state` may be swept: idle past the threshold, both
 /// buckets refilled full (so sweeping grants no fresh allowance a
 /// returning peer would not have anyway), and no summary owed.
 fn peer_sweepable(state: &PeerState, config: &LanRateLimitConfig, now: Instant) -> bool {
-    deadline_verdict(
+    deadline_expired(
         now,
-        state.last_seen + config.stale_peer_idle,
+        state.last_seen,
+        config.stale_peer_idle,
         Boundary::Inclusive,
-    )
-    .is_expired()
-        && state.pre_auth.tokens_milli >= u64::from(config.pre_auth_burst) * 1000
+    ) && state.pre_auth.tokens_milli >= u64::from(config.pre_auth_burst) * 1000
         && state.failure.tokens_milli >= u64::from(config.failure_burst) * 1000
         && !state.has_pending_summary()
         && state.window.is_none()

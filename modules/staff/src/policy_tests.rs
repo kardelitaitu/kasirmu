@@ -1742,3 +1742,162 @@ fn corrupt_assignment_does_not_resurrect_users_role_spelling() {
     enforce_role_authoring_grants(&store, "user-corrupt-owner", &[])
         .expect("empty request needs no holder");
 }
+
+#[test]
+fn trashed_caller_role_holds_no_grants_in_assignment_policy() {
+    // Kills: the assignment policy resolving the caller's role
+    // through the unfiltered role door (`get_role`) instead of the
+    // live one, so a caller whose role was trashed — a role that
+    // grants nothing at the authorize root — could still assign
+    // every role within its former grants without
+    // `staff:manage_roles`. The authoring ceiling and org-global
+    // reach already read the live role; this is their twin in the
+    // assignment policy (mutation audit 2027-01-01).
+    let conn = seeded();
+    let store = Store::new(&conn);
+    // Positive control while role-lite is live.
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true)
+        .expect("live caller assigns within its grants");
+
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-lite", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "trashed caller role assigns no grant-bearing role, got {denied:?}"
+    );
+    // An empty grant set is still a subset of nobody (ghost parity).
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-empty", true)
+        .expect("empty grant set needs no caller grants");
+}
+
+#[test]
+fn authoring_ceiling_store_fault_is_core_not_a_denial() {
+    // Kills: `assignment_unreadable` collapsing a store fault into
+    // "unreadable" (`Err(_) => Ok(true)`), so a broken assignment
+    // table dressed as an ordinary grant denial in the authoring
+    // ceiling — the caller held nothing, the Owner exemption
+    // vanished, and the fault never reached the wire as the
+    // Core(Db) it is. Only a corrupt row (PermissionDenied from
+    // the verdict) is "unreadable"; every other fault propagates
+    // (mutation audit 2027-01-01).
+    let conn = seeded();
+    let store = Store::new(&conn);
+    // Positive controls while the table stands.
+    enforce_role_authoring_grants(&store, "user-cashier", &["sales:view".to_string()])
+        .expect("live cashier authors its held key");
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect("live owner is exempt");
+
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE assignments;")
+        .unwrap();
+    for (user, key) in [("user-cashier", "sales:view"), ("user-owner", "sales:void")] {
+        let fault = enforce_role_authoring_grants(&store, user, &[key.to_string()]);
+        assert!(
+            matches!(&fault, Err(StaffPolicyError::Core(e))
+                if matches!(e.kind(), kasirmu_core::CoreErrorKind::Db)),
+            "{user}: fault must stay Core(Db), got {fault:?}"
+        );
+    }
+}
+
+#[test]
+fn assignment_spec_normalizes_dimension_id_lists() {
+    // Dimension ids are identity keys, judged exactly by
+    // matches_scope / grants and stored under a composite PK
+    // (assignment_branches / assignment_workspaces). Carrying the
+    // wire list verbatim meant a duplicate id aborted the whole
+    // staff write on that PK as a Db fault, and a padded or blank
+    // id was stored as a scope row that grants nothing while the
+    // DTO rendered it as held (a blank workspace key instead hit
+    // the workspaces FK). The scope_id axis already trims and
+    // reads blank as absent; the dimension lists take the same
+    // reading, deduplicated in first-seen order.
+    let args = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: false,
+        branch_ids: vec![
+            " b1 ".into(),
+            "b2".into(),
+            "b1".into(),
+            "".into(),
+            "   ".into(),
+            " b2".into(),
+        ],
+        workspaces_all: false,
+        workspace_keys: vec![" retail-pos ".into(), "retail-pos".into(), "".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    let spec = assignment_spec(&args).expect("dimension lists normalize");
+    assert_eq!(spec.branches, vec!["b1".to_string(), "b2".to_string()]);
+    assert_eq!(spec.workspaces, vec!["retail-pos".to_string()]);
+}
+
+#[test]
+fn scoped_preset_assignment_does_not_confer_org_global_reach() {
+    // The org-global exemption read the effective role id alone: an
+    // Owner/Admin whose assignment row scopes them to one branch (or,
+    // in global mode, to one location on the resource axis) still got
+    // unrestricted staff reach — every roster row readable, any
+    // account's PIN resettable, global scope grantable — defeating
+    // the assignment the write doors accepted for that account. The
+    // exemption bar is an org-wide assignment (`Assignment::is_org_wide`)
+    // or the legacy absent row; a narrower row is the reach.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin',   'admin',   'hash', 'Admin',   'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-admin-2', 'admin2',  'hash', 'Admin2',  'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-inside',  'inside',  'hash', 'Inside',  'role-lite',  1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-outside', 'outside', 'hash', 'Outside', 'role-lite',  1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-owner',   'role-owner', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-admin',   'role-admin', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-admin-2', 'role-admin', 'global', 'all',  'all',  'location',     'loc-1'),
+            ('user-inside',  'role-lite',  'scoped', 'list', 'list', 'organization', NULL),
+            ('user-outside', 'role-lite',  'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-owner', 'b1'), ('user-admin', 'b1'),
+            ('user-inside', 'b1'), ('user-outside', 'b2');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-owner', 'retail-pos'), ('user-admin', 'retail-pos'),
+            ('user-inside', 'retail-pos'), ('user-outside', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    for caller in ["user-owner", "user-admin", "user-admin-2"] {
+        let reach = caller_staff_reach(&store, caller).unwrap();
+        assert!(
+            reach.is_some(),
+            "{caller}: a narrower-than-org assignment must be the reach, not unrestricted"
+        );
+        let denied = enforce_staff_scope_policy(&store, caller, Some("user-outside"), None);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{caller}: outside target must refuse, got {denied:?}"
+        );
+    }
+    // Inside the scoped reach the same callers still work.
+    for caller in ["user-owner", "user-admin"] {
+        enforce_staff_scope_policy(&store, caller, Some("user-inside"), None)
+            .unwrap_or_else(|e| panic!("{caller}: inside target must pass, got {e:?}"));
+    }
+
+    // Positive control: an org-wide assignment keeps the exemption.
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'global', branch_scope = 'all',
+             workspace_scope = 'all', scope_type = 'organization', scope_id = NULL
+         WHERE user_id = 'user-admin'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
+    enforce_staff_scope_policy(&store, "user-admin", Some("user-outside"), None)
+        .expect("org-wide admin reaches every branch");
+}

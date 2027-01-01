@@ -6,6 +6,8 @@
 //! (see .agents/skills/android-apk-build/SKILL.md for the device lane).
 
 use super::*;
+use crate::drivers::escpos;
+use crate::error::HalError;
 use crate::traits::printer::ReceiptPrinter;
 
 #[test]
@@ -39,4 +41,35 @@ fn discover_all_never_panics_without_a_vm() {
     // Whatever the environment, discovery returns a list (possibly empty)
     // rather than propagating a panic.
     let _ = AndroidBtReceiptPrinter::discover_all();
+}
+
+#[tokio::test]
+async fn oversized_payload_is_refused_before_any_connect() {
+    // The size refusal precedes ensure_connected, so it fires even
+    // with no JVM captured and leaves the stream slot empty — an
+    // oversized job must not claim the Bluetooth link first.
+    let info = DeviceInfo::new("AndroidBt", "Test Printer", "AA:BB:CC:DD:EE:FF");
+    let printer = AndroidBtReceiptPrinter::new("AA:BB:CC:DD:EE:FF", info);
+    let oversized = vec![0u8; escpos::MAX_PRINT_PAYLOAD_BYTES + 1];
+    let result = printer.print_raw(&oversized).await;
+    assert!(
+        matches!(result, Err(HalError::Protocol(_))),
+        "oversized payload must be a Protocol refusal, got {result:?}"
+    );
+    assert!(printer.stream.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn payload_at_exactly_the_maximum_is_not_size_refused() {
+    // Exactly the maximum is allowable, so the job passes the size
+    // gate and fails only at connect (no JVM under cargo test). A
+    // `>=` size gate would surface as Protocol here instead.
+    let info = DeviceInfo::new("AndroidBt", "Test Printer", "AA:BB:CC:DD:EE:FF");
+    let printer = AndroidBtReceiptPrinter::new("AA:BB:CC:DD:EE:FF", info);
+    let at_max = vec![0u8; escpos::MAX_PRINT_PAYLOAD_BYTES];
+    let result = printer.print_raw(&at_max).await;
+    assert!(
+        !matches!(result, Err(HalError::Protocol(_))),
+        "exactly-max payload must not be size-refused, got {result:?}"
+    );
 }

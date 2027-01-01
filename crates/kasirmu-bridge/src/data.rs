@@ -60,9 +60,10 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // re-exporting.
 use helpers::{
     EXPORT_ARMS, created_at_in_window, default_backup_path, distinct_admitted_settings_keys,
-    export_date_window, human_size, protected_db_paths, read_package_file, resolve_export_types,
-    validate_contained_path, validate_new_output_path, validate_overwrite_output_path,
-    warn_if_header_unauthenticated, write_new_file,
+    export_date_window, human_size, protected_db_paths, read_package_file,
+    refuse_duplicate_identities, resolve_export_types, validate_contained_path,
+    validate_new_output_path, validate_overwrite_output_path, warn_if_header_unauthenticated,
+    write_new_file,
 };
 // The rest of the package-read band is named only by `data_tests.rs`
 // through `use super::*`; production reaches it through
@@ -629,7 +630,7 @@ pub async fn import_preview(
 /// against this shape by O-M50; the import side now fails the same way: the
 /// `?` aborts the import transaction, so nothing from a package that cannot
 /// be decoded is committed, and the error names the arm and row.
-fn decode_import_row<T: serde::de::DeserializeOwned>(
+pub(super) fn decode_import_row<T: serde::de::DeserializeOwned>(
     val: serde_json::Value,
     arm: &'static str,
     row: usize,
@@ -839,6 +840,7 @@ fn preflight_import_package(
     importer_user_id: &str,
     payload: &KasirpkgPayload,
 ) -> Result<(), BridgeError> {
+    refuse_duplicate_identities(payload)?;
     gate_import_product_batch(store, &payload.products)?;
     gate_import_user_batch(store, payload.users.as_deref().unwrap_or(&[]))?;
     // Every arm's rows decode here, not only products and users: the
@@ -881,9 +883,10 @@ fn preflight_import_package(
     // IMPORT-ROLE-ESCALATION-01: the role-authority refusal is a gate like
     // the others, so the preview reports it instead of previewing clean a
     // package the import would refuse. The users arm re-checks inside the
-    // transaction against the state each row actually lands on (a package
-    // may carry the same id twice); this pass is what makes the preview
-    // honest and refuses before anything is written.
+    // transaction against the state each row actually lands on; this pass
+    // is what makes the preview honest and refuses before anything is
+    // written. (A package carrying the same user id twice never reaches
+    // either pass: `refuse_duplicate_identities` above refuses it.)
     if let Some(users) = payload.users.as_deref() {
         let authority = import_role_authority(store, importer_user_id)?;
         for (row, val) in users.iter().enumerate() {
@@ -1244,9 +1247,9 @@ fn import_users(
         // IMPORT-ROLE-ESCALATION-01: snapshot the importer's authority
         // before the first package row lands, then re-check every row
         // against the transaction state it lands on. The preflight already
-        // refused the plain case; this is the arm that also catches a
-        // package carrying the same id twice, where the second row is an
-        // existing-account role change the preflight saw as a new account.
+        // refused the plain case (and any duplicate user identity); this
+        // re-check is defence in depth against state moving between the
+        // preflight and the row landing.
         let authority = import_role_authority(&Store::new(tx), importer_user_id)?;
         let mut existing_users =
             load_existing_import_keys(tx, "SELECT id FROM users", "users", "user id")?;

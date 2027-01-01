@@ -1,0 +1,3 @@
+# Corpus seeds are byte-exact fuzz inputs (controls, CR, invalid
+# UTF-8); never let line-ending normalisation rewrite them.
+* -text

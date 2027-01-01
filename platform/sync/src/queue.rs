@@ -98,6 +98,26 @@ pub(crate) fn anchorable_created_at(created_at: &str) -> bool {
     refuse_implausible_created_at(created_at).is_ok()
 }
 
+/// The canonical spelling an anchor stamp is stored and compared in:
+/// UTC, millisecond precision, `Z` — the shape producers mint.
+///
+/// The plausibility gate accepts every RFC 3339 offset and the
+/// legacy SQLite naive shape, so an anchorable stamp is not
+/// necessarily a canonical one. Comparing or storing the verbatim
+/// spelling made the anchor a spelling contest: a `+14:00` stamp
+/// sorts after every real `Z` stamp for fourteen hours, so it won
+/// the monotonic max while naming an older instant, and the stored
+/// anchor then stranded the intervening rows behind the server's
+/// textual `created_at >= since` filter. Canonicalising first makes
+/// lexicographic order chronological again. Sub-millisecond digits
+/// truncate, so the canonical anchor never names an instant after
+/// the row it came from — that row simply re-serves and the receipt
+/// ledger absorbs it. `None` is a stamp the gate refuses (garbage
+/// or far-future), which names no anchor at all.
+pub(crate) fn canonical_anchor_stamp(created_at: &str) -> Option<String> {
+    normalised_stamp(created_at).ok()
+}
+
 /// The anchor a snapshot recovery may persist from the server's
 /// `oldest_available` boundary.
 ///
@@ -113,9 +133,13 @@ pub(crate) fn anchorable_created_at(created_at: &str) -> bool {
 /// recovery door must apply the same verdict. A refused boundary
 /// clears the anchor (`None`), exactly like an omitted one: the
 /// next pull is a full one and the receipt ledger absorbs replay.
-pub(crate) fn recovery_anchor(oldest_available: Option<&str>) -> Option<&str> {
+pub(crate) fn recovery_anchor(oldest_available: Option<&str>) -> Option<String> {
     match oldest_available {
-        Some(stamp) if anchorable_created_at(stamp) => Some(stamp),
+        // Canonical, not verbatim: an offset-spelled boundary stored
+        // as-is strands later rows behind the textual since filter
+        // exactly as an offset page stamp does (see
+        // `canonical_anchor_stamp`).
+        Some(stamp) if anchorable_created_at(stamp) => canonical_anchor_stamp(stamp),
         Some(stamp) => {
             tracing::warn!(
                 oldest_available = stamp,
@@ -203,8 +227,9 @@ impl SyncQueue {
     /// If a pending item for the SAME tenant with the same `action`
     /// and a semantically identical `payload` already exists, returns
     /// `Ok(None)` — no duplicate is created. Identity is semantic,
-    /// not bytewise: key order, whitespace and unicode escapes are
-    /// serialisation, not meaning, so a retry that rebuilds the
+    /// not bytewise: key order, whitespace, unicode escapes and
+    /// integral-float spelling (`10.0` for `10`) are serialisation,
+    /// not meaning, so a retry that rebuilds the
     /// payload still dedups. The tenant scope is load-bearing in
     /// both directions: another tenant's pending row must never
     /// suppress this tenant's effect, and this tenant's row must
@@ -241,10 +266,18 @@ impl SyncQueue {
             return Ok(None);
         }
         // Semantic fallback: a pending row for this action + tenant
-        // whose payload parses to the same JSON value is the same
-        // effect however it was serialised. Unparseable legacy rows
-        // cannot be this effect and are skipped, not matched.
-        let wanted: Value = serde_json::from_str(&canonical).unwrap_or(Value::Null);
+        // with the same canonical payload identity is the same effect
+        // however it was serialised. The identity must come from
+        // `canonical_payload_identity`, not from the core door's
+        // canonical bytes above: those sort keys and fold escapes
+        // but write numbers verbatim, so `10` and a legacy/relayed
+        // row's `10.0` stayed distinct and the same stock effect
+        // queued twice. The envelope canonical form folds integral
+        // floats exactness-checked — the same identity the applier
+        // walk, the ADR-78 effect key and the conflict merge already
+        // dedupe on. Unparseable or non-object legacy rows cannot be
+        // this effect and are skipped, not matched.
+        let wanted = appliers_envelope::canonical_payload_identity(&canonical);
         let mut stmt = conn.prepare(
             "SELECT payload FROM offline_queue \
              WHERE status = 'pending' AND action = ?1 AND tenant_id = ?2",
@@ -253,8 +286,8 @@ impl SyncQueue {
             row.get::<_, String>(0)
         })?;
         for row in rows {
-            if let Ok(existing) = serde_json::from_str::<Value>(&row?)
-                && existing == wanted
+            if appliers_envelope::canonical_payload_identity(&row?)
+                .is_some_and(|identity| wanted.as_deref() == Some(identity.as_str()))
             {
                 return Ok(None);
             }
@@ -266,13 +299,83 @@ impl SyncQueue {
     }
 
     /// Mark an item as successfully synced.
+    ///
+    /// Compare-and-set on `pending`/`failed`, mirroring
+    /// [`SyncQueue::mark_failed`]: this door is only ever called
+    /// with a server-held verdict (an acceptance, or a duplicate-id
+    /// replay proving an earlier push landed), so a row an earlier
+    /// cycle already marked `failed` must still converge to
+    /// `synced`. The core door's `pending`-only CAS left such a row
+    /// terminally `failed` — no requeue path — purely because the
+    /// rejection applied before the acceptance, while the reverse
+    /// order converged. Outcome application must not depend on
+    /// which cycle applies first. An already-`synced` row is the
+    /// idempotent no-op, and an unknown id keeps the core door's
+    /// `NotFound` contract.
     pub fn mark_synced(&self, store: &Store<'_>, id: &str) -> Result<(), CoreError> {
-        store.mark_offline_synced(id)
+        if store.conn().is_autocommit() {
+            let tx = store.conn().unchecked_transaction()?;
+            Self::mark_synced_on(&tx, id)?;
+            tx.commit()?;
+            Ok(())
+        } else {
+            Self::mark_synced_on(store.conn(), id)
+        }
     }
 
-    /// Mark multiple items as successfully synced in a single transaction (O-H21).
+    /// Mark multiple items as successfully synced in a single
+    /// transaction (O-H21), with the same `pending`/`failed`
+    /// convergence as [`SyncQueue::mark_synced`]: the batch is the
+    /// door the push-outcome appliers call, so a failed row in it
+    /// is a landed mutation awaiting its mark, not a dead letter.
+    /// An unknown id errors and, in autocommit, rolls the whole
+    /// batch back rather than half-applying it.
     pub fn mark_synced_batch(&self, store: &Store<'_>, ids: &[String]) -> Result<(), CoreError> {
-        store.mark_offline_synced_batch(ids)
+        if ids.is_empty() {
+            return Ok(());
+        }
+        if store.conn().is_autocommit() {
+            let tx = store.conn().unchecked_transaction()?;
+            for id in ids {
+                Self::mark_synced_on(&tx, id)?;
+            }
+            tx.commit()?;
+            Ok(())
+        } else {
+            for id in ids {
+                Self::mark_synced_on(store.conn(), id)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The guarded synced write shared by both doors above, on a
+    /// connection or a caller-owned transaction (`Transaction`
+    /// derefs to `Connection`).
+    fn mark_synced_on(conn: &rusqlite::Connection, id: &str) -> Result<(), CoreError> {
+        let affected = conn.execute(
+            "UPDATE offline_queue SET status = 'synced', \
+             synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+             WHERE id = ?1 AND status IN ('pending', 'failed')",
+            rusqlite::params![id],
+        )?;
+        if affected == 1 {
+            return Ok(());
+        }
+        // Rows == 0: the id is absent, or present already synced.
+        // Only the first is an error; probe instead of guessing.
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE id = ?1",
+            rusqlite::params![id],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            return Err(CoreError::NotFound {
+                entity: "offline_queue",
+                id: id.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Mark an item as failed with an error message.
@@ -352,11 +455,36 @@ impl SyncQueue {
             _ => "crdt merge",
         };
         let tx = store.conn().unchecked_transaction()?;
-        // Mark the local item with a conflict marker and sync it. This
-        // joins the transaction above (`mark_offline_resolved` opens
-        // its own only in autocommit), so a failure below un-marks it.
+        // Mark the local item with a conflict marker and sync it,
+        // inside the transaction above, so a failure below un-marks
+        // it. The CAS admits `failed` alongside `pending`, like
+        // `mark_synced`: a resolution is a server-held verdict, and
+        // one landing after an earlier cycle's genuine rejection
+        // must still converge the row to synced instead of leaving
+        // it terminally `failed` behind the applied winner. An
+        // already-synced row keeps its earlier marker; an unknown
+        // id keeps the core door's `NotFound` contract.
         if let Some(ref local) = resolved.local {
-            store.mark_offline_resolved(&local.id, resolution_tag)?;
+            let marker = format!("resolved: conflict ({resolution_tag})");
+            let affected = tx.execute(
+                "UPDATE offline_queue SET status = 'synced', \
+                 synced_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), last_error = ?1 \
+                 WHERE id = ?2 AND status IN ('pending', 'failed')",
+                rusqlite::params![marker, local.id],
+            )?;
+            if affected == 0 {
+                let exists: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM offline_queue WHERE id = ?1",
+                    rusqlite::params![local.id],
+                    |row| row.get(0),
+                )?;
+                if exists == 0 {
+                    return Err(CoreError::NotFound {
+                        entity: "offline_queue",
+                        id: local.id.clone(),
+                    });
+                }
+            }
         }
         // If the winner is a merged item (neither purely local nor remote),
         // enqueue it for the next sync cycle.

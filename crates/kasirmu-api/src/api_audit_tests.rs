@@ -41,11 +41,29 @@ fn app(secret: &str, sink: Arc<Collector>, surface: crate::mount::MountSurface) 
     async fn create() -> axum::Json<serde_json::Value> {
         axum::Json(serde_json::json!({"id": "sale-abc", "total_minor": 1234}))
     }
+    async fn create_large() -> axum::Json<serde_json::Value> {
+        axum::Json(serde_json::json!({"id": "sale-big", "padding": "x".repeat(70_000)}))
+    }
+    async fn create_unknown_size() -> axum::response::Response {
+        // A streaming-style body: no exact size hint, so the audit
+        // cannot know it fits the buffering limit without consuming it.
+        let bytes = axum::body::Bytes::from_static(b"{\"id\":\"sale-stream\"}");
+        let stream = http_body_util::BodyStream::new(Body::from(bytes));
+        axum::response::Response::builder()
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::new(http_body_util::StreamBody::new(stream)))
+            .unwrap()
+    }
     Router::new()
         .route("/api/v1/thing", put(ok))
         .route("/api/v1/bad", put(fail))
         .route("/api/v1/other", get(read))
         .route("/api/v1/created", axum::routing::post(create))
+        .route("/api/v1/created-large", axum::routing::post(create_large))
+        .route(
+            "/api/v1/created-unknown-size",
+            axum::routing::post(create_unknown_size),
+        )
         .route("/notapi", put(ok))
         .layer(middleware::from_fn_with_state(
             (sink as Arc<dyn AuditSink>, surface),
@@ -229,4 +247,82 @@ async fn lan_write_is_captured_with_peer_and_lan_surface() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].peer_ip.as_deref(), Some("192.168.1.77"));
     assert_eq!(events[0].surface.as_deref(), Some("lan"));
+}
+
+/// The audit hook must never mutate the response it observes. A
+/// creation whose JSON body exceeds the audit buffering limit (a
+/// large sale, a batch result) carries no `Content-Length` header at
+/// middleware time — axum sets none for `Json`, hyper frames it later
+/// from the body size hint — so the old gate buffered it, hit the
+/// limit, and handed the client an EMPTY 2xx body: the write
+/// committed, the client saw a truncated success and could retry
+/// into a duplicate. Oversize bodies pass through untouched; only
+/// the created-id capture is skipped.
+#[tokio::test]
+async fn a_large_creation_body_is_not_destroyed_by_the_audit_hook() {
+    let sink = Arc::new(Collector::default());
+    let secret = "s3cret";
+    let resp = app(secret, sink.clone(), crate::mount::MountSurface::Loopback)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/created-large")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", bearer(secret, "script")),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("body readable");
+    assert!(
+        bytes.len() > 70_000,
+        "oversize creation body must reach the client intact, got {} bytes",
+        bytes.len()
+    );
+    assert!(bytes.windows(8).any(|w| w == b"sale-big"));
+    let events = sink.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].status, 200);
+    assert_eq!(
+        events[0].resource_id, None,
+        "an unbuffered body yields no captured id, honestly absent"
+    );
+}
+
+/// Same invariant for a body whose size is not known up front
+/// (streaming/chunked creation): consuming it to look for an id
+/// risks destroying it at the buffering limit, so it passes through
+/// untouched and the id is honestly absent.
+#[tokio::test]
+async fn an_unknown_size_creation_body_is_not_consumed_by_the_audit_hook() {
+    let sink = Arc::new(Collector::default());
+    let secret = "s3cret";
+    let resp = app(secret, sink.clone(), crate::mount::MountSurface::Loopback)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/created-unknown-size")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", bearer(secret, "script")),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("body readable");
+    assert_eq!(&bytes[..], b"{\"id\":\"sale-stream\"}");
+    let events = sink.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].resource_id, None);
 }

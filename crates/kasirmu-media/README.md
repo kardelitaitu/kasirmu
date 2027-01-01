@@ -38,6 +38,7 @@ extraction of the pure WebP pipeline the honest move.
   allocation, refusing excess as `InvalidDimensions`. The one exception is
   `compress` to WebP, a byte pass-through that decodes nothing and applies no
   limit. Zero-size sources are rejected.
+- **Truncated JPEGs refuse at the decode door.** `decode_within_limits` checks JPEG completeness after the input-byte limit and before the dimension probe: a JPEG whose last non-whitespace bytes are not the EOI marker (`FF D9`) — truncated, or carrying trailing non-whitespace payload — refuses as `InvalidImage` instead of being grey-filled by the decoder and re-encoded as silent corruption (truncated PNG/WebP already refuse in their decoders). Trailing ASCII whitespace after the marker is accepted. This covers `transform`/`process`, `auto_crop`, `generate_thumbnail`, and `compress` to JPEG/PNG; `compress` to WebP remains a byte pass-through that decodes nothing and returns the input verbatim. A forged EOI appended to a cut scan is not detected and still grey-fills.
 - **EXIF orientation is applied at decode.** Every decoding door rotates/flips the frame per the EXIF orientation tag before any stage re-encodes (which strips the metadata), so reported dimensions are displayed, not stored, dimensions. A corrupt orientation value is ignored, never a refusal. The WebP pass-through decodes nothing and is exempt.
 - **Crop math is saturating**, with a solid-colour trim guard.
 - **Border trim is alpha-aware.** A pixel is border only when it equals the

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -179,7 +178,7 @@ func parseEnterpriseTrialRequest(e *core.RequestEvent) (req EnterpriseTrialReque
 	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)
 
 	// Parse request body
-	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+	if !decodeStrictJSONBody(e.Request.Body, &req, "approval_code", "email") {
 		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 	}
 

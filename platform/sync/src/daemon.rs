@@ -697,7 +697,7 @@ async fn apply_push_results(
                     synced_ids.push(local.id.clone());
                 }
                 PushOutcome::Rejected { reason } => {
-                    if let Err(e) = store.mark_offline_failed(&local.id, reason) {
+                    if let Err(e) = queue.mark_failed(&store, &local.id, reason) {
                         tracing::error!(
                             item_id = %local.id,
                             error = %e,
@@ -728,7 +728,7 @@ async fn apply_push_results(
         }
 
         if !synced_ids.is_empty()
-            && let Err(e) = store.mark_offline_synced_batch(&synced_ids)
+            && let Err(e) = queue.mark_synced_batch(&store, &synced_ids)
         {
             tracing::error!(
                 count = synced_ids.len(),

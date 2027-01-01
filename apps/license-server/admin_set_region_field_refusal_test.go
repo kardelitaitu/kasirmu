@@ -41,6 +41,8 @@ func TestAdminSetRegion_UnknownOrNullFieldRefusesInsteadOfMoving(t *testing.T) {
 		{`{"region":"global","Reason":"placement"}`, "Reason"},
 		{`{"region":null,"reason":"placement"}`, "region"},
 		{`{"region":"global","reason":null}`, "reason"},
+		{`{"region":"global","region":"global","reason":"placement"}`, "duplicate field region"},
+		{`{"region":"global","reason":"placement","reason":"other"}`, "duplicate field reason"},
 		{`null`, "invalid JSON body"},
 		{``, "invalid JSON body"},
 		{`{"region":"global","reason":"placement"} {"region":"eu"}`, "invalid JSON body"},

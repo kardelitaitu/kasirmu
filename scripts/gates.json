@@ -2114,10 +2114,11 @@
       "id": "migration-column-types",
       "label": "Migration column types",
       "status": "required",
-      "_note": "Added in 0.0.37. Exact-decimal columns must be fixed-point integers (*_minor / *_millionths); a new float needs a justified whitelist entry, because a float money column is the defect class this repo's Money struct exists to prevent. Same history as pg-schema-drift: retired with ci.yml, never restored anywhere but the opt-in hook. Run here WITHOUT --staged-only, which is what the hook uses -- CI must scan all 28 migration files, not whatever one commit happened to touch, or a float column shipped by a hook-less clone is never revisited. ~0.1s.",
+      "_note": "Added in 0.0.37. Exact-decimal columns must be fixed-point integers (*_minor / *_millionths); a new float needs a justified whitelist entry, because a float money column is the defect class this repo's Money struct exists to prevent. Same history as pg-schema-drift: retired with ci.yml, never restored anywhere but the opt-in hook. Run here WITHOUT --staged-only, which is what the hook uses -- CI must scan all 28 migration files, not whatever one commit happened to touch, or a float column shipped by a hook-less clone is never revisited. ~0.1s. verify-migration-column-types.py accepts exactly no argument (whole-tree), --staged-only alone, or --self-test alone; any companion argument -- a bogus flag, a positional, the other flag, or a repeat -- refuses with exit 2 naming the offender before any scan or ladder runs. The check.sh self-test step is claimed by this gate (not checker-selftest-companions), matching pg-schema-drift.",
       "runners": {
         "check.sh": [
-          "migration column types"
+          "migration column types",
+          "migration column types self-test"
         ]
       },
       "ci": {
@@ -2600,7 +2601,7 @@
       "id": "checker-selftest-companions",
       "label": "checker self-test companions",
       "status": "required",
-      "_note": "Added 2026-09-29. Each step here is the LIVENESS PROOF for a gate named in the same row: the cases that prove the gate can still FAIL, which no bare run of the gate can see. The convention, stated at 'IPC command parity self-test' in dev-ci.yml, is that a checker's self-test lives beside the checker it proves. This row exists because gates.json had no reverse-direction check -- test-runner-labels.py grades gates.json -> check.sh and never asks whether a step that EXISTS has a row -- so wiring them was silent, and an inventory that understates the matrix is the same quiet-drift problem as a gate that cannot see half its input. These were each mutation-proven: a regex or pattern pointed at something that cannot match, which must turn the case red rather than reporting zero. Two of the seventeen (doc uniqueness self-test, release workflow self-test) pre-date this row and were ALREADY unlisted when it was written -- the drift was not introduced by the 2026-09 work, only measured by it. Premise-audit 2026-11-09 (register r159): \"release version self-test\" and \"updater signature self-test\" were first claimed here; release-version and updater-signature re-claimed them on 2026-10-24 (07c5724b4b, the scoped-reads label repoint), so both were pruned as redundant. Pruned 2026-12-31 (doc audit): \"doc uniqueness self-test\" and \"topology contract parity self-test\" are claimed by their own gates (doc-uniqueness, topology-parity), so the duplicate claims here were removed; check-gate-runners is fail-closed on duplicate check.sh labels.",
+      "_note": "Added 2026-09-29. Each step here is the LIVENESS PROOF for a gate named in the same row: the cases that prove the gate can still FAIL, which no bare run of the gate can see. The convention, stated at 'IPC command parity self-test' in dev-ci.yml, is that a checker's self-test lives beside the checker it proves. This row exists because gates.json had no reverse-direction check -- test-runner-labels.py grades gates.json -> check.sh and never asks whether a step that EXISTS has a row -- so wiring them was silent, and an inventory that understates the matrix is the same quiet-drift problem as a gate that cannot see half its input. These were each mutation-proven: a regex or pattern pointed at something that cannot match, which must turn the case red rather than reporting zero. Two of the seventeen (doc uniqueness self-test, release workflow self-test) pre-date this row and were ALREADY unlisted when it was written -- the drift was not introduced by the 2026-09 work, only measured by it. Premise-audit 2026-11-09 (register r159): \"release version self-test\" and \"updater signature self-test\" were first claimed here; release-version and updater-signature re-claimed them on 2026-10-24 (07c5724b4b, the scoped-reads label repoint), so both were pruned as redundant. Pruned 2026-12-31 (doc audit): \"doc uniqueness self-test\" and \"topology contract parity self-test\" are claimed by their own gates (doc-uniqueness, topology-parity), so the duplicate claims here were removed; check-gate-runners is fail-closed on duplicate check.sh labels. Pruned 2027-01-01: \"migration column types self-test\" is claimed by its own gate (migration-column-types), so the duplicate claim here was removed.",
       "runners": {
         "check.sh": [
           "bundle parity self-test",
@@ -2612,7 +2613,6 @@
           "test shadow copies self-test",
           "feature registry parity self-test",
           "windows config drift self-test",
-          "migration column types self-test",
           "coverage floors self-test",
           "deployment verification self-test",
           "flaky quarantine self-test",

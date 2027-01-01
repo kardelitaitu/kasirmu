@@ -10,6 +10,8 @@ next: none | perf: N/A
 //! `SerialReceiptPrinter` — which `BtReceiptPrinter` is an alias for — and
 //! `TcpReceiptPrinter`) and the receipt formatter (`super::receipt`).
 
+use crate::error::HalError;
+
 /// Maximum allowable raw print payload in bytes (4 MB) to guard against unbounded memory buffers.
 pub const MAX_PRINT_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
 
@@ -27,6 +29,38 @@ pub const LF: &[u8] = &[0x0A];
 pub const CUT_FULL: &[u8] = &[0x1D, 0x56, 0x00];
 /// Cut paper (partial cut).
 pub const CUT_PARTIAL: &[u8] = &[0x1D, 0x56, 0x01];
+
+/// The cut command for the configured cut kind.
+///
+/// A shared pure seam because the Android Bluetooth driver is
+/// `cfg(target_os = "android")`: its cut selection never compiles in a
+/// host test run, so swapping the two arms there passed every host
+/// test — a printer configured for a partial cut could sever the
+/// receipt fully, or leave a full-cut receipt hanging by a tab, with
+/// nothing reporting the difference. The serial and TCP twins pin
+/// their cut bytes end to end and the USB twin extracted the same
+/// decision locally; this is the host-testable form for the Android
+/// twin.
+#[must_use]
+pub fn cut_command(partial_cut: bool) -> &'static [u8] {
+    if partial_cut { CUT_PARTIAL } else { CUT_FULL }
+}
+
+/// Refuse a raw print payload over [`MAX_PRINT_PAYLOAD_BYTES`].
+///
+/// Exactly the maximum is allowable: the bound is a maximum, not an
+/// exclusive limit. Shared for the same reason as [`cut_command`] —
+/// the Android Bluetooth driver's two size gates are invisible to
+/// host tests, so a `>=` gate there would refuse a payload the other
+/// printer twins accept, unreported.
+pub fn check_print_payload_len(data_len: usize) -> Result<(), HalError> {
+    if data_len > MAX_PRINT_PAYLOAD_BYTES {
+        return Err(HalError::Protocol(format!(
+            "print payload ({data_len} bytes) exceeds maximum allowable size ({MAX_PRINT_PAYLOAD_BYTES} bytes)"
+        )));
+    }
+    Ok(())
+}
 
 /// Select character font A (12×24).
 pub const FONT_A: &[u8] = &[0x1B, 0x4D, 0x00];

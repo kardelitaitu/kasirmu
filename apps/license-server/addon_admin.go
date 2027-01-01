@@ -90,6 +90,9 @@ func decodeAddonAdminRequest(e *core.RequestEvent) (licenseKey, addonID, errMsg 
 			return "", "", name + " must be a string"
 		}
 	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return "", "", "duplicate field " + dup + " in license-addons body"
+	}
 	var req AddonPurchaseRequest
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()

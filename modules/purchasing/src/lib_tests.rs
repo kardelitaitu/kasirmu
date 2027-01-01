@@ -760,3 +760,72 @@ fn purchasing_module_claims_no_namespace_grants() {
     assert_default::<PurchasingModule>();
     assert!(PurchasingModule.namespace_grants().is_empty());
 }
+
+/// Diagnostic contract: the variant/display pins above cannot see the
+/// `std::error::Error::source` chain or the `validation` constructor's
+/// input type. Both survived mutation (a manual `From` impl in place of
+/// `#[from]` drops the source while keeping variant and display; a
+/// `&str`-only constructor keeps every existing call compiling). When
+/// this stub is promoted, receipt failures surface through `Db` and
+/// operators need the wrapped rusqlite cause in the chain, while
+/// validation messages are built with `format!` (owned text naming the
+/// supplier/PO), so both halves are pinned: `Db` keeps its source,
+/// the leaf variants claim none, and owned/borrowed text is accepted
+/// verbatim.
+#[test]
+fn error_source_chain_and_owned_validation_text() {
+    use std::error::Error as _;
+
+    let db: PurchasingError = rusqlite::Error::QueryReturnedNoRows.into();
+    let source = db
+        .source()
+        .expect("Db must keep the wrapped rusqlite error as its source");
+    assert!(
+        matches!(
+            source.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::QueryReturnedNoRows)
+        ),
+        "Db source must be the original rusqlite error, got {source:?}"
+    );
+    assert!(
+        PurchasingError::validation("supplier_id", "must not be empty")
+            .source()
+            .is_none(),
+        "Validation is a leaf error and must claim no source"
+    );
+    assert!(
+        PurchasingError::NotFound {
+            entity: "purchase_order",
+            id: "po-42".to_string(),
+        }
+        .source()
+        .is_none(),
+        "NotFound is a leaf error and must claim no source"
+    );
+
+    let owned = PurchasingError::validation(
+        "received_qty",
+        format!("exceeds ordered qty for {}", "po-42"),
+    );
+    assert!(
+        matches!(
+            owned,
+            PurchasingError::Validation {
+                field: "received_qty",
+                ref message
+            } if message == "exceeds ordered qty for po-42"
+        ),
+        "owned validation text must be carried verbatim"
+    );
+    let borrowed = PurchasingError::validation(
+        "received_qty",
+        std::borrow::Cow::Borrowed("must be positive"),
+    );
+    assert!(
+        matches!(
+            borrowed,
+            PurchasingError::Validation { ref message, .. } if message == "must be positive"
+        ),
+        "borrowed validation text must be carried verbatim"
+    );
+}

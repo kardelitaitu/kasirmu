@@ -265,8 +265,12 @@ async fn partial_failure_then_repoll_sends_only_undelivered() {
     assert!(!err.contains('@'), "errors must not carry addresses: {err}");
     assert_eq!(
         attempts.lock().unwrap().as_slice(),
-        ["owner@example.com", "manager@example.com"],
-        "the failure aborts before the auditor is attempted"
+        [
+            "owner@example.com",
+            "manager@example.com",
+            "auditor@example.com"
+        ],
+        "a per-recipient send failure must not starve later recipients"
     );
 
     // The owner's delivery was recorded before the manager was attempted.
@@ -275,7 +279,7 @@ async fn partial_failure_then_repoll_sends_only_undelivered() {
         let store = Store::new(&conn);
         assert!(email_sender::recipient_delivered(&store, period, "owner@example.com").unwrap());
         assert!(!email_sender::recipient_delivered(&store, period, "manager@example.com").unwrap());
-        assert!(!email_sender::recipient_delivered(&store, period, "auditor@example.com").unwrap());
+        assert!(email_sender::recipient_delivered(&store, period, "auditor@example.com").unwrap());
     }
 
     // Re-poll (sent-timestamp still unrecorded): only the undelivered
@@ -301,11 +305,11 @@ async fn partial_failure_then_repoll_sends_only_undelivered() {
     )
     .await
     .unwrap();
-    assert_eq!(sent, 2);
+    assert_eq!(sent, 1);
     assert_eq!(
         attempts2.lock().unwrap().as_slice(),
-        ["manager@example.com", "auditor@example.com"],
-        "the re-poll must not re-send to the already-delivered owner"
+        ["manager@example.com"],
+        "the re-poll must not re-send to already-delivered recipients"
     );
 }
 
@@ -737,13 +741,17 @@ async fn smtp_failure_mid_list_records_only_delivered_then_repoll_completes() {
     );
     assert_eq!(
         stub.rcpt_attempts(),
-        ["owner@example.com", "manager@example.com"],
-        "the failure aborts before the auditor is attempted"
+        [
+            "owner@example.com",
+            "manager@example.com",
+            "auditor@example.com"
+        ],
+        "a per-recipient send failure must not starve later recipients"
     );
-    assert_eq!(stub.captured().len(), 1);
+    assert_eq!(stub.captured().len(), 2);
     assert!(delivered_now(&db, &schedule, "owner@example.com").await);
     assert!(!delivered_now(&db, &schedule, "manager@example.com").await);
-    assert!(!delivered_now(&db, &schedule, "auditor@example.com").await);
+    assert!(delivered_now(&db, &schedule, "auditor@example.com").await);
     assert!(
         last_sent_at(&db).await.is_none(),
         "a partial send must not close the period"
@@ -756,8 +764,7 @@ async fn smtp_failure_mid_list_records_only_delivered_then_repoll_completes() {
         .expect("re-poll completes the remainder");
     let captured = stub.captured();
     assert_eq!(captured.len(), 3);
-    assert_eq!(captured[1].rcpt_to, ["manager@example.com"]);
-    assert_eq!(captured[2].rcpt_to, ["auditor@example.com"]);
+    assert_eq!(captured[2].rcpt_to, ["manager@example.com"]);
     assert!(delivered_now(&db, &schedule, "manager@example.com").await);
     assert!(delivered_now(&db, &schedule, "auditor@example.com").await);
     assert!(last_sent_at(&db).await.is_some());
@@ -1564,4 +1571,75 @@ async fn delivered_ledger_matches_recipient_case_insensitively_across_polls() {
         undelivered(&db, period, repoll).is_empty(),
         "legacy mixed-case ledger row must filter out on re-poll"
     );
+}
+
+#[tokio::test]
+async fn permanently_rejected_recipient_does_not_starve_later_recipients() {
+    // A recipient the relay permanently refuses (typo'd domain, dead
+    // mailbox) must not starve everyone after them: aborting on the
+    // first send failure meant later recipients were never attempted
+    // on ANY poll, period after period, while the ledger correctly
+    // kept the delivered ones from being re-sent. Send failures are
+    // per-recipient; only a ledger-record failure may abort the list.
+    let db = test_db();
+    let period = "2027-01-01";
+    let all = parse_recipients(&[
+        "dead@example.com".to_string(),
+        "manager@example.com".to_string(),
+        "auditor@example.com".to_string(),
+    ])
+    .unwrap();
+
+    for poll in 0..2 {
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let attempts_send = attempts.clone();
+        let db_record = db.clone();
+        let period_record = period.to_string();
+        let err = deliver_recipients(
+            undelivered(&db, period, all.clone()),
+            move |mailbox: lettre::message::Mailbox| {
+                let attempts = attempts_send.clone();
+                async move {
+                    let email = mailbox.email.to_string();
+                    attempts.lock().unwrap().push(email.clone());
+                    if email == "dead@example.com" {
+                        Err("smtp refused".to_string())
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            move |email: String| {
+                let db = db_record.clone();
+                let period = period_record.clone();
+                async move { record_delivery(&db, &period, email).await }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("recipient #1"), "poll {poll}: {err}");
+        assert!(!err.contains('@'), "errors must not carry addresses: {err}");
+        let expected: &[&str] = if poll == 0 {
+            &[
+                "dead@example.com",
+                "manager@example.com",
+                "auditor@example.com",
+            ]
+        } else {
+            // Re-poll: delivered recipients are filtered by the ledger,
+            // only the permanently rejected one is retried.
+            &["dead@example.com"]
+        };
+        assert_eq!(
+            attempts.lock().unwrap().as_slice(),
+            expected,
+            "poll {poll} attempts"
+        );
+    }
+
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert!(!email_sender::recipient_delivered(&store, period, "dead@example.com").unwrap());
+    assert!(email_sender::recipient_delivered(&store, period, "manager@example.com").unwrap());
+    assert!(email_sender::recipient_delivered(&store, period, "auditor@example.com").unwrap());
 }

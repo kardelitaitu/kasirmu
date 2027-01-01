@@ -654,3 +654,279 @@ fn a_release_exactly_at_the_skew_tolerance_still_clears() {
         );
     }
 }
+
+// --- Mutation-hunt pins (2027-01-01): each test below kills a mutant
+// that survived the suite above (30 mutants on table_sync.rs, 13
+// killed outright; the conflict-check Inclusive boundary is
+// equivalent because try_acquire prunes expired leases first, so an
+// at-expiry lease never reaches that check).
+
+#[test]
+fn wire_constants_and_event_tags_are_exact() {
+    // Callers compare against these constants, so a drifted value
+    // would pass every relative assertion above while breaking the
+    // wire contract peers and the client fast-path rely on.
+    assert_eq!(TABLE_EVENT_TAG_PREFIX, r#"{"type":"table."#);
+    assert_eq!(EVENT_TABLE_STATUS_CHANGED, "table.status_changed");
+    assert_eq!(EVENT_TABLE_LOCK_ACQUIRED, "table.lock_acquired");
+    assert_eq!(EVENT_TABLE_LOCK_RELEASED, "table.lock_released");
+    assert_eq!(EVENT_TABLE_CLAIM_REQUESTED, "table.claim_requested");
+    assert_eq!(DEFAULT_TABLE_LEASE_TTL_MS, 300_000);
+    assert_eq!(MAX_REMOTE_LEASE_TTL_MS, 600_000);
+
+    let events = [
+        (
+            TableSyncEvent::StatusChanged(TableStatusChanged {
+                table: sample_table(),
+                occurred_at: "2026-10-06T01:00:00Z".into(),
+            }),
+            "table.status_changed",
+        ),
+        (
+            TableSyncEvent::LockAcquired(table_lock("t-1", "term-a")),
+            "table.lock_acquired",
+        ),
+        (
+            TableSyncEvent::LockReleased(TableLockReleased {
+                table_id: "t-1".into(),
+                terminal_id: "term-a".into(),
+                released_at: "2026-12-24T00:01:00Z".into(),
+            }),
+            "table.lock_released",
+        ),
+        (
+            TableSyncEvent::ClaimRequested(TableClaimRequested {
+                table_id: "t-1".into(),
+                requester_terminal_id: "term-b".into(),
+                requested_at: "2026-12-24T00:01:00Z".into(),
+            }),
+            "table.claim_requested",
+        ),
+    ];
+    for (event, tag) in events {
+        assert_eq!(event.tag(), tag);
+        assert_eq!(event.event_name(), "table.sync");
+    }
+}
+
+#[test]
+fn unparseable_stamps_prove_no_ordering_and_do_not_wedge_the_lease() {
+    // stamp_is_before / release_predates_lease fail open on a stamp
+    // no producer in this system mints: ordering is unprovable, so a
+    // renewal or release from the holder proceeds rather than the
+    // lease wedging behind garbage until its TTL.
+    let now = 1_000_000u64;
+
+    // Renewal carrying an unparseable stamp still renews.
+    let mut tracker = TableLeaseTracker::new();
+    let mut current = table_lock("t-garbage", "term-a");
+    current.acquired_at = "2026-12-30T03:00:00.000Z".into();
+    tracker.try_acquire(current, now).unwrap();
+    let mut renew = table_lock("t-garbage", "term-a");
+    renew.acquired_at = "not-a-stamp".into();
+    renew.held_cart_id = Some("cart-2".into());
+    renew.lease_ttl_ms = 60_000;
+    let renewed = tracker
+        .try_acquire(renew, now + 1_000)
+        .expect("unparseable renewal stamp must not read as a stale replay");
+    assert_eq!(renewed.held_cart_id.as_deref(), Some("cart-2"));
+    assert_eq!(renewed.expires_at_epoch_ms, now + 1_000 + 60_000);
+
+    // A lease acquired under an unparseable stamp can still be
+    // renewed by a parseable claim, however old that claim looks.
+    let mut tracker = TableLeaseTracker::new();
+    let mut current = table_lock("t-garbage", "term-a");
+    current.acquired_at = "not-a-stamp".into();
+    tracker.try_acquire(current, now).unwrap();
+    let mut renew = table_lock("t-garbage", "term-a");
+    renew.acquired_at = "2020-01-01T00:00:00.000Z".into();
+    tracker
+        .try_acquire(renew, now + 1_000)
+        .expect("no ordering is provable against an unparseable stamp");
+
+    // Releases fail open the same way, on either side's stamp.
+    for (acquired_at, released_at) in [
+        ("2026-12-30T03:00:00.000Z", "not-a-stamp"),
+        ("not-a-stamp", "2020-01-01T00:00:00.000Z"),
+    ] {
+        let mut tracker = TableLeaseTracker::new();
+        let mut lock = table_lock("t-garbage", "term-a");
+        lock.acquired_at = acquired_at.into();
+        tracker.try_acquire(lock, now).unwrap();
+        let release = TableLockReleased {
+            table_id: "t-garbage".into(),
+            terminal_id: "term-a".into(),
+            released_at: released_at.into(),
+        };
+        assert!(
+            tracker.release(&release),
+            "release {released_at:?} against acquisition {acquired_at:?} must clear"
+        );
+        assert!(tracker.get_lease("t-garbage", now).is_none());
+    }
+}
+
+#[test]
+fn identity_refusal_reports_the_holder_or_an_already_expired_lease() {
+    let now = 1_000_000u64;
+
+    // No live holder: the refusal carries the request itself as an
+    // already-expired lease (ttl 0, expiry at the refusal instant),
+    // so it can never be mistaken for an active hold, while label
+    // and cart survive for the caller's report.
+    let mut tracker = TableLeaseTracker::new();
+    let mut blank = table_lock("t-blank", "");
+    blank.terminal_label = Some("No Identity".into());
+    blank.held_cart_id = Some("cart-1".into());
+    let refused = tracker.try_acquire(blank, now).unwrap_err();
+    assert_eq!(
+        refused,
+        TableLease {
+            table_id: "t-blank".into(),
+            terminal_id: String::new(),
+            terminal_label: Some("No Identity".into()),
+            held_cart_id: Some("cart-1".into()),
+            lease_ttl_ms: 0,
+            acquired_at: "2026-12-24T00:00:00Z".into(),
+            expires_at_epoch_ms: now,
+        }
+    );
+
+    // A live holder on the table: the refusal names that holder.
+    let held = tracker
+        .try_acquire(table_lock("t-blank", "term-a"), now)
+        .unwrap();
+    let refused = tracker
+        .try_acquire(table_lock("t-blank", ""), now + 1_000)
+        .unwrap_err();
+    assert_eq!(refused, held);
+
+    // An expired holder is pruned before the identity check, so the
+    // refusal is the synthetic expired lease again, not the corpse.
+    let mut tracker = TableLeaseTracker::new();
+    let mut short = table_lock("t-blank", "term-a");
+    short.lease_ttl_ms = 1_000;
+    tracker.try_acquire(short, now).unwrap();
+    let refused = tracker
+        .try_acquire(table_lock("t-blank", ""), now + 2_000)
+        .unwrap_err();
+    assert_eq!(refused.terminal_id, "");
+    assert_eq!(refused.lease_ttl_ms, 0);
+    assert_eq!(refused.expires_at_epoch_ms, now + 2_000);
+    assert!(tracker.force_release("t-blank").is_none());
+}
+
+#[test]
+fn acquiring_prunes_expired_leases_on_other_tables() {
+    // try_acquire prunes first: an expired lease elsewhere is gone
+    // afterwards, not merely filtered from readers, so a later
+    // force_release cannot resurrect-report it.
+    let now = 1_000_000u64;
+    let mut tracker = TableLeaseTracker::new();
+    let mut short = table_lock("t-short", "term-a");
+    short.lease_ttl_ms = 1_000;
+    tracker.try_acquire(short, now).unwrap();
+    tracker
+        .try_acquire(table_lock("t-other", "term-b"), now + 2_000)
+        .unwrap();
+    assert!(tracker.force_release("t-short").is_none());
+    assert!(tracker.get_lease("t-other", now + 2_000).is_some());
+
+    // The prune happens even when the acquisition is then refused
+    // for a blank identity.
+    let mut tracker = TableLeaseTracker::new();
+    let mut short = table_lock("t-short", "term-a");
+    short.lease_ttl_ms = 1_000;
+    tracker.try_acquire(short, now).unwrap();
+    assert!(
+        tracker
+            .try_acquire(table_lock("t-other", ""), now + 2_000)
+            .is_err()
+    );
+    assert!(tracker.force_release("t-short").is_none());
+}
+
+#[test]
+fn leases_on_other_tables_are_independent_and_grants_are_exact() {
+    let now = 1_000_000u64;
+    let mut tracker = TableLeaseTracker::new();
+    let granted_a = tracker
+        .try_acquire(table_lock("t-a", "term-a"), now)
+        .unwrap();
+    assert_eq!(
+        granted_a,
+        TableLease {
+            table_id: "t-a".into(),
+            terminal_id: "term-a".into(),
+            terminal_label: None,
+            held_cart_id: None,
+            lease_ttl_ms: DEFAULT_TABLE_LEASE_TTL_MS,
+            acquired_at: "2026-12-24T00:00:00Z".into(),
+            expires_at_epoch_ms: now + DEFAULT_TABLE_LEASE_TTL_MS,
+        },
+        "the granted lease names its own table and terms exactly"
+    );
+    tracker
+        .try_acquire(table_lock("t-b", "term-b"), now)
+        .unwrap();
+    let mut short = table_lock("t-c", "term-c");
+    short.lease_ttl_ms = 1_000;
+    tracker.try_acquire(short, now).unwrap();
+
+    // Two live leases are both listed; the expired third is not.
+    let mut active: Vec<String> = tracker
+        .active_leases(now + 2_000)
+        .into_iter()
+        .map(|lease| lease.table_id)
+        .collect();
+    active.sort();
+    assert_eq!(active, vec!["t-a".to_string(), "t-b".to_string()]);
+
+    // Releasing one table leaves the other held.
+    let release = TableLockReleased {
+        table_id: "t-a".into(),
+        terminal_id: "term-a".into(),
+        released_at: "2026-12-24T00:01:00Z".into(),
+    };
+    assert!(tracker.release(&release));
+    assert!(tracker.get_lease("t-a", now + 2_000).is_none());
+    assert_eq!(
+        tracker
+            .get_lease("t-b", now + 2_000)
+            .map(|lease| lease.terminal_id.as_str()),
+        Some("term-b")
+    );
+
+    // Acquiring a further table evicts nobody.
+    tracker
+        .try_acquire(table_lock("t-d", "term-d"), now + 2_000)
+        .unwrap();
+    let mut active: Vec<String> = tracker
+        .active_leases(now + 2_000)
+        .into_iter()
+        .map(|lease| lease.table_id)
+        .collect();
+    active.sort();
+    assert_eq!(active, vec!["t-b".to_string(), "t-d".to_string()]);
+}
+
+#[test]
+fn expiry_saturates_instead_of_wrapping_at_the_epoch_ceiling() {
+    // A clock reading near u64::MAX must not wrap the expiry into
+    // the past, which would grant a lease readers judge already
+    // dead while the holder believes it owns the table.
+    let now = u64::MAX - 1_000;
+    let mut tracker = TableLeaseTracker::new();
+    let lease = tracker
+        .try_acquire(table_lock("t-max", "term-a"), now)
+        .unwrap();
+    assert_eq!(lease.expires_at_epoch_ms, u64::MAX);
+    assert_eq!(lease.lease_ttl_ms, DEFAULT_TABLE_LEASE_TTL_MS);
+    assert!(tracker.get_lease("t-max", now).is_some());
+    assert!(
+        tracker
+            .try_acquire(table_lock("t-max", "term-b"), now)
+            .is_err(),
+        "the saturated lease still holds against a rival"
+    );
+}

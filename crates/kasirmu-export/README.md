@@ -53,6 +53,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   inventory `price_minor`, and customers `total_spent_minor` each carry an
   adjacent selectable `currency` column, since rows are per-currency and
   the minor amount alone mixes denominations.
+- Custom-report date ranges refuse inverted bounds: on the date-filtered datasets (`sales`, `customers`, `shifts`), when both bounds are present and individually valid, `start_date` after `end_date` refuses `Validation` on `start_date` before any query runs, instead of returning an empty report that reads as "no rows in range". Equal bounds are a single-day report and a one-sided bound is open-ended; `inventory`, `staff`, and `tax_rates` have no date filter, so any supplied `start_date`/`end_date` on them refuses `Validation` naming that bound (`start_date` when both are supplied) before any query runs, instead of returning the whole table under a date-scoped request. An empty column selection still returns an empty report without reaching either date check.
 - Bundle CSV sections carry every money field their rows hold, appended
   after the established columns: revenue sections include COGS, gross
   profit/margin, refunds and net revenue (so a refund-heavy period does
@@ -96,6 +97,12 @@ custom-report SQL builder, and the `Store` inherent methods.
   unknown name refuses the whole export as a `report_types`
   validation error; a selection whose reports are all empty is a
   successful no-op that never contacts the warehouse.
+- The email schedule filter clears every bundle section it does not
+  select — all ten, including `category_popularity`/`category_forecast`,
+  which have no email checkbox and are not rendered: a filtered bundle
+  never carries unselected data into a future renderer or another
+  consumer. Naming either section in `report_types` keeps it in the
+  bundle (cloud-selection vocabulary) but does not email it.
 - Snowflake completion is HTTP 200 only: a 202 (statement still
   executing), any other non-200, or a post-dispatch transport error
   stops at the first non-completing batch and returns a failed result

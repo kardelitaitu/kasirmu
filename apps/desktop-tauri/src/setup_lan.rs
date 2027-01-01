@@ -335,87 +335,13 @@ fn register_event_bus_handlers<R: tauri::Runtime>(
     }
 }
 
-/// Table states for the discovery payload: the union of every open
-/// store's active tables.
-///
-/// Extracted from the provider closure so the union is drivable
-/// without a Tauri app. A store that cannot be opened, locked or
-/// read contributes nothing and only logs: the peer applies the
-/// snapshot monotonically (unknown rows created, known rows only
-/// when newer), so a partial union can leave a table stale but can
-/// never roll one back or delete it -- refusing the whole snapshot
-/// for one unreadable store would withhold every other store's
-/// tables for no gain. The log line is the point: the closure this
-/// replaces skipped a failed store silently, so a reconnecting peer
-/// served a partial floor plan with nothing anywhere saying why.
-///
-/// A table id read from two stores publishes NEITHER copy: the peer
-/// applies the union into one database keyed by id, so two rows
-/// with one identity would let whichever copy lands last overwrite
-/// the other store's table on its floor plan (the same ambiguity
-/// the KDS snapshot rebuild refuses). The unambiguous tables still
-/// publish.
-fn collect_table_states(
-    db_manager: &platform_core::StoreDatabaseManager,
-) -> Vec<kasirmu_core::Table> {
-    let mut all_tables = Vec::new();
-    for store_id in db_manager.open_store_ids() {
-        all_tables.extend(store_table_states(db_manager, &store_id));
-    }
-    retain_unambiguous_tables(&mut all_tables);
-    all_tables
-}
-
-/// One store's tables for [`collect_table_states`]: a store that cannot
-/// be opened, locked or listed contributes none, with the reason logged
-/// (see the caller's doc for why silence here served a partial floor
-/// plan).
-fn store_table_states(
-    db_manager: &platform_core::StoreDatabaseManager,
-    store_id: &str,
-) -> Vec<kasirmu_core::Table> {
-    let conn = match db_manager.open_store(store_id) {
-        Ok(conn) => conn,
-        Err(e) => {
-            tracing::warn!(store_id, error = ?e, "table discovery: store db unavailable; serving the other stores");
-            return Vec::new();
-        }
-    };
-    let Ok(db) = conn.lock() else {
-        tracing::warn!(
-            store_id,
-            "table discovery: store db lock poisoned; serving the other stores"
-        );
-        return Vec::new();
-    };
-    let store = kasirmu_core::db::Store::new(&db);
-    match store.list_tables(None) {
-        Ok(tables) => tables,
-        Err(e) => {
-            tracing::warn!(store_id, error = %e, "table discovery: listing tables failed; serving the other stores");
-            Vec::new()
-        }
-    }
-}
-
-/// Drop every copy of a table id claimed by more than one store (see
-/// [`collect_table_states`]).
-fn retain_unambiguous_tables(all_tables: &mut Vec<kasirmu_core::Table>) {
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    let mut duplicated: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for table in all_tables.iter() {
-        if !seen.insert(table.id.as_str()) {
-            duplicated.insert(table.id.clone());
-        }
-    }
-    if !duplicated.is_empty() {
-        tracing::warn!(
-            duplicated = duplicated.len(),
-            "table discovery: table id claimed by two stores; publishing neither copy"
-        );
-        all_tables.retain(|table| !duplicated.contains(table.id.as_str()));
-    }
-}
+/// Table-discovery snapshot (collect_table_states): HEAD extracted
+/// it to setup_lan_tables.rs with the peer-plausibility row filter;
+/// main kept an inline copy without that filter. Keep the stricter
+/// extracted module -- do not re-inline the unfiltered union here.
+#[path = "setup_lan_tables.rs"]
+mod tables;
+pub(crate) use tables::collect_table_states;
 
 /// The cached KDS queue snapshot for a reconnecting peer, recovering
 /// a poisoned guard for the same reason `active_table_leases` does:

@@ -41,7 +41,7 @@ func TestCRL_EndpointReturnsSignedList(t *testing.T) {
 	rec.Set("key", revokedKey)
 	rec.Set("tier_key", "pro")
 	rec.Set("status", "activated")
-	rec.Set("expires_at", "2027-01-01T00:00:00Z")
+	rec.Set("expires_at", futureTestExpiryRFC3339())
 	rec.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
 	rec.Set("notes", "fraudulent dispute")
 	if err := app.Save(rec); err != nil {
@@ -54,7 +54,7 @@ func TestCRL_EndpointReturnsSignedList(t *testing.T) {
 	recActive.Set("key", activeKey)
 	recActive.Set("tier_key", "pro")
 	recActive.Set("status", "activated")
-	recActive.Set("expires_at", "2027-01-01T00:00:00Z")
+	recActive.Set("expires_at", futureTestExpiryRFC3339())
 	if err := app.Save(recActive); err != nil {
 		t.Fatalf("failed to save active key: %v", err)
 	}

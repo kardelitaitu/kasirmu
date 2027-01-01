@@ -125,8 +125,41 @@ pub fn validate_exchange_rate_request(
     Ok(())
 }
 
+/// SQL predicate for a stored exchange-rate row a converter may use.
+///
+/// Writes refuse a non-positive rate, a same-currency pair, and any
+/// effective date that is not a real zero-padded `YYYY-MM-DD` date,
+/// but the schema carries no CHECK on any of them, so a
+/// legacy/foreign writer can leave such rows behind. Returning one
+/// converts money wrongly: a zero/negative rate zeroes or inverts
+/// the amount, a USD->USD row at 2.0 doubles it where the identity
+/// rate belongs, and every ordering here is lexicographic on the
+/// stored date string, so a non-padded (`2026-8-1`), month-13, or
+/// garbage date sorts after the real current rate and shadows it as
+/// "latest" forever. Unusable stored rows therefore read as absent
+/// on every read path, falling back to the newest usable rate
+/// (twin of the modules-currency repository semantics). The
+/// same-currency comparison is case-insensitive so a legacy
+/// lowercase currency code cannot smuggle the pair past the filter.
+/// A padded impossible day (`2026-02-30`) still passes: it sorts
+/// between its real neighbours, so it can only take effect a day
+/// late, never shadow a newer rate.
+fn usable_stored_rate(alias: &str) -> String {
+    format!(
+        "{alias}rate_millionths > 0 \
+         AND upper({alias}from_currency) <> upper({alias}to_currency) \
+         AND {alias}effective_date ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$' \
+         AND substring({alias}effective_date from 6 for 2) BETWEEN '01' AND '12' \
+         AND substring({alias}effective_date from 9 for 2) BETWEEN '01' AND '31'"
+    )
+}
+
 /// Full rate history, ordered like the local repository (CUR-04):
 /// pair-major, newest effective date first WITHIN each pair.
+///
+/// Unusable stored rows (non-positive rate, same-currency pair,
+/// non-canonical effective date) are treated as absent on every
+/// read path in this module -- see `usable_stored_rate`.
 pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>, PgError> {
     let client = pool
         .get()
@@ -136,7 +169,9 @@ pub async fn list_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRateDto>,
         .query(
             &format!(
                 "SELECT {EXCHANGE_RATE_COLS} FROM exchange_rates
-                 ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC"
+                 WHERE {usable}
+                 ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC",
+                usable = usable_stored_rate("")
             ),
             &[],
         )
@@ -156,17 +191,21 @@ pub async fn list_latest_exchange_rates_pg(pool: &Pool) -> Result<Vec<ExchangeRa
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let rows = client
         .query(
-            "SELECT er.id, er.from_currency, er.to_currency, er.rate_millionths,
-                    er.source, er.effective_date, er.created_at
-             FROM exchange_rates er
-             WHERE er.id = (
-                 SELECT e2.id FROM exchange_rates e2
-                 WHERE e2.from_currency = er.from_currency
-                   AND e2.to_currency = er.to_currency
-                 ORDER BY e2.effective_date DESC, e2.created_at DESC
-                 LIMIT 1
-             )
-             ORDER BY er.from_currency, er.to_currency",
+            &format!(
+                "SELECT er.id, er.from_currency, er.to_currency, er.rate_millionths,
+                        er.source, er.effective_date, er.created_at
+                 FROM exchange_rates er
+                 WHERE er.id = (
+                     SELECT e2.id FROM exchange_rates e2
+                     WHERE e2.from_currency = er.from_currency
+                       AND e2.to_currency = er.to_currency
+                       AND {usable}
+                     ORDER BY e2.effective_date DESC, e2.created_at DESC
+                     LIMIT 1
+                 )
+                 ORDER BY er.from_currency, er.to_currency",
+                usable = usable_stored_rate("e2.")
+            ),
             &[],
         )
         .await
@@ -187,11 +226,14 @@ pub async fn get_latest_exchange_rate_pg(
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
     let row = client
         .query_opt(
-            "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
-             FROM exchange_rates
-             WHERE from_currency = $1 AND to_currency = $2
-             ORDER BY effective_date DESC, created_at DESC
-             LIMIT 1",
+            &format!(
+                "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
+                 FROM exchange_rates
+                 WHERE from_currency = $1 AND to_currency = $2 AND {usable}
+                 ORDER BY effective_date DESC, created_at DESC
+                 LIMIT 1",
+                usable = usable_stored_rate("")
+            ),
             &[&from_currency.to_string(), &to_currency.to_string()],
         )
         .await
@@ -278,3 +320,7 @@ pub async fn delete_exchange_rate_pg(pool: &Pool, id: &str) -> Result<(), PgErro
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "exchange_rates_tests.rs"]
+mod tests;

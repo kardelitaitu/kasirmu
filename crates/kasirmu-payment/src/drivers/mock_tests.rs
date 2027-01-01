@@ -205,3 +205,39 @@ async fn mock_unsupported_refuses_every_method() {
         Err(PaymentError::Unsupported(_))
     ));
 }
+
+/// The simulated timeout is one-shot on every method that checks it,
+/// mirroring `mock_decline_is_one_shot`: a retry after the timeout
+/// must be able to succeed, or tests built on this mock would mask
+/// exactly the recovery path they exist to exercise. The capture
+/// arm matters separately — capture checking the timeout at all
+/// was unpinned (mutation hunt 2027-01-01).
+#[tokio::test]
+async fn mock_timeout_is_one_shot() {
+    let p = MockPaymentProcessor::builder()
+        .simulate_timeout(true)
+        .build();
+    assert!(matches!(
+        p.authorize(&make_req()).await,
+        Err(PaymentError::Timeout(5000))
+    ));
+    assert!(p.authorize(&make_req()).await.unwrap().success);
+
+    let p = MockPaymentProcessor::builder()
+        .simulate_timeout(true)
+        .build();
+    assert!(matches!(
+        p.capture("txn_001").await,
+        Err(PaymentError::Timeout(5000))
+    ));
+    assert!(p.capture("txn_001").await.unwrap().success);
+
+    let p = MockPaymentProcessor::builder()
+        .simulate_timeout(true)
+        .build();
+    assert!(matches!(
+        p.sale(&make_req()).await,
+        Err(PaymentError::Timeout(5000))
+    ));
+    assert!(p.sale(&make_req()).await.unwrap().success);
+}

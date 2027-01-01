@@ -32,6 +32,29 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
         .with_context(|| format!("decoding {arm} row {row} of the import package"))
 }
 
+/// Refuse a repeated identity inside one import arm.
+///
+/// CLI-IMPORT-DUPLICATE-IDENTITY-01: an export reads each arm from a table
+/// whose identity is unique, so the same identity twice (with conflicting
+/// content) is a hand-edited or corrupt package. The upsert arms applied
+/// both rows in order -- the last row silently won while the summary counted
+/// both as written -- and a second conflicting sale was reported as merely
+/// already present. Which row was meant is unknowable, so the duplicate
+/// refuses by name and the `?` rolls the whole import transaction back,
+/// like a row that cannot be decoded.
+fn refuse_duplicate_identity(
+    seen: &mut std::collections::HashSet<String>,
+    arm: &'static str,
+    identity: &str,
+) -> Result<()> {
+    if seen.insert(identity.to_owned()) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "duplicate {arm} identity '{identity}' in the import package; each {arm} identity may appear once. Nothing was imported."
+    )
+}
+
 /// Require the target store to carry the schema the import writes into.
 ///
 /// The read lanes refuse a `--db` path they would have to create, but an
@@ -448,8 +471,12 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
             "INSERT INTO categories (id, name, colour) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET name = excluded.name, colour = excluded.colour",
         )?;
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_names = std::collections::HashSet::new();
         for (row, val) in payload.categories.into_iter().enumerate() {
             let cat: kasirmu_core::Category = decode_import_row(val, "categories", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "categories", &cat.id)?;
+            refuse_duplicate_identity(&mut seen_names, "categories", &cat.name)?;
             let colour = if cat.colour.is_empty() {
                 "#6366f1"
             } else {
@@ -529,8 +556,12 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                 rows.collect();
             collected?
         };
+        let mut seen_skus = std::collections::HashSet::new();
+        let mut seen_ids = std::collections::HashSet::new();
         for (row, val) in payload.products.into_iter().enumerate() {
             let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
+            refuse_duplicate_identity(&mut seen_skus, "products", &product.sku.to_string())?;
+            refuse_duplicate_identity(&mut seen_ids, "products", &product.id)?;
             // IMPORT-MONEY-SIGN-01 twin gap: the bridge import refuses a
             // negative product price/cost by name, but this arm wrote both
             // verbatim — price only stopped unnamed at the schema CHECK and
@@ -643,8 +674,10 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                 .unwrap_or_else(|_| "USD".to_owned()),
             None => "USD".to_owned(),
         };
+        let mut seen_ids = std::collections::HashSet::new();
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "customers", &cust.id)?;
             // IMPORT-CUSTOMER-BALANCE-SIGN-01 (bridge twin in
             // `refuse_negative`): the INSERT arm below
             // carries the package balance verbatim, and export reads
@@ -724,8 +757,10 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                 rows.collect();
             collected?
         };
+        let mut seen_ids = std::collections::HashSet::new();
         for (row, val) in sales.into_iter().enumerate() {
             let mut sale: kasirmu_core::Sale = decode_import_row(val, "sales", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "sales", &sale.id)?;
             if exists.exists(rusqlite::params![sale.id])? {
                 // The sales arm is probe-and-skip by design: an existing sale
                 // is never updated and no line is written. Count it as
@@ -855,8 +890,12 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
              VALUES (?1, ?2, 'global', 'all', 'all', ?3)
              ON CONFLICT(user_id) DO UPDATE SET role_id = excluded.role_id, updated_at = excluded.updated_at",
         )?;
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut seen_usernames = std::collections::HashSet::new();
         for (row, val) in users.into_iter().enumerate() {
             let user: kasirmu_core::User = decode_import_row(val, "users", row + 1)?;
+            refuse_duplicate_identity(&mut seen_ids, "users", &user.id)?;
+            refuse_duplicate_identity(&mut seen_usernames, "users", &user.username)?;
             // IMPORT-05: roles are not an exported arm, so a package role the
             // target lacks (an install-authored custom role) would otherwise
             // make `users.role_id` / `assignments.role_id` fail the foreign
@@ -931,9 +970,13 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                 "settings arm skipped aggregated: package carries more distinct portable settings keys than the table cap"
             );
         } else {
+            let mut seen_keys = std::collections::HashSet::new();
             for val in settings {
                 match settings_row(val) {
                     Some((key, value)) => {
+                        if is_portable_settings_key(key) {
+                            refuse_duplicate_identity(&mut seen_keys, "settings", key)?;
+                        }
                         let value = if is_portable_settings_key(key) {
                             match Settings::validated_value(key, value, "kasirpkg-import") {
                                 Ok(canonical) => canonical,

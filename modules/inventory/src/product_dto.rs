@@ -31,14 +31,50 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// read fails; a failed read must not degrade into empty
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
-/// code rather than relabelling the price, and a negative price
-/// or cost, or a non-finite/negative popularity score, rather
-/// than laundering any of them onto the wire (see
-/// `product_dto`).
+/// code rather than relabelling the price, and a negative or
+/// over-ceiling price or a negative or over-ceiling cost, a
+/// non-finite/negative popularity score, or an image slot
+/// outside 1..=5 / claimed twice, rather than laundering
+/// any of them onto the wire (see `product_dto`), and a list
+/// carrying two products under one id or one SKU rather than
+/// forwarding an ambiguous catalog identity.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
 ) -> Result<Vec<ProductDto>, CoreError> {
+    // Duplicate-identity guard, twin of the single-product door
+    // (`InventoryRepository::get_product` refuses two stored rows
+    // sharing one id): a restored/imported table rebuilt without
+    // the primary key / tenant-SKU uniqueness, or a
+    // caller-constructed list, can carry two sellable entries
+    // under one id at different prices, or one SKU under two ids.
+    // Forwarding both lets the operator pick the entry they see
+    // while checkout resolves identity to whichever row its own
+    // lookup finds first, so the charged price can differ from
+    // the displayed one. Refuse by field name before any tax
+    // read; distinct identities stay legitimate.
+    let mut seen_ids = std::collections::HashSet::with_capacity(products.len());
+    let mut seen_skus = std::collections::HashSet::with_capacity(products.len());
+    for pwd in &products {
+        if !seen_ids.insert(pwd.product.id.as_str()) {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "multiple products share id {}; refusing to forward an ambiguous catalog",
+                    pwd.product.id
+                ),
+            });
+        }
+        if !seen_skus.insert(pwd.product.sku.as_str()) {
+            return Err(CoreError::Validation {
+                field: "sku",
+                message: format!(
+                    "multiple products share SKU {}; refusing to forward an ambiguous catalog",
+                    pwd.product.sku.as_str()
+                ),
+            });
+        }
+    }
     let skus: Vec<String> = products
         .iter()
         .map(|pwd| pwd.product.sku.to_string())
@@ -61,8 +97,10 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency, a negative price/cost, or a
-/// non-finite/negative popularity score the same way.
+/// price currency, a negative or over-ceiling price, a
+/// negative or over-ceiling cost, a non-finite/negative
+/// popularity score, or an out-of-range /
+/// duplicate image slot the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -79,10 +117,13 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `price` or
-/// `cost_minor` when either is negative, naming
-/// `popularity_score` when it is non-finite or negative, and
-/// naming `currency` when the price currency bytes are not a valid currency code. The
+/// Refuses with [`CoreError::Validation`] naming `price` when it is
+/// negative or over the money ceiling, naming `cost_minor`
+/// when it is negative or over the money ceiling, naming
+/// `popularity_score` when it is non-finite or negative, naming
+/// `images` when an image slot is outside 1..=5 or claimed
+/// twice, and naming `currency` when the price currency bytes
+/// are not a valid currency code. The
 /// store read path parses currency fail-closed, so this shape
 /// arrives only through a caller-constructed
 /// `ProductWithDetails`; the previous `unwrap_or("USD")` silently
@@ -110,12 +151,46 @@ fn product_dto(
             ),
         });
     }
+    // Ceiling twin of the sign guard above: every write door
+    // refuses a price above `MAX_MINOR_UNITS` (MONEY-BOUNDS)
+    // because a crafted catalog price at i64::MAX poisons every
+    // later qty multiplication and report, but the column CHECK
+    // is only `price_minor >= 0`, so a restored/imported row (or
+    // a caller-constructed input) can still carry one. The
+    // boundary stays legitimate.
+    if pwd.product.price.minor_units > foundation::money::MAX_MINOR_UNITS {
+        return Err(CoreError::Validation {
+            field: "price",
+            message: format!(
+                "product price {} exceeds the maximum of {} minor units",
+                pwd.product.price.minor_units,
+                foundation::money::MAX_MINOR_UNITS
+            ),
+        });
+    }
     if pwd.product.cost_minor < 0 {
         return Err(CoreError::Validation {
             field: "cost_minor",
             message: format!(
                 "product cost must be non-negative, got {}",
                 pwd.product.cost_minor
+            ),
+        });
+    }
+    // Ceiling twin of the cost sign guard, mirroring the price
+    // ceiling above: no write door applies `MAX_MINOR_UNITS` to
+    // cost and the column has no CHECK, so a crafted/restored row
+    // (or a caller-constructed input) can carry a cost at
+    // i64::MAX. Checkout freezes cost into
+    // `sale_lines.cost_minor`, where COGS/margin
+    // `SUM(cost * qty)` overflows. The boundary stays legitimate.
+    if pwd.product.cost_minor > foundation::money::MAX_MINOR_UNITS {
+        return Err(CoreError::Validation {
+            field: "cost_minor",
+            message: format!(
+                "product cost {} exceeds the maximum of {} minor units",
+                pwd.product.cost_minor,
+                foundation::money::MAX_MINOR_UNITS
             ),
         });
     }
@@ -135,6 +210,30 @@ fn product_dto(
                 pwd.popularity_score
             ),
         });
+    }
+    // Image-slot guard, same fail-closed shape: slots are 1..=5
+    // by schema CHECK in both engines and by the write door, and
+    // the UI renders exactly those slots (1 primary, 2..=5
+    // alternatives), but a restored/imported table rebuilt
+    // without the CHECK, or a caller-constructed input, can carry
+    // slot 0/6 or two images claiming one slot. Forwarding an
+    // out-of-range slot makes the image silently invisible;
+    // forwarding a duplicate shadows whichever image the UI
+    // lookup does not pick first, so the catalog primary differs
+    // from the stored assignments. Boundary slots 1 and 5 stay
+    // legitimate.
+    let mut seen_slots = [false; 6];
+    for image in &pwd.images {
+        if !(1..=5).contains(&image.slot) || seen_slots[image.slot as usize] {
+            return Err(CoreError::Validation {
+                field: "images",
+                message: format!(
+                    "product image slots must be unique and within 1..=5, got slot {}",
+                    image.slot
+                ),
+            });
+        }
+        seen_slots[image.slot as usize] = true;
     }
     let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
         .ok()

@@ -475,7 +475,10 @@ async fn finish_snapshot_recovery(
         let conn = db_clone.blocking_lock();
         let store = Store::new(&conn);
         let imported = import_snapshot(&store, &snapshot)?;
-        store.set_sync_pull_state(crate::queue::recovery_anchor(anchor.as_deref()), None)?;
+        store.set_sync_pull_state(
+            crate::queue::recovery_anchor(anchor.as_deref()).as_deref(),
+            None,
+        )?;
         Ok::<usize, SyncError>(imported)
     })
     .await;
@@ -1210,8 +1213,10 @@ fn apply_pulled_page(
 /// previous anchor) moves the anchor BACKWARDS whenever a page arrives whose
 /// rows all predate it — a skewed stamp, a late delivery, or a page the
 /// server handed back from before the captured position — and every later
-/// cycle then re-fetches history from the older point. ISO-8601 timestamps are
-/// fixed-format, so lexicographic ordering equals chronological ordering.
+/// cycle then re-fetches history from the older point. The comparison is
+/// by instant, in canonical form (`queue::canonical_anchor_stamp`): the
+/// plausibility gate accepts offset and naive spellings, whose verbatim
+/// lexicographic order is not chronological.
 ///
 /// Shared with the PostgreSQL daemon (`pg_daemon::apply_pulled_page`) and
 /// computed the same way as `SyncEngine`'s pull loop (`lib.rs`), so all three
@@ -1223,16 +1228,17 @@ pub(crate) fn monotonic_anchor(prev: Option<&str>, page: &[OfflineQueueItem]) ->
     // `crate::queue::anchorable_created_at`).
     let page_max = page
         .iter()
-        .map(|i| i.created_at.as_str())
-        .filter(|stamp| crate::queue::anchorable_created_at(stamp))
+        .filter_map(|i| crate::queue::canonical_anchor_stamp(&i.created_at))
         .max();
     // A poisoned PREVIOUS anchor (durable from before the page-stamp
     // filter, or from a recovery that trusted the server) must not
     // win the max either: preserving it strands every real row
     // behind it forever. Dropping it lets the page stamp take over,
-    // or clears the anchor for a full re-pull the ledger absorbs.
-    let prev = prev.filter(|stamp| crate::queue::anchorable_created_at(stamp));
-    std::cmp::max(prev, page_max).map(str::to_owned)
+    // or clears the anchor for a full re-pull the ledger absorbs. A
+    // previous anchor in offset/naive spelling is canonicalised, so
+    // it stops stranding rows even before a newer page stamp lands.
+    let prev = prev.and_then(crate::queue::canonical_anchor_stamp);
+    std::cmp::max(prev, page_max)
 }
 
 #[cfg(test)]

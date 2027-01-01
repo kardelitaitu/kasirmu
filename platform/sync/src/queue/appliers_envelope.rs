@@ -240,6 +240,24 @@ fn write_canonical_json(value: &Value, out: &mut String) {
     }
 }
 
+/// The dedup identity of one enqueue payload: the canonical form
+/// above, or `None` for a payload that is not a JSON object (the
+/// only shape an enqueue door accepts, so a legacy row in any other
+/// shape cannot be the same effect). The enqueue dedup fallback in
+/// `queue.rs` compares identities through here because the core
+/// door's canonicalisation sorts keys but writes numbers verbatim —
+/// `10` and `10.0` stay distinct bytes there, so comparing those
+/// bytes let a respelled legacy row queue the same effect twice.
+pub(super) fn canonical_payload_identity(payload: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    let mut identity = String::with_capacity(payload.len());
+    write_canonical_json(&value, &mut identity);
+    Some(identity)
+}
+
 /// One canonical spelling per numeric VALUE: integers verbatim (every
 /// legitimate producer emits i64 quantities, so existing keys are
 /// byte-identical), integral floats folded to the integer they equal

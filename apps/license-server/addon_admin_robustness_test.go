@@ -198,6 +198,8 @@ func TestAddonAdmin_UnknownOrNullFieldRefusesInsteadOfMutating(t *testing.T) {
 		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":"advanced_analytics"} garbage`, "invalid JSON body"},
 		{http.MethodPost, "[]", `null`, "invalid JSON body"},
 		{http.MethodPost, "[]", ``, "invalid JSON body"},
+		{http.MethodPost, "[]", `{"license_key":%q,"addon_id":"advanced_analytics","addon_id":"priority_support"}`, "duplicate field addon_id"},
+		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":"priority_support","addon_id":"advanced_analytics"}`, "duplicate field addon_id"},
 		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":"advanced_analytics","duration_months":12}`, "duration_months"},
 		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"Addon_Id":"advanced_analytics"}`, "Addon_Id"},
 		{http.MethodDelete, `["advanced_analytics"]`, `{"license_key":%q,"addon_id":null}`, "addon_id must not be null"},

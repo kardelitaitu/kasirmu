@@ -305,6 +305,31 @@ fn admin_key_compare_rejects_missing_header_when_configured() {
     assert!(!admin_key_authorised(&headers, Some("sekret")));
 }
 
+/// The admin factor is a credential header like `Authorization`:
+/// a repeated `X-Admin-Key` must refuse rather than first-wins,
+/// so no intermediary reading a different value can disagree with
+/// this door about which key was presented.
+#[test]
+fn admin_key_compare_rejects_duplicate_header() {
+    for values in [
+        ["sekret", "wrong"],
+        ["wrong", "sekret"],
+        ["sekret", "sekret"],
+    ] {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(
+                header::HeaderName::from_static(ADMIN_KEY_HEADER),
+                value.parse().unwrap(),
+            );
+        }
+        assert!(
+            !admin_key_authorised(&headers, Some("sekret")),
+            "duplicate X-Admin-Key {values:?} must refuse"
+        );
+    }
+}
+
 // ── Read-tier mint authz (spec 0047 F2) ─────────────────────────────
 
 #[tokio::test]

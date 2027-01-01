@@ -52,17 +52,55 @@ fn sale_status_rank(status: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The instant a `created_at` stamp names, in the producer shapes
+/// the ingest gate accepts (`refuse_implausible_created_at` in
+/// `queue/appliers_validation.rs`): RFC 3339 with any offset or
+/// fractional precision, or the legacy SQLite space-separated
+/// naive form read as UTC. `None` is a shape no legitimate
+/// producer emits — garbage, a bare date, a zone-less `T` form.
+fn created_at_instant(created_at: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let trimmed = created_at.trim();
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(parsed.with_timezone(&chrono::Utc));
+    }
+    ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"]
+        .iter()
+        .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(trimmed, fmt).ok())
+        .map(|parsed| parsed.and_utc())
+}
+
+/// Whether the local stamp is strictly later than the remote one,
+/// by instant — never by spelling. The gate admits offset and
+/// naive spellings whose text order is not chronological (the
+/// anchor twin, `queue::canonical_anchor_stamp`): comparing the
+/// strings let a `12:00+07:00` write (05:00Z) beat a real 10:00Z
+/// write, so the stale side won and the newer local row was
+/// marked resolved behind it. A stamp naming no instant never
+/// beats a real one, whichever side carries it; equal instants
+/// and two unnameable stamps are ties, which the callers resolve
+/// remote-authoritative. Far-future stamps still win here —
+/// bounding clock skew is the ingest gate's policy, not the
+/// resolver's.
+fn local_created_at_wins(local: &str, remote: &str) -> bool {
+    match (created_at_instant(local), created_at_instant(remote)) {
+        (Some(local), Some(remote)) => local > remote,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 // ── Legacy resolver (unchanged) ──────────────────────────────────────
 
 /// Resolve a conflict using Last-Write-Wins (LWW) by `created_at`.
 ///
-/// Compares the `created_at` timestamps of the local and remote items.
-/// The item with the later timestamp wins. If timestamps are equal, the
-/// remote item wins (server-authoritative).
+/// Compares the `created_at` timestamps of the local and remote items
+/// by the instant each names, whatever offset or producer spelling
+/// carries it. The item with the later instant wins. If the instants
+/// are equal, the remote item wins (server-authoritative).
 ///
 /// This is the **fallback** resolver for unknown action types (ADR-21 §1).
 pub fn resolve_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> ResolvedItem {
-    let winner = if local.created_at > remote.created_at {
+    let winner = if local_created_at_wins(&local.created_at, &remote.created_at) {
         local.clone()
     } else {
         // Remote wins on tie (server-authoritative).
@@ -99,8 +137,9 @@ pub fn resolve_version_lww(local: &OfflineQueueItem, remote: &OfflineQueueItem) 
         (Some(_), None) => local.clone(),     // local has version, remote doesn't
         (None, Some(_)) => remote.clone(),    // remote has version, local doesn't
         (None, None) => {
-            // Neither has version — fall back to created_at LWW
-            if local.created_at > remote.created_at {
+            // Neither has version — fall back to created_at LWW,
+            // by instant like the bare resolver.
+            if local_created_at_wins(&local.created_at, &remote.created_at) {
                 local.clone()
             } else {
                 remote.clone()

@@ -52,6 +52,8 @@ func TestAdminUpdateTenant_MisspelledOrNullFieldRefusesInsteadOfEditing(t *testi
 		{`{"email":123,"phone":"+62 999-9999"}`, "email"},
 		{`{"phone":"+62 999-9999"} {"email":"renamed%d@test.com"}`, "invalid JSON body"},
 		{`{"phone":"+62 999-9999"} garbage`, "invalid JSON body"},
+		{`{"email":"renamed%d@test.com","email":"dup-second@test.com"}`, "duplicate field email"},
+		{`{"phone":"+62 999-9999","phone":"+62 888-8888"}`, "duplicate field phone"},
 		{`null`, "invalid JSON body"},
 		{``, "invalid JSON body"},
 		{`[]`, "invalid JSON body"},

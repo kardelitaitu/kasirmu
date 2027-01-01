@@ -245,6 +245,49 @@ fn queue_enqueue_dedup_cross_terminal_scenario() {
 }
 
 #[test]
+fn queue_enqueue_dedup_collapses_respelled_legacy_row() {
+    // A pending row stored before payload canonicalisation (or written
+    // by a relay that re-serialises through a float-typed layer) can
+    // carry the same effect respelled: keys reordered and an integral
+    // quantity as `10.0`. The semantic fallback exists for exactly
+    // such rows, so a retry rebuilt with the integer spelling is the
+    // same effect and must not queue a second copy — two pending
+    // copies push the stock adjustment twice. A genuinely different
+    // quantity is a different effect and still queues.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let first = queue
+        .enqueue(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":10}"#)
+        .unwrap();
+    store_conn
+        .execute(
+            "UPDATE offline_queue SET payload = ?1 WHERE id = ?2",
+            rusqlite::params![r#"{"delta":10.0,"sku":"COFFEE"}"#, first.id],
+        )
+        .unwrap();
+
+    let retry = queue
+        .enqueue_dedup(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":10}"#)
+        .unwrap();
+    assert!(
+        retry.is_none(),
+        "respelled legacy row is the same effect; duplicate must be skipped"
+    );
+    assert_eq!(queue.pending_count(&store).unwrap(), 1);
+
+    let different = queue
+        .enqueue_dedup(&store, "stock.adjusted", r#"{"sku":"COFFEE","delta":11}"#)
+        .unwrap();
+    assert!(
+        different.is_some(),
+        "a different quantity is a different effect and must queue"
+    );
+    assert_eq!(queue.pending_count(&store).unwrap(), 2);
+}
+
+#[test]
 fn queue_enqueue_dedup_allows_after_mark_synced() {
     // After an item is synced, a new enqueue with the same payload
     // should not be deduped (only checks Pending items).
@@ -4944,6 +4987,125 @@ fn mark_synced_batch_empty_is_a_noop() {
     let pending = queue.list_pending(&store).unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].id, item.id);
+}
+
+/// Push-outcome application must converge regardless of the order two
+/// cycles' verdicts land in. A genuine rejection landing after an
+/// acceptance is absorbed (the synced row stands); the reverse order
+/// must converge too — an acceptance (or duplicate-id replay, which
+/// routes to the same mark) landing after a rejection proves the
+/// server holds the item, so leaving the row `failed` strands a
+/// landed mutation behind a terminal marker with no requeue path,
+/// purely because of which cycle applied first.
+#[test]
+fn mark_synced_and_mark_failed_converge_in_either_order() {
+    for synced_first in [true, false] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        let item = queue.enqueue(&store, "test", "{}").unwrap();
+        if synced_first {
+            queue.mark_synced(&store, &item.id).unwrap();
+            queue
+                .mark_failed(&store, &item.id, "stale rejection")
+                .unwrap();
+        } else {
+            queue
+                .mark_failed(&store, &item.id, "genuine rejection")
+                .unwrap();
+            queue.mark_synced(&store, &item.id).unwrap();
+        }
+        let all = queue.list_all(&store).unwrap();
+        assert_eq!(
+            all[0].status,
+            OfflineQueueStatus::Synced,
+            "synced_first={synced_first}: a server-held row must end synced"
+        );
+        assert!(all[0].synced_at.is_some(), "synced_first={synced_first}");
+    }
+}
+
+/// The batch door the outcome appliers actually call carries the same
+/// convergence: a batch mixing pending, failed and already-synced
+/// rows lands every row synced, and an unknown id still errors
+/// without half-applying the batch.
+#[test]
+fn mark_synced_batch_converges_mixed_states_and_rolls_back_unknown() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let pending = queue.enqueue(&store, "test", "{}").unwrap();
+    let failed = queue.enqueue(&store, "test", "{}").unwrap();
+    queue
+        .mark_failed(&store, &failed.id, "genuine rejection")
+        .unwrap();
+    let synced = queue.enqueue(&store, "test", "{}").unwrap();
+    queue.mark_synced(&store, &synced.id).unwrap();
+
+    queue
+        .mark_synced_batch(
+            &store,
+            &[pending.id.clone(), failed.id.clone(), synced.id.clone()],
+        )
+        .unwrap();
+    let all = queue.list_all(&store).unwrap();
+    assert!(
+        all.iter()
+            .all(|item| item.status == OfflineQueueStatus::Synced),
+        "every row in the batch must converge to synced: {all:?}"
+    );
+
+    let late = queue.enqueue(&store, "test", "{}").unwrap();
+    let err = queue
+        .mark_synced_batch(&store, &[late.id.clone(), "no-such-id".to_string()])
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::NotFound { .. }),
+        "unknown id keeps the core door's NotFound contract: {err:?}"
+    );
+    let all = queue.list_all(&store).unwrap();
+    let late_row = all.iter().find(|item| item.id == late.id).unwrap();
+    assert_eq!(
+        late_row.status,
+        OfflineQueueStatus::Pending,
+        "a batch that errors must not half-apply"
+    );
+}
+
+/// A conflict resolution is the third server-held verdict: landing
+/// after a genuine rejection it must still mark the local row
+/// resolved/synced, exactly as a rejection landing after the
+/// resolution is absorbed. Otherwise the winner applies while the
+/// local row stays terminally `failed` behind it.
+#[test]
+fn apply_resolution_after_mark_failed_converges_to_synced() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue.enqueue(&store, "test", "{}").unwrap();
+    queue
+        .mark_failed(&store, &local.id, "genuine rejection")
+        .unwrap();
+
+    let resolved = ResolvedItem {
+        local: Some(local.clone()),
+        remote: None,
+        winner: local.clone(),
+    };
+    queue.apply_resolution(&store, &resolved).unwrap();
+
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        all[0].status,
+        OfflineQueueStatus::Synced,
+        "a resolution landing after a rejection must converge to synced"
+    );
+    assert_eq!(
+        all[0].last_error.as_deref(),
+        Some("resolved: conflict (local won)"),
+        "the resolution marker replaces the stale rejection"
+    );
 }
 
 /// A product.created payload with an unparseable currency refuses and

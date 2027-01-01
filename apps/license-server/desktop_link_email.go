@@ -23,7 +23,6 @@ package main
 //     inbox control lives where the email flow already keeps it: `tenants.email_verified`.
 
 import (
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
@@ -42,7 +41,7 @@ func handleDesktopLinkEmailRequest(app core.App) func(e *core.RequestEvent) erro
 			MachineID string `json:"machine_id"`
 			Email     string `json:"email"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "machine_id", "email") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		tenant, ok := authenticateDevice(app, e, req.MachineID)
@@ -96,7 +95,7 @@ func handleDesktopLinkEmailConsume(app core.App) func(e *core.RequestEvent) erro
 			MachineID string `json:"machine_id"`
 			Code      string `json:"code"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "machine_id", "code") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		tenant, ok := authenticateDevice(app, e, req.MachineID)

@@ -921,6 +921,30 @@ pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 /// allocates the whole file before the VM sees a byte.
 pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
 
+/// Cap on a plugin-raised error message retained in
+/// [`LuaError::Script`], enforced where an `mlua` error crosses
+/// into Rust. The error string is plugin-controlled: the bridge
+/// already caps retained callback errors at 4 KiB and
+/// `validate_order` lists at 64 KiB, but the load/hook doors
+/// copied the whole message (up to the 10 MiB VM cap), so one
+/// buggy or hostile plugin made every load/checkout allocate,
+/// log, and surface a multi-MiB string. 4 KiB matches the
+/// bridge's per-error budget; the truncation is marked, and the
+/// cut lands on a char boundary.
+const MAX_SCRIPT_ERROR_BYTES: usize = 4096;
+
+fn script_error(error: mlua::Error) -> LuaError {
+    let message = error.to_string();
+    if message.len() <= MAX_SCRIPT_ERROR_BYTES {
+        return LuaError::Script(message);
+    }
+    let mut end = MAX_SCRIPT_ERROR_BYTES;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    LuaError::Script(format!("{}... [truncated]", &message[..end]))
+}
+
 /// A line item passed into Lua business-rule hooks.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CartLineData {
@@ -1224,10 +1248,7 @@ impl LuaRuntime {
         let globals = self.lua.globals();
         let sandbox_code = wrap_sandbox(code);
         run_atomic(&globals, || {
-            self.lua
-                .load(&sandbox_code)
-                .exec()
-                .map_err(|e| LuaError::Script(e.to_string()))
+            self.lua.load(&sandbox_code).exec().map_err(script_error)
         })
     }
 
@@ -1263,12 +1284,11 @@ impl LuaRuntime {
     /// [`load_str`]: LuaRuntime::load_str
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
         let _guard = self.load_guard();
-        env.set("_G", env.clone())
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+        env.set("_G", env.clone()).map_err(script_error)?;
         if let Some(env_mt) = env.metatable() {
             env_mt
                 .set("__metatable", "protected")
-                .map_err(|e| LuaError::Script(e.to_string()))?;
+                .map_err(script_error)?;
         }
         let sandbox_code = wrap_sandbox(code);
         run_atomic(env, || {
@@ -1276,7 +1296,7 @@ impl LuaRuntime {
                 .load(&sandbox_code)
                 .set_environment(env.clone())
                 .exec()
-                .map_err(|e| LuaError::Script(e.to_string()))
+                .map_err(script_error)
         })
     }
 
@@ -1351,9 +1371,7 @@ impl LuaRuntime {
             }
         };
         let table = build_lines_table(&self.lua, lines)?;
-        let result: mlua::Value = hook
-            .call(table)
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+        let result: mlua::Value = hook.call(table).map_err(script_error)?;
         Ok(parse_discount_result(result))
     }
 
@@ -1374,9 +1392,7 @@ impl LuaRuntime {
             Err(_) => return Ok(None),
         };
         let table = build_lines_table(&self.lua, lines)?;
-        let result: mlua::Value = hook
-            .call(table)
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+        let result: mlua::Value = hook.call(table).map_err(script_error)?;
         Ok(parse_discount_result(result))
     }
 
@@ -1402,7 +1418,7 @@ impl LuaRuntime {
         // silently. Realistic minor-unit values are exact in f64 (below 2^53).
         let result: mlua::Value = hook
             .call((sku, qty as f64, unit_price_minor as f64, currency))
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+            .map_err(script_error)?;
         Ok(parse_tax_override(result))
     }
 
@@ -1428,7 +1444,7 @@ impl LuaRuntime {
         // silently. Realistic minor-unit values are exact in f64 (below 2^53).
         let result: mlua::Value = hook
             .call((sku, qty as f64, unit_price_minor as f64, currency))
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+            .map_err(script_error)?;
         Ok(parse_tax_override(result))
     }
 
@@ -1447,7 +1463,7 @@ impl LuaRuntime {
         let table = build_lines_table(&self.lua, lines)?;
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+            .map_err(script_error)?;
         parse_validation_errors(result)
     }
 
@@ -1469,7 +1485,7 @@ impl LuaRuntime {
         let table = build_lines_table(&self.lua, lines)?;
         let result: mlua::Value = hook
             .call((table, total_minor as f64, currency))
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+            .map_err(script_error)?;
         parse_validation_errors(result)
     }
 }
@@ -1495,7 +1511,7 @@ fn validation_hook(value: mlua::Result<mlua::Value>) -> Result<Option<mlua::Func
             "validate_order must be a function, got {}",
             other.type_name()
         ))),
-        Err(e) => Err(LuaError::Script(e.to_string())),
+        Err(e) => Err(script_error(e)),
     }
 }
 
@@ -1536,8 +1552,7 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
             for pair in tbl.pairs() {
                 // Strict: typed String read coerces 42 to "42"; a
                 // non-string entry is a plugin bug, fail closed.
-                let (_, val): (mlua::Value, mlua::Value) =
-                    pair.map_err(|e| LuaError::Script(e.to_string()))?;
+                let (_, val): (mlua::Value, mlua::Value) = pair.map_err(script_error)?;
                 match val {
                     mlua::Value::String(s) => {
                         if errors.len() >= MAX_VALIDATION_ERRORS {
@@ -1545,7 +1560,7 @@ fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
                                 "validate_order returned too many errors (max {MAX_VALIDATION_ERRORS})"
                             )));
                         }
-                        let text = s.to_str().map_err(|e| LuaError::Script(e.to_string()))?;
+                        let text = s.to_str().map_err(script_error)?;
                         total_bytes += text.len();
                         if total_bytes > MAX_VALIDATION_ERROR_BYTES {
                             return Err(LuaError::Script(format!(
@@ -1678,11 +1693,12 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // `compute_line_tax` divides by `10_000` when exclusive but by
             // `10_000 + rate_bps` when inclusive (`db/sales.rs:953-972`), so a
             // hook that omitted the key priced every line differently, and the
-            // exclusive branch also accumulated it into `exclusive_tax`, which is
-            // added to the sale total (`db/sales_tax.rs:228-237`).
+            // exclusive branch also accumulated it into `exclusive_tax`
+            // (`db/sales_tax.rs:244-253`), which is added to the sale total
+            // (`db/sales_tax.rs:370-377`).
             //
             // The documented shape is `{rate_bps, is_inclusive}` or `nil`
-            // (`lib.rs:118`, `docs/guides/developer/plugin-guide.md:248`,
+            // (`lib.rs:152`, `docs/guides/developer/plugin-guide.md:252`,
             // `crates/kasirmu-lua/README.md:16`), with `nil` as the way to return nothing, so `None`
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
@@ -1747,30 +1763,22 @@ fn read_script_file(path: &Path) -> Result<String, LuaError> {
 
 /// Build an mlua table from CartLineData.
 fn build_lines_table(lua: &mlua::Lua, lines: &[CartLineData]) -> Result<mlua::Table, LuaError> {
-    let table = lua
-        .create_table()
-        .map_err(|e| LuaError::Script(e.to_string()))?;
+    let table = lua.create_table().map_err(script_error)?;
     for (i, line) in lines.iter().enumerate() {
-        let row = lua
-            .create_table()
-            .map_err(|e| LuaError::Script(e.to_string()))?;
-        row.set("sku", line.sku.as_str())
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+        let row = lua.create_table().map_err(script_error)?;
+        row.set("sku", line.sku.as_str()).map_err(script_error)?;
         // MONEY-05: hand qty / money values to the VM as Lua *floats*.
         // Plugin arithmetic such as `qty * unit_price_minor` otherwise runs as
         // Lua 5.4 integer math, which wraps silently on overflow (confirmed by
         // apply_discount_with_overflow_scale_qty_runs_cleanly). Realistic
         // minor-unit values are exact in f64 (below 2^53), so this removes the
         // wrap class without changing normal plugin behavior.
-        row.set("qty", line.qty as f64)
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+        row.set("qty", line.qty as f64).map_err(script_error)?;
         row.set("unit_price_minor", line.unit_price_minor as f64)
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+            .map_err(script_error)?;
         row.set("currency", line.currency.as_str())
-            .map_err(|e| LuaError::Script(e.to_string()))?;
-        table
-            .set(i + 1, row)
-            .map_err(|e| LuaError::Script(e.to_string()))?;
+            .map_err(script_error)?;
+        table.set(i + 1, row).map_err(script_error)?;
     }
     Ok(table)
 }
@@ -1798,7 +1806,7 @@ fn snapshot_top_level(table: &mlua::Table) -> Result<TopLevelSnapshot, LuaError>
             entries.push((key, value));
             Ok(())
         })
-        .map_err(|e| LuaError::Script(e.to_string()))?;
+        .map_err(script_error)?;
     Ok(TopLevelSnapshot {
         entries,
         metatable: table.metatable(),

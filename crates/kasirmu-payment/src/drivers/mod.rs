@@ -26,6 +26,34 @@ pub mod stripe;
 #[cfg(feature = "paddle")]
 pub mod paddle;
 
+/// Encode a gateway transaction/order id as ONE URL path segment.
+///
+/// Every driver interpolates the caller-supplied id into its request
+/// path (`/payment_intents/{id}/cancel` and twins). Interpolated raw,
+/// an id carrying `/capture?x=` re-aims the credentialed request at a
+/// different endpoint of a different transaction — `void` POSTing to
+/// the capture endpoint, the `/cancel` suffix demoted to a query
+/// value — and `#` truncates the suffix the same way. Percent-encoding
+/// keeps the id naming exactly one transaction: clean gateway ids
+/// (Stripe `pi_…`, Square ids, Midtrans order ids) are unreserved
+/// characters and pass through byte-identical, so no legitimate id
+/// changes shape. A blank id refuses locally instead of addressing
+/// the collection endpoint (`GET /payment_intents/`), and the dot
+/// segments `.`/`..` are encoded too, since the unreserved set
+/// leaves `.` bare and a bare `..` segment is path traversal the
+/// URL parser normalises away before the request leaves.
+pub(crate) fn gateway_id_segment(id: &str) -> Result<String, crate::error::PaymentError> {
+    if foundation::identity::trimmed_identity_ref(Some(id)).is_none() {
+        return Err(crate::error::PaymentError::InvalidResponse(
+            "gateway transaction id is blank; refusing to address the collection endpoint".into(),
+        ));
+    }
+    if id == "." || id == ".." {
+        return Ok(id.replace('.', "%2E"));
+    }
+    Ok(foundation::sync_dto::encode_path_segment(id))
+}
+
 /// Build the hardened HTTP client every live gateway driver sends
 /// through, or `None` when the builder itself fails.
 ///
@@ -134,6 +162,105 @@ mod tests {
             assert!(
                 !src.contains("reqwest::Client::new()"),
                 "{name} must not fall back to a plain Client::new()"
+            );
+        }
+    }
+
+    #[test]
+    fn gateway_id_segment_is_always_one_segment() {
+        // Deterministic generated ids over an alphabet carrying every
+        // path-significant character: whatever the id, the encoded
+        // form must stay one segment (no `/`, `?`, `#`, whitespace or
+        // control), must not be a dot segment the URL parser would
+        // normalise away, and must percent-decode back to the exact
+        // id — encoding names the same transaction, never another.
+        fn decode(segment: &str) -> String {
+            let bytes = segment.as_bytes();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'%' {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
+                    out.push(u8::from_str_radix(hex, 16).unwrap());
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            String::from_utf8(out).unwrap()
+        }
+        let alphabet: &[u8] = b"ab09-._~/?#%\\ \t:@!$&'()*+,;=[]";
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..2000 {
+            let len = (next() % 24 + 1) as usize;
+            let id: String = (0..len)
+                .map(|_| alphabet[(next() as usize) % alphabet.len()] as char)
+                .collect();
+            if id.trim().is_empty() {
+                assert!(gateway_id_segment(&id).is_err(), "case {case}: {id:?}");
+                continue;
+            }
+            let segment = gateway_id_segment(&id).unwrap();
+            assert!(
+                !segment.is_empty() && segment != "." && segment != "..",
+                "case {case}: {id:?} -> {segment:?}"
+            );
+            assert!(
+                segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric()
+                        || matches!(b, b'-' | b'.' | b'_' | b'~' | b'%')),
+                "case {case}: {id:?} -> {segment:?} escapes its segment"
+            );
+            assert_eq!(decode(&segment), id, "case {case}");
+        }
+        // Clean gateway ids pass through byte-identical.
+        for clean in ["pi_3N8xYz", "sq_payment-001", "QRIS-sale_001", "a.b~c"] {
+            assert_eq!(gateway_id_segment(clean).unwrap(), clean);
+        }
+        // Dot segments and blanks: encoded or refused, never raw.
+        assert_eq!(gateway_id_segment(".").unwrap(), "%2E");
+        assert_eq!(gateway_id_segment("..").unwrap(), "%2E%2E");
+        for blank in ["", " ", "\t\n"] {
+            assert!(
+                matches!(
+                    gateway_id_segment(blank),
+                    Err(crate::error::PaymentError::InvalidResponse(_))
+                ),
+                "{blank:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_driver_id_interpolation_goes_through_the_segment_encoder() {
+        // Census pin: capture/void/refund/receipt (and QRIS status
+        // polling) interpolate the id into a credentialed request
+        // path in all three live drivers. A raw `/{transaction_id}`
+        // or `/{order_id}` format reappearing in any driver is the
+        // void-becomes-capture hole reopening on that surface, so
+        // each file must route exactly its four id sites through
+        // `gateway_id_segment` (plus its import).
+        for (name, src) in [
+            ("stripe.rs", include_str!("stripe.rs")),
+            ("square.rs", include_str!("square.rs")),
+            ("qris.rs", include_str!("qris.rs")),
+        ] {
+            assert!(
+                !src.contains("/{transaction_id}") && !src.contains("/{order_id}"),
+                "{name} interpolates a raw id into a request path"
+            );
+            assert_eq!(
+                src.matches("gateway_id_segment(").count(),
+                4,
+                "{name} must encode all four id path sites"
             );
         }
     }

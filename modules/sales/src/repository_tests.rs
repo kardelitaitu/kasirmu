@@ -120,8 +120,10 @@ fn create_sale_persists_tax_and_breakdown_fields() {
     };
     sale.tax_total.minor_units = 35;
     sale.lines[0].tax_rate_id = Some("rate-1".to_string());
-    sale.lines[0].tax_breakdown_json =
-        Some("[{\"rate_id\":\"rate-1\",\"rate_bps\":1000}]".to_string());
+    sale.lines[0].tax_breakdown_json = Some(
+        "[{\"rate_id\":\"rate-1\",\"rate_bps\":1000,\"is_inclusive\":false,\"tax_minor\":35}]"
+            .to_string(),
+    );
     sale.lines[0].serial_number = Some("SN-123".to_string());
     sale.lines[0].course = Some("main".to_string());
     sale.lines[0].modifiers_json = Some("[{\"name\":\"Temp\",\"choice\":\"Hot\"}]".to_string());
@@ -138,7 +140,9 @@ fn create_sale_persists_tax_and_breakdown_fields() {
     assert_eq!(fetched.lines[0].tax_rate_id.as_deref(), Some("rate-1"));
     assert_eq!(
         fetched.lines[0].tax_breakdown_json.as_deref(),
-        Some("[{\"rate_id\":\"rate-1\",\"rate_bps\":1000}]")
+        Some(
+            "[{\"rate_id\":\"rate-1\",\"rate_bps\":1000,\"is_inclusive\":false,\"tax_minor\":35}]"
+        )
     );
     assert_eq!(fetched.lines[0].serial_number.as_deref(), Some("SN-123"));
     assert_eq!(fetched.lines[0].course.as_deref(), Some("main"));
@@ -1582,5 +1586,205 @@ fn create_sale_tx_refuses_total_above_its_explainable_parts() {
         assert_eq!(fetched.tax_total.minor_units, 85);
         assert_eq!(fetched.tip_minor, 33);
         assert_eq!(fetched.service_charge_minor, 44);
+    }
+}
+
+/// Tax-allocation invariant: when a line carries a per-rate
+/// `tax_breakdown_json`, its rows are the audit trail for the line
+/// tax — the core producer stamps one row per rate and sets
+/// `tax_amount` to their sum (empty breakdown stamps `None`).
+/// This door enforced subtotal/tax header sums but persisted the
+/// breakdown verbatim, so a breakdown summing to a different tax
+/// (or malformed, or with a negative compensating row) stored an
+/// audit trail that contradicts the tax it claims to allocate:
+/// per-rate tax reporting then disagrees with the header tax the
+/// customer was charged. A present breakdown must allocate the
+/// line tax exactly; `None` stays the legacy no-breakdown shape.
+#[test]
+fn create_sale_tx_refuses_tax_breakdown_that_does_not_allocate_line_tax() {
+    let taxed = |sale: &mut Sale, breakdown: Option<&str>| {
+        sale.lines[0].tax_amount.minor_units = 35;
+        sale.tax_total.minor_units = 35;
+        sale.lines[0].tax_breakdown_json = breakdown.map(str::to_string);
+    };
+    for (label, breakdown) in [
+        (
+            "sum below line tax",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":30}]",
+        ),
+        (
+            "sum above line tax",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":36}]",
+        ),
+        (
+            "negative compensating row",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":50},{\"rate_id\":\"r2\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":-15}]",
+        ),
+        (
+            "missing tax_minor",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false}]",
+        ),
+        (
+            "fractional tax_minor",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35.5}]",
+        ),
+        ("empty breakdown under taxed line", "[]"),
+        ("non-array breakdown", "{\"tax_minor\":35}"),
+        ("malformed breakdown", "not json"),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        taxed(&mut sale, Some(breakdown));
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a breakdown that does not allocate the line tax must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "tax_breakdown_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `tax_breakdown_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // An untaxed line must not launder a malformed breakdown either:
+    // defaulting an unparseable breakdown to zero rows would sum to
+    // the zero line tax and persist the garbage verbatim.
+    for (label, breakdown) in [
+        ("malformed under untaxed line", "not json"),
+        ("non-array under untaxed line", "{\"tax_minor\":0}"),
+        (
+            "missing tax_minor under untaxed line",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false}]",
+        ),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].tax_breakdown_json = Some(breakdown.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a malformed breakdown must be refused even at zero tax");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "tax_breakdown_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `tax_breakdown_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+    }
+
+    // Controls: rows summing exactly to the line tax persist, and
+    // the legacy no-breakdown taxed line stays legitimate.
+    for breakdown in [
+        Some(
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":20},{\"rate_id\":null,\"rate_bps\":300,\"is_inclusive\":true,\"tax_minor\":15}]",
+        ),
+        None,
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        taxed(&mut sale, breakdown);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("breakdown {breakdown:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.lines[0].tax_amount.minor_units, 35);
+        assert_eq!(fetched.lines[0].tax_breakdown_json.as_deref(), breakdown);
+    }
+}
+
+/// Modifier-blob invariant: a present, non-empty `modifiers_json`
+/// must decode as the modifier list the KDS fanout reads
+/// (`Vec<KdsModifier>`). That consumer refuses an unreadable blob
+/// outright -- a plain ticket would silently drop the customer's
+/// choices -- but it runs after the sale is persisted, so a blob
+/// this door stores verbatim turns a completed, paid sale into a
+/// kitchen ticket that can never be created. Refuse at write time,
+/// with the consumer's own decode as the standard: `None` and the
+/// empty string stay the legacy no-modifiers shapes.
+#[test]
+fn create_sale_tx_refuses_modifiers_json_the_kds_fanout_cannot_read() {
+    for (label, modifiers) in [
+        ("malformed", "not json"),
+        ("whitespace only", "   "),
+        ("non-array", "{\"name\":\"Temp\",\"choice\":\"Hot\"}"),
+        ("missing choice", "[{\"name\":\"Temp\"}]"),
+        ("missing name", "[{\"choice\":\"Hot\"}]"),
+        ("non-string name", "[{\"name\":7,\"choice\":\"Hot\"}]"),
+        (
+            "fractional price_minor",
+            "[{\"name\":\"Add-ons\",\"choice\":\"Extra Cheese\",\"price_minor\":1.5}]",
+        ),
+        (
+            "string price_minor",
+            "[{\"name\":\"Add-ons\",\"choice\":\"Extra Cheese\",\"price_minor\":\"100\"}]",
+        ),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].modifiers_json = Some(modifiers.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("modifiers the KDS fanout cannot read must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "modifiers_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `modifiers_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: the legacy no-modifiers shapes and readable modifier
+    // lists (price_minor present or defaulted) persist verbatim.
+    for modifiers in [
+        None,
+        Some(""),
+        Some("[]"),
+        Some("[{\"name\":\"Temp\",\"choice\":\"Hot\"}]"),
+        Some("[{\"name\":\"Add-ons\",\"choice\":\"Extra Cheese\",\"price_minor\":250}]"),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].modifiers_json = modifiers.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("modifiers {modifiers:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fetched.lines[0].modifiers_json.as_deref(),
+            modifiers,
+            "modifiers must roundtrip verbatim"
+        );
     }
 }

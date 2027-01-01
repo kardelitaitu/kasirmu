@@ -482,7 +482,9 @@ func decodeRenewBody(e *core.RequestEvent, raw []byte) (req renewRequest, handle
 	// decoding to the zero value and granting that
 	// default year: a misspelled field name, an
 	// explicit null, days:0, or an empty expires_at
-	// all used to renew +365d. Presence is checked
+	// all used to renew +365d, and duplicate keys
+	// silently resolved last-wins (days 30 then 3650
+	// granted ten years). Presence is checked
 	// on the raw object because null and absent
 	// decode identically into the struct.
 	var fields map[string]json.RawMessage
@@ -496,6 +498,11 @@ func decodeRenewBody(e *core.RequestEvent, raw []byte) (req renewRequest, handle
 		if string(value) == "null" {
 			return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
 		}
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "duplicate field " + dup + " in renew body",
+		})
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()

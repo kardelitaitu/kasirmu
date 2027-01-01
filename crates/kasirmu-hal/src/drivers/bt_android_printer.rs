@@ -102,13 +102,7 @@ impl AndroidBtReceiptPrinter {
     }
 
     async fn write_to_stream(&self, data: &[u8]) -> Result<(), HalError> {
-        if data.len() > escpos::MAX_PRINT_PAYLOAD_BYTES {
-            return Err(HalError::Protocol(format!(
-                "print payload ({} bytes) exceeds maximum allowable size ({} bytes)",
-                data.len(),
-                escpos::MAX_PRINT_PAYLOAD_BYTES
-            )));
-        }
+        escpos::check_print_payload_len(data.len())?;
 
         let stream_arc = self.stream.clone();
         let data_owned = data.to_vec();
@@ -144,25 +138,15 @@ impl ReceiptPrinter for AndroidBtReceiptPrinter {
     }
 
     async fn print_raw(&self, data: &[u8]) -> Result<(), HalError> {
-        if data.len() > escpos::MAX_PRINT_PAYLOAD_BYTES {
-            return Err(HalError::Protocol(format!(
-                "print payload ({} bytes) exceeds maximum allowable size ({} bytes)",
-                data.len(),
-                escpos::MAX_PRINT_PAYLOAD_BYTES
-            )));
-        }
+        escpos::check_print_payload_len(data.len())?;
         self.ensure_connected().await?;
         self.write_to_stream(data).await
     }
 
     async fn cut(&self) -> Result<(), HalError> {
         self.ensure_connected().await?;
-        let data = if self.partial_cut {
-            escpos::CUT_PARTIAL.to_vec()
-        } else {
-            escpos::CUT_FULL.to_vec()
-        };
-        self.write_to_stream(&data).await
+        self.write_to_stream(escpos::cut_command(self.partial_cut))
+            .await
     }
 
     fn device_info(&self) -> DeviceInfo {

@@ -242,6 +242,20 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
   const [shiftNotes, setShiftNotes] = useState('');
   const [closingShift, setClosingShift] = useState(false);
   const [openingShift, setOpeningShift] = useState(false);
+  // Synchronous re-entry latch for the open write. `openingShift` is state:
+  // it commits on the next render, so a double tap (or Enter + click) in one
+  // task dispatched handleConfirmOpenShift twice before the button's
+  // `disabled` or the modal's Enter guard could see the first. The backend
+  // refuses the replay (one open shift per user), and that refusal bannered
+  // 'failed to open shift' over a shift that DID open. The retail screen's
+  // twin handler already latches this way (openingShiftRef there).
+  const openingShiftRef = useRef(false);
+  // Same latch for the close write, for the same reason: `closingShift`
+  // state cannot refuse a same-tick replay, and the backend's refusal of
+  // the second close (already closed) bannered 'pos-close-shift-failed'
+  // over a close that DID land. The retail and EOD close handlers already
+  // latch this way (closingShiftRef there).
+  const closingShiftRef = useRef(false);
   const [closeShiftError, setCloseShiftError] = useState<string | null>(null);
   const [closedShiftSummary, setClosedShiftSummary] = useState<ShiftDto | null>(null);
   // Fade the inline shift-error banner out. The error is set when
@@ -382,7 +396,8 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     // Closing requires a counted amount: a blank field is refused.
     const balance = shiftBalance(closingBalance, currency, null);
     if (balance === null) return;
-
+    if (closingShiftRef.current) return;
+    closingShiftRef.current = true;
     setClosingShift(true);
     setCloseShiftError(null);
     try {
@@ -397,6 +412,7 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
         l10nRef,
       });
     } finally {
+      closingShiftRef.current = false;
       setClosingShift(false);
     }
   }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, userId, writeSuperseded, l10nRef, currency]); // l10n via ref - stable dep, see above
@@ -410,7 +426,8 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     // Opening with a blank field means a zero float.
     const balance = shiftBalance(openingBalance, currency, 0);
     if (balance === null) return;
-
+    if (openingShiftRef.current) return;
+    openingShiftRef.current = true;
     setOpeningShift(true);
     try {
       const outcome = await settleShiftWrite(
@@ -424,6 +441,7 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
         l10nRef,
       });
     } finally {
+      openingShiftRef.current = false;
       setOpeningShift(false);
     }
   }, [openingBalance, openShiftExit, sessionToken, userId, writeSuperseded, l10nRef, setCloseShiftError, currency]);

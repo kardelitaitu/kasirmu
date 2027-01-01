@@ -11,8 +11,33 @@ use crate::error::SettingsError;
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
-use kasirmu_core::settings::keys::is_secret_setting_key;
+use kasirmu_core::settings::keys::{
+    CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
+    RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
+    TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key, is_secret_setting_key,
+};
+
 use rusqlite::Connection;
+
+/// The keys the canonical typed-value gate
+/// (`Settings::validated_value`) types, by their exact spellings —
+/// the same arms that gate matches, named through the constants that
+/// own the spellings. `store.default_currency` is the legacy fallback
+/// currency key; its constant is crate-private upstream, so the
+/// literal is carried here. When the gate gains a typed arm, this
+/// list gains the key in the same change.
+const TYPED_KEYS: &[&str] = &[
+    DEFAULT_CURRENCY,
+    "store.default_currency",
+    RATE_SYNC_BASE_CURRENCY,
+    CREDIT_MAX_LIMIT,
+    CREDIT_REMINDER_INTERVAL,
+    RECEIPT_MARGIN_TOP,
+    RECEIPT_MARGIN_BOTTOM,
+    RECEIPT_MARGIN_LEFT,
+    RECEIPT_MARGIN_RIGHT,
+    TAX_ROUNDING_MODE,
+];
 
 /// The settings module's own namespace id, as the ownership map names it.
 const OWNER: ModuleId = ModuleId("settings");
@@ -49,7 +74,8 @@ impl<'a> SettingsRepository<'a> {
 
     /// Validate a key before either door touches the table: empty or
     /// whitespace-padded keys write rows no canonical reader reads (the
-    /// tracked funnel refuses the same shapes), and deny-listed credential
+    /// tracked funnel refuses the same shapes), case variants of typed
+    /// keys refuse (a spelling no reader reads), and deny-listed credential
     /// keys refuse via platform-core's predicate, reached through the
     /// kasirmu-core re-export — the deny list itself is never copied here.
     /// The refusal names the key, never the value.
@@ -58,6 +84,23 @@ impl<'a> SettingsRepository<'a> {
             return Err(SettingsError::validation(
                 "key",
                 "settings key must be non-empty and unpadded",
+            ));
+        }
+        // A case variant of a typed key names a money/tax setting in
+        // a spelling neither the typed-value gate nor any canonical
+        // reader matches: admitted, it lands as a distinct row that
+        // silently never takes effect (and stores verbatim the
+        // garbage the exact spelling refuses). Refuse the variant;
+        // case variants of ordinary keys stay distinct rows.
+        if let Some(canonical) = TYPED_KEYS
+            .iter()
+            .find(|typed| **typed != key && typed.eq_ignore_ascii_case(key))
+        {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is a case variant of the typed setting {canonical} — use the exact spelling"
+                ),
             ));
         }
         if is_secret_setting_key(key) {
@@ -103,7 +146,21 @@ impl<'a> SettingsRepository<'a> {
     /// transaction exactly as the tracked funnel asks it
     /// (`Settings::settings_capacity_refusal`): a table at its key,
     /// namespace, or total-bytes cap refuses growth here, while
-    /// overwriting an existing row still lands. The synthetic
+    /// overwriting an existing row still lands. Manager-owned keys
+    /// (`local_api.*`, `lan_server.*`, the audit-sweep marker) refuse
+    /// on write too, asking platform-core's
+    /// `manager_owned_key_refusal` exactly as the generic doors on
+    /// both shells do. Device-bound identity keys
+    /// (`sync_terminal_id`, `machine_id`, `hardware_fingerprint`)
+    /// refuse on write too, asking platform-core's `device_base`:
+    /// with no permission check here, this door must not
+    /// re-identity the install. Peer-named hazard keys
+    /// (`sync_server_url`, `pg_sync.*`, report/cloud-export
+    /// destinations, revocation/attestation families) refuse as
+    /// well, asking `is_peer_named_hazard_key` — the caller is
+    /// untrusted-equivalent until a permission check is wired;
+    /// the typed credit keys stay writable under the typed gate.
+    /// The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
@@ -141,6 +198,62 @@ impl<'a> SettingsRepository<'a> {
     /// atomic in autocommit too and no runtime assertion can tell them apart.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
         Self::validate_key(key)?;
+        // Manager-owned keys refuse on write, as on every generic
+        // settings door on both shells: the rule and its wording are
+        // platform-core's (`manager_owned_key_refusal`), asked here
+        // rather than restated. Writing `local_api.enabled` behind
+        // its manager is a fail-open intent, `lan_server.bind`
+        // widens a listener with no PSK change, and the audit-sweep
+        // marker row is what lets the immutable-audit trigger allow
+        // deletes — none may land through this mirror. After
+        // `validate_key`, so a manager-owned credential keeps the
+        // credential refusal; reads are unaffected, matching the
+        // bridge read door.
+        if let Some(refusal) =
+            platform_core::settings::Settings::manager_owned_key_refusal(key, None)
+        {
+            return Err(SettingsError::validation("key", refusal));
+        }
+        // Device-bound identity keys refuse on write too, asking
+        // platform-core's `device_base` identity question rather
+        // than restating the list: `sync_terminal_id` is the
+        // cleartext half of the client-credentials pair,
+        // `machine_id` a KDF factor, `hardware_fingerprint` the
+        // trial/licence identity — writing any of them through this
+        // unpermissioned mirror re-identities the install. The CLI
+        // settings door refuses them as never writable; reads are
+        // unaffected, matching the canonical `get_setting` surface
+        // where identifiers are not credentials.
+        if let Some(canonical) = device_base(key) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the device identity setting {canonical} — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Peer-named hazard keys refuse on write too, asking
+        // platform-core's `is_peer_named_hazard_key` rather than
+        // restating its lists: `sync_server_url` is where the sync
+        // bearer credential is sent, `pg_sync.*` repoints the
+        // transport, `report_schedule`/`cloud_export_config`
+        // redirect report email and cloud export, and the
+        // `device.`/`crl.`/`machine.`/`hardware.` families carry
+        // revocation and attestation state. With no permission
+        // check and no ingest policy, this mirror's caller is
+        // untrusted-equivalent, so it gets the RemoteSync answer.
+        // The typed keys are exempt: the `credit.` hazard prefix
+        // exists for the peer lane, and the canonical typed-value
+        // gate below already governs `credit.max_limit` and
+        // `credit.reminder_interval` on this door.
+        if is_peer_named_hazard_key(key) && !TYPED_KEYS.contains(&key) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} names a sync/report destination or security state — the settings mirror refuses to plant it"
+                ),
+            ));
+        }
         let value =
             kasirmu_core::settings::Settings::validated_value(key, value, "settings-mirror")
                 .map_err(|err| match err {

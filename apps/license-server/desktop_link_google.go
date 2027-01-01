@@ -24,7 +24,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -229,7 +228,7 @@ func handleDesktopLinkStart(app core.App) func(e *core.RequestEvent) error {
 
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, webMaxBodyBytes)
 		var req desktopLinkStartRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "machine_id", "code_verifier", "state", "redirect_uri", "pre_activation") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		tenant, tenantID, proceed, err := resolveDesktopLinkStartTenant(app, e, req)
@@ -420,7 +419,7 @@ func handleDesktopLinkConsume(app core.App) func(e *core.RequestEvent) error {
 			MachineID     string `json:"machine_id"`
 			PreActivation bool   `json:"pre_activation"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "link_code", "machine_id", "pre_activation") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		var tenant *core.Record

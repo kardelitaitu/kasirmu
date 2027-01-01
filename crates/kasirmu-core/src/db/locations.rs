@@ -401,6 +401,22 @@ impl Store<'_> {
     /// [`CoreError::Db`] on database failure.
     pub fn set_primary_location(&self, id: &str) -> Result<LocationProfile, CoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        // Exact door: never launder a non-boolean stored flag into 1.
+        let stored: Option<i32> = tx
+            .query_row(
+                "SELECT is_primary FROM locations WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(stored) = stored else {
+            tx.rollback()?;
+            return Err(CoreError::NotFound {
+                entity: "location_profile",
+                id: id.to_owned(),
+            });
+        };
+        super::exact_bool("is_primary", i64::from(stored))?;
         // Demote the current primary.
         tx.execute(
             "UPDATE locations SET is_primary = 0 WHERE is_primary = 1",
@@ -522,11 +538,13 @@ impl Store<'_> {
             |r| r.get(0),
         )?;
         if let Some((existing_primary, existing_updated)) = existing {
+            // Exact door before staleness: refuse non-boolean stored
+            // flags by name, never hide them behind Ok(false).
+            let existing_is_primary = super::exact_bool("is_primary", i64::from(existing_primary))?;
             if !stamp_is_newer(&profile.updated_at, &existing_updated) {
                 return Ok(false);
             }
-            let is_primary = super::exact_bool("is_primary", i64::from(existing_primary))?
-                || (profile.is_primary && !primary_elsewhere);
+            let is_primary = existing_is_primary || (profile.is_primary && !primary_elsewhere);
             tx.execute(
                 "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3,
                  currency = ?4, timezone = ?5, is_primary = ?6, updated_at = ?7
@@ -591,23 +609,24 @@ impl Store<'_> {
                 |r| r.get(0),
             )
             .optional()?;
-        match is_primary {
-            None => Ok(false),
-            Some(1) => Err(CoreError::Validation {
+        let Some(stored) = is_primary else {
+            return Ok(false);
+        };
+        // Exact door: refuse non-boolean stored flags by name.
+        if super::exact_bool("is_primary", i64::from(stored))? {
+            return Err(CoreError::Validation {
                 field: "id",
                 message: "cannot delete the primary location".into(),
-            }),
-            Some(_) => {
-                let deleted = tx.execute("DELETE FROM locations WHERE id = ?1", params![id]);
-                if let Err(rusqlite::Error::SqliteFailure(e, _)) = &deleted
-                    && e.code == rusqlite::ErrorCode::ConstraintViolation
-                {
-                    return Err(location_delete_refusal(id));
-                }
-                deleted?;
-                Ok(true)
-            }
+            });
         }
+        let deleted = tx.execute("DELETE FROM locations WHERE id = ?1", params![id]);
+        if let Err(rusqlite::Error::SqliteFailure(e, _)) = &deleted
+            && e.code == rusqlite::ErrorCode::ConstraintViolation
+        {
+            return Err(location_delete_refusal(id));
+        }
+        deleted?;
+        Ok(true)
     }
 
     // ── Row mapper ───────────────────────────────────────────────

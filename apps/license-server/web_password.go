@@ -31,7 +31,6 @@ package main
 // so any issued token is an interchangeable Bearer token for /me.
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -236,7 +235,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 			Password        string `json:"password"`
 			PasswordConfirm string `json:"password_confirm"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "email", "password", "password_confirm") {
 			otpIPLimiter.allow(clientIP)
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
@@ -444,7 +443,7 @@ func handleLoginPassword(app core.App) func(e *core.RequestEvent) error {
 			Email    string `json:"email"`
 			Password string `json:"password"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "email", "password") {
 			otpIPLimiter.allow(clientIP)
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
@@ -598,7 +597,7 @@ func handleSetPassword(app core.App) func(e *core.RequestEvent) error {
 			Password        string `json:"password"`
 			PasswordConfirm string `json:"password_confirm"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "password", "password_confirm") {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
 			})
@@ -698,7 +697,7 @@ func handleRequestPasswordReset(app core.App) func(e *core.RequestEvent) error {
 		var req struct {
 			Email string `json:"email"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "email") {
 			otpIPLimiter.allow(clientIP)
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
@@ -807,7 +806,7 @@ func handleResetPassword(app core.App) func(e *core.RequestEvent) error {
 			Password        string `json:"password"`
 			PasswordConfirm string `json:"password_confirm"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "email", "code", "password", "password_confirm") {
 			otpIPLimiter.allow(clientIP)
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",

@@ -44,6 +44,28 @@ static LIVE_AUDIT_WRITERS: AtomicU64 = AtomicU64::new(0);
 /// Highest concurrent writer count seen while a sink was RUNNING.
 static PEAK_AUDIT_WRITERS: AtomicU64 = AtomicU64::new(0);
 
+/// RAII balance for [`LIVE_AUDIT_WRITERS`]: constructed before the writer
+/// is spawned, moved into its future, decremented on drop. The decrement
+/// must NOT sit at the end of the writer body — a writer aborted by
+/// runtime shutdown (a sink that outlived its test's runtime) never
+/// reaches it, the count leaks for the life of the process, and
+/// [`await_audit_writers`] then waits forever on a writer that no longer
+/// exists. Dropping the future drops the guard, abort or not.
+pub(crate) struct LiveWriterGuard;
+
+impl LiveWriterGuard {
+    pub(crate) fn new() -> Self {
+        LIVE_AUDIT_WRITERS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for LiveWriterGuard {
+    fn drop(&mut self) {
+        LIVE_AUDIT_WRITERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Wait until every audit writer has drained and stopped.
 ///
 /// The writer is a SPAWNED task, so nothing tells a caller when the rows it
@@ -53,7 +75,10 @@ static PEAK_AUDIT_WRITERS: AtomicU64 = AtomicU64::new(0);
 /// on it.
 pub async fn await_audit_writers() {
     while LIVE_AUDIT_WRITERS.load(Ordering::Acquire) > 0 {
-        tokio::task::yield_now().await;
+        // Park, never yield-spin: sibling writers can legitimately hold
+        // the count for seconds, and a spinning barrier burns a core
+        // for the whole wait.
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
 }
 
@@ -367,7 +392,9 @@ impl StoreAuditSink {
         let tx_watch = tx.clone();
         let writer_failures = failures.clone();
         let writer_reports = reports.clone();
-        LIVE_AUDIT_WRITERS.fetch_add(1, Ordering::AcqRel);
+        // Constructed before the spawn attempt: if spawning panics, the
+        // closure (and the guard inside it) drops and the count balances.
+        let live_guard = LiveWriterGuard::new();
         // Honour `record`'s "never panic" contract: if there is no runtime to
         // spawn on, say so through the counter instead of panicking.
         let writer_shutdown = shutdown.clone();
@@ -379,10 +406,10 @@ impl StoreAuditSink {
                 writer_reports,
                 writer_shutdown,
                 tx_watch.downgrade(),
+                live_guard,
             ))
         }));
         if spawned.is_err() {
-            LIVE_AUDIT_WRITERS.fetch_sub(1, Ordering::AcqRel);
             writers_spawned.store(0, Ordering::Release);
             count_audit_failure(&failures, &reports, "no runtime for the audit writer");
         }
@@ -791,6 +818,9 @@ async fn run_audit_writer(
     reports: Arc<AtomicU64>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     sender: mpsc::WeakSender<AuditMsg>,
+    // Held for the writer's whole life; dropping it (normal exit OR
+    // abort) is what balances the live-writer counter.
+    _live_guard: LiveWriterGuard,
 ) {
     let target = Arc::new(target);
     let tx_closed = sender.strong_count() == 0;
@@ -870,7 +900,6 @@ async fn run_audit_writer(
         }
     }
     shutdown.store(true, Ordering::Release);
-    LIVE_AUDIT_WRITERS.fetch_sub(1, Ordering::AcqRel);
 }
 
 /// Take a lock that a panic cannot have left in a state worth refusing.

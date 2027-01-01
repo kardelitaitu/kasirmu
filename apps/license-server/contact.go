@@ -89,16 +89,10 @@ func handleContact(app core.App) func(e *core.RequestEvent) error {
 			Message string `json:"message"`
 			Website string `json:"website"` // honeypot
 		}
-		dec := json.NewDecoder(e.Request.Body)
-		if err := dec.Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "invalid JSON body",
-			})
-		}
-		// Exactly one JSON value: trailing data after the form object
-		// is not a form submission and must not ride along ignored.
-		var trailing any
-		if err := dec.Decode(&trailing); err != io.EOF {
+		// Strict decode: duplicate keys, unknown fields, and trailing
+		// data refuse instead of forwarding a message the body stated
+		// two ways (the honeypot field is a legitimate known field).
+		if !decodeStrictJSONBody(e.Request.Body, &req, "name", "email", "message", "website") {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
 			})

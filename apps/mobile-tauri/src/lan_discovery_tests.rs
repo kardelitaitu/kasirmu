@@ -12,7 +12,18 @@ use super::*;
 /// kitchen board refetches the tickets that just landed.
 #[test]
 fn attempted_queue_ingest_is_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 3);
+    let mut second = snapshot_ticket();
+    second.order.id = "kds-2".into();
+    second.order.sale_id = "sale-2".into();
+    second.line_items[0].id = "line-2".into();
+    second.line_items[0].kds_order_id = "kds-2".into();
+    let mut third = snapshot_ticket();
+    third.order.id = "kds-3".into();
+    third.order.sale_id = "sale-3".into();
+    third.line_items[0].id = "line-3".into();
+    third.line_items[0].kds_order_id = "kds-3".into();
+    let outcome =
+        DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket(), second, third]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
     assert!(
         outcome.should_announce(),
@@ -24,7 +35,7 @@ fn attempted_queue_ingest_is_announced() {
 /// board, so it must not announce a board change.
 #[test]
 fn empty_queue_snapshot_is_not_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 0);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::EmptySnapshot));
     assert!(
         !outcome.should_announce(),
@@ -36,7 +47,7 @@ fn empty_queue_snapshot_is_not_announced() {
 /// many tickets it carries, so nothing may be announced.
 #[test]
 fn queue_without_app_state_is_not_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(false, 3);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(false, &[snapshot_ticket()]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::NoAppState));
     assert!(
         !outcome.should_announce(),
@@ -48,7 +59,7 @@ fn queue_without_app_state_is_not_announced() {
 /// could land, and either way nothing is announced.
 #[test]
 fn empty_queue_without_app_state_is_not_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(false, 0);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(false, &[]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::NoAppState));
     assert!(
         !outcome.should_announce(),
@@ -101,7 +112,7 @@ fn failed_table_snapshot_is_not_announced_and_preserves_error() {
 /// board permanently stale, so exactly one must still announce.
 #[test]
 fn single_ticket_queue_snapshot_is_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 1);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket()]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
     assert!(
         outcome.should_announce(),
@@ -119,4 +130,206 @@ fn single_row_table_snapshot_is_announced() {
         outcome.should_announce(),
         "a table snapshot that changed one row must be announced to the UI"
     );
+}
+
+fn snapshot_order() -> kasirmu_core::KdsOrder {
+    kasirmu_core::KdsOrder {
+        id: "kds-1".into(),
+        sale_id: "sale-1".into(),
+        store_id: None,
+        target_instance_id: None,
+        status: "pending".into(),
+        items_summary: "Soup".into(),
+        item_count: 1,
+        display_number: Some(7),
+        received_at: "2026-12-28T10:00:00Z".into(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        prep_time_seconds: 0,
+        kitchen_zone: Some("kitchen".into()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+        ticket_prefix: String::new(),
+    }
+}
+
+fn snapshot_line() -> kasirmu_core::KdsLineItem {
+    kasirmu_core::KdsLineItem {
+        id: "line-1".into(),
+        kds_order_id: "kds-1".into(),
+        sku: "SOUP".into(),
+        display_name: "Soup".into(),
+        qty: 1,
+        course: None,
+        modifiers: vec![],
+        line_position: 0,
+        item_status: "pending".into(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        created_at: "2026-12-28T10:00:00Z".into(),
+    }
+}
+
+fn snapshot_ticket() -> kasirmu_lan::KdsQueueTicket {
+    kasirmu_lan::KdsQueueTicket {
+        order: snapshot_order(),
+        line_items: vec![snapshot_line()],
+        stations: vec!["kitchen-1".into()],
+    }
+}
+
+/// A clean snapshot ticket is announced.
+#[test]
+fn clean_snapshot_ticket_is_announced() {
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket()]);
+    assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
+    assert!(
+        outcome.should_announce(),
+        "a clean snapshot ticket was ingested, so it must be announced"
+    );
+}
+
+/// A header-only legacy ticket (no lines, positive header count) is
+/// legitimate ingest, so the plausibility gate must not refuse it.
+#[test]
+fn header_only_snapshot_ticket_is_announced() {
+    let mut ticket = snapshot_ticket();
+    ticket.line_items.clear();
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[ticket]);
+    assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
+    assert!(
+        outcome.should_announce(),
+        "a header-only legacy ticket lands, so it must be announced"
+    );
+}
+
+/// Ingest refuses a ticket whole when any identity it exact-matches is
+/// blank, padded, or control-bearing. A snapshot whose only ticket is
+/// refused that way changed nothing, so announcing it announced a
+/// phantom board change — the snapshot twin of the placed-event arm.
+#[test]
+fn snapshot_of_only_garbled_identity_tickets_is_not_announced() {
+    type Poison = Box<dyn Fn(&mut kasirmu_lan::KdsQueueTicket)>;
+    let poisons: Vec<(&str, Poison)> = vec![
+        (
+            "padded order id",
+            Box::new(|t| t.order.id = " kds-1".into()),
+        ),
+        ("blank sale id", Box::new(|t| t.order.sale_id = "  ".into())),
+        (
+            "control store id",
+            Box::new(|t| t.order.store_id = Some("store\u{7f}main".into())),
+        ),
+        (
+            "padded target instance",
+            Box::new(|t| t.order.target_instance_id = Some(" kitchen-1".into())),
+        ),
+        (
+            "padded station",
+            Box::new(|t| t.stations = vec!["kitchen-1 ".into()]),
+        ),
+        (
+            "blank line id",
+            Box::new(|t| t.line_items[0].id = String::new()),
+        ),
+        (
+            "padded line sku",
+            Box::new(|t| t.line_items[0].sku = " SOUP ".into()),
+        ),
+        (
+            "line naming another ticket",
+            Box::new(|t| t.line_items[0].kds_order_id = "kds-2".into()),
+        ),
+    ];
+    for (label, poison) in poisons {
+        let mut ticket = snapshot_ticket();
+        poison(&mut ticket);
+        let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[ticket]);
+        assert!(
+            matches!(outcome, DiscoveredQueueOutcome::AllRefused),
+            "{label}: ingest refuses the only ticket, so the snapshot is all-refused"
+        );
+        assert!(
+            !outcome.should_announce(),
+            "{label}: nothing landed, so nothing may be announced"
+        );
+    }
+}
+
+/// A ticket id appearing twice in one snapshot refuses both copies in
+/// `apply_discovered_queue`, so a snapshot of only the duplicated pair
+/// landed nothing and must announce nothing.
+#[test]
+fn duplicated_snapshot_ticket_is_not_announced() {
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(
+        true,
+        &[snapshot_ticket(), snapshot_ticket()],
+    );
+    assert!(matches!(outcome, DiscoveredQueueOutcome::AllRefused));
+    assert!(
+        !outcome.should_announce(),
+        "both copies of a duplicated ticket are refused, so nothing may be announced"
+    );
+}
+
+/// One line id carried by two different tickets refuses both carriers,
+/// so that snapshot landed nothing either.
+#[test]
+fn snapshot_sharing_one_line_id_across_tickets_is_not_announced() {
+    let mut other = snapshot_ticket();
+    other.order.id = "kds-2".into();
+    other.order.sale_id = "sale-2".into();
+    other.line_items[0].kds_order_id = "kds-2".into();
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket(), other]);
+    assert!(matches!(outcome, DiscoveredQueueOutcome::AllRefused));
+    assert!(
+        !outcome.should_announce(),
+        "both carriers of a shared line id are refused, so nothing may be announced"
+    );
+}
+
+/// An impossible-quantity ticket is refused by the snapshot
+/// plausibility gate before ingest; alone in a snapshot it announces
+/// nothing.
+#[test]
+fn implausible_snapshot_ticket_is_not_announced() {
+    let mut ticket = snapshot_ticket();
+    ticket.line_items[0].qty = 0;
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[ticket]);
+    assert!(matches!(outcome, DiscoveredQueueOutcome::AllRefused));
+    assert!(
+        !outcome.should_announce(),
+        "an implausible ticket was refused, so nothing may be announced"
+    );
+}
+
+/// One clean ticket beside a refused one still lands, so the snapshot
+/// announces: the gate judges the snapshot, not each ticket's fate.
+#[test]
+fn mixed_snapshot_with_one_clean_ticket_is_announced() {
+    let mut garbled = snapshot_ticket();
+    garbled.order.id = " kds-2".into();
+    garbled.line_items[0].id = "line-2".into();
+    garbled.line_items[0].kds_order_id = " kds-2".into();
+    let outcome =
+        DiscoveredQueueOutcome::from_snapshot_tickets(true, &[garbled, snapshot_ticket()]);
+    assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
+    assert!(
+        outcome.should_announce(),
+        "the clean ticket landed, so the snapshot must be announced"
+    );
+}
+
+/// Empty stays empty, and missing `AppState` outranks ticket content.
+#[test]
+fn ticket_aware_decision_keeps_empty_and_no_app_state_arms() {
+    let empty = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[]);
+    assert!(matches!(empty, DiscoveredQueueOutcome::EmptySnapshot));
+    assert!(!empty.should_announce());
+    let no_state = DiscoveredQueueOutcome::from_snapshot_tickets(false, &[snapshot_ticket()]);
+    assert!(matches!(no_state, DiscoveredQueueOutcome::NoAppState));
+    assert!(!no_state.should_announce());
 }

@@ -24,7 +24,7 @@ func seedSubscriptionForPause(t *testing.T, app *tests.TestApp, tenantID, tierKe
 	rec.Set("tier_key", tierKey)
 	rec.Set("status", status)
 	rec.Set("starts_at", "2026-01-01T00:00:00Z")
-	rec.Set("expires_at", "2027-01-01T00:00:00Z")
+	rec.Set("expires_at", futureTestExpiryRFC3339())
 	rec.Set("signed_payload", "test-payload")
 	rec.Set("signature", "test-sig")
 	if err := app.Save(rec); err != nil {

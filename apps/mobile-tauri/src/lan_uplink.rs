@@ -30,16 +30,25 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// exactly, so a padded spelling names no bound terminal while a
 /// blank/garbled one is absent (desktop parity). `occurred_at` is
 /// the transition instant, both supplied by the caller so the frame is
-/// deterministic under test.
+/// deterministic under test. The carried ticket/sale identities get
+/// the same normalisation: peers apply the frame by exact
+/// `kds_order_id` match, so a legacy row holding padded spellings
+/// published a frame no peer could match while the local transition
+/// answered Ok, and a blank/garbled identity names no ticket a peer
+/// holds, so nothing publishes.
 pub(crate) fn kds_status_uplink(
     order: &KdsOrder,
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
+    let kds_order_id =
+        foundation::identity::trimmed_identity_strict_control(Some(order.id.clone()))?;
+    let sale_id =
+        foundation::identity::trimmed_identity_strict_control(Some(order.sale_id.clone()))?;
     let event = match order.status.as_str() {
         "ready" => kasirmu_lan::KdsSyncEvent::OrderReady(kasirmu_lan::KdsOrderReady {
-            kds_order_id: order.id.clone(),
-            sale_id: order.sale_id.clone(),
+            kds_order_id,
+            sale_id,
             stations: vec![],
             display_number: order.display_number,
             ready_at: order.ready_at.clone(),
@@ -48,8 +57,8 @@ pub(crate) fn kds_status_uplink(
         }),
         "preparing" | "pending" => {
             kasirmu_lan::KdsSyncEvent::Recalled(kasirmu_lan::KdsOrderRecalled {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
+                kds_order_id,
+                sale_id,
                 line_item_id: None,
                 stations: vec![],
                 recall_to: order.status.clone(),
@@ -73,19 +82,26 @@ pub(crate) fn kds_status_uplink(
 /// normalisation as the ready frame. Either way nothing
 /// publishes — peers must never receive a bump they cannot attribute,
 /// which is the desktop producer's rule; this shell used to emit the
-/// frame with an empty `sale_id` instead. Stations stay empty
-/// (broadcast), as in `kds_status_uplink`.
+/// frame with an empty `sale_id` instead. The carried (ticket, line)
+/// pair peers scope the bump by gets the same normalisation as the
+/// sale, and a garbled sale identity is unattributable the same way
+/// a blank one is. Stations stay empty (broadcast), as in
+/// `kds_status_uplink`.
 pub(crate) fn kds_line_bumped_uplink(
     item: &KdsLineItem,
     sale_id: Option<String>,
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
-    let sale_id = foundation::identity::trimmed_identity(sale_id)?;
+    let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
+    let kds_order_id =
+        foundation::identity::trimmed_identity_strict_control(Some(item.kds_order_id.clone()))?;
+    let line_item_id =
+        foundation::identity::trimmed_identity_strict_control(Some(item.id.clone()))?;
     let event = kasirmu_lan::KdsSyncEvent::LineItemBumped(kasirmu_lan::KdsLineItemBumped {
-        kds_order_id: item.kds_order_id.clone(),
+        kds_order_id,
         sale_id,
-        line_item_id: item.id.clone(),
+        line_item_id,
         stations: vec![],
         to_status: item.item_status.clone(),
         bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
@@ -97,9 +113,26 @@ pub(crate) fn kds_line_bumped_uplink(
 /// The uplink frame for one committed table status change, serialised
 /// ready for `send_lan_uplink`. Peers replace their floor-plan row with
 /// the carried table verbatim, so the whole row travels, not a delta.
+/// The carried identities get the same normalisation as the KDS
+/// frames: peers apply by exact `table.id` lookup and store
+/// `active_sale_id` verbatim, so a legacy row holding padded spellings
+/// published a frame no peer could match -- or wedged the peer row to
+/// a sale no peer holds -- while the local transition answered Ok,
+/// and a blank/garbled identity names no row or sale a peer holds, so
+/// nothing publishes. An absent sale link stays absent (a free table);
+/// a present-but-blank link is not published as absent, which would
+/// hand peers an occupied row with no sale.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
+    let mut table = table.clone();
+    table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
+    table.active_sale_id = match table.active_sale_id {
+        Some(sale_id) => Some(foundation::identity::trimmed_identity_strict_control(
+            Some(sale_id),
+        )?),
+        None => None,
+    };
     let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
-        table: table.clone(),
+        table,
         occurred_at,
     });
     serde_json::to_string(&event).ok()
@@ -112,18 +145,50 @@ pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<
 /// peer can raise its conflict warning against the open bill. The
 /// caller remembers the returned key so the release door, which only
 /// carries the tab id, can publish under the same key.
+///
+/// The carried identities get the same normalisation as the other
+/// uplink frames: peers key the lease by exact table/terminal match,
+/// so padded spellings published a claim no peer could match (or
+/// release) while the local door answered Ok. A blank/garbled tab,
+/// table number or terminal names nothing a peer holds, so nothing
+/// publishes and the returned key is empty -- the refused sentinel
+/// the release builder also refuses, so no frame ever carries it. A
+/// present-but-blank table number must not fall back to the tab key:
+/// that would claim a lease under the wrong identity. Only an absent
+/// table number keys on the (trimmed) tab.
 pub(crate) fn table_lease_claim_uplink(
     tab_id: &str,
     table_number: Option<&str>,
     terminal_id: &str,
     acquired_at: String,
 ) -> (String, Option<String>) {
-    let table_id = table_number.unwrap_or(tab_id).to_string();
+    let refused = || (String::new(), None);
+    let Some(tab_id) =
+        foundation::identity::trimmed_identity_strict_control(Some(tab_id.to_string()))
+    else {
+        return refused();
+    };
+    let Some(terminal_id) =
+        foundation::identity::trimmed_identity_strict_control(Some(terminal_id.to_string()))
+    else {
+        return refused();
+    };
+    let table_id = match table_number {
+        Some(table_number) => {
+            match foundation::identity::trimmed_identity_strict_control(Some(
+                table_number.to_string(),
+            )) {
+                Some(table_id) => table_id,
+                None => return refused(),
+            }
+        }
+        None => tab_id.clone(),
+    };
     let event = kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
         table_id: table_id.clone(),
-        terminal_id: terminal_id.to_string(),
-        terminal_label: Some(terminal_id.to_string()),
-        held_cart_id: Some(tab_id.to_string()),
+        terminal_label: Some(terminal_id.clone()),
+        terminal_id,
+        held_cart_id: Some(tab_id),
         lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
         acquired_at,
     });
@@ -134,15 +199,23 @@ pub(crate) fn table_lease_claim_uplink(
 /// key the claim broadcast under (see `table_lease_claim_uplink`): a
 /// peer tracker clears only a lease whose table and terminal both
 /// match, so publishing the tab id for a table-number claim would
-/// leave the lease standing until its TTL.
+/// leave the lease standing until its TTL. Both identities normalise
+/// exactly as the claim normalised them, so a release spelling either
+/// padded still frees what the claim took; a blank/garbled spelling
+/// (including the claim's refused empty key) names no lease a peer
+/// holds, so nothing publishes.
 pub(crate) fn table_lease_release_uplink(
     table_id: &str,
     terminal_id: &str,
     released_at: String,
 ) -> Option<String> {
+    let table_id =
+        foundation::identity::trimmed_identity_strict_control(Some(table_id.to_string()))?;
+    let terminal_id =
+        foundation::identity::trimmed_identity_strict_control(Some(terminal_id.to_string()))?;
     let event = kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
-        table_id: table_id.to_string(),
-        terminal_id: terminal_id.to_string(),
+        table_id,
+        terminal_id,
         released_at,
     });
     serde_json::to_string(&event).ok()

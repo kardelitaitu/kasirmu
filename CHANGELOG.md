@@ -52,6 +52,118 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Arrange inspector steps tapped before a redraw both count**: rapid width/height (or shape) taps in arrange mode now build on the previous tap's size instead of the pre-tap row, so two quick width steps move a table two steps instead of silently losing one.
+
+- **Custom-report date bounds on dateless datasets refuse**: supplying `start_date`/`end_date` for inventory, staff or tax-rate reports refuses `Validation` naming the bound instead of exporting the whole table as if date-scoped.
+
+- **A rejected scheduled-report recipient no longer starves later recipients**: later recipients are still attempted and ledger-recorded, the first failure returns after the list, and the next poll retries only unrecorded recipients.
+
+- **EOD currency spelling variants are one currency**: `usd`/`USD` fold together for the headline, totals, voids, collections and the hourly body instead of reading as a mixed-currency day.
+
+- **Menu-engineering currency spelling variants are one currency**: sale and refund aggregates group on the normalised code, so variants merge and cross-spelling refunds net.
+
+- **Sync dedup collapses respelled legacy payloads**: enqueue dedup compares canonical payload bytes, so a legacy/relayed row respelled with integral floats, reordered keys or escapes dedups instead of queueing the effect twice.
+
+- **Licence activation refuses a blank `machine_id`**: a whitespace-only id answers 400 before the key is consumed or any seat registered, and a padded id seats under its trimmed form.
+
+- **Licence `/status` trims `machine_id`**: a padded id names the seat registered under its trimmed form, so a revoked device no longer answers `device_revoked=false` and `revoke:true` with a padded id actually revokes instead of silently revoking nothing; a whitespace-only id reads as no machine supplied.
+
+- **Sync engine surfaces an empty pull page with a cursor as a stall**: `SyncEngine` now matches both daemons — a garbled empty page carrying a `next_cursor` returns a `Transport` error with the durable pull anchor retained and the cursor never persisted, instead of following it into a possible row-skip or an endless pull loop; a genuinely empty page stays a clean cycle.
+
+- **Cloud exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: Postgres history/latest/pair reads now also skip stored same-currency rows (any case spelling) and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate — a garbage date can no longer shadow the current rate as "latest" forever, and a same-currency-only pair answers 404.
+
+- **WhatsApp send-response bodies cap at 64 KiB**: template and text sends stream the provider response under a 65,536-byte cap instead of buffering it whole; an over-cap 2xx is an `Api` error (never an accepted send), an over-cap 429 still classifies `RateLimited` from its headers, and other over-cap errors report only the HTTP status.
+
+- **Custom reports refuse an inverted date range**: on the date-filtered datasets (`sales`, `customers`, `shifts`), `start_date` after `end_date` refuses `Validation` on `start_date` before querying instead of returning an empty report that reads as "no rows in range"; equal bounds stay a single-day report.
+
+- **Truncated JPEGs refuse at the media decode door**: a JPEG missing its EOI marker (or carrying trailing non-whitespace payload) refuses `InvalidImage` in the pipeline, crop, thumbnail, and JPEG/PNG compress doors instead of being grey-filled and re-encoded; trailing whitespace stays accepted and the WebP pass-through is unchanged.
+
+- **Promotion preview refuses a control-bearing SKU**: the lines-based preview answers `Invalid` (`sku must not contain control characters`) instead of panicking; a padded real SKU previews under its trimmed identity.
+
+- **Settings typed keys refuse case variants at the canonical gate**: `CREDIT.MAX_LIMIT` and its kin refuse `Validation` naming the canonical spelling in `validated_value` itself, so the tracked funnel, sync receiving, kasirpkg import, bridge generic write and settings mirror (both doors) can none of them store a distinct row that silently never takes effect.
+
+- **Over-ceiling stored product prices refuse on projection doors**: a stored price above 1,000,000,000,000 minor units refuses `Validation` instead of being laundered to the wire; the boundary itself stays legitimate.
+
+- **Sales mirror refuses KDS-unreadable `modifiers_json`**: a present non-empty line modifiers blob that does not decode as the KDS fanout's type refuses before any row is written, so a paid sale cannot persist a blob whose kitchen ticket cannot be created.
+
+- **Settings mirror write refuses manager-owned keys**: `local_api.*`, `lan_server.*` and the audit-sweep marker refuse on the mirror write door, as on the generic doors; reads are unchanged.
+
+- **CRM mirror canonicalises or refuses stored currency**: a lowercase/padded stored code reads back canonical, and a blank or garbage stored code refuses `Validation` instead of projecting beside the balance.
+
+- **Desktop sync bootstrap re-pairs once when the server refuses the stored pairing**: a 401/403 mint refusal against reused stored credentials re-registers under the same terminal identity, rotating the secret, and mints again, instead of retrying a dead secret every launch; transient mint failures never rotate the pairing, and a pairing registered earlier in the same bootstrap run is never re-registered, even when a later attempt reads it back as stored — registration happens at most once per run, fresh or repair.
+
+- **Desktop sync bootstrap never label-mints over a failed pairing persist**: if a server-accepted pairing cannot be persisted locally, bootstrap stops with the install unconfigured and retryable instead of provisioning via label mint, which would have marked the install configured and stranded the stale pairing forever.
+
+- **Desktop sync bootstrap never label-mints over garbled registration credentials**: a registration the server accepted but whose credentials are blank/padded/control-bearing, or whose body does not parse, leaves the install unconfigured and retryable instead of provisioning via label mint over the rotated secret; a server that rejects registration keeps the label-mint fallback.
+
+- **Tablet KDS announces nothing for tickets ingest refuses whole**: placed-event plausibility now also judges the carried identities (optional store, station targets, line id/sku, line's parent ticket), so a garbled one no longer announces a board change that never landed; absent store and broadcast stations stay legitimate, and ingest still runs either way.
+
+- **Tablet discovery announces nothing for a queue snapshot ingest refuses whole**: a discovered KDS snapshot whose every ticket would be refused (garbled carried identities, a duplicated ticket or shared line id, impossible quantities) no longer announces a board change that never landed; one ticket that could land still announces, and ingest runs either way.
+
+- **Tablet KDS uplink frames normalise carried identities**: ready/recall and line-bump frames publish padded ticket, sale, and line ids trimmed, and publish nothing when any carried identity is blank or control-carrying, instead of emitting a frame no peer could match.
+
+- **Tablet table-status uplink normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
+
+- **Sales price doors refuse an over-ceiling unit price**: a stored catalog price, a price override, or a preview line above 1,000,000,000,000 minor units refuses `Invalid` instead of poisoning the persisted cart or previewing a basket checkout must refuse; the boundary itself stays legitimate.
+
+- **Catalog list refuses duplicate product identity**: two products under one id or one SKU refuse `Validation` naming `id`/`sku` instead of forwarding an ambiguous catalog whose displayed price can differ from the charged one; distinct identities stay legitimate.
+
+- **Terminal mirror refuses duplicate id rows**: `get_terminal` answers `Validation` on `id` when more than one row carries the id instead of presenting whichever row scans first (secret and active flag included); a single row is unchanged.
+
+- **Blank KDS targets never fire at nobody**: a blank/padded target in the runtime plan is a non-route (a blank-only plan creates no ticket), and `create_from_sale` refuses a blank/padded `target_instance_id` as `Validation` creating nothing, instead of stamping a ticket no display can see.
+
+- **Notification currency parameter canonicalises its code spelling**: `idr` stores and renders as `IDR`; an unparseable code is retained verbatim and refused at send, never relabelled.
+
+- **Sale-line margin rows carry their line currency**: each row's normalised `currency` denominates its figures, and a garbage stored line currency refuses the query instead of projecting unlabelled money.
+
+- **Menu engineering refuses a garbage stored currency**: a blank/garbage code on a sale or refund row refuses `Validation` on `currency` instead of denominating money in no currency or silently never netting.
+
+- **Staff assignment dimension ids normalize**: `branch_ids`/`workspace_keys` are trimmed, blanks dropped, and duplicates collapsed in first-seen order at the spec boundary, instead of storing grant-nothing scope rows or aborting the write on a duplicate-key fault.
+
+- **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, so the local retention sweep cannot deflate its diagram; unpinned revisions are unchanged.
+
+- **CRM mirror refuses a stored blank customer name**: `get_customer` answers `Validation` on `name` instead of projecting an unnamed identity; a padded stored name reads back trimmed.
+
+- **Exchange-rate reads skip type-corrupt and non-canonical stored rates**: a non-canonical stored code, a non-INTEGER rate, or a non-TEXT identity/date column reads as absent instead of failing projection as a database error on every read.
+
+- **Settings mirror write refuses device-identity and peer-named hazard keys**: `sync_terminal_id`/`machine_id`/`hardware_fingerprint` and sync/report destination keys refuse `Validation` on the untrusted-equivalent mirror door; reads and typed credit keys are unchanged.
+
+- **Inventory projection refuses an over-ceiling stored cost**: `Validation` on `cost_minor` at the same ceiling as price, instead of laundering it into sale-line cost and overflowing COGS/margin sums.
+
+- **Sales wire unit price refuses over-ceiling at add-line and shortfall**: the shared resolver refuses `Invalid`, so an over-ceiling wire price can neither persist into the cart nor rebuild a basket settlement must refuse.
+
+- **Scoped Owner/Admin assignment confers no org-global reach**: a branch/location/entity-bound preset assignment keeps only its restricted reach; org-wide or legacy absent rows keep the org-global reading.
+
+- **Terminal exact id match pins BINARY collation**: a rebuilt table declaring `COLLATE NOCASE`/`RTRIM` cannot loosen exact matching into resolving a case-variant or unpadded spelling, secret included.
+
+- **Topology replication applies pulled revisions in revision order**: a permuted-but-complete batch no longer gap-refuses whole on every retry; a genuinely missing revision still gaps at the missing number.
+
+- **Sync pull anchors advance by instant, not stamp spelling**: anchors are stored canonicalised to UTC millisecond `Z`, so an offset or legacy naive spelling cannot strand or rewind the resume point; recovery boundaries persist canonicalised, and PostgreSQL anchor-expiry compares by instant when both stamps canonicalise.
+
+- **Created-at last-write-wins compares instants**: offset and legacy naive spellings judge by the instant they name, a stamp naming no instant never beats a real one, and ties stay remote-authoritative.
+
+- **POS open-shift confirm is double-tap safe**: a second confirm in the same tick (double tap, or Enter + click) is dropped by a synchronous latch instead of writing twice, so the backend's one-open-shift refusal no longer banners "failed to open shift" over a shift that did open; after the write settles or fails, a deliberate retry still works.
+
+- **POS close-shift confirm is double-tap safe**: a second confirm in the same tick (double tap, or Enter + click) is dropped by a synchronous latch instead of writing twice, so the backend's already-closed refusal no longer banners "failed to close shift" over a shift that did close; after the write settles or fails, a deliberate retry still works.
+
+- **Selftests-wired gate no longer counts a suffixed sibling name as wiring**: a runner invoking only `test-x.py.bak` (or `-old`, or a prefix-glued `xtest-x.py`) no longer reports `test-x.py` wired; the sibling basename must stand on a real boundary (slash, quote, whitespace, shell punctuation, end-of-line), in both the called and print-only checks.
+
+- **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
+
+- **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
+
+- **Cloud exchange-rate reads never serve legacy non-positive rates**: a stored `rate_millionths <= 0` row (schema default 0, no CHECK) now reads as absent on the Postgres history/latest/pair paths, matching SQLite — a newer zero no longer shadows the valid rate and a non-positive-only pair answers 404 instead of converting money at a zero or negative rate.
+
+- **Zero-padded crypto envelope versions survey malformed, not v2**: `kasirmu.v02.…`/`v002` rows classify `Malformed`, refuse in every family, and read `Unreadable` to a rotation sweep instead of surveying as current v2 rows a sweep could tally as converted; `v03` still surveys as unknown version 3.
+
+- **Email analytics filter clears category sections**: the scheduled-report filter now clears unselected `category_popularity`/`category_forecast` like every other section, so a filtered bundle never carries unselected data; the emailed report is unchanged (the sections are not rendered).
+
+- **Legacy non-positive stored exchange rates read as absent**: a zero/negative `rate_millionths` row (possible via the column default; writes refuse it) is skipped by every local currency read — list, latest-per-pair, pair, and as-of/forward-fallback — which fall back to the newest valid rate instead of converting money at a zero or negative rate.
+
+- **Tablet table leases refuse garbled held carts and discovered entries**: a replicated acquire whose present `held_cart_id` is blank, padded, or control-carrying is refused whole (an absent cart stays legitimate), and a discovery-snapshot entry with an unparseable `acquired_at` or a garbled present `held_cart_id` is likewise refused whole — neither installed nor announced — instead of squatting under a cart key no release can match.
+
+- **Desktop KDS cache lends nothing without a session**: a scoped refresh whose session cannot be resolved reuses no cached ticket's lines or station routing and carries none over, instead of letting a same-id foreign ticket lend another store's lines to a live order; live orders are re-read live.
+
 - **Table section rename is double-tap safe per section**: a second tap on rename Save while the first rename is in flight is dropped in the UI instead of re-writing every table in the section from the pre-rename row and persisting the section list twice; renaming a different section mid-flight still works, and a refused rename can be retried deliberately.
 - **Sync batch sizing charges every string field**: the batch byte estimate now charges the exact JSON-escaped size of every queue-item string field (`id`, `action`, `last_error`, `tenant_id`, timestamps, origin terminal, sale id) on top of the payload bound, instead of letting a fixed envelope absorb them — a long stored `last_error` or peer-minted id can no longer push a supposedly-fitting batch past the 64 KiB body limit; such batches simply split earlier.
 - **PKCE verifier never prints**: `Pkce` `Debug` redacts the verifier, the secret half of the device-link pair; the public challenge stays visible.
@@ -143,7 +255,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **QRIS parse refuses empty known optional sub-tags**: a zero-length merchant PAN/criteria or known additional-data label refuses as `InvalidTagValue` at parse, matching validate/builder; unknown sub-tags are unaffected.
 - **Receipts print no balance-due marker when settled**: `BALANCE DUE:` prints only for a strictly positive balance due; zero/negative balances print no marker, and a zero-cell truncation budget yields empty text instead of an ellipsis.
 - **Plugin archives refuse uncreatable entry components**: `.kasirpkg` entry components over 255 UTF-8 bytes and superscript reserved device names (`COM¹`–`COM³`, `LPT¹`–`LPT³`) are refused at open instead of failing part-way through extraction.
-- **Admin renew refuses malformed fields instead of granting a default year**: only an empty body or `{}` means +365 days; an unknown/misspelled field, explicit `null`, `days:0`, or empty `expires_at` answers 400 and leaves the subscription untouched.
+- **Admin renew refuses malformed fields instead of granting a default year**: only an empty body or `{}` means +365 days; an unknown/misspelled field, explicit `null`, a duplicate key, `days:0`, or empty `expires_at` answers 400 and leaves the subscription untouched.
 - **Enterprise code mint refuses malformed fields**: an unknown/misspelled field, explicit `null`, or whitespace-only `email`/`prospect_name`/`custom_code` answers 400 naming the field and mints nothing; empty body, `{}`, or explicit empty fields still mint a random code.
 - **QRIS expense notifications never auto-confirm**: `pengeluaran`/`pengeluaranmu`/`pengeluarannya` and `berkurang` (balance-decrease) phrasing refuses in both the Android parser and its Rust twin and falls back to manual confirmation.
 - **Dangling plugin-directory links refuse plugin load**: a symlink inside the plugins root whose target was moved or deleted now aborts plugin loading naming the entry, instead of that plugin silently vanishing; links to real plugin directories and regular files in the root behave as before.
@@ -152,7 +264,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **LAN peer decisions are double-tap safe and refresh-sequenced**: a second tap (or another peer's decision) while one decision is in flight is dropped, and a slow peer-list refresh can no longer resurrect a peer settled after it started or toast over a newer list.
 - **Licence activation/renewal refuse a payload naming another tenant**: after signature verification the signed payload must parse and name exactly the tenant being stored (response tenant on activate, request tenant on renew) as a canonical identity; a genuine payload for another tenant, or an unparseable one, refuses `InvalidSubscriptionSignature` before anything is stored.
 - **Duplicate QRIS authorize must match the requested amount**: a duplicate-order resolve whose landed amount or currency differs from the request, or that fails to resolve, returns the original duplicate error instead of confirming success at the landed amount.
-- **Admin tier-override refuses malformed fields**: only `tier_key` plus an optional non-blank `reason` are accepted; an unknown/misspelled field, explicit `null`, whitespace-only `reason`, or an empty/non-object/trailing-data body answers 400 and leaves the subscription and its signature untouched.
+- **Admin tier-override refuses malformed fields**: only `tier_key` plus an optional non-blank `reason` are accepted; an unknown/misspelled field, explicit `null`, a duplicate key, whitespace-only `reason`, or an empty/non-object/trailing-data body answers 400 and leaves the subscription and its signature untouched.
 - **Non-ASCII `Idempotency-Key` refuses instead of booking unguarded**: a present local-API sale key that is not visible ASCII answers 400 (`idempotency key must be opaque token characters only`) before any write, matching the published spec; absent/blank keys remain unguarded.
 - **Debt-ledger gate refuses unrecognised arguments**: exactly no argument or `--self-test` alone are accepted; an unknown flag, a typo (`--self-tset`, which previously fell through to a normal grade and exited 0 on a clean tree — the self-test silently never ran), a positional, a companion, or a repeat refuses with exit 2 naming the offender before grading or self-testing.
 - **Admin grant-subscription refuses malformed fields instead of granting the default term**: only tier_key, reason, and at most one of months/expires_at are accepted; an unknown/misspelled field, explicit null, months:0, empty expires_at, or an empty/null/non-object/trailing-data body answers 400, creating no subscription and leaving the tenant status untouched. Omitting both term fields remains the deliberate 12-month grant.

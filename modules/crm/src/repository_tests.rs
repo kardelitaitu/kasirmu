@@ -104,7 +104,7 @@ fn stored_negative_customer_value_never_projects() {
     let conn = fresh();
     conn.execute(
         "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
-         VALUES ('cust-neg', 'Negative', -500, -12345, 'USD', '', '2025-01-01', '2025-01-01')",
+         VALUES ('cust-neg', 'Negative', -500, -12345, 'USD', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
         [],
     )
     .unwrap();
@@ -917,4 +917,251 @@ fn get_customer_never_returns_an_erased_customer() {
         .unwrap();
     assert_eq!(name, "Erased customer");
     assert_eq!(erased_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+}
+
+/// Coherence is judged in the canonical millisecond space the stamps are
+/// stored in, not at the supplied precision: a restore carrying
+/// microsecond stamps (the PostgreSQL twin precision) whose pair
+/// canonicalises to one instant is coherent and plants, even when the
+/// supplied updated instant precedes the supplied created instant by
+/// less than a millisecond. A pair still inverted after canonicalisation
+/// refuses by field name.
+#[test]
+fn create_judges_stamp_coherence_in_canonical_millis() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut sub_ms = make_customer("cust-stamp-sub-ms", "SubMs");
+    sub_ms.created_at = "2025-01-02T03:04:05.123999Z".into();
+    sub_ms.updated_at = "2025-01-02T03:04:05.123001Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &sub_ms).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-stamp-sub-ms").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2025-01-02T03:04:05.123Z");
+    assert_eq!(loaded.updated_at, loaded.created_at);
+
+    let mut inverted = make_customer("cust-stamp-sub-ms-inverted", "SubMsInverted");
+    inverted.created_at = "2025-01-02T03:04:05.124000Z".into();
+    inverted.updated_at = "2025-01-02T03:04:05.123999Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo.create_customer_tx(&tx, &inverted).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "updated_at"),
+        "expected Validation on updated_at, got {err:?}"
+    );
+    drop(tx);
+    assert!(
+        repo.get_customer("cust-stamp-sub-ms-inverted")
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// Recreating an erased id is a permanent identity refusal, not a storage
+/// failure: the core update door refuses to edit a tombstone back into a
+/// person with a Validation error, and this create door must classify the
+/// same retired identity the same way. A generic Db (UNIQUE constraint)
+/// error is indistinguishable from a transient storage failure, so a caller
+/// retrying on Db would burn retries on an id that can never plant, and a
+/// caller reporting it would blame the database for a retired identity.
+/// A live duplicate stays a storage conflict: that row exists and is readable,
+/// so the storage layer is the honest reporter there.
+#[test]
+fn create_reusing_erased_id_refuses_as_validation_not_db() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-retired", "Retired Person"))
+        .unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-still-live", "Live Person"))
+        .unwrap();
+    tx.commit().unwrap();
+
+    conn.execute(
+        "UPDATE customers SET name = 'Erased customer', email = NULL, phone = NULL,
+                notes = '', loyalty_points = 0, erased_at = '2026-01-01T00:00:00.000Z'
+         WHERE id = 'cust-retired'",
+        [],
+    )
+    .unwrap();
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-retired", "Resurrected"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "expected Validation on id for an erased id, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-retired").unwrap().is_none());
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-still-live", "Impostor"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CrmError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(_))
+        ),
+        "expected storage conflict for a live duplicate, got {err:?}"
+    );
+    drop(tx);
+    assert_eq!(
+        repo.get_customer("cust-still-live").unwrap().unwrap().name,
+        "Live Person"
+    );
+}
+
+/// `currency` labels `total_spent_minor`, so a stored code that does not
+/// parse must not project verbatim beside the balance: a blank or garbage
+/// label re-denominates the spend (wrong exponent, wrong unit) for every
+/// reader, the same silent-money class the create door refuses and the
+/// tax module's exact-projection refusals close on the read side. A
+/// stored lowercase code is unambiguous legacy spelling and canonicalises,
+/// exactly as the create door canonicalises it on the way in.
+#[test]
+fn get_customer_refuses_stored_garbage_currency_and_canonicalises_case() {
+    let conn = fresh();
+    for (id, currency) in [
+        ("cust-cur-blank", ""),
+        ("cust-cur-garbage", "US1"),
+        ("cust-cur-long", "USDD"),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id, currency],
+        )
+        .unwrap();
+    }
+    for (id, currency) in [("cust-cur-lower", "idr"), ("cust-cur-padded", " usd ")] {
+        conn.execute(
+            "INSERT INTO customers (id, name, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id, currency],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-cur-blank", "cust-cur-garbage", "cust-cur-long"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "currency"),
+            "expected Validation on currency for {id}, got {err:?}"
+        );
+    }
+    let lower = repo.get_customer("cust-cur-lower").unwrap().unwrap();
+    assert_eq!(lower.currency, "IDR");
+    assert_eq!(lower.total_spent_minor, 12345);
+    let padded = repo.get_customer("cust-cur-padded").unwrap().unwrap();
+    assert_eq!(padded.currency, "USD");
+}
+
+/// The create door refuses a blank name and stores the trimmed spelling,
+/// so the read door must not project a stored blank or padded name
+/// verbatim: a blank identity carrying loyalty points and lifetime spend
+/// is an unnamed customer every reader would attach money to, and a
+/// padded spelling is a second identity beside the trimmed one the
+/// create door would have planted. Blank refuses by field name, the
+/// classification the create door gives the same value; padded
+/// canonicalises exactly as create canonicalises it, as stored padded
+/// currency already does in this projection.
+#[test]
+fn get_customer_refuses_stored_blank_name_and_trims_padded() {
+    let conn = fresh();
+    for (id, name) in [
+        ("cust-name-blank", ""),
+        ("cust-name-spaces", "   "),
+        ("cust-name-padded", "  Sari Dewi  "),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, ?2, 40, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id, name],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-name-blank", "cust-name-spaces"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "name"),
+            "expected Validation on name for {id}, got {err:?}"
+        );
+    }
+    let padded = repo.get_customer("cust-name-padded").unwrap().unwrap();
+    assert_eq!(padded.name, "Sari Dewi");
+    assert_eq!(padded.loyalty_points, 40);
+    assert_eq!(padded.total_spent_minor, 12345);
+}
+
+/// The create door refuses a garbage or inverted stamp pair and stores
+/// only canonical UTC-millis, so the read door must not project a stored
+/// garbage, empty, or inverted pair verbatim: a non-timestamp sorts
+/// lexicographically among real stamps and parses as invalid downstream,
+/// and an updated-before-created pair is incoherent for every reader
+/// ordering or merging by modification time. Garbage refuses by field
+/// name, the classification the create door gives the same value; an
+/// unambiguous offset or non-millisecond spelling canonicalises exactly
+/// as create canonicalises it, as stored padded name and currency
+/// already do in this projection.
+#[test]
+fn get_customer_refuses_stored_garbage_or_inverted_stamps_and_canonicalises_offset() {
+    let conn = fresh();
+    for (id, created_at, updated_at) in [
+        ("cust-ts-garbage", "not-a-date", "2025-01-02T03:04:05.000Z"),
+        ("cust-ts-empty", "", "2025-01-02T03:04:05.000Z"),
+        (
+            "cust-ts-date-only",
+            "2025-01-02",
+            "2025-01-02T03:04:05.000Z",
+        ),
+        (
+            "cust-ts-updated-garbage",
+            "2025-01-02T03:04:05.000Z",
+            "yesterday",
+        ),
+        (
+            "cust-ts-inverted",
+            "2025-06-07T08:09:10.000Z",
+            "2025-06-07T08:09:09.000Z",
+        ),
+        (
+            "cust-ts-offset",
+            "2025-01-02T10:04:05+07:00",
+            "2025-01-02T03:04:06.5Z",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 40, 12345, 'IDR', '', ?2, ?3)",
+            rusqlite::params![id, created_at, updated_at],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for (id, field) in [
+        ("cust-ts-garbage", "created_at"),
+        ("cust-ts-empty", "created_at"),
+        ("cust-ts-date-only", "created_at"),
+        ("cust-ts-updated-garbage", "updated_at"),
+        ("cust-ts-inverted", "updated_at"),
+    ] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+    }
+    let offset = repo.get_customer("cust-ts-offset").unwrap().unwrap();
+    assert_eq!(offset.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(offset.updated_at, "2025-01-02T03:04:06.500Z");
+    assert_eq!(offset.loyalty_points, 40);
+    assert_eq!(offset.total_spent_minor, 12345);
 }

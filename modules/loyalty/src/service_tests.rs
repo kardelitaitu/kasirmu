@@ -96,6 +96,24 @@ fn service_lookup_is_by_exact_identity() {
             .unwrap()
             .is_none()
     );
+    // Case is part of the identity at this facade too: a facade that
+    // folded case before delegating (lowercasing the customer id or
+    // uppercasing the card number) would resolve these never-issued
+    // variants to the stored rows' balances, while every padded probe
+    // above stayed unresolved. The repository pins case-exactness at
+    // its own door; the facade must not widen it.
+    assert!(
+        LoyaltyService::get_account_by_customer(&conn, "CUST-SVC")
+            .unwrap()
+            .is_none(),
+        "case-variant customer id must not resolve through the facade"
+    );
+    assert!(
+        LoyaltyService::get_gift_card(&conn, "gc-svc")
+            .unwrap()
+            .is_none(),
+        "case-variant card number must not resolve through the facade"
+    );
 }
 
 #[test]

@@ -1196,7 +1196,10 @@ fn recover_pg_snapshot(
     oldest_available: Option<&str>,
 ) -> SyncResult<usize> {
     let imported = import_snapshot(store, snapshot)?;
-    store.set_sync_pull_state(crate::queue::recovery_anchor(oldest_available), None)?;
+    store.set_sync_pull_state(
+        crate::queue::recovery_anchor(oldest_available).as_deref(),
+        None,
+    )?;
     Ok(imported)
 }
 
@@ -1257,7 +1260,7 @@ fn recover_pg_snapshot(
 /// enqueue (`OfflineQueueItem::new`), so a duplicate id can only ever be
 /// THIS item. The correct local state is `synced`.
 ///
-/// Routing it to `mark_offline_failed` is silently terminal: push-side
+/// Routing it to `mark_failed` is silently terminal: push-side
 /// `failed` rows have no requeue path (`list_pending_offline` selects
 /// `status = 'pending'` only), so the item would be stranded locally forever
 /// while sitting durably on the server. Same predicate, same reasoning and
@@ -1288,7 +1291,7 @@ fn apply_push_outcomes(
     for (item, outcome) in pending.iter().zip(results.iter()) {
         match outcome {
             crate::transport::PushOutcome::Accepted => {
-                if let Err(e) = store.mark_offline_synced(&item.id) {
+                if let Err(e) = queue.mark_synced(store, &item.id) {
                     tracing::error!(
                         item_id = %item.id,
                         error = %e,
@@ -1309,7 +1312,7 @@ fn apply_push_outcomes(
                     item_id = %item.id,
                     "pg sync daemon: duplicate-id replay, item already on server, marking synced"
                 );
-                if let Err(e) = store.mark_offline_synced(&item.id) {
+                if let Err(e) = queue.mark_synced(store, &item.id) {
                     tracing::error!(
                         item_id = %item.id,
                         error = %e,
@@ -1322,7 +1325,7 @@ fn apply_push_outcomes(
                 }
             }
             crate::transport::PushOutcome::Rejected { reason } => {
-                if let Err(e) = store.mark_offline_failed(&item.id, reason) {
+                if let Err(e) = queue.mark_failed(store, &item.id, reason) {
                     tracing::error!(
                         item_id = %item.id,
                         error = %e,

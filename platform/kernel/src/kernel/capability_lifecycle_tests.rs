@@ -517,3 +517,133 @@ fn restart_via_start_module_re_delivers_the_context() {
         "the restarted module holds its granted capabilities again"
     );
 }
+
+/// `stop_all` ends the cycle and re-opens capability declaration for
+/// the next cycle, but the next cycle can also begin through
+/// `start_module` (restart re-runs `on_load` + `on_context`) without
+/// `load_all` ever running — so the re-declared set was never passed
+/// through `verify_capabilities`. A requirement declared for the new
+/// cycle but not granted must refuse the restart exactly as it would
+/// refuse `load_all`, before `on_load` re-runs or any context is
+/// delivered.
+#[test]
+fn start_module_restart_refuses_a_redeclared_ungranted_requirement() {
+    let loads = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ProbingModule {
+            id: "inventory",
+            on_load_calls: Arc::clone(&loads),
+            observed: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }))
+        .unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("read:inventory"))
+            .grant(cap("read:inventory")),
+    );
+    kernel.start_all().expect("first start succeeds");
+    kernel.stop_all().expect("stop succeeds");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    // Next-cycle declaration: required but NOT granted.
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().require(cap("write:sales")),
+    );
+    let err = kernel
+        .start_module("inventory")
+        .expect_err("an ungranted requirement must refuse the restart");
+    match err {
+        KernelError::MissingCapability { module, missing } => {
+            assert_eq!(module, "inventory");
+            assert_eq!(missing, "write:sales");
+        }
+        other => panic!("expected MissingCapability, got {other:?}"),
+    }
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        1,
+        "on_load must not re-run for a refused restart"
+    );
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(crate::kernel::ModuleStatus::Stopped),
+        "a refused restart leaves the module Stopped"
+    );
+
+    // Granting the requirement makes the same restart succeed.
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("write:sales"))
+            .grant(cap("write:sales")),
+    );
+    kernel
+        .start_module("inventory")
+        .expect("granted restart succeeds");
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+}
+
+/// Same door through a partial load: module A reaches Loaded, module
+/// B's `on_load` fails, so `load_all` never completes and declaration
+/// stays open. Re-declaring A with an ungranted requirement and then
+/// starting A directly must refuse — A was verified against the old
+/// declaration, not the one now in force.
+#[test]
+fn start_module_refuses_an_ungranted_requirement_declared_after_a_partial_load() {
+    #[derive(Debug)]
+    struct FailingLoadModule;
+    impl Module for FailingLoadModule {
+        fn id(&self) -> &'static str {
+            "broken"
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["inventory"]
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Err(anyhow::anyhow!("load failed"))
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ProbingModule::new("inventory")))
+        .unwrap();
+    kernel.register(Box::new(FailingLoadModule)).unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none()
+            .require(cap("read:inventory"))
+            .grant(cap("read:inventory")),
+    );
+    assert!(kernel.load_all().is_err(), "partial load fails on broken");
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(crate::kernel::ModuleStatus::Loaded)
+    );
+
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().require(cap("write:sales")),
+    );
+    let err = kernel
+        .start_module("inventory")
+        .expect_err("an ungranted requirement must refuse the start");
+    assert!(
+        matches!(
+            err,
+            KernelError::MissingCapability {
+                module: "inventory",
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(crate::kernel::ModuleStatus::Loaded),
+        "a refused start leaves the module Loaded"
+    );
+}

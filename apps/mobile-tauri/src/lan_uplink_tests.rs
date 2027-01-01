@@ -147,6 +147,63 @@ fn table_status_publishes_status_changed_frame() {
     assert_eq!(v["table"]["capacity"], 4);
 }
 
+/// A legacy row holding padded identities publishes them trimmed:
+/// peers apply the frame by exact `table.id` lookup and store
+/// `active_sale_id` verbatim, so the padded spellings matched no peer
+/// row -- or wedged the peer row to a sale no peer holds -- while the
+/// local transition answered Ok.
+#[test]
+fn table_status_normalises_padded_carried_identities() {
+    let mut t = table();
+    t.id = "  table-1\n".to_string();
+    t.active_sale_id = Some("\tsale-42 ".to_string());
+    let json = table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string())
+        .expect("padded identities still publish, trimmed");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table"]["id"], "table-1");
+    assert_eq!(v["table"]["active_sale_id"], "sale-42");
+}
+
+/// A blank or garbled carried identity names no row or sale a peer
+/// holds, so nothing publishes -- the same refusal as the KDS frames.
+/// An occupied row whose sale link is blank/garbled must not publish
+/// either: peers store the link verbatim, wedging their row to a
+/// phantom sale, and publishing it as absent would hand peers an
+/// occupied row with no sale, which core refuses locally.
+#[test]
+fn table_status_with_blank_or_garbled_identity_publishes_nothing() {
+    for id in ["", "   ", "table-\u{7}1"] {
+        let mut t = table();
+        t.id = id.to_string();
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+            "table id {id:?} must publish nothing"
+        );
+    }
+    for sale in ["", "   ", "sale-\u{7}42"] {
+        let mut t = table();
+        t.active_sale_id = Some(sale.to_string());
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+            "active_sale_id {sale:?} must publish nothing"
+        );
+    }
+}
+
+/// No sale link is legitimate for a free table and publishes as
+/// absent -- the identity gate must not refuse the unlinked row.
+#[test]
+fn table_status_without_sale_link_publishes_absent_link() {
+    let mut t = table();
+    t.status = "available".to_string();
+    t.active_sale_id = None;
+    let json = table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string())
+        .expect("unlinked table still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table"]["status"], "available");
+    assert_eq!(v["table"]["active_sale_id"], serde_json::Value::Null);
+}
+
 /// A claim naming a table publishes `table.lock_acquired` keyed by
 /// that table (the key peers match), with the tab as held cart, this
 /// terminal as holder and label, and the default lease TTL — and the
@@ -206,6 +263,126 @@ fn lease_release_publishes_lock_released_frame() {
     assert_eq!(v["table_id"], "Table 7");
     assert_eq!(v["terminal_id"], "tablet-7");
     assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
+}
+
+/// Padded lease identities travel trimmed, and the returned key is the
+/// trimmed key: peers key the lease by exact table/terminal match, so
+/// a padded claim named a table no peer holds while the local door
+/// answered Ok, and a release spelling the same identities padded
+/// must normalise identically or it frees nothing. Without a table
+/// number the trimmed tab is both key and held cart.
+#[test]
+fn lease_claim_normalises_padded_identities_and_release_matches() {
+    let (key, frame) = table_lease_claim_uplink(
+        "  sale-42 ",
+        Some(" Table 7\n"),
+        "\ttablet-7 ",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "Table 7");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    assert_eq!(v["terminal_label"], "tablet-7");
+    assert_eq!(v["held_cart_id"], "sale-42");
+    let json = table_lease_release_uplink(
+        " Table 7 ",
+        " tablet-7\n",
+        "2026-12-30T05:10:01.000Z".to_string(),
+    )
+    .expect("release publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    let (key, frame) = table_lease_claim_uplink(
+        " sale-42 ",
+        None,
+        "tablet-7",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "sale-42");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["table_id"], "sale-42");
+    assert_eq!(v["held_cart_id"], "sale-42");
+}
+
+/// A present-but-blank or garbled table number names no table a peer
+/// holds: nothing publishes, and the returned key must not fall back
+/// to the tab -- that would claim (and later release) a lease keyed
+/// on the wrong identity. The empty key is the refused sentinel the
+/// release builder also refuses, so no frame ever carries it.
+#[test]
+fn lease_claim_present_blank_or_garbled_table_number_publishes_nothing() {
+    for table_number in ["", "   ", "Table\u{7}7"] {
+        let (key, frame) = table_lease_claim_uplink(
+            "sale-42",
+            Some(table_number),
+            "tablet-7",
+            "2026-12-30T05:05:01.000Z".to_string(),
+        );
+        assert!(
+            frame.is_none(),
+            "table_number {table_number:?} must publish nothing"
+        );
+        assert_eq!(
+            key, "",
+            "table_number {table_number:?} must not key on the tab"
+        );
+    }
+}
+
+/// A blank/garbled tab or terminal names no open bill or holder a
+/// peer can match (the release door refuses the same tab spelling,
+/// so such a claim could never be freed before its TTL): nothing
+/// publishes, with the same refused empty key.
+#[test]
+fn lease_claim_blank_or_garbled_tab_or_terminal_publishes_nothing() {
+    for (tab_id, terminal_id) in [
+        ("", "tablet-7"),
+        ("   ", "tablet-7"),
+        ("sale-\u{7}42", "tablet-7"),
+        ("sale-42", ""),
+        ("sale-42", "   "),
+        ("sale-42", "tablet-\u{7}7"),
+    ] {
+        let (key, frame) = table_lease_claim_uplink(
+            tab_id,
+            Some("Table 7"),
+            terminal_id,
+            "2026-12-30T05:05:01.000Z".to_string(),
+        );
+        assert!(
+            frame.is_none(),
+            "tab {tab_id:?} terminal {terminal_id:?} must publish nothing"
+        );
+        assert_eq!(key, "", "tab {tab_id:?} terminal {terminal_id:?}");
+    }
+}
+
+/// The release builder refuses the same blank/garbled spellings the
+/// claim refuses, including the refused empty key a claim returns:
+/// publishing one would name a lease no peer holds while the local
+/// door answers Ok.
+#[test]
+fn lease_release_blank_or_garbled_identity_publishes_nothing() {
+    for (table_id, terminal_id) in [
+        ("", "tablet-7"),
+        ("   ", "tablet-7"),
+        ("Table\u{7}7", "tablet-7"),
+        ("Table 7", ""),
+        ("Table 7", "   "),
+        ("Table 7", "tablet-\u{7}7"),
+    ] {
+        assert!(
+            table_lease_release_uplink(
+                table_id,
+                terminal_id,
+                "2026-12-30T05:10:01.000Z".to_string(),
+            )
+            .is_none(),
+            "table {table_id:?} terminal {terminal_id:?} must publish nothing"
+        );
+    }
 }
 
 fn line_item() -> kasirmu_core::KdsLineItem {
@@ -365,5 +542,96 @@ fn line_bump_bumper_is_normalised_terminal_identity() {
         .expect("attributable line bump publishes regardless of bumper spelling");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["bumped_by"], expected, "cached {cached:?}");
+    }
+}
+
+/// The ticket and sale identities a status frame carries are matched
+/// verbatim by every peer, so a legacy row holding padded spellings
+/// must publish the trimmed identities peers hold — the same
+/// normalisation the bumper and the line-bump sale already get —
+/// instead of a frame that exact-matches nothing while the local
+/// transition answers Ok.
+#[test]
+fn status_frame_carried_identities_are_normalised() {
+    for status in ["ready", "preparing"] {
+        let mut o = order(status);
+        o.id = "  kds-1  ".to_string();
+        o.sale_id = "  sale-1  ".to_string();
+        let json = kds_status_uplink(&o, Some("tablet-7".into()), "2026-12-30T05:05:01Z".into())
+            .expect("padded carried identities still publish");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["kds_order_id"], "kds-1", "status {status}");
+        assert_eq!(v["sale_id"], "sale-1", "status {status}");
+    }
+}
+
+/// A blank or garbled ticket/sale identity names no ticket a peer
+/// holds: publish nothing rather than a frame carrying an identity
+/// every peer refuses or exact-matches against a phantom blank row.
+#[test]
+fn status_frame_with_blank_or_garbled_carried_identity_publishes_nothing() {
+    for (id, sale_id) in [
+        ("", "sale-1"),
+        ("   ", "sale-1"),
+        ("kds-1\u{7}", "sale-1"),
+        ("kds-1", ""),
+        ("kds-1", "   "),
+        ("kds-1", "sale-1\u{7}"),
+    ] {
+        let mut o = order("ready");
+        o.id = id.to_string();
+        o.sale_id = sale_id.to_string();
+        assert!(
+            kds_status_uplink(&o, Some("tablet-7".into()), "2026-12-30T05:05:01Z".into()).is_none(),
+            "id {id:?} sale_id {sale_id:?} must publish no uplink frame"
+        );
+    }
+}
+
+/// Same carried-identity rule on the line bump: the (ticket, line)
+/// pair peers scope the bump by travels trimmed, so a legacy padded
+/// row still moves the line on peer boards.
+#[test]
+fn line_bump_carried_identities_are_normalised() {
+    let mut item = line_item();
+    item.id = "  line-9  ".to_string();
+    item.kds_order_id = "  kds-1  ".to_string();
+    let json = kds_line_bumped_uplink(
+        &item,
+        Some("sale-1".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("padded carried identities still publish");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["kds_order_id"], "kds-1");
+    assert_eq!(v["line_item_id"], "line-9");
+}
+
+/// A blank/garbled ticket or line identity, or a garbled sale
+/// identity, is the same unattributable bump as a missing parent:
+/// nothing publishes.
+#[test]
+fn line_bump_with_blank_or_garbled_carried_identity_publishes_nothing() {
+    for (line_id, order_id, sale_id) in [
+        ("", "kds-1", "sale-1"),
+        ("line-9\u{7}", "kds-1", "sale-1"),
+        ("line-9", "   ", "sale-1"),
+        ("line-9", "kds-1\u{7}", "sale-1"),
+        ("line-9", "kds-1", "sale-1\u{7}"),
+    ] {
+        let mut item = line_item();
+        item.id = line_id.to_string();
+        item.kds_order_id = order_id.to_string();
+        assert!(
+            kds_line_bumped_uplink(
+                &item,
+                Some(sale_id.to_string()),
+                Some("tablet-7".to_string()),
+                "2026-12-30T05:05:01Z".to_string(),
+            )
+            .is_none(),
+            "line {line_id:?} order {order_id:?} sale {sale_id:?} must publish nothing"
+        );
     }
 }

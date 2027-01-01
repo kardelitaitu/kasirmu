@@ -1570,6 +1570,41 @@ fn non_boolean_is_primary_refuses_instead_of_projecting_primary() {
             matches!(err, CoreError::Db(_)) && err.to_string().contains("is_primary"),
             "delete must refuse stored {corrupt} by name, got {err:?}"
         );
+        // Pull-side delete must not treat the corrupt row as an
+        // ordinary non-primary branch and delete it.
+        let tx = store_db.unchecked_transaction().unwrap();
+        let err = store
+            .delete_location_profile_in_tx(&tx, "corrupt")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "pull delete must refuse stored {corrupt}, got {err:?}"
+        );
+        tx.rollback().unwrap();
+        // Promoting the corrupt row must not launder it into a real
+        // primary by overwriting the flag with 1, and the seeded
+        // primary must survive the refusal.
+        let err = store.set_primary_location("corrupt").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "set-primary must refuse stored {corrupt}, got {err:?}"
+        );
+        assert_eq!(
+            store.get_primary_location().unwrap().unwrap().id,
+            primary_id
+        );
         // Sync upsert must not launder the corrupt flag into a real
         // primary (with no other primary, `existing != 0` wrote 1).
         store_db

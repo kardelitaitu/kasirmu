@@ -987,3 +987,131 @@ fn eod_blank_tender_files_under_other_for_sales_and_cash_for_collections() {
         "blank collection tender merges into cash"
     );
 }
+
+/// Currency identity is case/trim-insensitive everywhere else in the
+/// system (`Currency::from_str` normalises to uppercase, sync compares
+/// via `normalised_currency` = trim + ASCII-uppercase), so a stored
+/// `usd` row is the same money as a `USD` row. The EOD builder keyed
+/// slices on the raw string, so one currency spelled two ways read as
+/// a mixed-currency day: the headline kept only the largest spelling,
+/// and the void/collection lines in other spellings were filtered
+/// off the sheet entirely.
+#[test]
+fn eod_currency_spelling_variants_are_one_currency() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "usd-upper", "USD", 5_000, "completed", "cash", 0);
+    seed_eod_sale(&conn, "usd-lower", "usd", 3_000, "completed", "card", 0);
+    seed_eod_sale(&conn, "usd-void", "Usd", 9_000, "voided", "cash", 0);
+    seed_collection(&conn, "usd-coll", "uSd", 6_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert!(
+        !report.mixed_currency,
+        "one currency spelled two ways is not a mixed-currency day"
+    );
+    assert_eq!(
+        (report.total_sales, report.total_revenue),
+        (2, 8_000),
+        "both spellings' takings belong to the headline"
+    );
+    assert_eq!(report.totals_by_currency.len(), 1);
+    assert_eq!(report.totals_by_currency[0].currency, "USD");
+    assert_eq!(
+        (report.void_count, report.void_total),
+        (1, 9_000),
+        "the void in another spelling stays on the sheet"
+    );
+    assert_eq!(
+        (
+            report.receivable_collections_count,
+            report.receivable_collections_total
+        ),
+        (1, 6_000),
+        "the collection in another spelling stays on the sheet"
+    );
+    assert!(
+        report.hourly_breakdown.iter().all(|h| h.currency == "USD"),
+        "hourly rows carry the normalised code"
+    );
+    assert_eq!(
+        report
+            .hourly_breakdown
+            .iter()
+            .map(|h| h.total_minor)
+            .sum::<i64>(),
+        report.total_revenue,
+        "hourly body reconciles with the headline"
+    );
+}
+
+/// Stored garbage currency must not denominate the EOD sheet: the
+/// builder only trim/uppercased codes, so a blank or malformed stored
+/// code became its own slice and, when largest, the headline
+/// `currency` — takings labelled in no currency (an empty code
+/// reformats as the workspace default on screen). Twin of the
+/// menu-engineering/margin stored-garbage refusal; spelling variants
+/// of a real code stay legitimate (pinned above).
+#[test]
+fn eod_refuses_stored_garbage_sale_currency() {
+    for garbage in ["", "US1", "USDD"] {
+        let conn = temp_conn();
+        seed_eod_sale(&conn, "eod-garbage", garbage, 5_000, "completed", "cash", 0);
+        let err =
+            build_eod_report(&conn).expect_err("garbage sale currency must not headline the sheet");
+        assert!(
+            matches!(
+                err,
+                EodError::Core(CoreError::Validation {
+                    field: "currency",
+                    ..
+                })
+            ),
+            "expected currency validation refusal for {garbage:?}, got {err:?}"
+        );
+    }
+}
+
+/// A void in a garbage currency used to get its own slice in
+/// `totals_by_currency` (and flip `mixed_currency`), presenting a
+/// cancelled sale's money in a code that is not a currency. Refuse
+/// by field name like a garbage completed sale.
+#[test]
+fn eod_refuses_stored_garbage_void_currency() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "eod-ok", "USD", 5_000, "completed", "cash", 0);
+    seed_eod_sale(&conn, "eod-void-garbage", "US1", 9_000, "voided", "cash", 0);
+    let err = build_eod_report(&conn).expect_err("garbage void currency must not slice the sheet");
+    assert!(
+        matches!(
+            err,
+            EodError::Core(CoreError::Validation {
+                field: "currency",
+                ..
+            })
+        ),
+        "expected currency validation refusal, got {err:?}"
+    );
+}
+
+/// A receivable collection in a garbage currency used to be filtered
+/// off the headline receivable block (or headline a sales-free day
+/// in no currency), so collected piutang silently vanished from the
+/// sheet's figures. Refuse by field name instead.
+#[test]
+fn eod_refuses_stored_garbage_collection_currency() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "eod-ok2", "USD", 5_000, "completed", "cash", 0);
+    seed_collection(&conn, "eod-coll-garbage", "", 6_000, "cash");
+    let err = build_eod_report(&conn)
+        .expect_err("garbage collection currency must not vanish from the sheet");
+    assert!(
+        matches!(
+            err,
+            EodError::Core(CoreError::Validation {
+                field: "currency",
+                ..
+            })
+        ),
+        "expected currency validation refusal, got {err:?}"
+    );
+}

@@ -1000,3 +1000,248 @@ fn set_asks_the_table_capacity_gate() {
     repo.set("other.new", "v").unwrap();
     assert_eq!(repo.get("other.new").unwrap().as_deref(), Some("v"));
 }
+
+/// The canonical typed-value gate matches its money/tax keys by exact
+/// spelling, and every canonical reader reads the exact spelling too.
+/// A case variant (`CREDIT.MAX_LIMIT`) therefore slips past the gate
+/// as an unknown free-text key and lands as a distinct row no reader
+/// reads: the write reports success, the credit ceiling / default
+/// currency / tax rounding it meant to set never moves, and even a
+/// garbage value (`-1`, which exact-spelling refuses as no-ceiling)
+/// is stored verbatim, ready to activate if any reader ever folds.
+/// The mirror refuses the variant spelling on both doors instead;
+/// exact typed keys and case variants of ordinary keys are unaffected
+/// (the latter stay distinct rows, pinned above).
+#[test]
+fn typed_key_case_variants_refuse_on_both_doors() {
+    use kasirmu_core::settings::keys::{
+        CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
+        RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
+        TAX_ROUNDING_MODE,
+    };
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    repo.set(CREDIT_MAX_LIMIT, "100").unwrap();
+
+    // A value that is valid under the exact spelling, so only the
+    // variant spelling itself can be the reason for refusal.
+    // `store.default_currency` is the legacy fallback currency key the
+    // gate also types; its constant is crate-private upstream.
+    for (key, value) in [
+        (DEFAULT_CURRENCY, "IDR"),
+        ("store.default_currency", "IDR"),
+        (RATE_SYNC_BASE_CURRENCY, "IDR"),
+        (CREDIT_MAX_LIMIT, "7500"),
+        (CREDIT_REMINDER_INTERVAL, "24"),
+        (RECEIPT_MARGIN_TOP, "1"),
+        (RECEIPT_MARGIN_BOTTOM, "1"),
+        (RECEIPT_MARGIN_LEFT, "1"),
+        (RECEIPT_MARGIN_RIGHT, "1"),
+        (TAX_ROUNDING_MODE, "half_up"),
+    ] {
+        let variant = key.to_ascii_uppercase();
+        let err = repo
+            .set(&variant, value)
+            .expect_err("case variant of a typed key must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {variant}, got {err:?}"
+        );
+        let err = repo
+            .get(&variant)
+            .expect_err("case variant of a typed key must refuse on read too");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal reading {variant}, got {err:?}"
+        );
+    }
+
+    // The garbage the exact spelling refuses must not land under the
+    // variant either, and the canonical row is untouched.
+    assert!(repo.set("Credit.Max_Limit", "-1").is_err());
+    assert_eq!(repo.get(CREDIT_MAX_LIMIT).unwrap().as_deref(), Some("100"));
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land");
+}
+
+/// Manager-owned keys are refused by every generic settings door on
+/// both shells (`manager_owned_key_refusal` in platform-core): writing
+/// `local_api.enabled` behind the Local API manager is a fail-open
+/// intent, `lan_server.bind` widens a listener with no PSK change,
+/// and the audit-sweep marker row is what lets the immutable-audit
+/// trigger allow deletes. The mirror asked the credential and
+/// typed-value questions but not this one, so all three landed here.
+/// Reads stay as the bridge read door has them: a manager-owned
+/// non-credential row seeded by its manager still reads back.
+#[test]
+fn set_refuses_manager_owned_keys_but_get_still_reads_them() {
+    use kasirmu_core::settings::keys::{AUDIT_SWEEP_MARKER_KEY, LAN_SERVER_BIND};
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // Seeded by the owning manager, not through this door.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, 'false')",
+        rusqlite::params!["local_api.enabled"],
+    )
+    .unwrap();
+
+    for key in [
+        "local_api.enabled",
+        LAN_SERVER_BIND,
+        AUDIT_SWEEP_MARKER_KEY,
+        // The shared fold: a case variant names the same manager key
+        // to the refusal, even though storage would keep it distinct.
+        "Local_API.Enabled",
+        "LAN_SERVER.BIND",
+        "AUDIT.RETENTION_SWEEP_ACTIVE",
+    ] {
+        let err = repo
+            .set(key, "true")
+            .expect_err("manager-owned key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+    }
+
+    // Nothing landed and the manager-seeded row is untouched.
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no manager-owned row may land through the mirror");
+    assert_eq!(
+        repo.get("local_api.enabled").unwrap().as_deref(),
+        Some("false"),
+        "manager-owned non-credential rows still read back, as on the bridge door"
+    );
+
+    // The prefix boundary is exact: a merely similar ordinary key is
+    // not manager-owned and still writes.
+    repo.set("local_api_x.enabled", "true").unwrap();
+    assert_eq!(
+        repo.get("local_api_x.enabled").unwrap().as_deref(),
+        Some("true")
+    );
+}
+
+/// Device-bound identity keys (`NON_EXPORTABLE_DEVICE_KEYS` in
+/// platform-core) name this install: `sync_terminal_id` is the
+/// cleartext half of the client-credentials pair, `machine_id` is a
+/// KDF factor, and `hardware_fingerprint` binds the trial/licence
+/// identity. The CLI settings door refuses them as never writable;
+/// this mirror has no permission check at all, so admitting them
+/// lets any future caller re-identity the install (duplicate
+/// terminal registration, changed KDF factor) through a generic
+/// key-value write. Reads stay allowed, as on the canonical
+/// `get_setting` surface: identifiers are not credentials.
+#[test]
+fn set_refuses_device_identity_keys_but_get_still_reads_them() {
+    use kasirmu_core::settings::keys::NON_EXPORTABLE_DEVICE_KEYS;
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // Seeded by the owning machinery, not through this door.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_terminal_id', 'term-a')",
+        [],
+    )
+    .unwrap();
+
+    for key in NON_EXPORTABLE_DEVICE_KEYS {
+        let err = repo
+            .set(key, "planted-identity")
+            .expect_err("device identity key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+        // The shared fold: a case variant names the same identity
+        // key to the refusal, even though storage keeps it distinct.
+        let variant = key.to_ascii_uppercase();
+        let err = repo
+            .set(&variant, "planted-identity")
+            .expect_err("case variant of a device identity key must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {variant}, got {err:?}"
+        );
+    }
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "no device identity row may land through the mirror"
+    );
+    assert_eq!(
+        repo.get("sync_terminal_id").unwrap().as_deref(),
+        Some("term-a"),
+        "device identity rows still read back, as on the canonical surface"
+    );
+}
+
+/// Peer-named hazard keys (`is_peer_named_hazard_key` in
+/// platform-core) are the names no untrusted lane may plant:
+/// `sync_server_url` is where the sync bearer credential is sent,
+/// `pg_sync.*` repoints the transport, `report_schedule` /
+/// `cloud_export_config` redirect report email and cloud export,
+/// and the `device.` / `crl.` / `machine.` / `hardware.` families
+/// carry revocation and attestation state. This mirror has no
+/// permission check and no ingest policy, so its caller is
+/// untrusted-equivalent: admitting these names is the same
+/// plant-a-destination hole the RemoteSync arm refuses. The typed
+/// credit keys stay writable — the canonical typed-value gate
+/// governs them, and the `credit.` hazard prefix exists for the
+/// peer lane, not to disable the local ceiling door.
+#[test]
+fn set_refuses_peer_named_hazard_keys_but_typed_credit_still_writes() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+
+    for key in [
+        "sync_server_url",
+        "sync_enabled",
+        "pg_sync.host",
+        "pg_sync.enabled",
+        "report_schedule",
+        "cloud_export_config",
+        "report_delivery:weekly",
+        "device.revoked",
+        "crl.version",
+        "machine.attestation",
+        "hardware.fingerprint",
+        "media.destination",
+        "printer.destination",
+        "credit.untyped_knob",
+        // The shared fold: a case variant names the same hazard.
+        "Sync_Server_URL",
+        "PG_SYNC.HOST",
+    ] {
+        let err = repo
+            .set(key, "https://planted.example")
+            .expect_err("peer-named hazard key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+    }
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no hazard row may land through the mirror");
+
+    // The typed credit door this mirror explicitly supports is
+    // not collateral damage of the `credit.` hazard prefix.
+    repo.set("credit.max_limit", "7500").unwrap();
+    assert_eq!(
+        repo.get("credit.max_limit").unwrap().as_deref(),
+        Some("7500")
+    );
+    repo.set("credit.reminder_interval", "24").unwrap();
+}

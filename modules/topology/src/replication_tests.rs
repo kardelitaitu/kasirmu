@@ -1745,3 +1745,312 @@ fn watermark_clamps_a_negative_stored_revision_to_zero() {
         0
     );
 }
+
+#[test]
+fn replicated_apply_replaces_the_runtime_plan_with_the_new_diagram() {
+    // Twin asymmetry: the local save writes diagram + compiled
+    // runtime plan + revision row in one transaction, and the KDS /
+    // stock-routing consumers read ONLY the runtime plan. A
+    // replicated apply that writes the diagram and revision row but
+    // leaves a stale (or missing) runtime plan routes sales by the
+    // previous topology while the diagram claims the new one.
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    let runtime_key = crate::persistence::topology_runtime_setting_key(&setting_key).unwrap();
+    kasirmu_core::Settings::set(
+        &conn,
+        &runtime_key,
+        r#"{"schema_version":1,"branch_id":"branch-main","routes":[{"wire_id":"stale","source_instance_id":"pos-1","target_instance_id":"old-kds","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic","target_node_kind":"workspace"}]}"#,
+    )
+    .unwrap();
+
+    let envelope = json!({
+        "schema_version": 1,
+        "revision": 1,
+        "nodes": [
+            {"id": "branch", "type": "branch-location", "name": "Main Branch",
+             "store_profile_id": "branch-main"},
+            {"id": "pos-1", "type": "workspace", "name": "Register 1",
+             "metadata": {"typeKey": "restaurant-pos"}},
+            {"id": "kds-1", "type": "workspace", "name": "Kitchen",
+             "metadata": {"typeKey": "kds"}}
+        ],
+        "wires": [
+            {"id": "wire-loc", "from_node_id": "branch", "to_node_id": "pos-1",
+             "direction": "one-way", "from_port_id": "location-out",
+             "to_port_id": "location-in", "relationship_type": "location"},
+            {"id": "wire-op", "from_node_id": "pos-1", "to_node_id": "kds-1",
+             "direction": "one-way", "from_port_id": "operation-out",
+             "to_port_id": "operation-in", "relationship_type": "generic"}
+        ]
+    });
+    let diagram = serde_json::to_string(&envelope).unwrap();
+    let mut rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    rev1.signature = Some(sign_topology_revision_payload(
+        TEST_KEY,
+        &canonical_topology_revision_payload(
+            "tenant-1",
+            "org-hq",
+            "branch-main",
+            1,
+            None,
+            &diagram,
+        ),
+    ));
+    rev1.diagram = Some(diagram);
+    rev1.node_count = 3;
+    rev1.wire_count = 2;
+
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config).unwrap();
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+
+    let plan_raw = kasirmu_core::Settings::get(&conn, &runtime_key)
+        .unwrap()
+        .expect("runtime plan must exist after replicated apply");
+    let plan: Value = serde_json::from_str(&plan_raw).unwrap();
+    assert_eq!(plan["branch_id"], "branch-main");
+    let routes = plan["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 1, "stale route must be replaced: {plan}");
+    assert_eq!(routes[0]["wire_id"], "wire-op");
+    assert_eq!(routes[0]["source_instance_id"], "pos-1");
+    assert_eq!(routes[0]["target_instance_id"], "kds-1");
+}
+
+// A revision pinned on the server is a known-good graph the retention
+// sweep must never deflate (ADR #46 section 4). The pull payload carries
+// `pinned`, but the apply insert hardcoded `pinned = 0`, so the local
+// sweep could null the diagram of a remotely pinned revision and the
+// known-good snapshot stopped being restorable on this terminal.
+#[test]
+fn remotely_pinned_revision_survives_local_retention_sweep() {
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let mut rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    rev1.pinned = true;
+
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("valid pinned revision apply must succeed");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "remote pin must be stored on apply");
+
+    // Even a zero keep-budget sweep must leave a pinned diagram intact.
+    let deflated = crate::revisions::cleanup_old_topology_revisions(&conn, 0).unwrap();
+    assert_eq!(deflated, 0, "pinned revision must not deflate");
+    let diagram: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(diagram.is_some(), "pinned diagram must stay restorable");
+
+    // The converse: an unpinned replicated revision still lands
+    // unpinned and deflates under the same zero-budget sweep, so
+    // honouring the remote pin cannot degenerate into pinning all.
+    let rev2 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        2,
+        Some(1),
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(!rev2.pinned);
+    let outcome = apply_single_replicated_revision(&mut conn, &rev2, &config)
+        .expect("valid unpinned revision apply must succeed");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 2 });
+    let deflated = crate::revisions::cleanup_old_topology_revisions(&conn, 0).unwrap();
+    assert_eq!(deflated, 1, "only the unpinned revision deflates");
+    let (pinned_diagram, unpinned_diagram): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT (SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1),
+                    (SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 2)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        pinned_diagram.is_some(),
+        "pinned diagram survives both sweeps"
+    );
+    assert!(unpinned_diagram.is_none(), "unpinned diagram deflated");
+}
+
+// The transport contract promises revisions strictly greater than the
+// watermark; it does not promise delivery order (the pull endpoint
+// orders today, a proxy or a future transport may not). Applying in
+// arrival order turns a permuted-but-complete batch into a permanent
+// stall: the first item gaps against the watermark, the cycle refuses
+// whole, and every retry fetches the same permutation and refuses
+// again while the terminal stays on a stale topology forever. The
+// cycle must apply in revision order (I4 is the client's invariant,
+// not the transport's), while a batch with a genuinely missing
+// revision still gaps at the missing number.
+#[tokio::test]
+async fn permuted_pull_batch_applies_in_revision_order_and_true_gap_still_refuses() {
+    let config = test_config("branch-main", "tenant-1");
+    let mut conn = fresh_conn();
+    let permuted = S21dTransport {
+        revisions: vec![
+            s21d_rev(3, Some(2)),
+            s21d_rev(1, None),
+            s21d_rev(2, Some(1)),
+        ],
+        unauthorized: false,
+    };
+    let report = run_topology_replication(&mut conn, &permuted, &config)
+        .await
+        .expect("a permuted but complete batch must apply in revision order");
+    assert_eq!(report.pulled_count, 3);
+    assert_eq!(report.applied_count, 3);
+    assert_eq!(report.skipped_count, 0);
+    assert_eq!(report.initial_watermark, 0);
+    assert_eq!(report.final_watermark, 3);
+
+    // A duplicate inside a permuted batch still skips idempotently:
+    // ordering must not turn a replay into a second apply or a refusal.
+    let mut conn = fresh_conn();
+    let with_duplicate = S21dTransport {
+        revisions: vec![
+            s21d_rev(2, Some(1)),
+            s21d_rev(1, None),
+            s21d_rev(2, Some(1)),
+        ],
+        unauthorized: false,
+    };
+    let report = run_topology_replication(&mut conn, &with_duplicate, &config)
+        .await
+        .expect("a permuted batch with a duplicate must complete");
+    assert_eq!(report.applied_count, 2);
+    assert_eq!(report.skipped_count, 1);
+    assert_eq!(report.final_watermark, 2);
+
+    // Sorting must not mask a genuinely missing revision: revision 2
+    // is absent, so the cycle applies the prefix it can prove and
+    // gaps at exactly the missing number.
+    let mut conn = fresh_conn();
+    let gapped = S21dTransport {
+        revisions: vec![s21d_rev(3, Some(2)), s21d_rev(1, None)],
+        unauthorized: false,
+    };
+    let err = run_topology_replication(&mut conn, &gapped, &config)
+        .await
+        .expect_err("a batch missing revision 2 must refuse");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::ConcurrencyGap {
+                expected: 2,
+                received: 3
+            }
+        ),
+        "got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        1,
+        "the provable prefix stays applied, the gap stops the cycle"
+    );
+}
+
+// A pin set on the server after this terminal first applied the
+// revision arrives, if it arrives at all, on a duplicate replay:
+// the first apply landed unpinned, so honouring the pin only on
+// first apply leaves the row sweepable and the retention sweep
+// deflates a revision the server marked known-good. Replay must
+// converge with first-apply-pinned state (I4), in the fail-safe
+// direction only: a pinned duplicate sets the pin, an unpinned
+// duplicate never clears a pin already stored (it may be a local
+// pin, and the flag is unsigned outer metadata).
+#[test]
+fn pinned_duplicate_replay_sets_pin_and_unpinned_replay_never_clears_it() {
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(!rev1.pinned);
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("valid unpinned revision apply must succeed");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+
+    // Same signed content, now pinned on the server: duplicate skip,
+    // but the pin must land on the stored row.
+    let mut pinned_replay = rev1.clone();
+    pinned_replay.pinned = true;
+    let outcome = apply_single_replicated_revision(&mut conn, &pinned_replay, &config)
+        .expect("pinned duplicate replay must skip, not refuse");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "remote pin on a duplicate replay must be stored");
+
+    // The stored pin protects the diagram from a zero-budget sweep.
+    let deflated = crate::revisions::cleanup_old_topology_revisions(&conn, 0).unwrap();
+    assert_eq!(deflated, 0, "pin learned on replay must not deflate");
+    let diagram: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(diagram.is_some(), "pinned diagram must stay restorable");
+
+    // An unpinned duplicate afterwards must not clear the pin.
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("unpinned duplicate replay must skip, not refuse");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "unpinned replay must never clear a stored pin");
+}

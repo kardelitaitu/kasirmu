@@ -49,3 +49,41 @@ fn failed_apply_is_not_announced_and_preserves_error() {
     );
     assert_eq!(outcome.into_announcement(), None);
 }
+
+/// A garbled stamp must never reach the store: core's freshness rule
+/// falls back to text order for an unparseable stamp, so one sorting
+/// after the stored stamp ("zzzz..." beats every RFC-3339 year)
+/// applied, stored itself as `updated_at`, announced, and then beat
+/// every later legitimate transition the same way -- the tablet floor
+/// plan wedged on the garbled frame's status. Blank and padded
+/// spellings are the same refusal: no producer mints a non-RFC-3339
+/// stamp, and a stamp is never trimmed into a different instant.
+/// A parseable stamp keeps core's rule whole (stale refusal and the
+/// five-minute future clamp), so offset and far-future spellings
+/// still pass this gate for core to judge.
+#[test]
+fn a_garbled_stamp_may_not_apply_or_announce() {
+    for garbled in [
+        "zzzz-not-a-stamp",
+        "",
+        "   ",
+        " 2027-01-01T00:00:00.000Z",
+        "2027-01-01T00:00:00.000Z ",
+        "2027-01-01 00:00:00",
+    ] {
+        assert!(
+            !table_status_stamp_may_apply(garbled),
+            "garbled stamp {garbled:?} must be refused whole"
+        );
+    }
+    for parseable in [
+        "2027-01-01T00:00:00.000Z",
+        "2027-01-01T07:00:00+07:00",
+        "9999-01-01T00:00:00.000Z",
+    ] {
+        assert!(
+            table_status_stamp_may_apply(parseable),
+            "parseable stamp {parseable:?} is core's to judge (stale/clamp)"
+        );
+    }
+}

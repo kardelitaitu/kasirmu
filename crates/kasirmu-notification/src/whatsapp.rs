@@ -32,6 +32,15 @@ const WHATSAPP_PHONE_NUMBER_ID_ENV: &str = "WHATSAPP_PHONE_NUMBER_ID";
 const WHATSAPP_ACCESS_TOKEN_ENV: &str = "WHATSAPP_ACCESS_TOKEN";
 const WHATSAPP_APP_SECRET_ENV: &str = "WHATSAPP_APP_SECRET";
 
+/// Cap on a send-response body. The document is tiny (a message id,
+/// or an error code/message), so anything past this is not a Meta
+/// answer worth trusting: reading stops at the cap instead of
+/// buffering however many bytes the endpoint chose to send, and an
+/// oversized error message can no longer be formatted whole into
+/// the diagnostic the handlers log. Matches the 64 KiB
+/// small-response cap the webhook senders use.
+const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
 #[cfg(test)]
 type HmacSha256 = Hmac<Sha256>;
 
@@ -385,7 +394,7 @@ impl WhatsAppClient {
     /// labelled TemplateNotFound, and non-JSON error bodies collapsed
     /// to "unknown error" with no HTTP status.
     async fn handle_send_response(
-        response: reqwest::Response,
+        mut response: reqwest::Response,
         template_name: Option<&str>,
     ) -> NotificationResult<NotificationStatus> {
         let status = response.status();
@@ -400,9 +409,44 @@ impl WhatsAppClient {
                     .map_or(0, |d| d.as_secs());
                 parse_retry_after(s, now)
             });
-        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        // Stream the body under MAX_RESPONSE_BYTES instead of
+        // `response.json()`, which buffered it whole however large
+        // it was. The first chunk crossing the cap ends the read
+        // (dropping the response closes the body) and the body is
+        // discarded: classification below then rests on the status
+        // alone, so a 429 still retries and an error diagnostic
+        // stays bounded. A mid-body read failure likewise leaves an
+        // unparseable body, exactly as a failed `json()` did.
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut over_cap = false;
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => {
+                    if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                        over_cap = true;
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+        let body: serde_json::Value = if over_cap {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or_default()
+        };
 
         if status.is_success() {
+            if over_cap {
+                // No acceptance signal can be read from a body we
+                // refused to buffer, so this is an error, never a
+                // quiet accepted=false (see parse_response).
+                return Err(NotificationError::Api(format!(
+                    "WhatsApp API success response exceeds {MAX_RESPONSE_BYTES} byte cap"
+                )));
+            }
             return Self::parse_response(&body);
         }
         // An empty message is no message: it used to produce

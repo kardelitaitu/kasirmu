@@ -44,14 +44,19 @@ pub(crate) type ReusableKdsTickets =
 /// -- every such shape, and any implausible cached ticket, is a
 /// miss the caller re-reads live, never a reuse. A foreign ticket
 /// whose id the live queue also carries is ambiguous and drops.
-/// An unresolvable session preserves nothing. The read guard is
-/// taken and dropped inside this call, recovering from poison, so
-/// it never spans the caller's awaits or its write swap.
+/// An unresolvable session preserves and reuses nothing: without
+/// one, own and foreign tickets are indistinguishable, so no
+/// cached ticket may lend its lines to a live order either. The
+/// read guard is taken and dropped inside this call, recovering
+/// from poison, so it never spans the caller's awaits or its write swap.
 pub(crate) fn scan_cached_kds_snapshot(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     session: Option<&kasirmu_core::session::SessionContext>,
     live_orders: &[kasirmu_core::KdsOrder],
 ) -> (ReusableKdsTickets, Vec<crate::lan_server::KdsQueueTicket>) {
+    if session.is_none() {
+        return (std::collections::HashMap::new(), Vec::new());
+    }
     let guard = kds_queue_snapshot_guard(cache);
     let mut reusable = std::collections::HashMap::new();
     let mut foreign: Vec<crate::lan_server::KdsQueueTicket> = Vec::new();

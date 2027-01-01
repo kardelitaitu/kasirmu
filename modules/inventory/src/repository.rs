@@ -63,10 +63,23 @@ impl<'a> InventoryRepository<'a> {
         }
         let rows = self.ns.own().query_try(
             "SELECT id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id, popularity_score, image_hash
-             FROM products WHERE id = ?1",
+             FROM products WHERE id = ?1 LIMIT 2",
             rusqlite::params![id],
             Self::map_product_row,
         )?;
+        // Identity uniqueness: `id` is the primary key, but a
+        // restored/imported table rebuilt without constraints can
+        // carry two rows under one id at different prices. Taking
+        // the first row of an unordered SELECT would silently pick
+        // whichever price SQLite scanned first; an ambiguous
+        // identity must refuse instead. LIMIT 2 bounds the check:
+        // a second row is all the evidence ambiguity needs.
+        if rows.len() > 1 {
+            return Err(InventoryError::validation(
+                "id",
+                "multiple products share this id; refusing to pick one",
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 
@@ -94,6 +107,22 @@ impl<'a> InventoryRepository<'a> {
                 return Err(InventoryError::validation(
                     "price_minor",
                     format!("price must be non-negative, got {price}"),
+                ));
+            }
+            // Ceiling twin of the sign guard above: every write door
+            // (create, update, snapshot sync-apply) refuses a price
+            // above `MAX_MINOR_UNITS` (MONEY-BOUNDS) because a
+            // crafted catalog price at i64::MAX poisons every later
+            // qty multiplication and report, but the column CHECK
+            // is only `price_minor >= 0`, so a restored/imported
+            // row can still carry one. The boundary stays legitimate.
+            price if price > foundation::money::MAX_MINOR_UNITS => {
+                return Err(InventoryError::validation(
+                    "price_minor",
+                    format!(
+                        "price {price} exceeds the maximum of {} minor units",
+                        foundation::money::MAX_MINOR_UNITS
+                    ),
                 ));
             }
             price => price,
@@ -192,6 +221,23 @@ impl<'a> InventoryRepository<'a> {
                     return Err(InventoryError::validation(
                         "cost_minor",
                         format!("cost must be non-negative, got {cost}"),
+                    ));
+                }
+                // Ceiling twin of the sign guard, mirroring the
+                // `price_minor` ceiling above: no write door applies
+                // `MAX_MINOR_UNITS` to cost and the column has no
+                // CHECK, so a crafted/restored row can carry a cost
+                // at i64::MAX. Checkout freezes cost into
+                // `sale_lines.cost_minor`, where COGS/margin
+                // `SUM(cost * qty)` overflows. The boundary stays
+                // legitimate.
+                cost if cost > foundation::money::MAX_MINOR_UNITS => {
+                    return Err(InventoryError::validation(
+                        "cost_minor",
+                        format!(
+                            "cost {cost} exceeds the maximum of {} minor units",
+                            foundation::money::MAX_MINOR_UNITS
+                        ),
                     ));
                 }
                 cost => cost,

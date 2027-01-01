@@ -7,12 +7,14 @@
 //!
 //! The rule mirrors the CRDT, table-lease, and table-status arms: only a
 //! snapshot this store actually applied (or, for the KDS queue, at least
-//! attempted to ingest) is announced. The discovery arm used to emit
-//! unconditionally whenever a snapshot field was present, so a failed
-//! table apply, a table snapshot that applied zero
-//! rows (empty, or every row stale/unstamped), and an empty KDS queue all
-//! announced a change that never landed — a `kds:orders-changed` refetch
-//! of an unchanged board, and a null `tables:status-changed` payload the
+//! plausibly attempted to ingest) is announced. The discovery arm used to
+//! emit unconditionally whenever a snapshot field was present, so a failed
+//! table apply, a table snapshot that applied zero rows (empty, or every
+//! row stale/unstamped), an empty KDS queue, and a queue snapshot whose
+//! every ticket ingest would refuse (garbled carried identities, a
+//! duplicated ticket or line id, impossible quantities) all announced a
+//! change that never landed — a `kds:orders-changed` refetch of an
+//! unchanged board, and a null `tables:status-changed` payload the
 //! floor-plan listener ignores.
 //!
 //! The lease sub-arm needs no decision here: `reconcile_discovered_leases`
@@ -21,13 +23,16 @@
 
 /// What happened to one discovered KDS queue snapshot.
 ///
-/// `apply_discovered_queue` reports no count: per-ticket refusals
-/// (duplicated ids, impossible quantities, ingest failures) are judged
-/// and logged inside `kds_ticket`. So the strongest verdict available
-/// here is that ingest was attempted on a non-empty snapshot; a snapshot
-/// whose tickets were all refused still announces one board refetch,
-/// which reloads DB truth and is wasteful rather than wrong. Tightening
-/// that needs a count out of `kds_ticket`.
+/// `apply_discovered_queue` reports no count: per-ticket refusals are
+/// judged and logged inside `kds_ticket`, and ingest itself refuses a
+/// ticket whole when an identity it exact-matches is blank, padded, or
+/// control-bearing. So the strongest verdict available here is
+/// plausibility, judged ticket by ticket against those same refusals:
+/// a snapshot with at least one ticket that could land announces, and
+/// one whose tickets would all be refused announces nothing. A ticket
+/// refused only for a board-resident line or a store failure still
+/// announces one refetch, which reloads DB truth and is wasteful
+/// rather than wrong; tightening that needs a verdict out of ingest.
 pub(crate) enum DiscoveredQueueOutcome {
     /// A non-empty snapshot was handed to ingest.
     Attempted,
@@ -37,18 +42,89 @@ pub(crate) enum DiscoveredQueueOutcome {
     EmptySnapshot,
     /// No `AppState` was available, so nothing could be ingested.
     NoAppState,
+    /// A non-empty snapshot whose every ticket would be refused
+    /// before or at ingest, so nothing could land.
+    AllRefused,
 }
 
 impl DiscoveredQueueOutcome {
-    /// Classify one received queue snapshot before ingest.
-    pub(crate) fn from_snapshot(has_app_state: bool, ticket_count: usize) -> Self {
+    /// Classify one received queue snapshot by its tickets, mirroring
+    /// the refusals `apply_discovered_queue` and ingest apply: a
+    /// duplicated ticket id or a line id carried by two tickets
+    /// refuses every carrier, `discovered_ticket_plausible` refuses
+    /// impossible quantities/statuses/positions, and ingest refuses
+    /// blank, padded, or control-bearing order, sale, store, target,
+    /// station, line, and sku identities whole. One ticket that could
+    /// land makes the snapshot attempted; none makes it all-refused.
+    /// Absent store/target and no stations stay legitimate, as ingest
+    /// treats them, and a header-only legacy ticket stays plausible.
+    /// Apply still runs either way — plausibility gates the
+    /// announcement, never the ingest.
+    pub(crate) fn from_snapshot_tickets(
+        has_app_state: bool,
+        tickets: &[kasirmu_lan::KdsQueueTicket],
+    ) -> Self {
         if !has_app_state {
             return DiscoveredQueueOutcome::NoAppState;
         }
-        if ticket_count == 0 {
+        if tickets.is_empty() {
             return DiscoveredQueueOutcome::EmptySnapshot;
         }
-        DiscoveredQueueOutcome::Attempted
+        // The duplicate verdicts `apply_discovered_queue` reaches
+        // before ingest: a repeated ticket id refuses both copies,
+        // and a line id carried by two tickets refuses both carriers.
+        // Only lines naming their own ticket count as carried, as
+        // there.
+        let mut seen = std::collections::HashSet::with_capacity(tickets.len());
+        let mut refused: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut line_owner: std::collections::HashMap<&str, &str> =
+            std::collections::HashMap::new();
+        for ticket in tickets {
+            if !seen.insert(ticket.order.id.as_str()) {
+                refused.insert(ticket.order.id.as_str());
+            }
+            for line in ticket
+                .line_items
+                .iter()
+                .filter(|l| l.kds_order_id == ticket.order.id)
+            {
+                if let Some(owner) = line_owner.insert(line.id.as_str(), ticket.order.id.as_str())
+                    && owner != ticket.order.id
+                {
+                    refused.insert(owner);
+                    refused.insert(ticket.order.id.as_str());
+                }
+            }
+        }
+        let any_could_land = tickets.iter().any(|ticket| {
+            !refused.contains(ticket.order.id.as_str())
+                && crate::kds_ticket::discovered_ticket_plausible(&ticket.order, &ticket.line_items)
+                && foundation::identity::classify_identity(&ticket.order.id).is_ok()
+                && foundation::identity::classify_identity(&ticket.order.sale_id).is_ok()
+                && foundation::identity::validate_optional_identity_exact(
+                    "store_id",
+                    ticket.order.store_id.as_deref(),
+                )
+                .is_ok()
+                && foundation::identity::validate_optional_identity_exact(
+                    "target_instance_id",
+                    ticket.order.target_instance_id.as_deref(),
+                )
+                .is_ok()
+                && ticket.stations.iter().all(|station| {
+                    foundation::identity::validate_identity_exact("target_instance_id", station)
+                        .is_ok()
+                })
+                && ticket.line_items.iter().all(|line| {
+                    foundation::identity::validate_identity_exact("kds_line_id", &line.id).is_ok()
+                        && foundation::identity::validate_identity_exact("sku", &line.sku).is_ok()
+                })
+        });
+        if any_could_land {
+            DiscoveredQueueOutcome::Attempted
+        } else {
+            DiscoveredQueueOutcome::AllRefused
+        }
     }
 
     /// Only an attempted ingest may be announced to the UI.

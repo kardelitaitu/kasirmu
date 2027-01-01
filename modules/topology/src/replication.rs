@@ -7,7 +7,8 @@
 //! - **I1 (Offline Autonomy):** Replication is strictly network-optional. When cloud transport is
 //!   unreachable, the till operates without disruption on its last known good revision.
 //! - **I2 (Atomic Apply):** Revision application executes within a single SQLite transaction, updating
-//!   both the diagram setting and the immutable `topology_revisions` log.
+//!   the diagram setting, its compiled runtime plan, and the immutable
+//!   `topology_revisions` log.
 //! - **I3 (Reject, Never Half-Apply):** Invalid, malformed, or untrusted revisions are rejected whole.
 //! - **I4 (Monotonic Ordering & Idempotency):** Duplicate or replayed revisions are ignored idempotently;
 //!   gaps in the monotonic revision sequence trigger an immediate refusal.
@@ -28,7 +29,10 @@ use kasirmu_core::error::CoreError;
 use kasirmu_core::topology::{semantic_branch_profile_id, validate_semantic_json};
 
 use crate::error::TopologyError;
-use crate::persistence::topology_setting_key;
+use crate::persistence::{
+    compile_topology_runtime_plan, serialize_json, topology_runtime_setting_key,
+    topology_setting_key,
+};
 use crate::revisions::{
     TopologyRevisionContext, TopologyRevisionGraph, canonical_topology_revision_payload,
     insert_topology_revision_scoped, normalize_topology_change_note,
@@ -626,9 +630,11 @@ pub fn verify_remote_topology_revision<'a>(
 ///   stays unsigned until the canonical payload grows to cover
 ///   it on both the signing and verifying sides. Fields the
 ///   terminal recomputes or ignores on apply (`id`,
-///   `published_at`, `pinned`, node/wire counts, contract
-///   version) are not compared -- a legitimate replay differs
-///   there by construction.
+///   `published_at`, node/wire counts, contract version) are
+///   not compared -- a legitimate replay differs there by
+///   construction. `pinned` is honoured on apply but likewise
+///   not compared: a pin set on the server after this terminal
+///   applied the revision makes a replay differ legitimately.
 ///
 /// No stored row or an absent incoming diagram prove nothing
 /// and keep the idempotent skip: the shortcut changes no state
@@ -779,6 +785,19 @@ pub fn apply_single_replicated_revision(
         // Idempotence is for the same content: a divergent envelope
         // at an applied number refuses instead of skipping silently.
         check_duplicate_revision_content(conn, item)?;
+        // A pin set on the server after this terminal first applied
+        // the revision can only arrive on a duplicate replay, so
+        // honour it here too or the retention sweep deflates a
+        // known-good snapshot the first-apply path would have kept.
+        // Fail-safe direction only: set, never clear -- an unpinned
+        // replay must not drop a pin stored locally or remotely.
+        if item.pinned {
+            conn.execute(
+                "UPDATE topology_revisions SET pinned = 1
+                 WHERE branch_id = ?1 AND revision = ?2",
+                params![item.branch_id, item.revision],
+            )?;
+        }
         return Ok(RevisionApplyOutcome::SkippedDuplicate {
             revision: incoming_rev,
         });
@@ -811,9 +830,19 @@ pub fn apply_single_replicated_revision(
     // 3. Begin atomic transaction on terminal SQLite
     let tx = conn.transaction()?;
 
-    // 4. Update live settings table for runtime offline boot (I1)
+    // 4. Update live settings table for runtime offline boot (I1).
+    // The compiled runtime plan is part of the same live state: the
+    // local save writes diagram + plan + revision row in one
+    // transaction, and the KDS / stock-routing consumers read only
+    // the plan. Writing the diagram alone would leave a stale (or
+    // missing) plan routing sales by the previous topology while
+    // the diagram claims the new one.
     let setting_key = topology_setting_key(Some(&item.branch_id))?;
     kasirmu_core::Settings::set(&tx, &setting_key, diagram_str)?;
+    let runtime_key = topology_runtime_setting_key(&setting_key)?;
+    let runtime_plan = compile_topology_runtime_plan(&nodes, &wires, Some(item.branch_id.clone()));
+    let runtime_json = serialize_json(&runtime_plan, "topology runtime plan")?;
+    kasirmu_core::Settings::set(&tx, &runtime_key, &runtime_json)?;
 
     // 5. Append immutable revision row in topology_revisions
     let rev_ctx = TopologyRevisionContext::new(
@@ -845,6 +874,22 @@ pub fn apply_single_replicated_revision(
         &rev_ctx,
     )?;
 
+    // The shared insert always lands unpinned (local Apply pinning is a
+    // later UI action), but a revision pinned on the server is a
+    // known-good graph the retention sweep must never deflate
+    // (ADR #46 section 4). Honour the remote pin in the same
+    // transaction, or the local sweep can null this diagram and the
+    // pinned snapshot stops being restorable on this terminal. The
+    // flag is unsigned outer metadata, yet honouring it only ever
+    // preserves a snapshot -- the fail-safe direction.
+    if item.pinned {
+        tx.execute(
+            "UPDATE topology_revisions SET pinned = 1
+             WHERE branch_id = ?1 AND revision = ?2",
+            params![item.branch_id, incoming_rev as i64],
+        )?;
+    }
+
     // 6. Commit atomic transaction
     tx.commit()?;
 
@@ -860,9 +905,21 @@ pub async fn run_topology_replication<T: TopologyReplicationTransport>(
     config: &TopologyReplicationConfig,
 ) -> Result<TopologyReplicationReport, TopologyReplicationError> {
     let initial_watermark = get_local_topology_watermark(conn, &config.branch_id)?;
-    let revisions = transport
+    let mut revisions = transport
         .fetch_revisions(&config.branch_id, initial_watermark)
         .await?;
+
+    // Apply in revision order, never arrival order (I4): the transport
+    // contract promises revisions past the watermark, not their
+    // delivery order, and a permuted-but-complete batch applied as
+    // delivered gaps on its first item and refuses whole -- then
+    // every retry fetches the same permutation and refuses again,
+    // stalling this terminal on a stale topology forever. The sort
+    // is stable, so same-revision items keep arrival order and a
+    // divergent duplicate still meets the stored-row check in the
+    // order it was delivered; a genuinely missing revision still
+    // gaps at the missing number.
+    revisions.sort_by_key(|rev| rev.revision);
 
     let pulled_count = revisions.len();
     let mut applied_count = 0;

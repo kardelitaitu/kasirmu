@@ -30,6 +30,14 @@ pub struct PendingDiscount {
     pub percent: i64,
 }
 
+/// Maximum bytes in an `oz.apply_discount` target. The queue cap
+/// bounds how many discounts Rust retains; this bounds how large
+/// each retained target is, so 64 near-VM-limit strings cannot grow
+/// the Rust-side queue past anything the VM memory cap bounds (the
+/// same class `MAX_HOOK_NAME_BYTES` exists for). A target is
+/// `"cart"` or `"line:<SKU>"`, so 256 bytes is generous for any SKU.
+const MAX_DISCOUNT_TARGET_BYTES: usize = 256;
+
 /// The target spellings `oz.apply_discount` accepts.
 ///
 /// The published contract is `docs/guides/developer/plugin-guide.md:236` —
@@ -41,10 +49,11 @@ pub struct PendingDiscount {
 /// (PLG-QUEUEMONEY-01). Accepting a spelling is not a promise the checkout can
 /// honour it — see `line:` and PLG-LINETARGET-01.
 pub(crate) fn is_supported_discount_target(target: &str) -> bool {
-    target == "cart"
-        || target
-            .strip_prefix("line:")
-            .is_some_and(|sku| !sku.trim().is_empty())
+    target.len() <= MAX_DISCOUNT_TARGET_BYTES
+        && (target == "cart"
+            || target
+                .strip_prefix("line:")
+                .is_some_and(|sku| !sku.trim().is_empty()))
 }
 /// A single loaded plugin's isolated environment and granted capabilities.
 #[derive(Debug)]
@@ -91,6 +100,16 @@ fn validate_hook_name(binding: &str, what: &str, value: &str) -> mlua::Result<()
     }
     Ok(())
 }
+
+/// Maximum bytes in an `oz.log` level. The message is capped at
+/// 2048 chars for the same reason hook names are capped: the VM
+/// memory limit does not bound strings handed to the host. The
+/// level was echoed unbounded into the unknown-level log line, so
+/// a near-VM-limit level bypassed the message cap entirely. A
+/// level is a name token (the guide lists four), so an over-long
+/// one is refused at the binding like an over-long hook name;
+/// short unknown levels still degrade to info.
+const MAX_LOG_LEVEL_BYTES: usize = 128;
 
 /// Environment variable holding the plugin-signing public key (PEM).
 ///
@@ -519,6 +538,15 @@ impl PluginManager {
             .map_err(|e| PluginError::Lua(e.to_string()))?;
         let log_fn: mlua::Function = lua
             .create_function(|_, (level, message): (String, String)| {
+                if level.len() > MAX_LOG_LEVEL_BYTES {
+                    // Name only the size: echoing the level would
+                    // copy the over-long string into the error and
+                    // every log that prints it.
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "oz.log: level must be at most {MAX_LOG_LEVEL_BYTES} bytes, got {}",
+                        level.len()
+                    )));
+                }
                 // Cap Rust-side log allocation: the VM memory limit
                 // does not bound strings handed to the host.
                 let message: String = message.chars().take(2048).collect();
@@ -581,8 +609,15 @@ impl PluginManager {
                     // PLG-QUEUEMONEY-01: validate the target spelling
                     // at the binding (see is_supported_discount_target).
                     if !is_supported_discount_target(&target) {
+                        // Echo only a bounded prefix: the refusal for an
+                        // over-long target must not itself copy the whole
+                        // string into the error and every log that prints it.
+                        let shown: String = target.chars().take(64).collect();
                         return Err(mlua::Error::RuntimeError(format!(
-                            "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\", got {target:?}"
+                            "oz.apply_discount: target must be \"cart\" or \"line:<SKU>\" \
+                             (at most {MAX_DISCOUNT_TARGET_BYTES} bytes), got {shown:?} \
+                             ({} bytes)",
+                            target.len()
                         )));
                     }
                     // A poisoned queue must refuse loudly: silently
@@ -597,8 +632,7 @@ impl PluginManager {
                     })?;
                     if guard.len() >= 64 {
                         return Err(mlua::Error::RuntimeError(
-                            "oz.apply_discount: pending discount queue is full"
-                                .to_string(),
+                            "oz.apply_discount: pending discount queue is full".to_string(),
                         ));
                     }
                     guard.push(PendingDiscount {

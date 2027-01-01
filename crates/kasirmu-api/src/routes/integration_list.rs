@@ -56,20 +56,39 @@ pub struct ListQuery {
     pub after: Option<(String, String)>,
 }
 
-/// Normalize an RFC3339 instant to the stored UTC millisecond form,
-/// so text comparison against stored timestamps is chronological.
-/// Stored timestamps are written in exactly this form
-/// (`Sale::from_cart`, the PG `now_rfc3339` helper, the schema
-/// defaults); sub-millisecond input is truncated to the stored
-/// precision rather than inventing a finer ordering than the data
-/// carries.
-fn normalize_instant(raw: &str) -> Result<String, String> {
+/// Parse an RFC3339 bound to the exact instant it names.
+fn parse_instant(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
     let parsed = chrono::DateTime::parse_from_rfc3339(raw)
         .map_err(|_| format!("timestamp {raw:?} is not RFC3339"))?;
-    Ok(parsed
-        .with_timezone(&chrono::Utc)
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string())
+    Ok(parsed.with_timezone(&chrono::Utc))
+}
+
+/// Normalize a parsed bound to the stored UTC millisecond form, so
+/// text comparison against stored timestamps is chronological.
+/// Stored timestamps are written in exactly this form
+/// (`Sale::from_cart`, the PG `now_rfc3339` helper, the schema
+/// defaults) and carry no finer precision, so a sub-millisecond
+/// bound rounds UP to the first stored millisecond it can still
+/// name: truncating an exclusive `until` of `.123456` to `.123`
+/// would drop the row stored at `.123` from a window that contains
+/// it, and truncating an inclusive `since` would admit that row to
+/// a window starting after it. Rounding up judges both bounds at
+/// the instant the client named. A bound whose rounded form needs
+/// a five-digit year cannot be written in the stored format (and
+/// would sort wrong as text), so it is refused.
+fn normalize_instant(raw: &str, parsed: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
+    use chrono::Datelike;
+    let rounded = if parsed.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
+        parsed
+    } else {
+        parsed
+            .checked_add_signed(chrono::TimeDelta::milliseconds(1))
+            .ok_or_else(|| format!("timestamp {raw:?} is out of range"))?
+    };
+    if !(0..=9999).contains(&rounded.year()) {
+        return Err(format!("timestamp {raw:?} is out of range"));
+    }
+    Ok(rounded.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
 }
 
 /// Encode the frozen `(timestamp, id)` tuple as an opaque cursor.
@@ -116,19 +135,25 @@ pub(crate) fn parse_list_query(
     params: &HashMap<String, String>,
     allow_status: bool,
 ) -> Result<ListQuery, String> {
-    let since = params
-        .get("since")
-        .map(|v| normalize_instant(v))
-        .transpose()?;
-    let until = params
-        .get("until")
-        .map(|v| normalize_instant(v))
-        .transpose()?;
-    if let (Some(s), Some(u)) = (&since, &until)
+    let since_parsed = params.get("since").map(|v| parse_instant(v)).transpose()?;
+    let until_parsed = params.get("until").map(|v| parse_instant(v)).transpose()?;
+    // Inversion is judged on the exact instants named, before
+    // millisecond rounding: a `since` after `until` inside one
+    // stored millisecond is still an inverted window, not an
+    // empty one.
+    if let (Some(s), Some(u)) = (since_parsed, until_parsed)
         && s > u
     {
         return Err("since must not be after until".to_string());
     }
+    let since = match (params.get("since"), since_parsed) {
+        (Some(raw), Some(parsed)) => Some(normalize_instant(raw, parsed)?),
+        _ => None,
+    };
+    let until = match (params.get("until"), until_parsed) {
+        (Some(raw), Some(parsed)) => Some(normalize_instant(raw, parsed)?),
+        _ => None,
+    };
 
     let limit = match params.get("limit") {
         None => DEFAULT_LIST_LIMIT,

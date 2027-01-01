@@ -430,3 +430,27 @@ fn whitespace_only_template_parameters_are_refused() {
         "{err:?}"
     );
 }
+
+#[test]
+fn currency_constructor_canonicalises_code_spelling() {
+    // `Currency`'s parser defines "idr"/"Usd" as the same currency as
+    // IDR/USD (it normalises case, and the constructor already relies
+    // on that for the exponent), but the constructor stored the code
+    // verbatim — so its own output then failed
+    // `validate_template_request`'s uppercase ISO-4217 check and the
+    // receipt/order-confirmation send was refused locally before any
+    // network call. The producer canonicalises; a hand-built
+    // lowercase parameter is still refused at the door (pinned in
+    // `lib_validation_mutation_boundaries_are_exact`).
+    let idr = TemplateParameter::currency("idr", 50_000);
+    assert_eq!(idr.currency_code.as_deref(), Some("IDR"));
+    assert_eq!(idr.text.as_deref(), Some("50000 IDR"));
+    assert_eq!(idr.amount_1000, Some(50_000_000));
+    validate_template_request("order_confirmed", &[idr], Some("id")).unwrap();
+
+    let usd = TemplateParameter::currency("Usd", 50_000);
+    assert_eq!(usd.currency_code.as_deref(), Some("USD"));
+    assert_eq!(usd.text.as_deref(), Some("500.00 USD"));
+    assert_eq!(usd.amount_1000, Some(500_000));
+    validate_template_request("order_confirmed", &[usd], Some("id")).unwrap();
+}

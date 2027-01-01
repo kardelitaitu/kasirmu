@@ -1866,3 +1866,385 @@ fn unicode_expansion_never_aliases_an_exchange_rate_pair() {
         "pair listing by expansion spelling must not alias the SSP pair"
     );
 }
+
+#[test]
+fn legacy_non_positive_stored_rates_are_never_returned_as_usable() {
+    // Write paths refuse rate_millionths <= 0, but the schema column is
+    // `INTEGER NOT NULL DEFAULT 0` with no CHECK, so a legacy/foreign
+    // writer can leave a zero or negative row behind. Every read path
+    // used to return such a row verbatim: get_latest would hand a
+    // converter a zero rate (money converts to nothing) or a negative
+    // one, and the list paths disagreed with nothing -- they all
+    // surfaced it. A non-positive stored row must be treated as
+    // absent everywhere, falling back to the newest valid rate.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-01-01")
+        .unwrap();
+    // Legacy rows seeded directly, bypassing create validation: a
+    // zero rate newer than the valid USD->EUR rate, a pair whose only
+    // row is negative, and a future zero ahead of a valid future rate.
+    for (id, from, to, rate, date) in [
+        ("legacy-zero", "USD", "EUR", 0_i64, "2026-02-01"),
+        ("legacy-negative", "EUR", "JPY", -500_000, "2026-01-15"),
+        ("legacy-future-zero", "USD", "JPY", 0, "2026-03-01"),
+    ] {
+        conn.execute(
+            "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+             VALUES (?1, ?2, ?3, ?4, 'legacy', ?5)",
+            rusqlite::params![id, from, to, rate, date],
+        )
+        .unwrap();
+    }
+    repo.create_exchange_rate("USD", "JPY", 149_500_000, "ecb", "2026-04-01")
+        .unwrap();
+
+    // get_latest: newest stored row is the zero, but the valid older
+    // rate is the current usable one.
+    let got = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-02-15")
+        .unwrap()
+        .expect("valid older rate must still be selected");
+    assert_eq!(
+        (got.effective_date.as_str(), got.rate_millionths),
+        ("2026-01-01", 900_000),
+        "zero stored rate must not shadow the valid rate"
+    );
+    // A pair with only a negative row has no usable rate at all.
+    assert!(
+        repo.get_latest_exchange_rate("EUR", "JPY", "2026-02-15")
+            .unwrap()
+            .is_none(),
+        "negative-only pair must read as absent, not as a usable rate"
+    );
+    // Forward-looking fallback skips the future zero too.
+    let fwd = repo
+        .get_latest_exchange_rate("USD", "JPY", "2026-02-15")
+        .unwrap()
+        .expect("valid future rate must be selected");
+    assert_eq!(
+        (fwd.effective_date.as_str(), fwd.rate_millionths),
+        ("2026-04-01", 149_500_000),
+        "forward fallback must skip the zero stored rate"
+    );
+
+    // Twin agreement: no list path surfaces a non-positive row, and
+    // list_latest still reports the pair's newest *valid* rate.
+    for rows in [
+        repo.list_exchange_rates().unwrap(),
+        repo.list_latest_exchange_rates().unwrap(),
+        repo.list_exchange_rates_for_pair("USD", "EUR").unwrap(),
+    ] {
+        assert!(
+            rows.iter().all(|r| r.rate_millionths > 0),
+            "list paths must never return a non-positive rate: {rows:?}"
+        );
+    }
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    let eur = latest
+        .iter()
+        .find(|r| r.from_currency == "USD" && r.to_currency == "EUR")
+        .expect("USD->EUR pair must remain listed via its valid rate");
+    assert_eq!(eur.rate_millionths, 900_000);
+    assert!(
+        !latest
+            .iter()
+            .any(|r| r.from_currency == "EUR" && r.to_currency == "JPY"),
+        "negative-only pair must not appear in latest rates"
+    );
+    assert_eq!(
+        repo.list_exchange_rates_for_pair("EUR", "JPY")
+            .unwrap()
+            .len(),
+        0,
+        "pair listing must treat the negative row as absent"
+    );
+}
+
+#[test]
+fn legacy_same_currency_and_noncanonical_date_rates_are_never_returned_as_usable() {
+    // Write paths refuse a same-currency pair and any effective_date
+    // that is not a real zero-padded YYYY-MM-DD date, but the schema
+    // has no CHECK on either, so a legacy/foreign writer can leave
+    // such rows behind -- the same class as the non-positive stored
+    // rates above. Every read path ordered lexicographically on the
+    // stored string and returned them verbatim: a USD->USD row at 2.0
+    // hands a converter a doubling rate where the identity rate
+    // belongs, and a non-padded or garbage date sorts after every
+    // real date in its year, so the stale row shadows the current
+    // rate as "latest" forever. Such rows must read as absent,
+    // falling back to the newest usable rate.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "GBP", "826", "Pound", 2, "\u{a3}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-12-01")
+        .unwrap();
+    repo.create_exchange_rate("EUR", "JPY", 160_000_000, "ecb", "2026-12-01")
+        .unwrap();
+    repo.create_exchange_rate("GBP", "JPY", 190_000_000, "ecb", "2027-01-01")
+        .unwrap();
+    // Legacy rows seeded directly, bypassing create validation.
+    for (id, from, to, rate, date) in [
+        // Non-padded August date: sorts after the December rate.
+        ("legacy-nonpadded", "USD", "EUR", 500_000_i64, "2026-8-1"),
+        // Garbage date: sorts after every digit-led date.
+        ("legacy-garbage-date", "USD", "EUR", 400_000, "not-a-date"),
+        // Slash-separated date: month/day substrings look canonical,
+        // but '/' sorts after '-', so it shadows its padded twin.
+        ("legacy-slash-date", "USD", "EUR", 300_000, "2026/12/01"),
+        // Same-currency pair at a non-identity rate.
+        (
+            "legacy-same-currency",
+            "USD",
+            "USD",
+            2_000_000,
+            "2026-12-15",
+        ),
+        // Month 13: sorts after December 2026, before January 2027.
+        ("legacy-month-13", "EUR", "JPY", 999_000_000, "2026-13-01"),
+        // Day 99: sorts after the real December rate.
+        ("legacy-day-99", "EUR", "JPY", 888_000_000, "2026-12-99"),
+        // Non-padded June date ahead of the valid future rate.
+        (
+            "legacy-nonpadded-future",
+            "GBP",
+            "JPY",
+            100_000_000,
+            "2026-6-1",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+             VALUES (?1, ?2, ?3, ?4, 'legacy', ?5)",
+            rusqlite::params![id, from, to, rate, date],
+        )
+        .unwrap();
+    }
+
+    // get_latest: the December rate is current, not the stale
+    // non-padded or garbage-dated rows that sort after it.
+    let got = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-12-15")
+        .unwrap()
+        .expect("valid December rate must still be selected");
+    assert_eq!(
+        (got.effective_date.as_str(), got.rate_millionths),
+        ("2026-12-01", 920_000),
+        "non-canonical stored dates must not shadow the valid rate"
+    );
+    // A same-currency pair has no usable rate: identity is the
+    // caller's, never a stored doubling rate.
+    assert!(
+        repo.get_latest_exchange_rate("USD", "USD", "2026-12-15")
+            .unwrap()
+            .is_none(),
+        "same-currency stored rate must read as absent"
+    );
+    // Month-13 must not become the current EUR->JPY rate in 2027.
+    let got = repo
+        .get_latest_exchange_rate("EUR", "JPY", "2027-06-01")
+        .unwrap()
+        .expect("valid December rate must still be selected");
+    assert_eq!(got.rate_millionths, 160_000_000);
+    // Forward fallback skips the non-padded legacy row and lands on
+    // the valid future rate.
+    let fwd = repo
+        .get_latest_exchange_rate("GBP", "JPY", "2026-06-15")
+        .unwrap()
+        .expect("valid future rate must be selected");
+    assert_eq!(
+        (fwd.effective_date.as_str(), fwd.rate_millionths),
+        ("2027-01-01", 190_000_000),
+        "forward fallback must skip the non-canonical stored date"
+    );
+
+    // Twin agreement: no list path surfaces a same-currency row or a
+    // non-canonical date, and list_latest still reports each pair's
+    // newest usable rate.
+    for rows in [
+        repo.list_exchange_rates().unwrap(),
+        repo.list_latest_exchange_rates().unwrap(),
+        repo.list_exchange_rates_for_pair("USD", "EUR").unwrap(),
+    ] {
+        assert!(
+            rows.iter().all(|r| r.from_currency != r.to_currency
+                && r.effective_date.len() == 10
+                && r.effective_date.as_bytes()[4] == b'-'
+                && r.effective_date.as_bytes()[7] == b'-'),
+            "list paths must never return an unusable stored rate: {rows:?}"
+        );
+    }
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    let eur = latest
+        .iter()
+        .find(|r| r.from_currency == "USD" && r.to_currency == "EUR")
+        .expect("USD->EUR pair must remain listed via its valid rate");
+    assert_eq!(eur.rate_millionths, 920_000);
+    assert!(
+        !latest.iter().any(|r| r.from_currency == r.to_currency),
+        "same-currency pair must not appear in latest rates"
+    );
+    assert_eq!(
+        repo.list_exchange_rates_for_pair("USD", "USD")
+            .unwrap()
+            .len(),
+        0,
+        "pair listing must treat the same-currency row as absent"
+    );
+}
+
+#[test]
+fn legacy_type_corrupt_and_noncanonical_code_rates_are_never_returned_as_usable() {
+    // The usable-row predicate compared values, not storage types:
+    // `rate_millionths > 0` is TRUE for a REAL 1.5, for TEXT 'abc'
+    // and for a BLOB (SQLite type ordering puts TEXT/BLOB above
+    // INTEGER), so a legacy/foreign writer's type-corrupt row passed
+    // the filter and then failed projection as an i64 -- one such
+    // row turned every read path (get_latest, both lists, the pair
+    // listing) into a Db error instead of falling back to the
+    // newest valid rate, taking checkout conversion down with it.
+    // The same class: a BLOB `source` fails String projection, and
+    // the same-currency guard compared raw strings, so a stored
+    // 'usd' -> 'USD' doubling row (and a space-padded ' USD ' row
+    // no pair lookup can ever match) surfaced on the list paths
+    // while get_latest could not see it -- twins disagreeing on
+    // which rates exist. Unusable stored rows read as absent.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "GBP", "826", "Pound", 2, "\u{a3}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-01-01")
+        .unwrap();
+    repo.create_exchange_rate("GBP", "JPY", 190_000_000, "ecb", "2026-01-01")
+        .unwrap();
+    // Legacy rows seeded directly, bypassing create validation. FK
+    // enforcement is per-connection and off by default in SQLite, so
+    // a foreign writer can leave non-canonical codes behind despite
+    // the REFERENCES clause.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-real-rate', 'USD', 'EUR', 1.5, 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-text-rate', 'USD', 'EUR', 'abc', 'legacy', '2026-03-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-blob-rate', 'EUR', 'JPY', x'0001', 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-lowercase-same', 'usd', 'USD', 2000000, 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-padded-code', ' USD ', 'EUR', 500000, 'legacy', '2026-04-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-blob-source', 'GBP', 'JPY', 1, x'6c6567616379', '2026-02-01');",
+    )
+    .unwrap();
+
+    // get_latest falls back to the valid rate instead of erroring
+    // on the newest type-corrupt row.
+    let got = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-12-15")
+        .unwrap()
+        .expect("valid January rate must still be selected");
+    assert_eq!(
+        (got.effective_date.as_str(), got.rate_millionths),
+        ("2026-01-01", 920_000),
+        "type-corrupt stored rates must not shadow or break the valid rate"
+    );
+    // A pair whose only row has a BLOB rate has no usable rate.
+    assert!(
+        repo.get_latest_exchange_rate("EUR", "JPY", "2026-12-15")
+            .unwrap()
+            .is_none(),
+        "blob-rate-only pair must read as absent"
+    );
+    // A BLOB source must not break projection of the pair either.
+    let got = repo
+        .get_latest_exchange_rate("GBP", "JPY", "2026-12-15")
+        .unwrap()
+        .expect("valid January rate must still be selected");
+    assert_eq!(got.rate_millionths, 190_000_000);
+
+    // Twin agreement: no list path errors, surfaces a non-canonical
+    // code, or reports the lowercase same-currency doubling row.
+    for rows in [
+        repo.list_exchange_rates().unwrap(),
+        repo.list_latest_exchange_rates().unwrap(),
+        repo.list_exchange_rates_for_pair("USD", "EUR").unwrap(),
+    ] {
+        assert!(
+            rows.iter().all(|r| r.rate_millionths > 0
+                && r.from_currency == r.from_currency.trim().to_ascii_uppercase()
+                && r.to_currency == r.to_currency.trim().to_ascii_uppercase()
+                && r.from_currency != r.to_currency),
+            "list paths must never return an unusable stored rate: {rows:?}"
+        );
+    }
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    let eur = latest
+        .iter()
+        .find(|r| r.from_currency == "USD" && r.to_currency == "EUR")
+        .expect("USD->EUR pair must remain listed via its valid rate");
+    assert_eq!(eur.rate_millionths, 920_000);
+    assert!(
+        !latest
+            .iter()
+            .any(|r| r.from_currency == "EUR" && r.to_currency == "JPY"),
+        "blob-rate-only pair must not appear in latest rates"
+    );
+}
+
+#[test]
+fn legacy_corrupt_currency_rows_are_never_listed_as_usable() {
+    // Twin of the usable_stored_rate rule for the currencies table:
+    // minor_exponent scales every amount in that currency, so a
+    // legacy/foreign row with a negative, oversized, or type-corrupt
+    // exponent must read as absent -- never mis-scale money, and
+    // never turn the whole list into a Db projection error that
+    // hides the valid currencies beside it. ISO-4217 exponents run
+    // 0..=3 (foundation::money::Currency::minor_unit_exponent).
+    let conn = fresh();
+    conn.execute("DELETE FROM currencies", []).unwrap();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "KWD", "414", "Kuwaiti Dinar", 3, "KD");
+    conn.execute_batch(
+        "INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZA', '901', 'Negative exponent', -1, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZB', '902', 'Oversized exponent', 9, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZC', '903', 'Text exponent', 'two', 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZD', '904', 'Real exponent', 2.5, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('usd', '905', 'Lowercase twin', 2, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZ', '906', 'Short code', 2, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZE', '907', x'6c6567616379', 2, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZF', '908', 'Blob symbol', 2, x'6c6567616379');",
+    )
+    .unwrap();
+
+    let repo = CurrencyRepository::new(&conn);
+    let listed = repo
+        .list_currencies()
+        .expect("one corrupt currency row must not break the whole list");
+    let codes: Vec<(&str, u32)> = listed
+        .iter()
+        .map(|c| (c.code.as_str(), c.minor_exponent))
+        .collect();
+    assert_eq!(
+        codes,
+        [("EUR", 2), ("KWD", 3), ("USD", 2)],
+        "only canonical currencies with a real ISO exponent may be listed"
+    );
+}

@@ -31,6 +31,62 @@ pub struct CrmRepository<'a> {
     ns: NamespacedStore<'a>,
 }
 
+/// Canonicalise one supplied or stored stamp to the UTC-millisecond
+/// form every door writes, refusing a spelling that is not a real
+/// RFC 3339 instant inside the canonical stamp space. Empty or
+/// whitespace-only means absent (`None`); each caller decides what
+/// absence means at its door. Shared by create and read so the two
+/// doors cannot drift on what a stamp is.
+fn canonical_stamp(
+    field: &'static str,
+    raw: &str,
+    customer_id: &str,
+) -> Result<Option<(String, chrono::DateTime<chrono::Utc>)>, CrmError> {
+    if raw.trim().is_empty() {
+        Ok(None)
+    } else if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        let instant = parsed.with_timezone(&chrono::Utc);
+        // The canonical form must stay inside the stamp space
+        // every other door writes: an offset can push the UTC
+        // instant into an expanded year (10000, or before 0000)
+        // whose spelling sorts before every digit-year stamp and
+        // cannot be re-supplied to this door, and a leap second
+        // canonicalises to `:60`, which downstream readers such
+        // as JS `Date` reject. Refuse both by field name.
+        use chrono::Datelike;
+        if !(0..=9999).contains(&instant.year())
+            || instant.timestamp_subsec_nanos() >= 1_000_000_000
+        {
+            return Err(CrmError::validation(
+                field,
+                format!(
+                    "customer {} carries {field} {raw:?} outside the canonical UTC timestamp range",
+                    customer_id
+                ),
+            ));
+        }
+        // Coherence is judged on the canonical instant that is
+        // stored, not the supplied precision: a microsecond pair
+        // canonicalising to one millisecond is coherent, and
+        // comparing raw instants would refuse it while naming two
+        // identical canonical stamps as inverted.
+        let canonical =
+            chrono::DateTime::from_timestamp_millis(instant.timestamp_millis()).unwrap_or(instant);
+        Ok(Some((
+            canonical.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            canonical,
+        )))
+    } else {
+        Err(CrmError::validation(
+            field,
+            format!(
+                "customer {} carries invalid {field} {raw:?}; expected an RFC 3339 timestamp",
+                customer_id
+            ),
+        ))
+    }
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -51,28 +107,108 @@ impl<'a> CrmRepository<'a> {
     /// tombstone as retired. Returning the scrubbed row here would let a
     /// caller re-attach activity to an identity that was erased.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
-        let rows = self.ns.own().query(
+        let rows = self.ns.own().query_try(
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
              FROM customers WHERE id = ?1 AND erased_at IS NULL",
             rusqlite::params![id],
-            |row| {
+            |row| -> Result<Customer, CrmError> {
                 let email_str: Option<String> = row.get(2)?;
                 let email = email_str.and_then(|e| Email::new(e).ok());
 
                 let phone_str: Option<String> = row.get(3)?;
                 let phone = phone_str.and_then(|p| Phone::new(p).ok());
 
+                // `currency` labels `total_spent_minor`, so a stored code
+                // that does not parse must not project verbatim beside
+                // the balance: a blank or garbage label re-denominates
+                // the spend for every reader. Refuse by field name, the
+                // classification the create door gives the same value;
+                // an unambiguous legacy spelling (lowercase, padded)
+                // canonicalises exactly as create canonicalises it.
+                let customer_id: String = row.get(0)?;
+                // The name is the identity the balances below attach to,
+                // so a stored blank name must not project as an unnamed
+                // customer: the create door refuses the same value by
+                // field name. A padded spelling canonicalises trimmed,
+                // exactly as create stores it, rather than reading as a
+                // second identity beside the trimmed one.
+                let stored_name: String = row.get(1)?;
+                let name = stored_name.trim();
+                if name.is_empty() {
+                    return Err(CrmError::validation(
+                        "name",
+                        format!("customer {customer_id} carries a blank stored name"),
+                    ));
+                }
+                let name = name.to_owned();
+                let stored_currency: String = row.get(6)?;
+                let currency = match stored_currency.trim().parse::<foundation::Currency>() {
+                    Ok(parsed) => parsed.to_string(),
+                    Err(_) => {
+                        return Err(CrmError::validation(
+                            "currency",
+                            format!(
+                                "customer {customer_id} carries invalid stored currency code {stored_currency:?}"
+                            ),
+                        ));
+                    }
+                };
+
+                // The stamps order this identity against every other
+                // record, so a stored garbage, blank, or inverted pair
+                // must not project verbatim: a non-timestamp sorts
+                // lexicographically among real stamps and parses as
+                // invalid downstream. Refuse by field name, the
+                // classification the create door gives the same value,
+                // through the same canonicaliser create uses; an
+                // unambiguous offset or non-millisecond spelling
+                // canonicalises exactly as create canonicalises it.
+                let stored_created: String = row.get(8)?;
+                let stored_updated: String = row.get(9)?;
+                let (created_at, created) =
+                    match canonical_stamp("created_at", &stored_created, &customer_id)? {
+                        Some(stamp) => stamp,
+                        None => {
+                            return Err(CrmError::validation(
+                                "created_at",
+                                format!(
+                                    "customer {customer_id} carries a blank stored created_at"
+                                ),
+                            ));
+                        }
+                    };
+                let (updated_at, updated) =
+                    match canonical_stamp("updated_at", &stored_updated, &customer_id)? {
+                        Some(stamp) => stamp,
+                        None => {
+                            return Err(CrmError::validation(
+                                "updated_at",
+                                format!(
+                                    "customer {customer_id} carries a blank stored updated_at"
+                                ),
+                            ));
+                        }
+                    };
+                if updated < created {
+                    return Err(CrmError::validation(
+                        "updated_at",
+                        format!(
+                            "customer {customer_id} carries updated_at {updated_at} before created_at {created_at}"
+                        ),
+                    ));
+                }
+
                 Ok(Customer {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
+                    id: customer_id,
+                    name,
                     email,
                     phone,
                     loyalty_points: row.get::<_, i64>(4)?.max(0),
                     total_spent_minor: row.get::<_, i64>(5)?.max(0),
-                    currency: row.get(6)?,
+                    currency,
                     notes: row.get(7)?,
-                    created_at: row.get(8)?,
-                    updated_at: row.get(9)?,
+                    created_at,
+                    updated_at,
                 })
             },
         )?;
@@ -161,51 +297,8 @@ impl<'a> CrmRepository<'a> {
         // is in the future, and fabricates a fresh modification time a
         // restore never claimed. Only a pair with neither stamp supplied
         // is stamped at insert.
-        let resolve_stamp = |field: &'static str,
-                             raw: &str|
-         -> Result<
-            Option<(String, chrono::DateTime<chrono::Utc>)>,
-            CrmError,
-        > {
-            if raw.trim().is_empty() {
-                Ok(None)
-            } else if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
-                let instant = parsed.with_timezone(&chrono::Utc);
-                // The canonical form must stay inside the stamp space
-                // every other door writes: an offset can push the UTC
-                // instant into an expanded year (10000, or before 0000)
-                // whose spelling sorts before every digit-year stamp and
-                // cannot be re-supplied to this door, and a leap second
-                // canonicalises to `:60`, which downstream readers such
-                // as JS `Date` reject. Refuse both by field name.
-                use chrono::Datelike;
-                if !(0..=9999).contains(&instant.year())
-                    || instant.timestamp_subsec_nanos() >= 1_000_000_000
-                {
-                    return Err(CrmError::validation(
-                        field,
-                        format!(
-                            "customer {} carries {field} {raw:?} outside the canonical UTC timestamp range",
-                            customer.id
-                        ),
-                    ));
-                }
-                Ok(Some((
-                    instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    instant,
-                )))
-            } else {
-                Err(CrmError::validation(
-                    field,
-                    format!(
-                        "customer {} carries invalid {field} {raw:?}; expected an RFC 3339 timestamp",
-                        customer.id
-                    ),
-                ))
-            }
-        };
-        let supplied_created = resolve_stamp("created_at", &customer.created_at)?;
-        let supplied_updated = resolve_stamp("updated_at", &customer.updated_at)?;
+        let supplied_created = canonical_stamp("created_at", &customer.created_at, &customer.id)?;
+        let supplied_updated = canonical_stamp("updated_at", &customer.updated_at, &customer.id)?;
         let (created_at, updated_at) = match (supplied_created, supplied_updated) {
             (Some((created_at, created)), Some((updated_at, updated))) => {
                 if updated < created {
@@ -232,6 +325,29 @@ impl<'a> CrmRepository<'a> {
             OWNER,
             Grants::from_manifest_json(OWNER, MANIFEST),
         );
+        // An erased id is retired permanently, so recreating it is a
+        // validation refusal naming the id — the same classification the
+        // core update door gives an edit over a tombstone — never the
+        // generic storage conflict a live duplicate produces. A caller
+        // that retries storage failures would otherwise burn retries on
+        // an identity that can never plant again. The check rides the
+        // caller's transaction; a tombstone planted concurrently after
+        // it still refuses at the primary key, so no interleaving
+        // resurrects the erased customer.
+        let erased = ns.own().query(
+            "SELECT erased_at FROM customers WHERE id = ?1",
+            rusqlite::params![customer.id],
+            |row| row.get::<_, Option<String>>(0),
+        )?;
+        if matches!(erased.first(), Some(Some(_))) {
+            return Err(CrmError::validation(
+                "id",
+                format!(
+                    "customer {} has been erased and its id cannot be reused",
+                    customer.id
+                ),
+            ));
+        }
         ns.own().execute(
             "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",

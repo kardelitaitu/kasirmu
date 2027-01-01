@@ -66,6 +66,31 @@ fn bounded_rate_bps(value: i64) -> Result<i64, TaxError> {
     }
 }
 
+/// Project one stored row, or `None` for an archived rate.
+///
+/// `is_active` is projected exactly like the other flag columns:
+/// only 0 (archived, hidden) and 1 (live) are booleans. Filtering
+/// in SQL (`is_active = 1`) would treat a tampered/restored 2 or
+/// -1 as archived, so a corrupt default rate would silently
+/// vanish from every read and sales would fall back untaxed with
+/// no error anywhere. The archived check runs before any other
+/// column is read, so garbage parked on a retired row is never
+/// projected and cannot block the live reads.
+fn project_row(row: &rusqlite::Row<'_>) -> Result<Option<TaxRate>, TaxError> {
+    if !exact_bool("is_active", row.get(7)?)? {
+        return Ok(None);
+    }
+    Ok(Some(TaxRate {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        rate_bps: bounded_rate_bps(row.get(2)?)?,
+        is_default: exact_bool("is_default", row.get(3)?)?,
+        is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    }))
+}
+
 impl<'a> TaxRepository<'a> {
     /// Create a new `TaxRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -82,54 +107,39 @@ impl<'a> TaxRepository<'a> {
     ///
     /// TAX-03: honours the `is_active` soft-delete flag exactly like
     /// `kasirmu_core::db::Store::get_tax_rate`, so archived (immutable) rates
-    /// stay hidden through the module boundary too. The cross-layer
-    /// contract test `modules/tax/tests/boundary_contract.rs` pins this
-    /// parity.
+    /// stay hidden through the module boundary too — projected exactly
+    /// (see `project_row`), so a non-boolean stored flag refuses
+    /// instead of hiding the rate. The cross-layer contract test
+    /// `modules/tax/tests/boundary_contract.rs` pins this parity.
     pub fn get_tax_rate(&self, id: &str) -> Result<Option<TaxRate>, TaxError> {
         let rows = self.ns.own().query_try(
-            "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
-             FROM tax_rates WHERE id = ?1 AND is_active = 1",
+            "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at,
+                    is_active
+             FROM tax_rates WHERE id = ?1",
             rusqlite::params![id],
-            |row| -> Result<TaxRate, TaxError> {
-                Ok(TaxRate {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    rate_bps: bounded_rate_bps(row.get(2)?)?,
-                    is_default: exact_bool("is_default", row.get(3)?)?,
-                    is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
-                    created_at: row.get(5)?,
-                    updated_at: row.get(6)?,
-                })
-            },
+            project_row,
         )?;
-        Ok(rows.into_iter().next())
+        Ok(rows.into_iter().next().flatten())
     }
 
     /// List all active tax rates, ordered by name.
     ///
     /// TAX-03: honours the `is_active` soft-delete flag exactly like
     /// `kasirmu_core::db::Store::list_tax_rates` — archived (immutable) rates
-    /// are filtered out (`is_active = 1`) so callers across the module
-    /// boundary only ever see assignable rates. The cross-layer contract
-    /// test `modules/tax/tests/boundary_contract.rs` pins this parity.
+    /// are filtered out so callers across the module boundary only ever
+    /// see assignable rates, and a non-boolean stored flag refuses the
+    /// whole listing instead of silently dropping that rate (see
+    /// `project_row`). The cross-layer contract test
+    /// `modules/tax/tests/boundary_contract.rs` pins this parity.
     pub fn list_tax_rates(&self) -> Result<Vec<TaxRate>, TaxError> {
         let rows = self.ns.own().query_try(
-            "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
-             FROM tax_rates WHERE is_active = 1 ORDER BY name",
+            "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at,
+                    is_active
+             FROM tax_rates ORDER BY name",
             [],
-            |row| -> Result<TaxRate, TaxError> {
-                Ok(TaxRate {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    rate_bps: bounded_rate_bps(row.get(2)?)?,
-                    is_default: exact_bool("is_default", row.get(3)?)?,
-                    is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
-                    created_at: row.get(5)?,
-                    updated_at: row.get(6)?,
-                })
-            },
+            project_row,
         )?;
-        Ok(rows)
+        Ok(rows.into_iter().flatten().collect())
     }
 }
 

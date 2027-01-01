@@ -131,6 +131,22 @@ where
     settle_write(slot, outcome)
 }
 
+/// The cut command for the configured cut kind.
+///
+/// Extracted pure because this driver has no fake-handle seam to
+/// observe the bytes `cut()` sends (the serial and TCP twins pin
+/// theirs end to end): swapping the two arms passed every test, so a
+/// printer configured for a partial cut could sever the receipt
+/// fully — or leave a full-cut receipt hanging by a tab — with
+/// nothing reporting the difference.
+fn cut_command(partial_cut: bool) -> &'static [u8] {
+    if partial_cut {
+        escpos::CUT_PARTIAL
+    } else {
+        escpos::CUT_FULL
+    }
+}
+
 /// A receipt printer driven through a USB bulk OUT endpoint.
 pub struct UsbReceiptPrinter {
     handle: Arc<Mutex<Option<rusb::DeviceHandle<rusb::Context>>>>,
@@ -233,11 +249,7 @@ impl ReceiptPrinter for UsbReceiptPrinter {
         // No pre-connect: write_to_endpoint validates (size, endpoint)
         // before ensure_connected, so connecting here would claim the
         // device ahead of a refusal.
-        let cut_cmd = if self.partial_cut {
-            escpos::CUT_PARTIAL
-        } else {
-            escpos::CUT_FULL
-        };
+        let cut_cmd = cut_command(self.partial_cut);
         self.write_to_endpoint(cut_cmd).await
     }
 

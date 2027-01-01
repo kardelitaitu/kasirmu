@@ -259,12 +259,14 @@ fn sale_line_margin_serde_roundtrip() {
         line_total_minor: 700,
         unit_cost_minor: 100,
         margin_minor: 500,
+        currency: "USD".into(),
         margin_percent: 71.42857,
     };
     let json = serde_json::to_string(&row).unwrap();
     let back: SaleLineMargin = serde_json::from_str(&json).unwrap();
     assert_eq!(back.sku, "COFFEE");
     assert_eq!(back.margin_minor, 500);
+    assert_eq!(back.currency, "USD");
     assert!((back.margin_percent - 71.42857).abs() < 1e-9);
 }
 
@@ -457,5 +459,58 @@ fn margin_query_legacy_line_with_duplicate_sku_picks_first_product_once() {
     assert_eq!(rows.len(), 1, "one sale line, one row");
     assert_eq!(rows[0].name, "Alpha");
     assert_eq!(rows[0].unit_cost_minor, 300);
+    assert_eq!(rows[0].margin_minor, 700);
+}
+
+/// Margin money is denominated by the line's stored currency, but the
+/// row carried no code at all, so consumers formatted `margin_minor`
+/// with the sale total's currency and a stored garbage code projected
+/// as unlabelled money beside a plausible margin. Twin of the CRM
+/// stored-garbage-currency refusal and the menu-engineering/EOD rows,
+/// which both carry their normalised code: refuse by field name.
+#[test]
+fn margin_query_refuses_stored_garbage_line_currency() {
+    for garbage in ["", "US1", "USDD"] {
+        let conn = fresh();
+        seed_product(&conn, "CUR-G", 1000, 300);
+        let sale_id = complete_sale(&conn, &[("CUR-G", 1, 1000)]);
+        conn.execute(
+            "UPDATE sale_lines SET currency = ?1 WHERE sale_id = ?2",
+            params![garbage, sale_id],
+        )
+        .unwrap();
+
+        let err = query_sale_lines_with_margin(&conn, &sale_id)
+            .expect_err("garbage line currency must not project margin money");
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "currency",
+                    ..
+                }
+            ),
+            "expected currency validation refusal for {garbage:?}, got {err:?}"
+        );
+    }
+}
+
+/// A stored spelling variant is the same currency, not a second one:
+/// the row carries the normalised code menu-engineering/EOD rows
+/// carry, so consumers label the margin with the line's own money.
+#[test]
+fn margin_query_carries_normalised_line_currency() {
+    let conn = fresh();
+    seed_product(&conn, "CUR-N", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("CUR-N", 1, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET currency = ' usd ' WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].currency, "USD");
     assert_eq!(rows[0].margin_minor, 700);
 }

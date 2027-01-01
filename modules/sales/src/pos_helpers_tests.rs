@@ -838,3 +838,159 @@ fn runtime_stock_targets_skip_blank_targets() {
         "a blank-only plan is the no-routing path, not a route to \"\""
     );
 }
+
+#[test]
+fn preview_cart_refuses_control_character_sku_instead_of_panicking() {
+    // The blank-SKU guard exists so a caller-supplied SKU never reaches
+    // the panicking `Sku::new`; an interior control character is the
+    // other shape that constructor asserts on, so it must refuse as
+    // Invalid at this door too instead of crashing the preview.
+    let line = |sku: &str| PreviewCartLine {
+        sku: sku.into(),
+        qty: 1,
+        unit_price_minor: 100,
+        unit_price_currency: "USD".into(),
+    };
+    for sku in ["SKU\n1", "SKU\t1", "SKU\u{7}1"] {
+        assert!(
+            matches!(
+                build_preview_cart(&[line(sku)], 0),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "control-character SKU {sku:?} must refuse, not panic"
+        );
+    }
+    // A padded real SKU still previews under its trimmed identity.
+    let cart = build_preview_cart(&[line(" SKU-1 ")], 0).unwrap();
+    assert_eq!(cart.lines()[0].sku.as_str(), "SKU-1");
+}
+
+/// Money-ceiling twin of the negative-price refusals: every product
+/// write door and the settlement doors refuse a unit price above
+/// `MAX_MINOR_UNITS` (MONEY-BOUNDS), but the sales price doors here
+/// sign-checked only. An over-ceiling override persisted into the
+/// active cart, a preview priced a basket checkout must refuse, a
+/// stored over-ceiling catalog price read back as the sellable
+/// truth a caller price could match without the override privilege,
+/// and the add-line / shortfall wire prices persisted or rebuilt a
+/// basket settlement must refuse.
+/// Each seat must refuse as Invalid; the ceiling itself stays
+/// legitimate at every seat.
+#[test]
+fn price_doors_refuse_over_ceiling_unit_price() {
+    let ceiling = foundation::money::MAX_MINOR_UNITS;
+    let over = ceiling + 1;
+
+    // Override seat: refused, and the persisted cart is unmoved.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("SKU-1"),
+        2,
+        Money {
+            minor_units: 500,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    let (cart_id, line_id) = (cart.id(), cart.lines()[0].id);
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+    let err = run_override_line_price_unchecked(&conn, &cart_id, &line_id, over).unwrap_err();
+    assert!(
+        matches!(err, PosHelperError::Invalid(_)),
+        "over-ceiling override refuses as Invalid: {err:?}"
+    );
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.total().map(|m| m.minor_units),
+        Some(1_000),
+        "a refused override must not poison the persisted cart"
+    );
+    run_override_line_price_unchecked(&conn, &cart_id, &line_id, ceiling).unwrap();
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.lines()[0].overridden_price.map(|m| m.minor_units),
+        Some(ceiling),
+        "the ceiling boundary override stays legitimate"
+    );
+
+    // Preview seat: a basket checkout must refuse is not previewed.
+    let line = |minor: i64| PreviewCartLine {
+        sku: "SKU-1".into(),
+        qty: 1,
+        unit_price_minor: minor,
+        unit_price_currency: "USD".into(),
+    };
+    assert!(
+        matches!(
+            build_preview_cart(&[line(over)], 0),
+            Err(PosHelperError::Invalid(_))
+        ),
+        "over-ceiling preview price refuses as Invalid"
+    );
+    let cart = build_preview_cart(&[line(ceiling)], 0).unwrap();
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(ceiling));
+
+    // Catalog seat: stored over-ceiling prices (plain, priced
+    // variant, and parent fallback) refuse instead of reading back
+    // as the sellable truth; the boundary price still resolves.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(&format!(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1', 'OVER', 'Over', {over}, 'USD', 'retail'),
+                    ('p2', 'PARENT3', 'Parent', {over}, 'USD', 'retail'),
+                    ('p3', 'MAXI', 'Max', {ceiling}, 'USD', 'retail');
+         INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+             VALUES ('v1', 'PARENT3', 'Plain', 'PLAIN3', NULL, NULL),
+                    ('v2', 'PARENT3', 'Big', 'BIG3', {over}, 'USD');"
+    ))
+    .unwrap();
+    let store = Store::new(&conn);
+    for sku in ["OVER", "PLAIN3", "BIG3"] {
+        assert!(
+            matches!(
+                catalog_unit_price(&store, sku),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "stored over-ceiling catalog price for {sku} refuses as Invalid"
+        );
+    }
+    assert_eq!(
+        catalog_unit_price(&store, "MAXI")
+            .unwrap()
+            .map(|m| m.minor_units),
+        Some(ceiling),
+        "the ceiling boundary catalog price still resolves"
+    );
+
+    // Wire-price seats: the add-line and shortfall-reconstruction
+    // doors resolve their caller price through these two helpers and
+    // sign-check only, so an over-ceiling price persisted into the
+    // active cart (add-line, free-text SKU) or rebuilt a basket
+    // settlement must refuse (shortfall). Both must refuse as
+    // Invalid; the ceiling itself stays legitimate.
+    for (seat, resolved) in [
+        ("add-line", line_unit_price(over, None, usd())),
+        (
+            "shortfall",
+            shortfall_line_unit_price(over, Some("USD"), usd()),
+        ),
+    ] {
+        assert!(
+            matches!(resolved, Err(PosHelperError::Invalid(_))),
+            "over-ceiling {seat} wire price refuses as Invalid: {resolved:?}"
+        );
+    }
+    assert_eq!(
+        line_unit_price(ceiling, None, usd()).unwrap().minor_units,
+        ceiling,
+        "the ceiling boundary add-line wire price stays legitimate"
+    );
+    assert_eq!(
+        shortfall_line_unit_price(ceiling, None, usd())
+            .unwrap()
+            .minor_units,
+        ceiling,
+        "the ceiling boundary shortfall wire price stays legitimate"
+    );
+}

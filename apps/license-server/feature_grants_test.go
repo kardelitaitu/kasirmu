@@ -392,7 +392,7 @@ func TestFeatureGrantsForTenant_EmptyUnknownAndUnsetAreNil(t *testing.T) {
 	minSub.Set("tier_key", "pro")
 	minSub.Set("status", "active")
 	minSub.Set("starts_at", "2026-01-01T00:00:00Z")
-	minSub.Set("expires_at", "2027-01-01T00:00:00Z")
+	minSub.Set("expires_at", futureTestExpiryRFC3339())
 	minSub.Set("signed_payload", "{}")
 	minSub.Set("signature", "test")
 	if err := minimal.Save(minSub); err != nil {

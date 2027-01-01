@@ -145,7 +145,9 @@ pub fn synthesize_claims(verified: &VerifiedApiKey, now: usize) -> ApiTokenClaim
     ApiTokenClaims {
         sub: verified.name.clone(),
         jti: verified.key_id.clone(),
-        exp: now + 3600,
+        // Saturating: an extreme `now` must not wrap `exp` into
+        // the distant past (or panic where overflow checks run).
+        exp: now.saturating_add(3600),
         iat: now,
         tenant_id: None,
         terminal_id: None,
@@ -206,6 +208,16 @@ pub async fn combined_auth_middleware(
             })),
         )
             .into_response());
+    }
+    // A repeated Authorization header is an ambiguous credential:
+    // `get` reads the first value only, so which credential
+    // authenticated would depend on header order, and any
+    // intermediary reading a different value would disagree with
+    // this door about who called. Refuse rather than narrow to
+    // one value (the duplicate-idempotency-key rule, applied to
+    // the credential itself).
+    if req.headers().get_all(header::AUTHORIZATION).iter().count() > 1 {
+        return Err(unauthorized("invalid_token"));
     }
     let bearer = req
         .headers()

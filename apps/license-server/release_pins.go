@@ -31,8 +31,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -194,50 +196,15 @@ func handleAdminSetReleasePins(app core.App) func(e *core.RequestEvent) error {
 		if channel == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "channel is required"})
 		}
-		if e.Request.Body == nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "JSON body required"})
+		req, handled, err := parseReleasePinUpdateRequest(e)
+		if handled {
+			return err
 		}
-		var req releasePinUpdateRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-
-		// A missing or null pins field is not an explicit clear: it
-		// decodes to a nil slice, while {"pins":[]} decodes to an empty
-		// non-nil one. Treating nil as the empty set let a typo in the
-		// field name clear the channel with a 200, and an empty set
-		// reads as Unknown rather than Mismatch, so pinning silently
-		// stopped applying. Refuse and leave the stored set untouched.
-		if req.Pins == nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "pins is required (send an empty array to clear the channel)"})
-		}
-		if strings.TrimSpace(req.Note) == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "note is required (audit trail)"})
-		}
-		if len(req.Pins) > maxAcceptedPins {
+		pins, ok := normaliseReleasePins(req.Pins)
+		if !ok {
 			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "too many pins — at most " + strconv.Itoa(maxAcceptedPins) + " accepted fingerprints per channel",
+				"error": "each pin must be a SHA-256 signing-certificate fingerprint (64 hex digits, colons and case tolerated)",
 			})
-		}
-
-		// Normalise and reject unusable entries rather than dropping them. A
-		// silently-dropped pin is a build that stops verifying with no
-		// indication why, which is the merchant-lockout failure §2.2 names.
-		pins := make([]string, 0, len(req.Pins))
-		seen := make(map[string]bool, len(req.Pins))
-		for _, raw := range req.Pins {
-			norm := normaliseFingerprint(raw)
-			if norm == "" {
-				return e.JSON(http.StatusBadRequest, map[string]any{
-					"error": "each pin must be a SHA-256 signing-certificate fingerprint (64 hex digits, colons and case tolerated)",
-				})
-			}
-			if seen[norm] {
-				continue // dedupe: the same cert listed twice is one pin
-			}
-			seen[norm] = true
-			pins = append(pins, norm)
 		}
 
 		existing, err := loadReleaseChannel(app, channel)
@@ -281,6 +248,116 @@ func handleAdminSetReleasePins(app core.App) func(e *core.RequestEvent) error {
 			"from":          from,
 		})
 	}
+}
+
+// parseReleasePinUpdateRequest decodes and validates the release-pin
+// update body. When handled is true the refusal response has
+// already been written and err is that write's result.
+func parseReleasePinUpdateRequest(e *core.RequestEvent) (req releasePinUpdateRequest, handled bool, err error) {
+	if e.Request.Body == nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "JSON body required"})
+	}
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	// A body carrying an instruction the struct cannot see must
+	// refuse instead of replacing the pin set anyway: an unknown
+	// field was ignored while the operator believed it
+	// constrained the rotation, a second trailing JSON object
+	// was never read, and duplicate keys silently resolved
+	// last-wins -- {"pins":[<pin>],"pins":[]} cleared the
+	// channel and disabled build pinning while the first
+	// instruction said pin it. Presence is checked on the raw
+	// object, and unmarshalling the whole body also refuses
+	// trailing data. Mirrors the other admin field refusals.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if fieldsHandled, fieldsErr := validateReleasePinFields(e, fields, raw); fieldsHandled {
+		return req, true, fieldsErr
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if msg := validateReleasePinValues(req); msg != "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": msg})
+	}
+	return req, false, nil
+}
+
+// validateReleasePinFields refuses unknown and duplicate fields in
+// a release-pins body, in sorted field order so the refusal is
+// deterministic. When handled is true the refusal response has
+// already been written.
+func validateReleasePinFields(e *core.RequestEvent, fields map[string]json.RawMessage, raw []byte) (handled bool, err error) {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "pins", "note":
+		default:
+			return true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "unknown field " + name + " in release-pins body (use pins or note)",
+			})
+		}
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "duplicate field " + dup + " in release-pins body",
+		})
+	}
+	return false, nil
+}
+
+// validateReleasePinValues returns the refusal message for a
+// decoded release-pin update, or "" when the values are usable.
+func validateReleasePinValues(req releasePinUpdateRequest) string {
+	// A missing or null pins field is not an explicit clear: it
+	// decodes to a nil slice, while {"pins":[]} decodes to an empty
+	// non-nil one. Treating nil as the empty set let a typo in the
+	// field name clear the channel with a 200, and an empty set
+	// reads as Unknown rather than Mismatch, so pinning silently
+	// stopped applying. Refuse and leave the stored set untouched.
+	if req.Pins == nil {
+		return "pins is required (send an empty array to clear the channel)"
+	}
+	if strings.TrimSpace(req.Note) == "" {
+		return "note is required (audit trail)"
+	}
+	if len(req.Pins) > maxAcceptedPins {
+		return "too many pins — at most " + strconv.Itoa(maxAcceptedPins) + " accepted fingerprints per channel"
+	}
+	return ""
+}
+
+// normaliseReleasePins folds each pin to its comparison form and
+// dedupes. ok is false when any entry is unusable: entries are
+// rejected rather than dropped, because a silently-dropped pin is
+// a build that stops verifying with no indication why, which is
+// the merchant-lockout failure §2.2 names.
+func normaliseReleasePins(rawPins []string) (pins []string, ok bool) {
+	pins = make([]string, 0, len(rawPins))
+	seen := make(map[string]bool, len(rawPins))
+	for _, raw := range rawPins {
+		norm := normaliseFingerprint(raw)
+		if norm == "" {
+			return nil, false
+		}
+		if seen[norm] {
+			continue // dedupe: the same cert listed twice is one pin
+		}
+		seen[norm] = true
+		pins = append(pins, norm)
+	}
+	return pins, true
 }
 
 // normaliseChannel folds a channel name to its canonical form.

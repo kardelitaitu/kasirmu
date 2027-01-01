@@ -530,3 +530,204 @@ fn map_dto_in_stock_follows_an_explicit_stock_row_on_untracked_items() {
     assert_eq!(dto.stock_qty, None);
     assert!(dto.in_stock);
 }
+
+/// Image-slot laundering through the DTO mapper: slots are 1..=5 by
+/// schema CHECK in both engines, by the write door
+/// (`set_product_image` refuses outside 1..=5), and by the DTO
+/// contract itself (slot 1 primary, 2..=5 alternatives; the UI
+/// renders exactly those). A restored/imported table rebuilt
+/// without the CHECK, or a caller-constructed `ProductWithDetails`,
+/// can still carry slot 0, slot 6, or two images claiming the same
+/// slot. The mapper forwarded all three verbatim: an out-of-range
+/// image is silently invisible in every slot the UI renders, and a
+/// duplicate slot shadows whichever image the UI `find` does not
+/// pick first, so the catalog shows a different primary than the
+/// stored assignments name. Refuse by field name in both mappers,
+/// same fail-closed shape as the price/cost/popularity guards;
+/// slots 1 and 5 (the boundaries) stay legitimate.
+#[test]
+fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
+    let conn = fresh();
+    seed(&conn);
+    // One stored image to clone: the CHECK forbids seeding the bad
+    // slots directly, so mutate the loaded assignment the way a
+    // restored-without-CHECK row or caller construction presents it.
+    conn.execute(
+        "INSERT INTO product_images (product_id, slot, hash, position) VALUES (?1, 1, ?2, 0)",
+        rusqlite::params!["p1", "hash-stored"],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let template = store.get_product("LATTE").unwrap().unwrap().images[0].clone();
+    let img = |slot: i32, hash: &str| {
+        let mut image = template.clone();
+        image.slot = slot;
+        image.hash = hash.to_string();
+        image
+    };
+
+    for bad in [
+        vec![img(0, "hash-zero")],
+        vec![img(6, "hash-six")],
+        vec![img(-1, "hash-neg")],
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.images = bad;
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an out-of-range image slot must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+            "the refusal must be a typed Validation naming images, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse the same slot shape");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+            "the batch refusal must name images, got: {err:?}"
+        );
+    }
+
+    // Two images claiming the primary slot: one shadows the other.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.images = vec![img(1, "hash-first"), img(1, "hash-second")];
+    let err = map_pwd_to_dto(&store, Some(pwd))
+        .expect_err("a duplicate image slot must refuse, not shadow an image");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "images"),
+        "the duplicate refusal must name images, got: {err:?}"
+    );
+
+    // Boundary slots 1 and 5 stay legitimate and map verbatim.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.images = vec![img(1, "hash-primary"), img(5, "hash-last")];
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("boundary slots must still map");
+    let slots: Vec<i32> = dto.images.unwrap().iter().map(|i| i.slot).collect();
+    assert_eq!(slots, vec![1, 5]);
+}
+
+/// Money-ceiling twin of the negative-price refusal above: every
+/// product write door refuses a price above `MAX_MINOR_UNITS`
+/// (MONEY-BOUNDS), but this mapper sign-checked only, so a
+/// caller-constructed or restored-row price at i64::MAX reached
+/// the wire as a sellable catalog price and would poison every
+/// later qty multiplication. Both mappers must refuse by field
+/// name; the ceiling boundary itself stays legitimate.
+#[test]
+fn map_dto_refuses_an_over_ceiling_price_instead_of_laundering_it() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.minor_units = foundation::money::MAX_MINOR_UNITS + 1;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an over-ceiling price must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the refusal must be a typed Validation naming price, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse an over-ceiling price too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "price"),
+        "the batch refusal must name price, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.price.minor_units = foundation::money::MAX_MINOR_UNITS;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("the ceiling boundary price must still map");
+    assert_eq!(dto.price.minor_units, foundation::money::MAX_MINOR_UNITS);
+}
+
+/// Duplicate-identity laundering through the batch DTO mapper: the
+/// single-product door in this crate (`InventoryRepository::
+/// get_product`, a2fbece4f) refuses two stored rows sharing one id
+/// rather than picking whichever price an unordered SELECT scanned
+/// first, but the catalog list door forwarded both rows verbatim.
+/// A restored/imported table rebuilt without the primary key /
+/// tenant-SKU uniqueness, or a caller-constructed list, can carry
+/// two sellable entries under one id at different prices, or one
+/// SKU under two ids: the operator picks the entry they see, while
+/// checkout resolves identity (id/SKU) to whichever row its own
+/// lookup finds first, so the charged price can differ from the
+/// displayed one. Refuse by field name, same fail-closed shape as
+/// the price/cost/popularity/image-slot guards; distinct
+/// identities (even sharing a display name) stay legitimate.
+#[test]
+fn map_products_to_dtos_refuses_duplicate_product_identity() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+
+    // Same id, different SKU and price: ambiguous identity.
+    let mut twin = latte.clone();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    twin.product.price.minor_units = 999;
+    let err = map_products_to_dtos(&store, vec![latte.clone(), twin])
+        .expect_err("two products sharing one id must refuse, not both reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "the refusal must be a typed Validation naming id, got: {err:?}"
+    );
+
+    // Same SKU, different id and price: checkout resolves by SKU.
+    let mut twin = latte.clone();
+    twin.product.id = "p1-alt".to_string();
+    twin.product.price.minor_units = 999;
+    let err = map_products_to_dtos(&store, vec![latte.clone(), twin])
+        .expect_err("two products sharing one SKU must refuse, not both reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sku"),
+        "the refusal must be a typed Validation naming sku, got: {err:?}"
+    );
+
+    // Distinct id and SKU stay legitimate even under one name.
+    let mut other = latte.clone();
+    other.product.id = "p9".to_string();
+    other.product.sku = foundation::Sku::new("LATTE-DECAF");
+    let dtos = map_products_to_dtos(&store, vec![latte, other])
+        .expect("distinct identities must still map");
+    assert_eq!(dtos.len(), 2);
+}
+
+/// Money-ceiling twin of the negative-cost refusal above: price
+/// carries both a sign guard and a `MAX_MINOR_UNITS` ceiling in
+/// this mapper, but cost was sign-checked only, so a
+/// caller-constructed or restored-row cost at i64::MAX reached
+/// the wire as a legitimate catalog cost. Checkout freezes cost
+/// into `sale_lines.cost_minor`, where COGS/margin
+/// `SUM(cost * qty)` overflows. Both mappers must refuse by
+/// field name; the ceiling boundary itself stays legitimate.
+#[test]
+fn map_dto_refuses_an_over_ceiling_cost_instead_of_laundering_it() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = foundation::money::MAX_MINOR_UNITS + 1;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an over-ceiling cost must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse an over-ceiling cost too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the batch refusal must name cost_minor, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = foundation::money::MAX_MINOR_UNITS;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("the ceiling boundary cost must still map");
+    assert_eq!(dto.cost_minor, foundation::money::MAX_MINOR_UNITS);
+}

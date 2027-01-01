@@ -123,7 +123,7 @@ func getFxRate() (rate float64, updatedAt time.Time, live bool) {
 	fxCacheMu.Lock()
 	defer fxCacheMu.Unlock()
 
-	now := time.Now()
+	now := time.Now().UTC()
 	if fxCache != nil && now.Sub(fxCache.updatedAt) < fxCache.ttl {
 		return fxCache.rate, fxCache.updatedAt, fxCache.live
 	}
@@ -183,7 +183,25 @@ func marketPriceTiers() (map[string]map[string]float64, map[string]error) {
 				bad = fmt.Errorf("PRICE_TIERS_%s entry %q has a non-numeric amount — expected tier=amount pairs", cur, strings.TrimSpace(pair))
 				break
 			}
-			prices[strings.TrimSpace(parts[0])] = amt
+			// A duplicate tier is two prices for one tier: last-wins
+			// reported whichever came second with no error anywhere.
+			// Refuse like the provider maps (duplicate price id /
+			// gross_amount) — skipped and reported, never guessed.
+			tier := strings.TrimSpace(parts[0])
+			// An unknown or case-variant tier ("Pro", "prro") would be
+			// stored under a key no subscription tier_key ever matches:
+			// the market looked configured while every sub silently
+			// fell back to the USD estimate. Refuse like the provider
+			// maps (knownTierKey) — skipped and reported, never guessed.
+			if !knownTierKey(tier) {
+				bad = fmt.Errorf("PRICE_TIERS_%s entry %q has unknown tier %q — tiers: free/plus/pro/premium/enterprise", cur, strings.TrimSpace(pair), tier)
+				break
+			}
+			if _, dup := prices[tier]; dup {
+				bad = fmt.Errorf("PRICE_TIERS_%s has duplicate tier %q — one tier maps to exactly one price", cur, tier)
+				break
+			}
+			prices[tier] = amt
 		}
 		if bad != nil {
 			errs[cur] = bad
@@ -212,6 +230,25 @@ func tenantMarkets(app core.App) map[string]string {
 		}
 	}
 	return markets
+}
+
+// trendMonthKeys returns the 12 UTC month keys ending at now's UTC
+// month, oldest first -- the window every per-month series in the stats
+// response (revenue trend, subscriber growth, signups, churn, funnel)
+// is aligned to. now is normalized to UTC and anchored to the first of
+// its month before the AddDate walk: UTC so a local-time caller near a
+// month boundary cannot shift the window a month early or late relative
+// to the UTC buckets it indexes, and first-of-month so a 31st cannot
+// normalize a short month away (Mar 31 minus one month is Mar 3, which
+// duplicated March and dropped February from the window).
+func trendMonthKeys(now time.Time) []string {
+	u := now.UTC()
+	anchor := time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
+	keys := make([]string, 12)
+	for i := 0; i < 12; i++ {
+		keys[i] = monthBucketKey(anchor.AddDate(0, -11+i, 0))
+	}
+	return keys
 }
 
 // ── Stats handler ────────────────────────────────────────────────────
@@ -340,7 +377,16 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 		lifetimeUsd, lifetimeIdr := rev.LifetimeUsd, rev.LifetimeIdr
 
 		// ── Time series (12 months) ─────────────────────────────────
-		now := time.Now()
+		// UTC, not local: every month bucket below (provider revenue,
+		// signups, subscriber growth, churn, funnel) is keyed by a
+		// PocketBase datetime, and PocketBase datetimes are UTC. A
+		// local now on a WIB (UTC+7) server rolls into the next month
+		// 7 hours before the buckets do, so monthly gross read 0 (and
+		// the trend window shifted a month) for the first 7 hours of
+		// every month. noticeDate likewise stays the UTC date, matching
+		// the sibling needsAttention At dates formatted from UTC record
+		// datetimes; the RFC3339 filter cutoffs are instants either way.
+		now := time.Now().UTC()
 		type monthBucket struct {
 			Month       string  `json:"month"`
 			Usd         float64 `json:"usd"`
@@ -359,11 +405,8 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 		}
 		// Build 12-month window.
 		buckets := make([]monthBucket, 12)
-		bucketKeys := make([]string, 12)
-		for i := 0; i < 12; i++ {
-			t := now.AddDate(0, -11+i, 0)
-			key := fmt.Sprintf("%d-%02d", t.Year(), t.Month())
-			bucketKeys[i] = key
+		bucketKeys := trendMonthKeys(now)
+		for i, key := range bucketKeys {
 			buckets[i] = monthBucket{Month: key}
 		}
 
@@ -388,7 +431,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			// Active: add to subscriber growth.
 			if sub.GetString("status") == "active" {
 				startsAt := sub.GetDateTime("starts_at").Time()
-				key := fmt.Sprintf("%d-%02d", startsAt.Year(), startsAt.Month())
+				key := monthBucketKey(startsAt)
 				subGrowthByMonth[key]++
 			}
 
@@ -396,7 +439,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			if sub.GetString("status") == "expired" || sub.GetString("status") == "revoked" {
 				expiresAt := sub.GetDateTime("expires_at").Time()
 				if !expiresAt.IsZero() {
-					key := fmt.Sprintf("%d-%02d", expiresAt.Year(), expiresAt.Month())
+					key := monthBucketKey(expiresAt)
 					churnByMonth[key]++
 				}
 			}
@@ -461,7 +504,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 		tenants, _ := app.FindRecordsByFilter("tenants", "status != ''", "-created", 0, 0)
 		for _, t := range tenants {
 			created := t.GetDateTime("created").Time()
-			key := fmt.Sprintf("%d-%02d", created.Year(), created.Month())
+			key := monthBucketKey(created)
 			signupsByMonth[key]++
 		}
 		signupsArr := make([]monthBucket, 0, 12)
@@ -597,7 +640,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		// ── Current month provider gross (income/gross source of truth) ─
-		curKey := fmt.Sprintf("%d-%02d", now.Year(), now.Month())
+		curKey := monthBucketKey(now)
 		monthlyGrossUsd, monthlyGrossIdr := 0.0, 0.0
 		monthlyPaddleUsd, monthlyPaddleIdr := 0.0, 0.0
 		monthlyMidUsd, monthlyMidIdr := 0.0, 0.0
@@ -810,7 +853,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			if firstSeen.IsZero() {
 				continue
 			}
-			key := fmt.Sprintf("%d-%02d", firstSeen.Year(), firstSeen.Month())
+			key := monthBucketKey(firstSeen)
 			trialsByMonth[key]++
 		}
 		paidByMonth := make(map[string]int)
@@ -825,7 +868,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			if startsAt.IsZero() {
 				continue
 			}
-			key := fmt.Sprintf("%d-%02d", startsAt.Year(), startsAt.Month())
+			key := monthBucketKey(startsAt)
 			paidByMonth[key]++
 		}
 		funnelArr := make([]monthBucket, 0, 12)

@@ -33,7 +33,7 @@ func handleRenew(app core.App) func(e *core.RequestEvent) error {
 		// Cap request body at 64KB to prevent OOM via oversized JSON payloads (M4 audit).
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 64*1024)
 		var req RenewRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "tenant_id", "api_key", "key", "machine_id") {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid request body",
 			})

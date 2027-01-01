@@ -152,7 +152,11 @@ SCRIPT_RE = re.compile(r"^(?:verify|check|classify|census)-[A-Za-z0-9_-]+\.(?:py
 # command position: a step that pipes or redirects still calls the flag, and a
 # grep that misses those would report a false finding, which is the failure mode
 # that gets a gate muted.
-CALL_RE = re.compile(r"([A-Za-z0-9_-]+)\.(?:py|mjs|sh)\s+--self-test")
+# The flag must END there: without the boundary, a mistyped runner line
+# (--self-tests, --self-test-typo, --self-test=1) counted as wiring even
+# though no checker runs its self-test for that spelling -- the exact
+# silent rot this gate exists to catch, hidden by a one-character typo.
+CALL_RE = re.compile(r"([A-Za-z0-9_-]+)\.(?:py|mjs|sh)\s+--self-test(?![\w=-])")
 
 
 def checkers(base_root=ROOT) -> list[Path]:
@@ -310,7 +314,15 @@ def called(name: str, text: str) -> bool:
 # must share its line with the SELF-TEST: marker, because a bare mention in prose (this
 # file's own case strings included) is not a claim. A pointer to a vanished sibling
 # still declares nothing: a comment naming a file nobody can run is history.
-SIBLING_PTR = re.compile(r"python3\s+(scripts/(?:tests/)?test-[A-Za-z0-9_-]+\.py)")
+# The pointer must END at .py and START at a real python3: without the
+# boundaries a pointer at test-x.py.bak or test-x.py-old declared
+# test-x.py -- the declaration-side mirror of the _sibling_mention caller
+# boundary below -- and a prefix-glued interpreter name matched as python3.
+# A trailing sentence period still declares: the extension lookahead
+# rejects a continuation (.bak) without rejecting prose punctuation (a
+# pointer ending a docstring sentence).
+SIBLING_PTR = re.compile(
+    r"(?<![\w-])python3\s+(scripts/(?:tests/)?test-[A-Za-z0-9_-]+\.py)(?![\w/-])(?!\.\w)")
 
 
 def sibling_from_text(text: str) -> "str | None":
@@ -348,6 +360,21 @@ def sibling_declared(rel: Path, base_root=ROOT) -> "str | None":
     return sib
 
 
+def _sibling_mention(sib_rel: str) -> "re.Pattern":
+    """Boundary-matched mention of the sibling's basename.
+
+    Plain substring matching counted a DIFFERENT file as the sibling's
+    caller: a runner invoking only test-x.py.bak (or -old, or the
+    prefix-glued xtest-x.py) reported test-x.py wired while nothing ever
+    ran it -- the same one-character silent rot the CALL_RE flag boundary
+    closes on the embedded side. The name must not be glued to a word
+    character, dot or hyphen on either side; path slashes, whitespace,
+    quotes, shell punctuation and end-of-line remain valid boundaries.
+    """
+    stem = sib_rel.rsplit("/", 1)[-1]
+    return re.compile(r"(?<![\w.-])" + re.escape(stem) + r"(?![\w.-])")
+
+
 def sibling_called(sib_rel: str, text: str) -> bool:
     """Whether a LIVE runner line invokes the sibling.
 
@@ -359,8 +386,9 @@ def sibling_called(sib_rel: str, text: str) -> bool:
     round: the live runners mention the one live sibling on exactly two
     lines, both real invocations).
     """
-    stem = sib_rel.rsplit("/", 1)[-1]
-    return any(stem in ln for ln in strip_full_line_comments(text).split("\n"))
+    mention = _sibling_mention(sib_rel)
+    return any(mention.search(ln)
+               for ln in strip_full_line_comments(text).split("\n"))
 
 def sibling_wired_only_by_print(sib_rel: str, text: str) -> bool:
     """Whether the sibling's every live mention is a PRINT form, not a call.
@@ -374,8 +402,9 @@ def sibling_wired_only_by_print(sib_rel: str, text: str) -> bool:
     direction: a checker whose sibling is only ever echoed must surface, not
     pass silently. No hits reads False -- nothing wired is nothing to guard.
     """
-    stem = sib_rel.rsplit("/", 1)[-1]
-    hits = [ln for ln in strip_full_line_comments(text).split("\n") if stem in ln]
+    mention = _sibling_mention(sib_rel)
+    hits = [ln for ln in strip_full_line_comments(text).split("\n")
+            if mention.search(ln)]
     if not hits:
         return False
     return all(PRINT_FORM.match(ln) for ln in hits)
@@ -524,6 +553,17 @@ def self_test() -> int:
     want("a comment mentioning the flag is not a caller",
          called("verify-x.py", "# python3 scripts/verify-x.py --self-test  (documented, uncalled)"), False)
 
+    # A mistyped flag is not a caller: --self-tests / --self-test-typo /
+    # --self-test=1 run no self-test in any checker, so counting them as
+    # wiring would hide the rot behind a one-character runner typo. A
+    # flag terminated by shell punctuation is still the same call.
+    want("a mistyped flag suffix is not a caller",
+         [called("verify-x.py", "python3 scripts/verify-x.py --self-tests"),
+          called("verify-x.py", "python3 scripts/verify-x.py --self-test-typo"),
+          called("verify-x.py", "python3 scripts/verify-x.py --self-test=1"),
+          called("verify-x.py", "python3 scripts/verify-x.py --self-test; echo done")],
+         [False, False, False, True])
+
     # ── the declaration predicate is comment-blind (round-95) ─────────────────
     want("a quoted flag on a live line declares a self-test",
          declares_in('if "--self-test" in sys.argv: run()'), True)
@@ -614,6 +654,26 @@ def self_test() -> int:
     want("a docstring pointer declares its sibling",
          sibling_from_text("SELF-TEST: `python3 scripts/test-x.py` (10 cases)."),
          "scripts/test-x.py")
+    # A suffixed pointer names a DIFFERENT file, not the sibling: without a
+    # trailing boundary, a docstring pointing at test-x.py.bak (the sibling
+    # renamed to a backup, the pointer never updated) still declared
+    # test-x.py, so the gate censused -- and a runner invoking test-x.py
+    # greened -- a declaration whose named file is not the one being run.
+    # The declaration-side mirror of the _sibling_mention caller boundary.
+    # A sentence-ending period, comma or closing paren after .py is prose
+    # punctuation, not a suffix, and still declares; a prefix-glued
+    # interpreter name is a different command and declares nothing.
+    want("a suffixed sibling pointer does not declare the unsuffixed file",
+         [sibling_from_text("SELF-TEST: python3 scripts/test-x.py.bak"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py-old"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.pyXYZ"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py2"),
+          sibling_from_text("SELF-TEST: notpython3 scripts/test-x.py"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py."),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py, 10 cases"),
+          sibling_from_text("SELF-TEST: (python3 scripts/test-x.py)")],
+         [None, None, None, None, None,
+          "scripts/test-x.py", "scripts/test-x.py", "scripts/test-x.py"])
     want("prose mentioning a test- file does not declare",
          sibling_from_text("compare with scripts/test-other.py for style"), None)
     want("a commented pointer does not declare -- r95 runs both directions",
@@ -645,6 +705,27 @@ def self_test() -> int:
                                       "run: python3 scripts/test-x.py"),
           sibling_wired_only_by_print("scripts/test-x.py", "nothing relevant here")],
          [True, False, False])
+    # A suffixed or prefix-glued name is a DIFFERENT file: substring matching
+    # counted test-x.py.bak / -old / xtest-x.py as invoking test-x.py, so a
+    # runner that only ever ran a backup copy reported the sibling wired.
+    # Shell punctuation, quotes, whitespace and end-of-line still count.
+    want("a suffixed or prefix-glued sibling name is not a caller",
+         [sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py.bak"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py-old"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py2"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/xtest-x.py"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/my-test-x.py"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py"),
+          sibling_called("scripts/test-x.py", 'run: python3 "scripts/test-x.py"; echo done'),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py && echo ok")],
+         [False, False, False, False, False, True, True, True])
+    want("a suffixed sibling run does not mask print-only wiring",
+         [sibling_wired_only_by_print(
+              "scripts/test-x.py",
+              'run: echo "python3 scripts/test-x.py"\nrun: python3 scripts/test-x.py.bak'),
+          sibling_wired_only_by_print("scripts/test-x.py",
+                                      "run: python3 scripts/test-x.py.bak")],
+         [True, False])
     # THE ROT THE EXTENSION CLOSES: with the sibling's runners deleted, the checker
     # must surface as uncalled -- before this round it could not, because it never
     # registered as declaring anything. Synthetic text: no sibling callers at all.
@@ -760,128 +841,159 @@ def _shell_ladder_body() -> int:
     tree. Rung 7 pins the vacuous edge honestly: a tree with NO checkers
     reports 0 of 0 and exits 0 -- the OK line is the evidence, not a green
     hidden behind it.
+
+    The rungs run in their original order, grouped by the wiring arm they
+    grade; each group returns its rung count, or None after printing the
+    first failing rung's label, which stops the ladder.
     """
-    import contextlib
-    import io
     import tempfile
-
-    def run(root_dir, *argv):
-        buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                rc = main(argv=list(argv), root=str(root_dir))
-        except SystemExit as se:
-            return se.code, buf.getvalue()
-        return rc, buf.getvalue()
-
-    CHECKER = (
-        '"""check-foo.py miniature checker.\n'
-        'Declares its own --self-test: the quoted flag below is a LIVE line.\n'
-        '"""\n'
-        'import sys\n'
-        'if "--self-test" in sys.argv:\n'
-        '    raise SystemExit(0)\n'
-    )
-    SIBLING_CHK = (
-        '"""check-bar.py miniature checker.\n'
-        'SELF-TEST: python3 scripts/test-bar.py\n'
-        '"""\n'
-    )
-    SIBLING = "print('sibling cases run here')\n"
-
-    def build(tmp, files):
-        base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
-        for rel, text in files.items():
-            q = base / rel
-            q.parent.mkdir(parents=True, exist_ok=True)
-            q.write_text(text, encoding="utf-8", newline="\n")
-        return base
 
     rung_n = iter(range(1000))
     shell = 0
     with tempfile.TemporaryDirectory() as tmp:
-        # rung 1 IS the killing rung: a declared self-test no runner invokes
-        root = build(tmp, {"scripts/check-foo.py": CHECKER})
-        rc, said = run(root)
-        if rc != 1 or "invoked by no runner" not in said \
-                or "scripts/check-foo.py" not in said:
-            print("  x rung 1: an uncalled self-test must fail rc 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 2: the same checker wired by check.sh greens with its census
-        root = build(tmp, {"scripts/check-foo.py": CHECKER,
-                           "scripts/check.sh": "python3 scripts/check-foo.py --self-test\n"})
-        rc, said = run(root)
-        if rc != 0 or "1 of 1 checker(s) in scope" not in said \
-                or "Every checker in scope declares a self-test of its own." not in said:
-            print("  x rung 2: a wired checker must green with its census "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 3: the sibling arm -- pointer declared, sibling never invoked
-        root = build(tmp, {"scripts/check-bar.py": SIBLING_CHK,
-                           "scripts/test-bar.py": SIBLING})
-        rc, said = run(root)
-        if rc != 1 or "(sibling scripts/test-bar.py uncalled)" not in said:
-            print("  x rung 3: a sibling rot must fail rc 1 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4: the same sibling wired by a bare runner line
-        root = build(tmp, {"scripts/check-bar.py": SIBLING_CHK,
-                           "scripts/test-bar.py": SIBLING,
-                           "scripts/check.sh": "python3 scripts/test-bar.py\n"})
-        rc, said = run(root)
-        if rc != 0 or "1 of 1 checker(s) in scope" not in said:
-            print("  x rung 4: a wired sibling must green "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5: a runner may be a SCRIPT -- check-auditor-selftests.sh counts
-        root = build(tmp, {"scripts/check-foo.py": CHECKER,
-                           "scripts/checks/check-auditor-selftests.sh":
-                               "python3 scripts/check-foo.py --self-test\n"})
-        rc, said = run(root)
-        # the runner-script ITSELF matches SCRIPT_RE (check-*), so it is also
-        # audited as a checker that declares nothing -- and the OK line must
-        # NAME it, not absorb it silently (the round-135 misread, in miniature)
-        if rc != 0 or "1 of 2 checker(s) in scope" not in said \
-                or "Declaring none of their own: scripts/checks/check-auditor-selftests.sh." not in said:
-            print("  x rung 5: a script runner must wire the flag and be named "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 6: an attic workflow never counts as a caller
-        root = build(tmp, {"scripts/check-foo.py": CHECKER,
-                           ".github/workflows/attic/nightly.yml":
-                               "python3 scripts/check-foo.py --self-test\n"})
-        rc, said = run(root)
-        if rc != 1 or "invoked by no runner" not in said:
-            print("  x rung 6: an attic caller must not rescue the flag "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 7: the vacuous edge pinned, not hidden -- no checkers, 0 of 0
-        root = build(tmp, {})
-        rc, said = run(root)
-        if rc != 0 or "0 of 0 checker(s) in scope" not in said:
-            print("  x rung 7: an empty tree must read 0 of 0 rc 0 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 8: --self-test dispatch flows through the argv parameter
-        root = build(tmp, {})
-        rc, said = run(root, "--self-test")
-        if rc != 0 or "SELF-TEST OK" not in said \
-                or "ladder re-entry" not in said:
-            print("  x rung 8: --self-test through argv must pass rc 0 "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        for rungs in (_ladder_rungs_flag_wiring,
+                      _ladder_rungs_sibling_wiring,
+                      _ladder_rungs_runner_scope,
+                      _ladder_rungs_empty_and_dispatch):
+            passed = rungs(tmp, rung_n)
+            if passed is None:
+                return 1
+            shell += passed
 
     print("SELFTESTS-WIRED SHELL LADDER OK (%d cases through argv and root, no repository file touched)" % shell)
     return 0
+
+
+# The miniature checkers the ladder plants in its fixture trees. The sibling
+# pointer names a file that does not exist in this tree, so this gate's own
+# source never self-declares through it (see sibling_from_text).
+_LADDER_CHECKER = (
+    '"""check-foo.py miniature checker.\n'
+    'Declares its own --self-test: the quoted flag below is a LIVE line.\n'
+    '"""\n'
+    'import sys\n'
+    'if "--self-test" in sys.argv:\n'
+    '    raise SystemExit(0)\n'
+)
+_LADDER_SIBLING_CHECKER = (
+    '"""check-bar.py miniature checker.\n'
+    'SELF-TEST: python3 scripts/test-bar.py\n'
+    '"""\n'
+)
+_LADDER_SIBLING = "print('sibling cases run here')\n"
+
+
+def _ladder_run(root_dir, *argv):
+    """main(argv, root) with both streams captured as one transcript."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc = main(argv=list(argv), root=str(root_dir))
+    except SystemExit as se:
+        return se.code, buf.getvalue()
+    return rc, buf.getvalue()
+
+
+def _ladder_build(tmp, rung_n, files):
+    """One fixture tree under tmp: {relative path: text} written verbatim."""
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(dir=tmp, prefix="mini%d_" % next(rung_n)))
+    for rel, text in files.items():
+        q = base / rel
+        q.parent.mkdir(parents=True, exist_ok=True)
+        q.write_text(text, encoding="utf-8", newline="\n")
+    return base
+
+
+def _ladder_fail(label, rc, said):
+    """Print a rung's failure label with its evidence; None stops the ladder."""
+    print("  x %s (rc=%r said=%r)" % (label, rc, said[-240:]), file=sys.stderr)
+    return None
+
+
+def _ladder_rungs_flag_wiring(tmp, rung_n) -> "int | None":
+    """Rungs 1-2: the embedded flag, uncalled then wired by check.sh."""
+    # rung 1 IS the killing rung: a declared self-test no runner invokes
+    root = _ladder_build(tmp, rung_n, {"scripts/check-foo.py": _LADDER_CHECKER})
+    rc, said = _ladder_run(root)
+    if rc != 1 or "invoked by no runner" not in said \
+            or "scripts/check-foo.py" not in said:
+        return _ladder_fail(
+            "rung 1: an uncalled self-test must fail rc 1", rc, said)
+    # rung 2: the same checker wired by check.sh greens with its census
+    root = _ladder_build(tmp, rung_n, {"scripts/check-foo.py": _LADDER_CHECKER,
+                                       "scripts/check.sh": "python3 scripts/check-foo.py --self-test\n"})
+    rc, said = _ladder_run(root)
+    if rc != 0 or "1 of 1 checker(s) in scope" not in said \
+            or "Every checker in scope declares a self-test of its own." not in said:
+        return _ladder_fail(
+            "rung 2: a wired checker must green with its census", rc, said)
+    return 2
+
+
+def _ladder_rungs_sibling_wiring(tmp, rung_n) -> "int | None":
+    """Rungs 3-4: the sibling pointer, uncalled then wired by a bare line."""
+    # rung 3: the sibling arm -- pointer declared, sibling never invoked
+    root = _ladder_build(tmp, rung_n, {"scripts/check-bar.py": _LADDER_SIBLING_CHECKER,
+                                       "scripts/test-bar.py": _LADDER_SIBLING})
+    rc, said = _ladder_run(root)
+    if rc != 1 or "(sibling scripts/test-bar.py uncalled)" not in said:
+        return _ladder_fail("rung 3: a sibling rot must fail rc 1", rc, said)
+    # rung 4: the same sibling wired by a bare runner line
+    root = _ladder_build(tmp, rung_n, {"scripts/check-bar.py": _LADDER_SIBLING_CHECKER,
+                                       "scripts/test-bar.py": _LADDER_SIBLING,
+                                       "scripts/check.sh": "python3 scripts/test-bar.py\n"})
+    rc, said = _ladder_run(root)
+    if rc != 0 or "1 of 1 checker(s) in scope" not in said:
+        return _ladder_fail("rung 4: a wired sibling must green", rc, said)
+    return 2
+
+
+def _ladder_rungs_runner_scope(tmp, rung_n) -> "int | None":
+    """Rungs 5-6: which runner files count as callers, and which do not."""
+    # rung 5: a runner may be a SCRIPT -- check-auditor-selftests.sh counts
+    root = _ladder_build(tmp, rung_n, {"scripts/check-foo.py": _LADDER_CHECKER,
+                                       "scripts/checks/check-auditor-selftests.sh":
+                                           "python3 scripts/check-foo.py --self-test\n"})
+    rc, said = _ladder_run(root)
+    # the runner-script ITSELF matches SCRIPT_RE (check-*), so it is also
+    # audited as a checker that declares nothing -- and the OK line must
+    # NAME it, not absorb it silently (the round-135 misread, in miniature)
+    if rc != 0 or "1 of 2 checker(s) in scope" not in said \
+            or "Declaring none of their own: scripts/checks/check-auditor-selftests.sh." not in said:
+        return _ladder_fail(
+            "rung 5: a script runner must wire the flag and be named", rc, said)
+    # rung 6: an attic workflow never counts as a caller
+    root = _ladder_build(tmp, rung_n, {"scripts/check-foo.py": _LADDER_CHECKER,
+                                       ".github/workflows/attic/nightly.yml":
+                                           "python3 scripts/check-foo.py --self-test\n"})
+    rc, said = _ladder_run(root)
+    if rc != 1 or "invoked by no runner" not in said:
+        return _ladder_fail(
+            "rung 6: an attic caller must not rescue the flag", rc, said)
+    return 2
+
+
+def _ladder_rungs_empty_and_dispatch(tmp, rung_n) -> "int | None":
+    """Rungs 7-8: the vacuous tree, then --self-test dispatch through argv."""
+    # rung 7: the vacuous edge pinned, not hidden -- no checkers, 0 of 0
+    root = _ladder_build(tmp, rung_n, {})
+    rc, said = _ladder_run(root)
+    if rc != 0 or "0 of 0 checker(s) in scope" not in said:
+        return _ladder_fail(
+            "rung 7: an empty tree must read 0 of 0 rc 0", rc, said)
+    # rung 8: --self-test dispatch flows through the argv parameter
+    root = _ladder_build(tmp, rung_n, {})
+    rc, said = _ladder_run(root, "--self-test")
+    if rc != 0 or "SELF-TEST OK" not in said \
+            or "ladder re-entry" not in said:
+        return _ladder_fail(
+            "rung 8: --self-test through argv must pass rc 0", rc, said)
+    return 2
 
 
 def main(argv=None, root=None) -> int:

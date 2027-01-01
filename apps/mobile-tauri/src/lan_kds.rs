@@ -48,12 +48,35 @@ impl KdsEventOutcome {
     /// shape (matched verbatim downstream, so a blank or padded
     /// spelling names nothing ingest will accept), carry at least one
     /// line (`order_from_placed` refuses a lineless ticket whole), and
-    /// carry a parseable placement time. Apply still runs either way
-    /// — plausibility gates the announcement, never the ingest, so a
-    /// ticket this store can land is never lost to the gate.
+    /// carry a parseable placement time. The identities the ticket
+    /// carries are judged the same way: ingest exact-matches the
+    /// optional store, each station target, and each line's id,
+    /// parent ticket, and sku, and refuses the whole ticket when one
+    /// is blank, padded, or control-bearing, or a line names another
+    /// ticket — announcing such a ticket announced a board change
+    /// that never landed. Absent store and no stations stay
+    /// legitimate (legacy / broadcast), as ingest treats them.
+    /// Apply still runs either way — plausibility gates the
+    /// announcement, never the ingest, so a ticket this store can
+    /// land is never lost to the gate.
     pub(crate) fn from_placed_plausibility(placed: &kasirmu_lan::KdsOrderPlaced) -> Self {
+        let carried_identities_clean = foundation::identity::validate_optional_identity_exact(
+            "store_id",
+            placed.store_id.as_deref(),
+        )
+        .is_ok()
+            && placed.stations.iter().all(|station| {
+                foundation::identity::validate_identity_exact("target_instance_id", station).is_ok()
+            })
+            && placed.items.iter().all(|line| {
+                line.kds_order_id == placed.kds_order_id
+                    && foundation::identity::validate_identity_exact("kds_line_id", &line.id)
+                        .is_ok()
+                    && foundation::identity::validate_identity_exact("sku", &line.sku).is_ok()
+            });
         let plausible = foundation::identity::classify_identity(&placed.kds_order_id).is_ok()
             && foundation::identity::classify_identity(&placed.sale_id).is_ok()
+            && carried_identities_clean
             && !placed.items.is_empty()
             && foundation::timestamp::parse_stamp(&placed.occurred_at).is_some();
         if plausible {

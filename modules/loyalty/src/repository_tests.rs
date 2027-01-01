@@ -921,3 +921,312 @@ fn row_id_never_resolves_another_holders_balance() {
     assert!(repo.get_account_by_customer("acct-b").unwrap().is_none());
     assert!(repo.get_gift_card_by_number("gc-b").unwrap().is_none());
 }
+
+// ── Invariant: terminal-state cards still report their balance ─────────
+//
+// Expiry and redemption are spend-side refusals, enforced where value
+// leaves the card; this read door is how an operator sees what value a
+// card still carries. A lookup that filtered to spendable statuses, or
+// zeroed the balance of a non-active card, would make the remaining
+// minor units on an expired or redeemed card vanish from view — the
+// exact figure a refund, reissue or breakage decision is made from.
+// The frozen-card projection above cannot kill that mutant class: no
+// test seeded an `expired` or `redeemed` row, and the only past-expiry
+// seed carries status `active` with no balance assertion. Seed all
+// three shapes with distinct remaining balances and assert the door
+// reports each one exactly, status and expiry included.
+#[test]
+fn terminal_state_cards_still_report_their_remaining_balance() {
+    let conn = fresh();
+    for (id, number, initial, current, status, expiry) in [
+        (
+            "gc-expired",
+            "GC-EXPIRED",
+            9_000,
+            4_000,
+            "expired",
+            Some("2020-01-01"),
+        ),
+        ("gc-redeemed", "GC-REDEEMED", 7_000, 1_500, "redeemed", None),
+        // Past its expiry date but never transitioned: the stored status
+        // and date project verbatim; judging expiry is the spend door's
+        // job, not a reason for the balance to disappear here.
+        (
+            "gc-stale-active",
+            "GC-STALE",
+            5_000,
+            2_500,
+            "active",
+            Some("2020-06-01"),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'IDR', ?5, '', '2019-01-01', ?6, '2026-01-01')",
+            rusqlite::params![id, number, initial, current, status, expiry],
+        )
+        .unwrap();
+    }
+    let repo = LoyaltyRepository::new(&conn);
+
+    let expired = repo.get_gift_card_by_number("GC-EXPIRED").unwrap().unwrap();
+    assert_eq!(expired.id, "gc-expired");
+    assert_eq!(expired.status, "expired");
+    assert_eq!(expired.initial_balance_minor, 9_000);
+    assert_eq!(expired.current_balance_minor, 4_000);
+    assert_eq!(expired.expiry_date.as_deref(), Some("2020-01-01"));
+
+    let redeemed = repo
+        .get_gift_card_by_number("GC-REDEEMED")
+        .unwrap()
+        .unwrap();
+    assert_eq!(redeemed.id, "gc-redeemed");
+    assert_eq!(redeemed.status, "redeemed");
+    assert_eq!(redeemed.initial_balance_minor, 7_000);
+    assert_eq!(redeemed.current_balance_minor, 1_500);
+    assert_eq!(redeemed.expiry_date, None);
+
+    let stale = repo.get_gift_card_by_number("GC-STALE").unwrap().unwrap();
+    assert_eq!(stale.id, "gc-stale-active");
+    assert_eq!(stale.status, "active");
+    assert_eq!(stale.current_balance_minor, 2_500);
+    assert_eq!(stale.expiry_date.as_deref(), Some("2020-06-01"));
+}
+
+// ── Invariant: a non-integer stored balance is corruption, not a balance ─
+//
+// The columns are INTEGER but the table is not STRICT and carries no
+// typeof CHECK, so sync/import corruption can store a REAL in a balance
+// column (INTEGER affinity only converts values that convert losslessly).
+// A REAL balance has no exact points/minor-unit meaning: projecting it
+// through an i64 read would silently truncate 500.9 to 500, and a huge
+// REAL (1e30) would saturate to i64::MAX — minting a spendable balance
+// out of corrupt storage. Like the unreadable-text pin above, every
+// balance column must surface this as an error, never as a number.
+#[test]
+fn non_integer_stored_balance_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-real-points", "Real Points");
+    seed_customer(&conn, "cust-real-lifetime", "Real Lifetime");
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-real-points', 'cust-real-points', 500.9, 2000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-real-lifetime', 'cust-real-lifetime', 500, 2000.9)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-real-initial', 'GC-REAL-INITIAL', 9000.9, 4000, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-real-current', 'GC-REAL-CURRENT', 9000, 1e30, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as REAL, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "points", "acct-real-points"),
+        ("loyalty_accounts", "lifetime_points", "acct-real-lifetime"),
+        ("gift_cards", "initial_balance_minor", "gc-real-initial"),
+        ("gift_cards", "current_balance_minor", "gc-real-current"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "real", "{table}.{column} seed must store REAL");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-real-points"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "REAL points must error, not truncate to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-real-lifetime"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "REAL lifetime_points must error, not truncate to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-REAL-INITIAL"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "REAL initial balance must error, not truncate to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-REAL-CURRENT"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "huge REAL current balance must error, not saturate to i64::MAX"
+    );
+}
+
+// ── Mutation pin: identity is byte-exact, never NUL-truncated ──────────
+//
+// The exact-identity pins above cover blank, padded, case, wildcard and
+// row-id probes, but none carries an embedded NUL. A lookup that treated
+// the presented identity as a C string (truncating at the first NUL, as
+// a CString/FFI-shaped refactor would) passed every existing test, yet
+// it widens a bearer credential: presenting "GC-NUL\0junk" — a number
+// the issuer never issued — would resolve the real card's spendable
+// balance, and a customer probe with a NUL suffix would resolve another
+// holder's points. Identity comparison must stay byte-exact over the
+// whole string: the NUL-bearing twin row resolves only to itself, and
+// NUL-suffixed probes of the plain row resolve to nothing.
+
+#[test]
+fn nul_suffix_never_truncates_identity_to_the_real_row() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-nul", "Plain");
+    seed_customer(&conn, "cust-nul\u{0}twin", "Nul Twin");
+    seed_loyalty_account(&conn, "acct-nul", "cust-nul", 1_111, 1_111);
+    seed_loyalty_account(&conn, "acct-nul-twin", "cust-nul\u{0}twin", 2_222, 2_222);
+    seed_gift_card(&conn, "gc-nul", "GC-NUL", 11_100, "IDR");
+    seed_gift_card(&conn, "gc-nul-twin", "GC-NUL\u{0}TWIN", 22_200, "IDR");
+
+    let repo = LoyaltyRepository::new(&conn);
+
+    // Each stored identity resolves to its own balance, byte-exact.
+    let plain = repo.get_account_by_customer("cust-nul").unwrap().unwrap();
+    assert_eq!(plain.id, "acct-nul");
+    assert_eq!(plain.points, 1_111);
+    let twin = repo
+        .get_account_by_customer("cust-nul\u{0}twin")
+        .unwrap()
+        .unwrap();
+    assert_eq!(twin.id, "acct-nul-twin");
+    assert_eq!(twin.points, 2_222);
+    let card = repo.get_gift_card_by_number("GC-NUL").unwrap().unwrap();
+    assert_eq!(card.id, "gc-nul");
+    assert_eq!(card.current_balance_minor, 11_100);
+    let card_twin = repo
+        .get_gift_card_by_number("GC-NUL\u{0}TWIN")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card_twin.id, "gc-nul-twin");
+    assert_eq!(card_twin.current_balance_minor, 22_200);
+
+    // A NUL suffix on the plain identity is a different, unissued
+    // identity: it must not truncate onto the plain row's balance.
+    for probe in ["cust-nul\u{0}", "cust-nul\u{0}junk"] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "NUL-suffixed probe {probe:?} must not resolve the plain account"
+        );
+    }
+    for probe in ["GC-NUL\u{0}", "GC-NUL\u{0}junk"] {
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "NUL-suffixed probe {probe:?} must not resolve the plain gift card"
+        );
+    }
+}
+
+// ── Invariant: BLOB-typed stored balances are corruption, never a number ──
+//
+// SQLite storage classes: the TEXT pin above covers unreadable text and
+// the REAL pin covers non-integer reals, but a BLOB in an INTEGER column
+// (INTEGER affinity never converts a blob) was the unpinned class. Blob
+// bytes that spell a number ("500") or encode one big-endian must not be
+// coerced into a spendable balance by any read-door refactor (CAST,
+// Value matching, byte parsing): like every other corrupt storage class,
+// each balance column surfaces Err(Db), never a projected number and
+// never absence.
+#[test]
+fn blob_stored_balance_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-blob-points", "Blob Points");
+    seed_customer(&conn, "cust-blob-lifetime", "Blob Lifetime");
+    // x'353030' is the ASCII bytes of "500"; x'000001f4' is 500 big-endian.
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-blob-points', 'cust-blob-points', x'353030', 2000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-blob-lifetime', 'cust-blob-lifetime', 500, x'000001f4')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob-initial', 'GC-BLOB-INITIAL', x'39303030', 4000, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob-current', 'GC-BLOB-CURRENT', 9000, x'353030', 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as BLOB, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "points", "acct-blob-points"),
+        ("loyalty_accounts", "lifetime_points", "acct-blob-lifetime"),
+        ("gift_cards", "initial_balance_minor", "gc-blob-initial"),
+        ("gift_cards", "current_balance_minor", "gc-blob-current"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "blob", "{table}.{column} seed must store BLOB");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-blob-points"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB points must error, not coerce to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-blob-lifetime"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB lifetime_points must error, not coerce to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-BLOB-INITIAL"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB initial balance must error, not coerce to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-BLOB-CURRENT"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB current balance must error, not coerce to a balance"
+    );
+}

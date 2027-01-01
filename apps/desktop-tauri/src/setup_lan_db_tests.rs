@@ -901,6 +901,61 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
 }
 
 #[test]
+fn a_status_change_with_a_garbled_stamp_neither_applies_nor_wedges_the_table() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // The core freshness rule falls back to text order when a stamp
+    // does not parse, so a garbled `occurred_at` that sorts after the
+    // stored stamp ("zzzz..." beats every RFC-3339 year) applied,
+    // stored itself as `updated_at`, and then beat every later
+    // legitimate transition the same way -- the floor plan wedged on
+    // whatever status the garbled frame named. No producer mints a
+    // non-RFC-3339 stamp, so the arm refuses it whole, like the
+    // lease and claim doors refuse theirs.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::db::Store::new(&db)
+            .create_table(&lan_table("T1", "Table 1"))
+            .expect("create the table");
+    }
+    let frame = |status: &str, occurred_at: String| {
+        let mut remote = lan_table("T1", "Table 1");
+        remote.status = status.to_string();
+        serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at,
+        }))
+        .expect("wire form")
+    };
+    probe.run(&frame("reserved", "zzzz-not-a-stamp".to_string()));
+    assert!(
+        probe.emit_names().is_empty(),
+        "a garbled stamp must announce nothing, got {:?}",
+        probe.emit_names()
+    );
+    // And the table is not wedged: a legitimate later transition
+    // still lands.
+    let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(60))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    probe.run(&frame("cleaning", occurred_at));
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:status-changed".to_string(),
+            "tabs:changed".to_string()
+        ]
+    );
+    let db = conn.lock().expect("lock the store");
+    let row = kasirmu_core::db::Store::new(&db)
+        .get_table("T1")
+        .expect("read back")
+        .expect("the row exists");
+    assert_eq!(row.status, "cleaning");
+}
+
+#[test]
 fn a_status_change_for_a_table_two_stores_claim_applies_to_neither() {
     use kasirmu_lan::TableStatusChanged;
 
@@ -1473,6 +1528,60 @@ fn table_discovery_publishes_neither_copy_of_a_duplicated_table_id() {
 }
 
 #[test]
+fn table_discovery_withholds_peer_refused_rows_and_publishes_the_rest() {
+    // The peer validates a discovery snapshot whole before applying
+    // any of it (blank name, negative capacity, implausible geometry,
+    // unknown status), so publishing one garbled local row -- a
+    // legacy or hand-edited row no create door would mint today --
+    // made every reconnect reject the entire floor plan, healthy
+    // tables included. A blank table id is worse: the peer mints a
+    // fresh UUID for it on each discovery, accumulating phantom
+    // tables, and a padded id never exact-matches the status/lease
+    // frames that name the real one. Withhold such rows here, like
+    // the duplicated-id rule above, and publish the rest.
+    let (manager, _dir) = lan_store_manager("peer-refused");
+    let conn = manager.open_store("store-a").expect("open store");
+    {
+        let guard = conn.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&guard);
+        for (id, name) in [
+            ("t-good", "Good"),
+            ("t-blank-name", "BlankName"),
+            ("t-negative-capacity", "NegativeCapacity"),
+            ("t-bad-geometry", "BadGeometry"),
+            ("t-unknown-status", "UnknownStatus"),
+            ("t-blank-id", "BlankId"),
+            ("t-padded-id", "PaddedId"),
+            ("t-garbled-sale", "GarbledSale"),
+        ] {
+            store
+                .create_table(&lan_table(id, name))
+                .expect("create a table");
+        }
+        guard
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE tables SET name = '   ' WHERE id = 't-blank-name';
+                 UPDATE tables SET capacity = -1 WHERE id = 't-negative-capacity';
+                 UPDATE tables SET width = 1.0 WHERE id = 't-bad-geometry';
+                 UPDATE tables SET status = 'bogus' WHERE id = 't-unknown-status';
+                 UPDATE tables SET id = '' WHERE id = 't-blank-id';
+                 UPDATE tables SET id = ' t-padded-id ' WHERE id = 't-padded-id';
+                 UPDATE tables SET active_sale_id = ' sale-1 ' WHERE id = 't-garbled-sale';",
+            )
+            .expect("garble rows the way a legacy database could hold them");
+    }
+
+    let states = super::collect_table_states(&manager);
+    let ids: Vec<&str> = states.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["t-good"],
+        "only the peer-acceptable table publishes: {states:?}"
+    );
+}
+
+#[test]
 fn the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read() {
     // load_or_create_loopback_psk_v2 reads LOOPBACK_PSK_SETTING first; an
     // unreadable settings table must answer None (LAN peers refused), never
@@ -1656,4 +1765,67 @@ async fn a_contended_terminal_id_lock_falls_back_loudly_to_an_empty_identity() {
 
     let id = discovery_terminal_id(&slot, 10, std::time::Duration::from_millis(2));
     assert_eq!(id, "", "the fallback must be the empty identity");
+}
+
+#[test]
+fn a_lease_rebroadcast_carries_what_landed_not_the_wire_frame() {
+    use kasirmu_lan::{TableLockAcquired, TableLockReleased};
+
+    // The UI announcement already names the grant that landed (granted
+    // ttl, cleaned label, resolved table), but the peer re-broadcast
+    // still forwarded the raw wire frame: a peer re-judging it could
+    // refuse a cart-keyed release this terminal resolved uniquely
+    // (its replica may hold the same cart against two tables, or no
+    // held-cart mapping at all), leaving the lease live there to TTL
+    // while this terminal and its UI read the table free. The
+    // re-broadcast must carry the landed transition, like the emit.
+    let probe = UplinkProbe::new();
+    let acquire = TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "T9".to_string(),
+        terminal_id: "term-remote".to_string(),
+        terminal_label: Some("  \nForged holder".to_string()),
+        held_cart_id: Some("cart-1".to_string()),
+        lease_ttl_ms: u64::MAX,
+        acquired_at: now(),
+    });
+    probe.run(&serde_json::to_string(&acquire).expect("wire form"));
+
+    let broadcasts = probe.broadcasts.lock().unwrap().clone();
+    assert_eq!(broadcasts.len(), 1);
+    match serde_json::from_str::<TableSyncEvent>(&broadcasts[0]).expect("rebroadcast parses") {
+        TableSyncEvent::LockAcquired(lock) => {
+            assert_eq!(
+                lock.lease_ttl_ms, 600_000,
+                "re-broadcast must carry the granted (clamped) ttl, not the wire ttl"
+            );
+            assert_eq!(
+                lock.terminal_label, None,
+                "re-broadcast must not forward a garbled holder label"
+            );
+            assert_eq!(lock.held_cart_id.as_deref(), Some("cart-1"));
+        }
+        other => panic!("expected a lock-acquired re-broadcast, got {other:?}"),
+    }
+
+    // A cart-keyed holder release resolves to T9 here; peers must
+    // receive the resolved table, not the cart key they may be
+    // unable to resolve the same way.
+    let release = TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: "cart-1".to_string(),
+        terminal_id: "term-remote".to_string(),
+        released_at: now(),
+    });
+    probe.run(&serde_json::to_string(&release).expect("wire form"));
+
+    let broadcasts = probe.broadcasts.lock().unwrap().clone();
+    assert_eq!(broadcasts.len(), 2);
+    match serde_json::from_str::<TableSyncEvent>(&broadcasts[1]).expect("rebroadcast parses") {
+        TableSyncEvent::LockReleased(rel) => {
+            assert_eq!(
+                rel.table_id, "T9",
+                "re-broadcast must name the table that actually freed"
+            );
+        }
+        other => panic!("expected a lock-released re-broadcast, got {other:?}"),
+    }
 }

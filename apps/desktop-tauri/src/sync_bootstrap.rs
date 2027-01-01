@@ -168,6 +168,12 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
     // 2. Bounded probe + token request against the local dev server. The
     //    retry absorbs a cold-start docker container that is still warming
     //    up when the app boots.
+    //    One registration per run, fresh or repair: a pairing registered
+    //    in an earlier attempt reads as "stored" on the next one, so
+    //    without this a refused mint re-registers (rotating the secret)
+    //    on every attempt, even though a refusal of a secret issued
+    //    seconds earlier is not a stale stored secret.
+    let mut registered_this_run = false;
     for attempt in 1..=PROBE_ATTEMPTS {
         let ping = sync_client::ping_server(server_url).await;
         if ping.ok {
@@ -185,14 +191,27 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
             // with client credentials. Pairing is skipped when credentials
             // are already stored, and falls back to admin-key / open minting
             // when the server does not support registration.
-            let client_credentials = resolve_terminal_credentials(&db, server_url).await;
+            let client_credentials =
+                match resolve_terminal_credentials(&db, server_url, false).await {
+                    CredentialResolution::Paired(credentials) => {
+                        registered_this_run |= !credentials.reused_stored;
+                        Some(credentials)
+                    }
+                    CredentialResolution::LabelMintFallback => None,
+                    // A pairing the server accepted could not be persisted
+                    // locally, or its credentials came back unusable.
+                    // Label-minting anyway would persist the URL and mark
+                    // the install configured, so no later launch would
+                    // ever re-pair; leave it unconfigured instead.
+                    CredentialResolution::LeaveUnconfigured => return,
+                };
 
-            let token = match client_credentials {
-                Some((client_id, client_secret)) => {
+            let mut token = match &client_credentials {
+                Some(credentials) => {
                     sync_client::request_token_client_credentials(
                         server_url,
-                        &client_id,
-                        &client_secret,
+                        &credentials.terminal_id,
+                        &credentials.device_secret,
                     )
                     .await
                 }
@@ -207,6 +226,40 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
                     .await
                 }
             };
+            // A stored pairing can resolve locally yet be dead at the
+            // server (secret rotated, server database reset since
+            // pairing): minting with it is refused on every attempt of
+            // every launch, the URL is never persisted, and the same
+            // dead secret is retried forever. A credential refusal
+            // therefore re-pairs once -- registration rotates the
+            // secret -- and mints again. A transient mint failure
+            // proves nothing about the secret and never rotates it,
+            // and a pairing registered in this same attempt is not
+            // re-registered: its refusal is not a stale stored secret.
+            if !token.ok
+                && !registered_this_run
+                && client_credentials
+                    .as_ref()
+                    .is_some_and(|credentials| credentials.reused_stored)
+                && mint_was_refused(&token.status)
+            {
+                tracing::info!(
+                    "sync bootstrap: stored pairing refused by the server - re-pairing once"
+                );
+                match resolve_terminal_credentials(&db, server_url, true).await {
+                    CredentialResolution::Paired(repaired) => {
+                        registered_this_run = true;
+                        token = sync_client::request_token_client_credentials(
+                            server_url,
+                            &repaired.terminal_id,
+                            &repaired.device_secret,
+                        )
+                        .await;
+                    }
+                    CredentialResolution::LabelMintFallback => {}
+                    CredentialResolution::LeaveUnconfigured => return,
+                }
+            }
             if let (true, Some(key)) = (token.ok, token.token) {
                 let mut conn = db.lock().await;
                 // Final re-check under the same lock the persist takes:
@@ -252,6 +305,48 @@ fn mirror_terminal_row(conn: &Connection, device_id: &str) -> Result<String, Cor
         .ok_or_else(|| CoreError::Internal("mirrored terminal row did not resolve".into()))
 }
 
+/// Whether a failed mint was the server refusing the credential, as
+/// opposed to being unreachable or failing transiently. The status
+/// text is the only channel the mint reports on; prefix, not
+/// substring, so a transport error naming a URL that merely contains
+/// those digits refused nothing -- the same classification
+/// `probe_sync_auth` applies.
+fn mint_was_refused(status: &str) -> bool {
+    status.starts_with("Server returned 401") || status.starts_with("Server returned 403")
+}
+
+/// Whether a failed registration was nevertheless ACCEPTED by the
+/// server: a 2xx whose credentials were unusable (blank or
+/// whitespace/control-bearing) or whose body did not parse. Core
+/// refuses both shapes whole, but the registration already rotated
+/// the device secret server-side, so this is not a legacy server
+/// rejecting registration -- label-minting over it would persist
+/// URL/key/enabled and no later launch would ever re-pair. The
+/// status text is the only channel registration reports on; exact
+/// and prefix matches mirror the two statuses core mints for these
+/// shapes, so a legacy rejection ("Server returned 500: ...") and a
+/// transport failure keep the label-mint fallback.
+fn registration_was_accepted_but_unusable(status: &str) -> bool {
+    status == "Server returned unusable registration credentials"
+        || status.starts_with("Failed to parse registration response")
+}
+
+/// Terminal credentials the bootstrap can mint with, and whether they
+/// came from the stored pairing. Provenance decides the repair: only
+/// a refused STORED secret is re-paired, never one registered in the
+/// same attempt.
+struct TerminalCredentials {
+    terminal_id: String,
+    device_secret: String,
+    reused_stored: bool,
+}
+
+enum CredentialResolution {
+    Paired(TerminalCredentials),
+    LabelMintFallback,
+    LeaveUnconfigured,
+}
+
 /// Resolve this terminal's client credentials, pairing it with the server
 /// on first run (ADR sync-auth-hardening P3).
 ///
@@ -276,23 +371,34 @@ fn mirror_terminal_row(conn: &Connection, device_id: &str) -> Result<String, Cor
 /// the token minting working — the claim it carries simply identifies no
 /// recipient row, exactly as before.
 ///
-/// Returns `Some((terminal_id, device_secret))` when the terminal is paired
-/// (either already stored or freshly registered). Returns `None` when the
-/// server rejected registration — the caller falls back to admin-key/open
-/// minting so legacy dev servers keep working.
+/// Returns the credentials when the terminal is paired (either already
+/// stored or freshly registered). `LabelMintFallback` when the server
+/// rejected registration — the caller falls back to admin-key/open
+/// minting so legacy dev servers keep working. `LeaveUnconfigured`
+/// when the server accepted a pairing this device could not persist,
+/// or accepted the registration but returned unusable credentials:
+/// provisioning via label mint would mark the install configured and
+/// no later launch would re-pair, so the bootstrap must stop with the
+/// install still unconfigured and retryable. `force_repair` skips
+/// the stored-pairing reuse arm: the caller sets it after the server
+/// refused the stored secret, so registration rotates a working one
+/// under the same terminal identity.
 async fn resolve_terminal_credentials(
     db: &Arc<Mutex<Connection>>,
     server_url: &str,
-) -> Option<(String, String)> {
+    force_repair: bool,
+) -> CredentialResolution {
     // Resolve the row id this DEVICE delivers as before anything else, in its
     // own scope: the identity the pairing should carry, if one can be found.
     // A resolve ERROR is not "no row": it leaves any stored pairing untouched.
-    let device_id = kasirmu_bridge::health::get_device_id().await.ok()?;
+    let Ok(device_id) = kasirmu_bridge::health::get_device_id().await else {
+        return CredentialResolution::LabelMintFallback;
+    };
     let Ok(resolved_row) = kasirmu_core::Store::new(&*db.lock().await)
         .resolve_terminal_row_id(kasirmu_bridge::memo::DEFAULT_TENANT_ID, &device_id)
         .inspect_err(|e| tracing::error!(error = %e, "sync bootstrap: terminal row unresolved; pairing untouched"))
     else {
-        return None;
+        return CredentialResolution::LabelMintFallback;
     };
 
     // Already paired — reuse the stored credentials, but only while the stored
@@ -342,16 +448,22 @@ async fn resolve_terminal_credentials(
             // otherwise be reused and refused by the server on every
             // launch, never repaired — the same whitespace/control
             // verdict every minted-credential door applies.
-            if resolved_row.as_deref() == Some(id.as_str())
-                && !secret.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
-                return Some((id, secret));
+            let reusable = resolved_row.as_deref() == Some(id.as_str())
+                && !secret.chars().any(|c| c.is_whitespace() || c.is_control());
+            if reusable && !force_repair {
+                return CredentialResolution::Paired(TerminalCredentials {
+                    terminal_id: id,
+                    device_secret: secret,
+                    reused_stored: true,
+                });
             }
-            tracing::info!(
-                paired = %id,
-                device = %device_id,
-                "sync bootstrap: stored pairing is not reusable for this device — re-pairing under the current terminal row"
-            );
+            if !reusable {
+                tracing::info!(
+                    paired = %id,
+                    device = %device_id,
+                    "sync bootstrap: stored pairing is not reusable for this device — re-pairing under the current terminal row"
+                );
+            }
         }
     }
 
@@ -390,7 +502,7 @@ async fn resolve_terminal_credentials(
                         // one) would orphan the pairing, so fall back to
                         // admin-key / open minting like a rejected
                         // registration does.
-                        None => return None,
+                        None => return CredentialResolution::LabelMintFallback,
                     }
                 }
             }
@@ -405,11 +517,23 @@ async fn resolve_terminal_credentials(
     )
     .await;
     if !registration.ok {
+        if registration_was_accepted_but_unusable(&registration.status) {
+            // The server accepted the registration (rotating the
+            // secret) but handed back credentials this device cannot
+            // use. Label-minting would mark the install configured
+            // over that rotated secret, so leave it unconfigured and
+            // retryable on a later launch instead.
+            tracing::warn!(
+                status = %registration.status,
+                "sync bootstrap: registration accepted but credentials unusable; leaving sync unconfigured"
+            );
+            return CredentialResolution::LeaveUnconfigured;
+        }
         tracing::debug!(
             status = %registration.status,
             "terminal registration failed — falling back to label minting"
         );
-        return None;
+        return CredentialResolution::LabelMintFallback;
     }
 
     // A non-echoing registration names a terminal this device's row is
@@ -424,9 +548,11 @@ async fn resolve_terminal_credentials(
             requested = %terminal_id,
             "sync bootstrap: registration did not echo the terminal id; not persisting the pairing"
         );
-        return None;
+        return CredentialResolution::LabelMintFallback;
     }
-    let device_secret = registration.device_secret?;
+    let Some(device_secret) = registration.device_secret else {
+        return CredentialResolution::LabelMintFallback;
+    };
     let mut conn = db.lock().await;
     // Registration took network time: an operator who configured sync
     // (with its own terminal pairing) while it was in flight wins, so
@@ -437,7 +563,7 @@ async fn resolve_terminal_credentials(
         tracing::debug!(
             "sync was configured during terminal registration - leaving its pairing untouched"
         );
-        return None;
+        return CredentialResolution::LabelMintFallback;
     }
     // One transaction: a secret write failing after the id landed would
     // leave (new id, old secret) stored — a mismatched pair that still
@@ -451,10 +577,14 @@ async fn resolve_terminal_credentials(
     })();
     if let Err(e) = persisted {
         tracing::warn!(error = %e, "persisting terminal pairing failed");
-        return None;
+        return CredentialResolution::LeaveUnconfigured;
     }
     tracing::info!(terminal_id = %paired_id, "paired sync terminal with server");
-    Some((paired_id, device_secret))
+    CredentialResolution::Paired(TerminalCredentials {
+        terminal_id: paired_id,
+        device_secret,
+        reused_stored: false,
+    })
 }
 
 /// The legacy pairing id: a random UUID persisted on first use, for a

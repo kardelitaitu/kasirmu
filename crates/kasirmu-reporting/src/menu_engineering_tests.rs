@@ -849,6 +849,59 @@ fn a_single_currency_period_still_yields_one_row_per_product() {
     assert_eq!(result.rows[0].total_revenue_minor, 7500);
 }
 
+/// Currency identity is case/trim-insensitive everywhere else in the
+/// system (`Currency::from_str` normalises to uppercase; core refund
+/// lookups compare via `UPPER(TRIM(...))`), so a stored `usd` line is
+/// the same money as a `USD` line. This report grouped and merged on
+/// the raw string, so one currency spelled two ways split one product
+/// into two rows (each judged against the medians at half its real
+/// volume/margin), and a refund recorded in a third spelling matched
+/// neither row, so the refunded unit still counted as sold at full
+/// margin. Twin of the EOD spelling-variant fix.
+#[test]
+fn menu_engineering_currency_spelling_variants_are_one_currency() {
+    let conn = fresh();
+    seed_product(&conn, "ME-CURR", 700, 40);
+    seed_sale_with_line(&conn, "me-curr-upper", "ME-CURR", "USD", 700);
+    seed_sale_with_line(&conn, "me-curr-lower", "ME-CURR", " usd ", 700);
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by)
+         VALUES ('rf-curr', 'me-curr-upper', 700, 'uSd', 'damaged', 'u1')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+         VALUES ('rfl-curr', 'rf-curr', 'sl-me-curr-upper', 'ME-CURR', 1, 700, 700, 'uSd')",
+        [],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+
+    assert_eq!(
+        result.rows.len(),
+        1,
+        "one product in one currency spelled two ways is one row, got {:?}",
+        result
+            .rows
+            .iter()
+            .map(|r| (&r.currency, r.total_volume, r.total_revenue_minor))
+            .collect::<Vec<_>>()
+    );
+    let row = &result.rows[0];
+    assert_eq!(row.currency, "USD", "the row carries the normalised code");
+    assert_eq!(
+        row.total_volume, 1,
+        "2 sold across spellings minus 1 refunded in a third spelling"
+    );
+    assert_eq!(row.total_revenue_minor, 700);
+    assert_eq!(
+        row.total_margin_minor, 660,
+        "one net unit at 700 charged minus 40 cost"
+    );
+}
+
 // ── O-L20: the published scalar and the classifier must never disagree ────
 //
 // The menu-engineering screen does NOT consume `classify_quadrant`; it
@@ -2227,5 +2280,119 @@ fn merge_same_product_rows_keeps_sale_time_sku_eras_apart() {
         rows,
         vec![("SKU-NEW", 3, 900, 4_500), ("SKU-OLD", 3, 400, 2_500),],
         "same product, same currency, two sale-time skus: two rows, revenue order"
+    );
+}
+
+/// A bound can be a real calendar day yet have no representable UTC
+/// instant edge: `9999-12-31` in a UTC store needs the half-open end
+/// `10000-01-01`, which SQLite `strftime` returns as NULL (surfacing
+/// as a database error, not a refusal), and `0000-01-01` in a +07:00
+/// store starts at `-001-12-31T17:00:00.000Z`, a string that sorts
+/// before every stored timestamp and silently widens the window to
+/// all history before the end bound. Both are caller-bound problems,
+/// so both refuse as Validation naming the bound, like a malformed
+/// or reversed bound. Neighbouring representable days stay legitimate.
+#[test]
+fn menu_engineering_refuses_bounds_with_no_representable_instant_edge() {
+    let conn = fresh();
+    match query_menu_engineering(&conn, "9999-12-31", "9999-12-31") {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "end_date"),
+        Err(other) => panic!("9999-12-31 must refuse as Validation, got {other:?}"),
+        Ok(result) => panic!(
+            "9999-12-31 has no representable end edge, got {} rows",
+            result.rows.len()
+        ),
+    }
+    assert!(
+        query_menu_engineering(&conn, "9999-12-30", "9999-12-30").is_ok(),
+        "the day before the edge is representable and stays legitimate"
+    );
+
+    conn.execute(
+        "INSERT INTO locations (id, name, timezone, is_primary)
+         VALUES ('store-tz', 'TZ Store', 'Asia/Jakarta', 1)
+         ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, is_primary = 1",
+        [],
+    )
+    .unwrap();
+    match query_menu_engineering(&conn, "0000-01-01", "0000-01-01") {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "start_date"),
+        Err(other) => panic!("0000-01-01 at +07:00 must refuse as Validation, got {other:?}"),
+        Ok(result) => panic!(
+            "0000-01-01 at +07:00 starts before year zero, got {} rows",
+            result.rows.len()
+        ),
+    }
+    assert!(
+        query_menu_engineering(&conn, "0001-01-01", "0001-01-01").is_ok(),
+        "the first representable local day stays legitimate"
+    );
+}
+
+/// Stored garbage currency must not project as a menu row: the row's
+/// revenue/margin would be denominated in a code that is not money in
+/// any currency, and an empty code reformats as the workspace default
+/// on screen. Twin of the margin stored-garbage refusal; spelling
+/// variants of a real code stay legitimate (pinned above).
+#[test]
+fn menu_engineering_refuses_stored_garbage_line_currency() {
+    for garbage in ["", "US1", "USDD"] {
+        let conn = fresh();
+        seed_product(&conn, "ME-GARBAGE", 700, 40);
+        seed_sale_with_line(&conn, "me-garbage", "ME-GARBAGE", "USD", 700);
+        conn.execute(
+            "UPDATE sale_lines SET currency = ?1 WHERE sale_id = 'me-garbage'",
+            params![garbage],
+        )
+        .unwrap();
+
+        let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+            .expect_err("garbage line currency must not project menu money");
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "currency",
+                    ..
+                }
+            ),
+            "expected currency validation refusal for {garbage:?}, got {err:?}"
+        );
+    }
+}
+
+/// A refund line in a garbage currency matches no sale row, so it
+/// silently never nets: the refunded unit keeps counting as sold at
+/// full margin. Refuse by field name instead of overstating volume,
+/// revenue and margin.
+#[test]
+fn menu_engineering_refuses_stored_garbage_refund_currency() {
+    let conn = fresh();
+    seed_product(&conn, "ME-RF-GARBAGE", 700, 40);
+    seed_sale_with_line(&conn, "me-rf-garbage", "ME-RF-GARBAGE", "USD", 700);
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by)
+         VALUES ('rf-garbage', 'me-rf-garbage', 700, 'USD', 'damaged', 'u1')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+         VALUES ('rfl-garbage', 'rf-garbage', 'sl-me-rf-garbage', 'ME-RF-GARBAGE', 1, 700, 700, 'US1')",
+        [],
+    )
+    .unwrap();
+
+    let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+        .expect_err("garbage refund currency must not silently skip netting");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "expected currency validation refusal, got {err:?}"
     );
 }

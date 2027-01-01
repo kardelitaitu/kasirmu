@@ -15,7 +15,7 @@ use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::lan_table_lease::{
     TableLeaseAnnouncement, apply_table_lease_event, reconcile_discovered_leases,
 };
-use crate::lan_table_status::TableStatusOutcome;
+use crate::lan_table_status::{TableStatusOutcome, table_status_stamp_may_apply};
 use crate::state::AppState;
 use crate::{clear_lan_client_handle, install_lan_client_handle};
 use tauri::{Emitter, Manager};
@@ -282,7 +282,20 @@ async fn apply_table_event<R: tauri::Runtime>(
             // `tabs:changed` that forced a pointless reload
             // of the floor plan and the open bills. The
             // decision lives in `lan_table_status`.
-            let outcome = {
+            // A garbled stamp refuses whole before the
+            // store: core's text-order fallback would
+            // apply it, store it as `updated_at`, and
+            // wedge the floor plan against every later
+            // legitimate transition. The decision lives
+            // in `lan_table_status`.
+            let outcome = if !table_status_stamp_may_apply(&sc.occurred_at) {
+                tracing::warn!(
+                    table_id = %sc.table.id,
+                    occurred_at = %sc.occurred_at,
+                    "refusing a replicated table status transition with a garbled stamp"
+                );
+                TableStatusOutcome::NotApplied
+            } else {
                 let db = lan_db.lock().await;
                 let store = kasirmu_core::db::Store::new(&db);
                 TableStatusOutcome::from_apply_result(
@@ -333,13 +346,13 @@ async fn apply_table_event<R: tauri::Runtime>(
         }
         kasirmu_lan::TableSyncEvent::ClaimRequested(claim) => {
             // Announce only a claim that names a table, a
-            // requester, and a parseable request time, like
+            // requester, and a believable request time, like
             // the desktop uplink arm: this emit used to run
             // unconditionally, so an implausible claim
             // announced a handover nobody could act on.
             // The decision lives in
             // `table_claim_should_announce` below.
-            if table_claim_should_announce(&claim) {
+            if table_claim_should_announce(&claim, now_epoch_ms()) {
                 let _ = lan_app_handle.emit("tables:claim-requested", &claim);
             } else {
                 tracing::warn!(
@@ -536,7 +549,8 @@ async fn apply_discovery_event<R: tauri::Runtime>(
     // emits used to run whenever a snapshot field
     // was present, so a failed table apply, a
     // zero-row table
-    // snapshot, and an empty queue all announced
+    // snapshot, an empty queue, and a queue whose
+    // every ticket ingest would refuse all announced
     // a change that never landed. The decisions
     // live in `lan_discovery`.
     if let Some(queue) = discovery.active_queue {
@@ -549,7 +563,7 @@ async fn apply_discovery_event<R: tauri::Runtime>(
             // so impossible quantities would land
             // verbatim on the kitchen queue.
             crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
-            DiscoveredQueueOutcome::from_snapshot(true, queue.tickets.len())
+            DiscoveredQueueOutcome::from_snapshot_tickets(true, &queue.tickets)
         };
         if outcome.should_announce() {
             crate::ipc_specta::emit_kds_orders_changed(lan_app_handle);
@@ -782,15 +796,21 @@ fn run_crdt_delta_counting<E>(
 /// the UI (`tables:claim-requested`): only when it names a table
 /// and a requesting terminal in the producer identity shape
 /// (matched verbatim downstream, so a blank or padded spelling
-/// names nothing a holder can act on) and carries a parseable
+/// names nothing a holder can act on) and carries a believable
 /// request time. A claim is a request, not a state change, so no
 /// tracker or store verdict applies -- plausibility is the whole
 /// gate, mirroring the desktop uplink arm, and an implausible
-/// claim announces nothing whatever server relayed it.
-fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested) -> bool {
+/// claim announces nothing whatever server relayed it. Believable
+/// is the lease doors' bound: parseable, at or after the stamp
+/// floor, and no more than five minutes ahead of this clock -- a
+/// far-future or pre-floor claim is not a request anyone minted
+/// honestly, and announcing it raises a handover nobody can act on.
+fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested, now_ms: u64) -> bool {
     foundation::identity::classify_identity(&claim.table_id).is_ok()
         && foundation::identity::classify_identity(&claim.requester_terminal_id).is_ok()
-        && foundation::timestamp::parse_stamp(&claim.requested_at).is_some()
+        && chrono::DateTime::from_timestamp_millis(now_ms as i64).is_some_and(|now| {
+            foundation::timestamp::bounded_stamp_at(&claim.requested_at, now, 300).is_ok()
+        })
 }
 
 /// Judge a replicated table-lease frame's stamp, then apply it to
@@ -805,6 +825,10 @@ fn table_claim_should_announce(claim: &kasirmu_lan::TableClaimRequested) -> bool
 /// epoch, and a garbled `released_at` cleared the holder's lease.
 /// No producer mints a non-RFC-3339 stamp, so refusing whole loses
 /// no legitimate transition; the lease is left to its TTL.
+/// Likewise a present `held_cart_id`, matched verbatim downstream
+/// (UI conflict key, cart-keyed release), must name a tab:
+/// blank/padded/control refuses whole instead of squatting
+/// uncheckably, mirroring the desktop uplink arm.
 fn apply_judged_table_lease_event(
     tracker: &mut kasirmu_lan::TableLeaseTracker,
     event: &kasirmu_lan::TableSyncEvent,
@@ -812,7 +836,12 @@ fn apply_judged_table_lease_event(
 ) -> Option<TableLeaseAnnouncement> {
     let garbled = match event {
         kasirmu_lan::TableSyncEvent::LockAcquired(lock)
-            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none() =>
+            if foundation::timestamp::parse_stamp(&lock.acquired_at).is_none()
+                || foundation::identity::validate_optional_identity_exact(
+                    "cart",
+                    lock.held_cart_id.as_deref(),
+                )
+                .is_err() =>
         {
             Some((&lock.table_id, &lock.terminal_id, &lock.acquired_at))
         }
@@ -828,7 +857,7 @@ fn apply_judged_table_lease_event(
             table_id = %table_id,
             terminal = %terminal_id,
             stamp = %stamp,
-            "refusing a replicated table lease frame with an unparseable stamp"
+            "refusing a replicated table lease frame with a garbled stamp or held cart id"
         );
         return None;
     }

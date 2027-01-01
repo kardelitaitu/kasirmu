@@ -136,9 +136,15 @@ impl TemplateParameter {
     /// exponent, the same trade `format_amount` makes for the report
     /// email in kasirmu-core (`export/email_report.rs`).
     pub fn currency(code: &str, amount: i64) -> Self {
-        let cur = match code.parse::<kasirmu_core::Currency>() {
-            Ok(currency) => currency,
-            Err(_) => kasirmu_core::Currency(*b"USD"),
+        // The parser normalises case ("idr" IS IDR), so a parseable
+        // code is stored in its canonical spelling: storing it
+        // verbatim made the constructor's own output fail the send
+        // path's uppercase ISO-4217 check. An unparseable code is
+        // retained verbatim (never silently relabelled USD) and the
+        // send path refuses it.
+        let (cur, label) = match code.parse::<kasirmu_core::Currency>() {
+            Ok(currency) => (currency, currency.to_string()),
+            Err(_) => (kasirmu_core::Currency(*b"USD"), code.to_owned()),
         };
         let factor: i64 = match cur.minor_unit_exponent() {
             0 => 1000,
@@ -151,9 +157,9 @@ impl TemplateParameter {
             text: Some(format!(
                 "{} {}",
                 kasirmu_core::format_minor(amount, cur),
-                code
+                label
             )),
-            currency_code: Some(code.to_owned()),
+            currency_code: Some(label),
             amount_1000: amount.checked_mul(factor),
         }
     }

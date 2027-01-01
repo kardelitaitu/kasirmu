@@ -68,6 +68,12 @@ pub struct SaleLineMargin {
     /// `margin_percent` then divided that inflated margin by the reduced line
     /// total — a 20% discount read as a margin above 100% of revenue.
     pub margin_minor: i64,
+    /// Normalised ISO-4217 code denominating every minor-unit figure
+    /// on this row, from the line's stored currency. The row carried
+    /// no code before, so consumers formatted the margin with the
+    /// sale total's currency — wrong whenever the line's stored code
+    /// differed, and unlabelled money when it was garbage.
+    pub currency: String,
     /// Margin as a percentage of the line total (`margin / total × 100`).
     /// 0.0 when the line total is non-positive. Negative for loss-leader lines.
     pub margin_percent: f64,
@@ -106,6 +112,7 @@ pub fn query_sale_lines_with_margin(
                 sl.unit_minor,
                 sl.line_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
+                sl.currency AS currency,
                 (sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS margin_minor
          FROM sale_lines sl
          LEFT JOIN products p
@@ -116,25 +123,60 @@ pub fn query_sale_lines_with_margin(
     )?;
 
     let rows = stmt.query_map(params![sale_id], |row| {
-        let unit_price_minor: i64 = row.get("unit_minor")?;
-        let line_total_minor: i64 = row.get("line_minor")?;
-        let unit_cost_minor: i64 = row.get("unit_cost_minor")?;
-        let qty: i64 = row.get("qty")?;
-        let margin_minor: i64 = row.get("margin_minor")?;
+        Ok((
+            row.get::<_, String>("id")?,
+            row.get::<_, String>("sku")?,
+            row.get::<_, String>("name")?,
+            row.get::<_, i64>("qty")?,
+            row.get::<_, i64>("unit_minor")?,
+            row.get::<_, i64>("line_minor")?,
+            row.get::<_, i64>("unit_cost_minor")?,
+            row.get::<_, String>("currency")?,
+            row.get::<_, i64>("margin_minor")?,
+        ))
+    })?;
+
+    rows.map(|row| {
+        let (
+            sale_line_id,
+            sku,
+            name,
+            qty,
+            unit_price_minor,
+            line_total_minor,
+            unit_cost_minor,
+            stored_currency,
+            margin_minor,
+        ) = row?;
+        // Currency identity is case/trim-insensitive (`Currency::from_str`
+        // normalises to uppercase), so an unambiguous legacy spelling
+        // canonicalises; a blank or garbage code must not project beside
+        // the margin figures it denominates — refuse by field name, the
+        // CRM stored-currency classification.
+        let currency = stored_currency
+            .trim()
+            .parse::<kasirmu_core::Currency>()
+            .map(|parsed| parsed.to_string())
+            .map_err(|_| CoreError::Validation {
+                field: "currency",
+                message: format!(
+                    "sale line {sale_line_id} carries invalid stored currency code {stored_currency:?}"
+                ),
+            })?;
         Ok(SaleLineMargin {
-            sale_line_id: row.get("id")?,
-            sku: row.get("sku")?,
-            name: row.get("name")?,
+            sale_line_id,
+            sku,
+            name,
             qty,
             unit_price_minor,
             line_total_minor,
             unit_cost_minor,
             margin_minor,
+            currency,
             margin_percent: margin_percent(margin_minor, line_total_minor),
         })
-    })?;
-
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    })
+    .collect()
 }
 
 #[cfg(test)]

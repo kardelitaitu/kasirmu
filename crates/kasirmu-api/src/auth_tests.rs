@@ -901,3 +901,46 @@ async fn a_token_with_an_unrevocable_jti_or_blank_sub_is_refused_at_validation()
         "a 128-char jti is still nameable at the revoke door"
     );
 }
+
+/// The JWT door twin of the combined-door duplicate rule: two
+/// `Authorization` headers refuse as `invalid_token` even when the
+/// first (the one `headers.get` would read) is a valid token.
+#[tokio::test]
+async fn duplicate_authorization_headers_refuse_at_the_jwt_door() {
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    let secret = "duplicate-auth-door-secret";
+    async fn protected() -> &'static str {
+        "ok"
+    }
+    let app =
+        Router::new()
+            .route("/x", get(protected))
+            .layer(axum::middleware::from_fn_with_state(
+                AuthState {
+                    secret: std::sync::Arc::new(secret.to_string()),
+                },
+                auth_middleware_with_state,
+            ));
+    let good = create_token_full("ok", Some(1), None, None, None, Some(secret))
+        .unwrap()
+        .token;
+    for (first, second) in [(good.as_str(), "garbage"), ("garbage", good.as_str())] {
+        let req = Request::builder()
+            .uri("/x")
+            .header("authorization", format!("Bearer {first}"))
+            .header("authorization", format!("Bearer {second}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "duplicate Authorization must refuse at the JWT door"
+        );
+    }
+}

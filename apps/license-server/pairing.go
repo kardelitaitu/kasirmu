@@ -18,7 +18,6 @@ package main
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -204,7 +203,7 @@ func handlePairingStart(app core.App) func(e *core.RequestEvent) error {
 			MachineID  string `json:"machine_id"`
 			DeviceName string `json:"device_name"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "machine_id", "device_name") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		req.MachineID = strings.TrimSpace(req.MachineID)
@@ -265,7 +264,7 @@ func handlePairingClaim(app core.App) func(e *core.RequestEvent) error {
 			Code     string `json:"code"`
 			TenantID string `json:"tenant_id"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "code", "tenant_id") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
@@ -336,7 +335,7 @@ func handlePairingPoll(app core.App) func(e *core.RequestEvent) error {
 		var req struct {
 			PollToken string `json:"poll_token"`
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		if !decodeStrictJSONBody(e.Request.Body, &req, "poll_token") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 

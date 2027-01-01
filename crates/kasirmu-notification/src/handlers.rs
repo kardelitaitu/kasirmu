@@ -382,6 +382,20 @@ fn template_text(value: &str) -> TemplateParameter {
     })
 }
 
+/// Canonical currency spelling for dedupe keys, matching
+/// `TemplateParameter::currency`: the `Currency` parser defines
+/// "idr"/"Idr" as IDR, so a respelled redelivery is the same sale
+/// and must claim the same key. An unparseable code (padded,
+/// wrong length, non-alpha) stays verbatim — never trimmed into
+/// acceptance and never collapsed onto another code; the send
+/// path refuses it deliberately and releases the claim.
+fn dedupe_currency(code: &str) -> String {
+    match code.parse::<kasirmu_core::Currency>() {
+        Ok(currency) => currency.to_string(),
+        Err(_) => code.to_owned(),
+    }
+}
+
 /// Log a completed send at the right level: an `Ok` status with
 /// `accepted == false` (e.g. a template pacing hold) is not a sent
 /// message and must not read as one in the logs.
@@ -473,7 +487,7 @@ impl EventHandler<SaleCompleted> for OrderConfirmationHandler {
             "order\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
             event.sale_id,
             event.total_minor,
-            event.currency,
+            dedupe_currency(&event.currency),
             event.line_items.len()
         );
         let Some(claim) = self.dedupe.claim(&key) else {
@@ -718,7 +732,9 @@ impl EventHandler<SaleCompleted> for PaymentReceiptHandler {
         let to = self.recipient_phone.trim().to_string();
         let key = format!(
             "receipt\u{1f}{to}\u{1f}{}\u{1f}{}\u{1f}{}",
-            event.sale_id, event.total_minor, event.currency
+            event.sale_id,
+            event.total_minor,
+            dedupe_currency(&event.currency)
         );
         let Some(claim) = self.dedupe.claim(&key) else {
             info!(sale_id = %event.sale_id, "duplicate sale event; payment receipt already sent");

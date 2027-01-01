@@ -3,11 +3,11 @@
 //! These prove the CONTRACT, not any lane's behaviour. Two of the three
 //! funnelled accessors do have production callers now — the stamped variant
 //! `set_with_policy_and_stamp` from sync ingest
-//! (`platform/sync/src/queue.rs:1087` and
-//! `platform/sync/src/queue/legacy_apply.rs:326`, RemoteSync),
+//! (`platform/sync/src/queue.rs:1261` and
+//! `platform/sync/src/queue/legacy_apply.rs:331`, RemoteSync),
 //! `set_with_policy` from the bridge restore door
-//! (`crates/kasirmu-bridge/src/data.rs:1383`, PortablePackage), and
-//! `load_exportable` from the bridge export door (`data.rs:512`) — while `set_batch_with_policy` still has none, because the
+//! (`crates/kasirmu-bridge/src/data.rs:1371`, PortablePackage), and
+//! `load_exportable` from the bridge export door (`data.rs:513`) — while `set_batch_with_policy` still has none, because the
 //! CLI `.kasirpkg` lane asks the policy directly and has no platform-core
 //! dependency edge. Each of those lanes pins its own behaviour in its own
 //! suite, so the questions here are only (a) does a refusal refuse, (b) is it
@@ -1046,7 +1046,7 @@ fn peer_named_hazard_families_are_refused_by_remote_sync() {
 /// * Rename a CONSTANT (`keys::LAN_SERVER_PSK` → `"lan.psk"`) and the literals
 ///   stop matching what the manager actually writes, so the predicate answers
 ///   `false` for a live manager key. Both untrusted ingest lanes then ADMIT it,
-///   and `managed_key_owner` (`crates/kasirmu-bridge/src/settings.rs:99`) answers
+///   and `managed_key_owner` (`crates/kasirmu-bridge/src/settings.rs:111`) answers
 ///   `None` for it too — the write carries neither a refusal nor a label. A
 ///   WIDENED admission, and a silent one: the failure mode this subsystem has
 ///   been treating as unforgivable all night.
@@ -1066,7 +1066,7 @@ fn peer_named_hazard_families_are_refused_by_remote_sync() {
 /// `LAN_SERVER_PSK`, `LAN_SERVER_BIND`. It names no others —
 /// `local_api.enabled`, `local_api.port` and `local_api.store_id` are spelled
 /// only in `crates/kasirmu-local-api/src/lib.rs`, because platform-core must not
-/// depend on that crate (`keys.rs:215-218`: `LOCAL_API_SECRET` is its declared
+/// depend on that crate (`keys.rs:229-232`: `LOCAL_API_SECRET` is its declared
 /// mirror). Those four are pinned from the side that CAN see both halves, in
 /// that crate's own suite; no dependency edge was added to make this file
 /// reach them.
@@ -2264,6 +2264,56 @@ fn validated_value_canonicalises_currency_and_credit_but_tax_is_exact() {
         Settings::validated_value("local_api.enabled", "true", "term-a").unwrap(),
         "true",
         "nor manager keys — ordering of the refusals is the caller's contract"
+    );
+}
+
+/// A case variant of a typed key is the whitespace-padded key's twin:
+/// the gate matches typed arms by exact spelling and every canonical
+/// reader reads the exact row, so `Credit.Max_Limit` admitted here
+/// lands as a distinct inert row — the save reports success, the
+/// ceiling silently never takes effect, and the garbage the exact
+/// spelling refuses (`-1`) is stored verbatim. The mirror door
+/// already refuses these spellings; the canonical gate is the one
+/// definition both doors apply, so it refuses them itself. Case
+/// variants of ordinary keys stay distinct rows (open namespace).
+#[test]
+fn validated_value_refuses_case_variants_of_typed_keys() {
+    for canonical in [
+        keys::DEFAULT_CURRENCY,
+        "store.default_currency",
+        keys::RATE_SYNC_BASE_CURRENCY,
+        keys::CREDIT_MAX_LIMIT,
+        keys::CREDIT_REMINDER_INTERVAL,
+        keys::RECEIPT_MARGIN_TOP,
+        keys::RECEIPT_MARGIN_BOTTOM,
+        keys::RECEIPT_MARGIN_LEFT,
+        keys::RECEIPT_MARGIN_RIGHT,
+        keys::TAX_ROUNDING_MODE,
+    ] {
+        let variant = canonical.to_ascii_uppercase();
+        for value in ["-1", "garbage"] {
+            let err = Settings::validated_value(&variant, value, "term-a")
+                .expect_err("case variant of a typed key must refuse");
+            assert!(
+                matches!(err, PlatformError::Validation { field: "key", .. }),
+                "{variant}: refusal is a key Validation, got: {err}"
+            );
+            assert!(
+                err.to_string().contains(canonical),
+                "{variant}: refusal names the exact spelling {canonical}, got: {err}"
+            );
+        }
+    }
+    // A valid value under a variant spelling refuses too: admitted, it
+    // would still write the inert row no reader reads.
+    assert!(
+        Settings::validated_value("Currency.Default", "USD", "term-a").is_err(),
+        "valid value, variant spelling: still the inert-row refusal"
+    );
+    assert_eq!(
+        Settings::validated_value("Future.Note", "keep", "term-a").unwrap(),
+        "keep",
+        "case variants of ordinary keys stay distinct rows"
     );
 }
 
