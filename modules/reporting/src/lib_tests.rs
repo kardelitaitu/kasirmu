@@ -445,13 +445,23 @@ fn reporting_cargo_dependencies_stay_shell_only() {
     // directly instead of through `kasirmu_core::db::reports`.
     // Production deps are exactly the contract trait and logging;
     // dev-deps are exactly the kernel harness and JSON parsing.
+    // The section list itself is pinned too: a dependency declared
+    // under `[target.'cfg(...)'.dependencies]`,
+    // `[build-dependencies]`, or a `[dependencies.<name>]` table
+    // never reaches the two lists below, so without this census a
+    // platform-gated domain crate (the facade bypass in miniature)
+    // links on that platform while this test stays green. Any new
+    // section -- features, a lib/bin target, a build script -- must
+    // be a deliberate edit to this pin, not a silent widening.
     let mut section = "";
+    let mut sections: Vec<&str> = Vec::new();
     let mut production: Vec<&str> = Vec::new();
     let mut dev: Vec<&str> = Vec::new();
     for line in include_str!("../Cargo.toml").lines() {
         let line = line.trim();
         if line.starts_with('[') {
             section = line;
+            sections.push(line);
         } else if let Some((name, _)) = line.split_once('=') {
             match section {
                 "[dependencies]" => production.push(name.trim()),
@@ -460,6 +470,15 @@ fn reporting_cargo_dependencies_stay_shell_only() {
             }
         }
     }
+    assert_eq!(
+        sections,
+        [
+            "[package]",
+            "[lints]",
+            "[dependencies]",
+            "[dev-dependencies]"
+        ]
+    );
     assert_eq!(production, ["foundation", "tracing"]);
     assert_eq!(dev, ["platform-kernel", "serde_json"]);
 }
