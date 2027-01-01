@@ -21138,3 +21138,10 @@ Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/comm
 Added unscoped_default_currency_reads_a_fresh_install to apps/mobile-tauri/src/commands/currencies_tests.rs. The test calls get_default_currency on a fresh migrated state and pins the absent default.
 
 Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/currencies.rs rose from 4/53 (7.55%) to 11/53 (20.75%), identical denominator, +7 lines. Reports: /Volumes/External/kasirmu-tmp/currency502-before.json and currency502-after.json.
+
+
+## Round 503 — tablet scoped currency getter
+
+Added get_default_currency_scoped_reads_the_store_default to apps/mobile-tauri/src/commands/currencies_shim_tests.rs. The settings-read session reaches the store-scoped getter and pins the fresh provisioned store default as absent.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/currencies.rs rose from 16/53 (30.19%) to 26/53 (49.06%), identical denominator, +10 lines. Reports: /Volumes/External/kasirmu-tmp/currency503-before.json and currency503-after.json.

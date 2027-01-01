@@ -77,6 +77,15 @@ fn currency_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir)
 }
 
 #[tokio::test]
+async fn get_default_currency_scoped_reads_the_store_default() {
+    let (app, _dir) = currency_state();
+    let value = get_default_currency_scoped(SETTINGS.to_string(), app.state())
+        .await
+        .expect("store default currency read");
+    assert_eq!(value, None);
+}
+
+#[tokio::test]
 async fn list_currencies_scoped_requires_sales_process_or_settings_read() {
     let (app, _dir) = currency_state();
 
