@@ -42,12 +42,13 @@
 //! Moved here from `kasirmu-core`'s `db::recovery` on 2026-12-30
 //! (core-ceiling / db-bucket extraction, no behaviour change): restore
 //! validation and the atomic swap are database infrastructure over
-//! plain paths, so they belong in this tier. The app-specific facts
-//! the gate judges against — this build's migration registry, the
-//! triggers its migrations create, and the core tables every genuine
-//! backup carries — arrive through [`CandidatePolicy`], which
-//! kasirmu-core's shim supplies; `kasirmu_core::db::recovery` keeps
-//! the historical signatures and error surface.
+//! plain paths, so they belong in this tier. The migration registry
+//! the gate judges against arrives through [`CandidatePolicy`], which
+//! kasirmu-core's shim assembles; the trigger allowlist and required
+//! core tables the policy names live beside the shape matcher in this
+//! module since 2027-01-01 (same extraction pressure, facts unchanged),
+//! and `kasirmu_core::db::recovery` keeps the historical signatures and
+//! error surface.
 
 use std::path::{Path, PathBuf};
 
@@ -281,6 +282,120 @@ fn trigger_body_is_raise_guard(sql: &str) -> bool {
 /// `IF NOT EXISTS`, so nothing downstream re-arms it.
 pub type AllowedTriggerShape<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
+// This build's genuine trigger shapes and required core tables, moved
+// here from kasirmu-core's shim on 2027-01-01 (core-ceiling / db-bucket
+// extraction, no behaviour change): the allowlist is data for the shape
+// matcher above, and keeping the two in one module is what stops the
+// table and the matcher drifting apart. The shim still assembles the
+// [`CandidatePolicy`] from its migration registry plus these tables.
+const AUDIT_RETENTION_WHEN: &str = "NOT EXISTS ( SELECT 1 FROM settings \
+    WHERE key = 'audit.retention_sweep_active' )";
+const LOYALTY_WHEN_OLD: &str = "trim(NEW.name) = '' OR NEW.min_points < 0 \
+    OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier <= 0 \
+    OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
+    OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
+const LOYALTY_WHEN_NEW: &str = "trim(NEW.name) = '' OR NEW.min_points < 0 \
+    OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier_millionths <= 0 \
+    OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
+    OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
+const STOCK_WHEN: &str = "NEW.qty < 0 \
+    AND EXISTS (SELECT 1 FROM workspace_inventory_locations w \
+    WHERE w.location_id = NEW.location_id) \
+    AND NOT EXISTS (SELECT 1 FROM workspace_inventory_locations w \
+    WHERE w.location_id = NEW.location_id AND w.allow_negative_stock = 1)";
+const ASSIGNMENT_SCOPE_WHEN: &str = "(NEW.scope_type = 'organization') != (NEW.scope_id IS NULL)";
+/// Triggers this build's migrations create — the only triggers a genuine
+/// backup can carry. Anything else was planted in the candidate file and
+/// would run against the live database after promotion with no operator
+/// action, so it refuses the candidate. Keep in step with
+/// `crates/kasirmu-core/migrations/*.sql` (`CREATE TRIGGER`).
+///
+/// The allowlist pins the whole firing shape — timing, event (including the
+/// `UPDATE OF` column list) and the exact `WHEN` expression, historical
+/// variants included — not just name/table/body. A guard reusing an
+/// allowlisted name with `WHEN 0`, a swapped event, a column-subset
+/// `UPDATE OF`, an appended `AND 0`, or a case-shifted string literal in the
+/// genuine `WHEN` never fires: restoring it would silently disable the
+/// immutability/validation guard, and forward migrations create triggers
+/// `IF NOT EXISTS`, so nothing downstream re-arms it. Exact-shape matching
+/// is the only sound verdict here — whether an arbitrary `WHEN` is
+/// equivalent to the genuine one is not decidable by inspection.
+pub const ALLOWED_CANDIDATE_TRIGGERS: &[AllowedTriggerShape<'static>] = &[
+    (
+        "audit_log_immutable_delete",
+        "audit_log",
+        "BEFORE DELETE",
+        None,
+    ),
+    (
+        "audit_log_immutable_delete",
+        "audit_log",
+        "BEFORE DELETE",
+        Some(AUDIT_RETENTION_WHEN),
+    ),
+    (
+        "audit_log_immutable_update",
+        "audit_log",
+        "BEFORE UPDATE",
+        None,
+    ),
+    (
+        "loyalty_tiers_validate_insert",
+        "loyalty_tiers",
+        "BEFORE INSERT",
+        Some(LOYALTY_WHEN_OLD),
+    ),
+    (
+        "loyalty_tiers_validate_insert",
+        "loyalty_tiers",
+        "BEFORE INSERT",
+        Some(LOYALTY_WHEN_NEW),
+    ),
+    (
+        "loyalty_tiers_validate_update",
+        "loyalty_tiers",
+        "BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier, colour",
+        Some(LOYALTY_WHEN_OLD),
+    ),
+    (
+        "loyalty_tiers_validate_update",
+        "loyalty_tiers",
+        "BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier_millionths, colour",
+        Some(LOYALTY_WHEN_NEW),
+    ),
+    (
+        "stock_summary_qty_nonnegative_insert",
+        "stock_summary",
+        "BEFORE INSERT",
+        Some(STOCK_WHEN),
+    ),
+    (
+        "stock_summary_qty_nonnegative_update",
+        "stock_summary",
+        "BEFORE UPDATE",
+        Some(STOCK_WHEN),
+    ),
+    (
+        "trg_assignments_scope_id_pair",
+        "assignments",
+        "AFTER INSERT",
+        Some(ASSIGNMENT_SCOPE_WHEN),
+    ),
+    (
+        "trg_assignments_scope_id_pair_update",
+        "assignments",
+        "AFTER UPDATE OF scope_type, scope_id",
+        Some(ASSIGNMENT_SCOPE_WHEN),
+    ),
+];
+
+/// Core tables (and the columns restore/boot rely on) every genuine store
+/// backup carries from the init migration onward.
+pub const REQUIRED_CANDIDATE_TABLES: &[(&str, &[&str])] = &[
+    ("settings", &["key", "value"]),
+    ("users", &["id", "username", "pin_hash", "role_id"]),
+];
+
 /// Normalise trigger SQL for shape comparison: collapse whitespace and
 /// uppercase everything EXCEPT single-quoted string literals. Literal case
 /// is load-bearing — `NEW.scope_type = 'ORGANIZATION'` is a neutered guard,
@@ -383,9 +498,11 @@ fn trigger_shape_is_genuine(
 
 /// The app-specific facts a candidate is judged against.
 ///
-/// kasirmu-core supplies its migration registry, the triggers its
-/// migrations create, and the core tables (with the columns restore/boot
-/// rely on) every genuine backup carries from the init migration onward.
+/// kasirmu-core supplies its migration registry; the triggers its
+/// migrations create ([`ALLOWED_CANDIDATE_TRIGGERS`]) and the core tables
+/// (with the columns restore/boot rely on) every genuine backup carries
+/// from the init migration onward ([`REQUIRED_CANDIDATE_TABLES`]) are
+/// hosted in this module and named by the shim's policy.
 /// `schema_migrations` is deliberately not a required table: its absence
 /// is the documented oldest state, but a file without the core tables is
 /// not a snapshot of any store.

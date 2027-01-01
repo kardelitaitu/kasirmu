@@ -3,9 +3,10 @@
 //! The implementation lives in `platform_core::database::recovery` since
 //! 2026-12-30 (core-ceiling / db-bucket extraction); this module supplies
 //! the app-specific [`CandidatePolicy`](platform_core::database::recovery::CandidatePolicy)
-//! facts — this build's migration
-//! registry, the triggers its migrations create, and the core tables every
-//! genuine backup carries — and keeps the historical
+//! assembly — this build's migration registry, judged against the trigger
+//! allowlist and required core tables hosted beside the shape matcher in
+//! the platform module (moved there 2027-01-01, core-ceiling extraction;
+//! the facts are unchanged) — and keeps the historical
 //! `kasirmu_core::db::recovery` signatures and [`CoreError`] surface, so
 //! refusal kinds and messages are unchanged. See the platform module for
 //! the full design decisions (older acceptable, newer refused, a failed
@@ -13,7 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use platform_core::database::recovery::CandidatePolicy;
+use platform_core::database::recovery::{
+    ALLOWED_CANDIDATE_TRIGGERS, CandidatePolicy, REQUIRED_CANDIDATE_TABLES,
+};
 use platform_core::error::PlatformError;
 
 use crate::error::CoreError;
@@ -22,124 +25,6 @@ use crate::migrations;
 pub use platform_core::database::recovery::{
     CandidateVerdict, MAX_CANDIDATE_BYTES, PRE_RESTORE_SUFFIX,
 };
-
-/// Triggers this build's migrations create — the only triggers a genuine
-/// backup can carry. Anything else was planted in the candidate file and
-/// would run against the live database after promotion with no operator
-/// action, so it refuses the candidate. Keep in step with
-/// `crates/kasirmu-core/migrations/*.sql` (`CREATE TRIGGER`).
-///
-/// The allowlist pins the whole firing shape — timing, event (including the
-/// `UPDATE OF` column list) and the exact `WHEN` expression, historical
-/// variants included — not just name/table/body. A guard reusing an
-/// allowlisted name with `WHEN 0`, a swapped event, a column-subset
-/// `UPDATE OF`, an appended `AND 0`, or a case-shifted string literal in the
-/// genuine `WHEN` never fires: restoring it would silently disable the
-/// immutability/validation guard, and forward migrations create triggers
-/// `IF NOT EXISTS`, so nothing downstream re-arms it. Exact-shape matching
-/// is the only sound verdict here — whether an arbitrary `WHEN` is
-/// equivalent to the genuine one is not decidable by inspection.
-const AUDIT_RETENTION_WHEN: &str = "NOT EXISTS ( SELECT 1 FROM settings \
-    WHERE key = 'audit.retention_sweep_active' )";
-const LOYALTY_WHEN_OLD: &str = "trim(NEW.name) = '' OR NEW.min_points < 0 \
-    OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier <= 0 \
-    OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
-    OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
-const LOYALTY_WHEN_NEW: &str = "trim(NEW.name) = '' OR NEW.min_points < 0 \
-    OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier_millionths <= 0 \
-    OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
-    OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
-const STOCK_WHEN: &str = "NEW.qty < 0 \
-    AND EXISTS (SELECT 1 FROM workspace_inventory_locations w \
-    WHERE w.location_id = NEW.location_id) \
-    AND NOT EXISTS (SELECT 1 FROM workspace_inventory_locations w \
-    WHERE w.location_id = NEW.location_id AND w.allow_negative_stock = 1)";
-const ASSIGNMENT_SCOPE_WHEN: &str = "(NEW.scope_type = 'organization') != (NEW.scope_id IS NULL)";
-
-/// One genuine shape: `(trigger, table, timing + event, WHEN expression)`,
-/// with `None` for a guard carrying no `WHEN` clause.
-type AllowedCandidateShape = (
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-);
-
-const ALLOWED_CANDIDATE_TRIGGERS: &[AllowedCandidateShape] = &[
-    (
-        "audit_log_immutable_delete",
-        "audit_log",
-        "BEFORE DELETE",
-        None,
-    ),
-    (
-        "audit_log_immutable_delete",
-        "audit_log",
-        "BEFORE DELETE",
-        Some(AUDIT_RETENTION_WHEN),
-    ),
-    (
-        "audit_log_immutable_update",
-        "audit_log",
-        "BEFORE UPDATE",
-        None,
-    ),
-    (
-        "loyalty_tiers_validate_insert",
-        "loyalty_tiers",
-        "BEFORE INSERT",
-        Some(LOYALTY_WHEN_OLD),
-    ),
-    (
-        "loyalty_tiers_validate_insert",
-        "loyalty_tiers",
-        "BEFORE INSERT",
-        Some(LOYALTY_WHEN_NEW),
-    ),
-    (
-        "loyalty_tiers_validate_update",
-        "loyalty_tiers",
-        "BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier, colour",
-        Some(LOYALTY_WHEN_OLD),
-    ),
-    (
-        "loyalty_tiers_validate_update",
-        "loyalty_tiers",
-        "BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier_millionths, colour",
-        Some(LOYALTY_WHEN_NEW),
-    ),
-    (
-        "stock_summary_qty_nonnegative_insert",
-        "stock_summary",
-        "BEFORE INSERT",
-        Some(STOCK_WHEN),
-    ),
-    (
-        "stock_summary_qty_nonnegative_update",
-        "stock_summary",
-        "BEFORE UPDATE",
-        Some(STOCK_WHEN),
-    ),
-    (
-        "trg_assignments_scope_id_pair",
-        "assignments",
-        "AFTER INSERT",
-        Some(ASSIGNMENT_SCOPE_WHEN),
-    ),
-    (
-        "trg_assignments_scope_id_pair_update",
-        "assignments",
-        "AFTER UPDATE OF scope_type, scope_id",
-        Some(ASSIGNMENT_SCOPE_WHEN),
-    ),
-];
-
-/// Core tables (and the columns restore/boot rely on) every genuine store
-/// backup carries from the init migration onward.
-const REQUIRED_CANDIDATE_TABLES: &[(&str, &[&str])] = &[
-    ("settings", &["key", "value"]),
-    ("users", &["id", "username", "pin_hash", "role_id"]),
-];
 
 /// The policy this build judges restore candidates against.
 const POLICY: CandidatePolicy<'static> = CandidatePolicy {
