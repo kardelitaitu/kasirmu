@@ -124,7 +124,9 @@ arrays through JSON `invoke` would violate rule 1 on the very path that
 mandates against it):
 
 1. **Sniff, don't trust:** validate magic bytes (WebP `RIFF….WEBP`, JPEG
-   `FFD8FF`, PNG `89504E47`) — extension is ignored.
+   `FFD8FF`, PNG `89504E47`) — extension is ignored. Trailing non-whitespace
+   payload after the image end (structural walk, every format) refuses at
+   the media decode door.
 2. **Caps:** ≤ 5 MB raw input, decoded dimensions ≤ 4096² (denial-of-heap
    guard — `image` crate `ImageReader::with_guessed_format().limits()`).
 3. **Transcode & resize:** decode via the `image` crate (webp feature —
