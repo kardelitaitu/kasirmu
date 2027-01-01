@@ -17,6 +17,7 @@ use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, 
 
 pub use crate::ledger_history::*;
 pub use crate::ledger_journals::*;
+pub use crate::ledger_periods::*;
 pub use crate::ledger_reports::*;
 
 /// Outcome of attempting to post a source journal.
@@ -168,6 +169,22 @@ pub enum LedgerStoreError {
     #[error("ledger journal {journal_id} is a reversal and cannot be reversed again")]
     ReversalOfReversal {
         /// Reversal journal identifier.
+        journal_id: String,
+    },
+    /// A period window was not a valid inclusive date range.
+    #[error("ledger period {starts_on}..{ends_on} is not a valid inclusive date range")]
+    InvalidPeriodRange {
+        /// First day of the refused window.
+        starts_on: String,
+        /// Last day of the refused window.
+        ends_on: String,
+    },
+    /// A journal would be posted into a closed accounting period.
+    #[error("accounting period {period_id} is closed; journal {journal_id} cannot post into it")]
+    PeriodClosed {
+        /// Closed period identifier.
+        period_id: String,
+        /// Journal that was refused.
         journal_id: String,
     },
     /// A financial report total exceeded the representable minor-unit range.
@@ -1231,6 +1248,15 @@ pub fn post_journal_in_tx(
         }
         return Ok(PostStatus::AlreadyPosted);
     }
+
+    let posted_on: String = tx.query_row("SELECT date('now')", [], |row| row.get(0))?;
+    crate::ledger_periods::ensure_period_open(
+        tx,
+        &journal.tenant_id,
+        currency,
+        &posted_on,
+        &journal.id,
+    )?;
 
     let existing_id: Option<String> = tx.query_row(
         "SELECT id FROM ledger_journals WHERE tenant_id = ?1 AND source_type = ?2 AND source_id = ?3",
