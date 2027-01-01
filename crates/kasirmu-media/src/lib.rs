@@ -19,7 +19,7 @@ next: none — storage persistence still planned | perf: decode-once pipeline; N
 //!
 //! The transform functions are **implemented**: thumbnail generation
 //! ([`thumbnail`], aspect-ratio preserving with preset sizes), image compression
-//! ([`compress`], JPEG quality / WebP pass-through / PNG) and auto-crop
+//! ([`compress`], JPEG quality / lossless WebP / PNG) and auto-crop
 //! ([`crop`], border trim / centre-crop / smart bias).
 //!
 //! Storage backends and DB metadata persistence are **PLANNED** stubs

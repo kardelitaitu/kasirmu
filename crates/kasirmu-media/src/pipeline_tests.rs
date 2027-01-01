@@ -279,8 +279,7 @@ fn transform_all_presets_suffixes_and_dimensions() {
 
 #[test]
 fn transform_webp_and_png_target_formats() {
-    // WebP through the pipeline exercises the real WebP encoder arm
-    // (the byte-level compress API passes WebP through untouched).
+    // WebP through the pipeline exercises the real WebP encoder arm.
     let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
     for format in [ImageFormat::WebP, ImageFormat::Png] {
         let variants = pipeline
@@ -737,10 +736,16 @@ fn byte_entry_points_enforce_default_ingestion_limits() {
         );
     }
 
-    // The one documented exemption: WebP compress is a byte-level
-    // pass-through that decodes nothing, so no limit applies to it.
-    let out = crate::compress::compress(&oversized, ImageFormat::WebP, Quality::Low).unwrap();
-    assert_eq!(out, oversized);
+    // WebP is not exempt: it decodes and re-encodes like every other
+    // target, so the same limits refuse it before any allocation.
+    for input in [&oversized[..], &header_only[..]] {
+        let result = crate::compress::compress(input, ImageFormat::WebP, Quality::Low);
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "webp compress must refuse {} input bytes on limits",
+            input.len()
+        );
+    }
 }
 
 /// A 40x20 JPEG (top half red, bottom half blue) carrying an EXIF

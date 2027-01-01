@@ -57,10 +57,21 @@ fn png_round_trips() {
 }
 
 #[test]
-fn webp_passthrough_keeps_source() {
+fn webp_compress_encodes_source_as_webp() {
+    // Regression: the byte-level WebP arm used to return the input
+    // verbatim, so a PNG (or arbitrary bytes) requested as WebP came
+    // back mislabelled as WebP. The output must be a real WebP frame
+    // carrying the source pixels, like every other target format.
     let src = source_image();
     let out = compress(&src, ImageFormat::WebP, Quality::Low).unwrap();
-    assert_eq!(out, src);
+    assert_ne!(out, src);
+    assert_eq!(&out[0..4], b"RIFF");
+    assert_eq!(&out[8..12], b"WEBP");
+    assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::WebP);
+    let decoded = image::load_from_memory(&out).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (100, 100));
+    assert_eq!(decoded.to_rgb8().get_pixel(0, 0).0, [0, 0, 128]);
+    assert_eq!(decoded.to_rgb8().get_pixel(99, 99).0, [99, 99, 128]);
 }
 
 #[test]
@@ -104,9 +115,9 @@ fn expected_ratio_is_exact_per_format_and_quality_invariant() {
 
 #[test]
 fn compress_img_webp_encodes_a_decodable_lossless_frame() {
-    // The byte-level `compress` passes WebP through untouched, so the
-    // real WebP encoder arm is only reachable via `compress_img`
-    // (the pipeline path). Pin its output shape, not just non-empty.
+    // Pin the WebP encoder arm's output shape, not just non-empty.
+    // (The byte-level `compress` reaches the same arm after decoding;
+    // that path is pinned by `webp_compress_encodes_source_as_webp`.)
     let img = image::load_from_memory(&source_image()).unwrap();
     let out = compress_img(&img, ImageFormat::WebP, Quality::High).unwrap();
     assert_eq!(&out[0..4], b"RIFF");
@@ -125,7 +136,7 @@ fn compress_refuses_empty_corrupt_and_truncated_input() {
     // A PNG signature + partial IHDR: genuinely undecodable, not a
     // valid-but-unusual image.
     let truncated = &src[..20];
-    for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+    for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
         for input in [&b""[..], &b"not-an-image"[..], truncated] {
             let result = compress(input, format, Quality::Medium);
             assert!(

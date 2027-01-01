@@ -21,7 +21,7 @@ kept rather than deleted.
 | Item | Status |
 |---|---|
 | `thumbnail` | Implemented. Aspect-ratio preserving, preset sizes. |
-| `compress` | Implemented. JPEG quality, WebP pass-through, PNG. |
+| `compress` | Implemented. JPEG quality, lossless WebP, PNG. |
 | `crop` | Implemented. Border trim, centre crop, smart bias. |
 | `MediaPipeline`, `MediaVariant`, `MediaLimits` | Pipeline orchestrator with limits. `MediaPipeline::process` persistence returns `NotImplemented`. |
 | `storage` (`LocalStorage`, `ObjectStorage`) | **PLANNED stubs.** Return `NotImplemented`. |
@@ -34,11 +34,12 @@ kept rather than deleted.
   The pipeline enforces its configured `MediaLimits`; `compress`, `auto_crop`
   and `generate_thumbnail` enforce `MediaLimits::default()` (20 MiB input,
   8192 px max side, 40 MP) via a header-only probe before any decode
-  allocation, refusing excess as `InvalidDimensions`. The one exception is
-  `compress` to WebP, a byte pass-through that decodes nothing and applies no
-  limit. Zero-size sources are rejected.
-- **Truncated JPEGs refuse at the decode door.** `decode_within_limits` checks JPEG completeness after the input-byte limit and before the dimension probe: a JPEG whose last non-whitespace bytes are not the EOI marker (`FF D9`) — truncated, or carrying trailing non-whitespace payload — refuses as `InvalidImage` instead of being grey-filled by the decoder and re-encoded as silent corruption (truncated PNG/WebP already refuse in their decoders). Trailing ASCII whitespace after the marker is accepted. This covers `transform`/`process`, `auto_crop`, `generate_thumbnail`, and `compress` to JPEG/PNG; `compress` to WebP remains a byte pass-through that decodes nothing and returns the input verbatim. A forged EOI appended to a cut scan is not detected and still grey-fills.
-- **EXIF orientation is applied at decode.** Every decoding door rotates/flips the frame per the EXIF orientation tag before any stage re-encodes (which strips the metadata), so reported dimensions are displayed, not stored, dimensions. A corrupt orientation value is ignored, never a refusal. The WebP pass-through decodes nothing and is exempt.
+  allocation, refusing excess as `InvalidDimensions`. This covers every
+  target format, WebP included: `compress` always decodes and re-encodes,
+  so undecodable or oversized input never returns mislabelled as the
+  requested format. Zero-size sources are rejected.
+- **Truncated JPEGs refuse at the decode door.** `decode_within_limits` checks JPEG completeness after the input-byte limit and before the dimension probe: a JPEG whose last non-whitespace bytes are not the EOI marker (`FF D9`) — truncated, or carrying trailing non-whitespace payload — refuses as `InvalidImage` instead of being grey-filled by the decoder and re-encoded as silent corruption (truncated PNG/WebP already refuse in their decoders). Trailing ASCII whitespace after the marker is accepted. This covers `transform`/`process`, `auto_crop`, `generate_thumbnail`, and `compress` to every target format, WebP included. A forged EOI appended to a cut scan is not detected and still grey-fills.
+- **EXIF orientation is applied at decode.** Every decoding door rotates/flips the frame per the EXIF orientation tag before any stage re-encodes (which strips the metadata), so reported dimensions are displayed, not stored, dimensions. A corrupt orientation value is ignored, never a refusal. WebP output is a re-encode of the oriented frame, like every other target.
 - **Crop math is saturating**, with a solid-colour trim guard.
 - **Border trim is alpha-aware.** A pixel is border only when it equals the
   corner pixel exactly, alpha included, or when both are fully transparent

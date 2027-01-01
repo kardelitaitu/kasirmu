@@ -39,9 +39,9 @@ impl Quality {
 
 /// Compress `image_data` to `target_format` at the given quality.
 ///
-/// JPEG and PNG are supported as output; WebP is passed through (the
-/// `image` crate has no quality knob for WebP encoding, so it is left as
-/// the source format when requested).
+/// JPEG, PNG and WebP are supported as output. WebP is encoded
+/// losslessly (the `image` crate has no quality knob for WebP
+/// encoding), so `quality` does not affect WebP output.
 ///
 /// # Errors
 ///
@@ -49,19 +49,15 @@ impl Quality {
 /// [`MediaError::InvalidDimensions`] if it exceeds the default
 /// ingestion limits ([`crate::MediaLimits::default`]: input bytes,
 /// side length, pixel count) — refused from the header probe before
-/// any decode allocation. The WebP pass-through above decodes nothing,
-/// so no limit applies to it.
+/// any decode allocation. This applies to every target format,
+/// WebP included: the source is always decoded and re-encoded, so
+/// undecodable or oversized input never returns as a mislabelled
+/// copy of itself.
 pub fn compress(
     image_data: &[u8],
     target_format: ImageFormat,
     quality: Quality,
 ) -> Result<Vec<u8>, MediaError> {
-    // WebP keeps the byte-level pass-through contract (documented below
-    // and asserted by `webp_passthrough_keeps_source`); no decode needed.
-    if target_format == ImageFormat::WebP {
-        return Ok(image_data.to_vec());
-    }
-
     let img = crate::pipeline::decode_within_limits(
         image_data,
         &crate::pipeline::MediaLimits::default(),
