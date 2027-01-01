@@ -931,6 +931,10 @@ fn is_credential_family(name: &str) -> bool {
         // `*_TLS_*` setting is not swept in before anyone decides it.
         "LOCAL_API_LAN_TLS_KEY",
         "LOCAL_API_LAN_TLS_CERT",
+        // The tablet LAN client Noise static secret: a credential whose
+        // name carries no SECRET/API_KEY/PASSWORD marker. Full constant
+        // name, narrowed like the TLS pair above.
+        "LAN_CLIENT_NOISE_STATIC",
     ];
     MARKERS.iter().any(|marker| name.contains(marker))
 }
