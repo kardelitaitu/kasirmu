@@ -47,7 +47,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   file — or holds a directory on a bundle file name — is refused before
   anything is touched. A symlinked or `.` destination (or a writable
   destination under an unwritable parent) installs file by file instead,
-  marker last. No fsync is performed.
+  marker last. A blank or whitespace-only destination refuses `Validation` on `dir` before anything is touched — blank never means the working directory; an explicit `.` still installs in place, and a padded real path is not trimmed. No fsync is performed.
 
 - Custom-report money columns are denominated: sales `total_minor`,
   inventory `price_minor`, and customers `total_spent_minor` each carry an
