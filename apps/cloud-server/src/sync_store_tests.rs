@@ -612,6 +612,77 @@ async fn sqlite_push_batch_duplicate_ledger_item_materializes_once() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_mapping_currency_mismatch() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-eur', 'tenant-currency', '1000', 'Cash', 'asset', 'EUR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-currency-mismatch", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "cash-eur", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-currency-mismatch")
+    };
+    assert!(store.push_batch(&[item], "tenant-currency").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-currency-mismatch'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_journal_line_currency_mismatch() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-currency', 'tenant-currency', '1000', 'Cash', 'asset', 'IDR'), ('revenue-currency', 'tenant-currency', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-currency-mismatch", "source_type": "sale", "source_id": "sale-currency-mismatch",
+            "description": "Currency mismatch", "currency": "IDR",
+            "lines": [
+                {"id":"debit-currency","account_id":"cash-currency","direction":"debit","amount_minor":100,"currency":"EUR"},
+                {"id":"credit-currency","account_id":"revenue-currency","direction":"credit","amount_minor":100,"currency":"IDR"}
+            ]
+        }).to_string(),
+        ..sample_item("ledger-journal-currency-mismatch")
+    };
+    assert!(store.push_batch(&[item], "tenant-currency").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE id = 'journal-currency-mismatch'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
