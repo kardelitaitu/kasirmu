@@ -1131,7 +1131,7 @@ fn validate_ledger_mapping(p: &LedgerMappingPayload) -> Result<String, &'static 
     if !supported {
         return Err("invalid ledger mapping purpose");
     }
-    if (p.purpose == "tender") != !p.method.trim().is_empty() {
+    if p.purpose != "tender" && !p.method.trim().is_empty() {
         return Err("invalid ledger mapping method");
     }
     if p.purpose == "tender" && p.method.trim().is_empty() {

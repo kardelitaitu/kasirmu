@@ -1118,6 +1118,12 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
         active: true,
     };
     assert_eq!(mixed_method.method.trim().to_ascii_lowercase(), "cash");
+    let non_tender_method = LedgerMappingPayload {
+        method: "cash".into(),
+        purpose: "revenue".into(),
+        ..mixed_method.clone()
+    };
+    assert!(validate_ledger_mapping(&non_tender_method).is_err());
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!(
         "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
