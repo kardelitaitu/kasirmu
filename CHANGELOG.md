@@ -212,6 +212,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Replicated topology revisions outside the supported contract range refuse whole**: `contract_schema_version` above this terminal's contract (or non-positive) refuses `InvalidTopology` instead of applying and being re-stamped with the local version; older in-range revisions still apply.
 
+- **Licence OTP codes are keyed by purpose**: login-family and device-link codes for one address coexist instead of the later mint destroying the earlier; same-purpose remints still replace, wrong-purpose presentation leaves the other code in place, and rename/purge deletes both.
+
+- **Sync same-id remote conflict winner now applies**: winner identity is the whole item, not the id alone, so a server echo with a newer payload under the local row's id counts as remote-won and applies instead of reading as local-won and marking the stale row synced.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
