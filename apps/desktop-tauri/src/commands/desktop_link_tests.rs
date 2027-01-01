@@ -468,6 +468,27 @@ mod doors {
     }
 
     #[tokio::test]
+    async fn an_email_consume_answers_the_tenant_trimmed_as_recorded() {
+        let _guard = env_lock().await;
+        let (origin, server) = multi_shot_server(vec![(
+            "HTTP/1.1 200 OK",
+            r#"{"tenantId":" t-1 ","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
+        )]);
+        // SAFETY: env_lock held for the whole case; removed before release.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = seeded_app();
+        let state = app.state::<AppState>();
+        let account = link_device_email_consume("code-1".into(), state.clone())
+            .await
+            .expect("a valid code returns the account");
+        let _ = server.join().expect("server thread");
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        // The store leg records the binding trimmed, so the reply the
+        // wizard hands to provisioning must spell the same tenant.
+        assert_eq!(account.tenant_id, "t-1");
+    }
+
+    #[tokio::test]
     async fn google_link_on_an_unconfigured_install_refuses_before_a_browser_opens() {
         let _guard = env_lock().await;
         // A 200 with no consent URL: the bridge refuses right after the

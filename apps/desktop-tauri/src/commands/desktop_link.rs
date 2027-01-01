@@ -69,7 +69,11 @@ pub async fn link_device_google(
     }
     let mut account = linked?;
     // The link earned a sync credential whenever the server could issue one; store it now so
-    // the device is ready to sync (ADR #54 §2.5 step 7).
+    // the device is ready to sync (ADR #54 §2.5 step 7). Spell the tenant as the store leg
+    // records it (trimmed), so the wizard never provisions under a padded spelling.
+    account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
+        .unwrap_or_default()
+        .to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -158,6 +162,10 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
+    // As link_device_google: answer the tenant trimmed, as recorded.
+    account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
+        .unwrap_or_default()
+        .to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
