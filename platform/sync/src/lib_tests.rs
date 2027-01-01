@@ -2531,6 +2531,48 @@ async fn engine_stops_pulling_when_the_server_repeats_the_cursor() {
     );
 }
 
+/// The longer form of the stall above: cursors cycle A -> B -> A,
+/// never repeating the one just sent, so an immediate-repeat guard
+/// alone paginates for ever inside one cycle. Revisiting any
+/// cursor already seen this cycle must stop the pull and surface.
+#[tokio::test]
+async fn engine_stops_pulling_when_the_server_cycles_the_cursor() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = crate::test_helpers::spawn_cycling_cursor_server().await;
+    let db = migrations::fresh_db();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        engine.run_sync_cycle(&store),
+    )
+    .await
+    .expect("the engine must stop on a cycling cursor instead of looping for ever");
+
+    assert!(
+        matches!(result, Err(SyncError::Transport(_))),
+        "pages applied, but the cycle must surface, not report clean: {result:?}"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        51,
+        "the replayed page item applied exactly once"
+    );
+}
+
 #[test]
 fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
     assert!(
@@ -2548,6 +2590,31 @@ fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
     assert!(
         !crate::cursor_stalled(Some("c1"), None),
         "the server ending the stream is not a stall"
+    );
+}
+
+#[test]
+fn cursor_revisited_records_each_cursor_and_flags_only_repeats() {
+    let mut seen: std::collections::HashSet<String> = ["seed".to_string()].into_iter().collect();
+    assert!(
+        crate::cursor_revisited(&mut seen, Some("seed")),
+        "handing back the resume cursor is a revisit"
+    );
+    assert!(
+        !crate::cursor_revisited(&mut seen, Some("a")),
+        "a fresh cursor is progress"
+    );
+    assert!(
+        !crate::cursor_revisited(&mut seen, Some("b")),
+        "another fresh cursor is progress"
+    );
+    assert!(
+        crate::cursor_revisited(&mut seen, Some("a")),
+        "A -> B -> A revisits, though no step repeated the cursor just sent"
+    );
+    assert!(
+        !crate::cursor_revisited(&mut seen, None),
+        "ending the stream is not a revisit"
     );
 }
 

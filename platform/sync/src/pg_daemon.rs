@@ -645,8 +645,13 @@ impl PgSyncDaemon {
             // tick never restores the in-memory anchor on a rebuild failure (that would
             // clobber the rewind) — see rebuild_failure_restore.
             let mut rewound_mid_pull = false;
+            // Every cursor this tick has stood on, seeded with the
+            // durable resume point: a `next_cursor` naming any of
+            // them again is a cycle, not progress (engine parity,
+            // see `crate::cursor_revisited`).
+            let mut seen_cursors: std::collections::HashSet<String> =
+                pull_cursor.iter().cloned().collect();
             loop {
-                let sent_cursor = pull_cursor.clone();
                 match transport
                     .pull_updates(pull_since.as_deref(), pull_cursor.as_deref())
                     .await
@@ -788,10 +793,13 @@ impl PgSyncDaemon {
                                     break;
                                 }
                                 // Same forward-progress guard as the engine:
-                                // a cursor that repeats the one we sent would
-                                // re-fetch this page for ever in one tick.
-                                if crate::cursor_stalled(
-                                    sent_cursor.as_deref(),
+                                // a cursor this tick already stood on —
+                                // the one just sent, or an earlier one in
+                                // a longer A -> B -> A cycle — would
+                                // re-fetch applied pages for ever in one
+                                // tick.
+                                if crate::cursor_revisited(
+                                    &mut seen_cursors,
                                     pull_cursor.as_deref(),
                                 ) {
                                     tracing::error!(
