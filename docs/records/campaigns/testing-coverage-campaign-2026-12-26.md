@@ -20940,3 +20940,11 @@ Added `scoped_sync_wrappers_reject_an_unknown_session_before_the_body` to `apps/
 The clean same-filter pair for `apps/mobile-tauri/src/commands/sync.rs` was **42/134 = 31.34%** before and **93/134 = 69.40%** after. Focused tests were 33 before and 34 after, all passing. The first pair attempt was discarded because a concurrent `.git/index.lock` made its checkout fail; the rerun succeeded after the lock cleared.
 
 Commit: `737391a57`.
+
+### Round 458 — tablet device ID command seam
+
+The tablet health suite already tested `resolve_device_id` and its persistence helpers, but the registered `get_device_id` command itself was never called. Added `get_device_id_command_returns_and_caches_a_persistent_id` to `apps/mobile-tauri/src/commands/health_tests.rs`.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/health.rs` was **85/158 = 53.80%** before and **91/158 = 57.59%** after. Focused tests were **27 → 28**, all passing. The test proves the command returns a non-empty identity and reuses the cached value on its second call.
+
+Commit: `0ee80c09e`.
