@@ -45,6 +45,8 @@ A blank, padded, whitespace- or control-bearing KDS target names no display and 
 
 Auto-print fires only for active tickets (`pending`, `preparing`, `ready`): both auto-print doors skip served/cancelled tickets (and any unknown status, fail-closed), so a retried create-from-sale returning an already-served ticket cannot re-fire its chit and invite re-cooking; manual reprint doors stay ungated. Pinned by `auto_print_skips_terminal_tickets_but_manual_reprint_still_works`.
 
+Chit printing tries the `kitchen` printer first and falls back to the `default` receipt printer when the kitchen printer is missing **or its print fails** — a registered-but-disconnected kitchen printer must not swallow the chit, since auto-print is best-effort and nobody would see the failure. The same device registered under both ids is attempted once, never retried as its own fallback; with no printer registered the chit is silently skipped. Pinned by `failing_kitchen_printer_falls_back_to_default`.
+
 ## Remaining promotion work
 
 The `kitchen-display` disable guard in `kasirmu_core::features` still
