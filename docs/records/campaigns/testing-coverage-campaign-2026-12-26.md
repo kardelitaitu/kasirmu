@@ -21086,3 +21086,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from
 Added gate_database_failures_map_to_core_errors to apps/mobile-tauri/src/commands/authz_tests.rs. The test drops the roles table and verifies a database failure remains a typed Core error through the authorization helper.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 72/82 = 87.80% to 73/82 = 89.02%, with identical denominators and one newly covered line. Reports: /Volumes/External/kasirmu-tmp/authz488-before.json and /Volumes/External/kasirmu-tmp/authz488-after.json. The remaining dark lines are the native AppHandle event sink boundary.
+
+### Round 489 — tablet ledger period and reversal gates
+
+Extended ledger_write_and_statement_doors_reject_an_unknown_session in apps/mobile-tauri/src/commands/ledger_tests.rs to cover reverse-journal, close-period, and reopen-period wrappers with a ghost token.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose from 122/169 = 72.19% to 155/169 = 91.72%, with identical denominators and 33 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/ledger489-before.json and /Volumes/External/kasirmu-tmp/ledger489-after.json.

@@ -99,4 +99,39 @@ async fn ledger_write_and_statement_doors_reject_an_unknown_session() {
         list_ledger_periods_scoped("ghost".into(), state.clone()).await,
         Err(crate::error::AppError::InvalidSession)
     ));
+    assert!(matches!(
+        reverse_ledger_journal_scoped(
+            ReverseLedgerJournalArgs {
+                journal_id: "missing".into(),
+                reason: None
+            },
+            "ghost".into(),
+            state.clone()
+        )
+        .await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        close_ledger_period_scoped(
+            CloseLedgerPeriodArgs {
+                starts_on: "2026-01-01".into(),
+                ends_on: "2026-01-31".into()
+            },
+            "ghost".into(),
+            state.clone()
+        )
+        .await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        reopen_ledger_period_scoped(
+            ReopenLedgerPeriodArgs {
+                starts_on: "2026-01-01".into()
+            },
+            "ghost".into(),
+            state
+        )
+        .await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
 }
