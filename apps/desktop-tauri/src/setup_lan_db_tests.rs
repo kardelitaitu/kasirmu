@@ -1560,6 +1560,10 @@ fn table_discovery_withholds_peer_refused_rows_and_publishes_the_rest() {
             ("t-blank-id", "BlankId"),
             ("t-padded-id", "PaddedId"),
             ("t-garbled-sale", "GarbledSale"),
+            ("t-future-stamp", "FutureStamp"),
+            ("t-garbled-stamp", "GarbledStamp"),
+            ("t-created-after-updated", "CreatedAfterUpdated"),
+            ("t-blank-stamps", "BlankStamps"),
         ] {
             store
                 .create_table(&lan_table(id, name))
@@ -1574,17 +1578,30 @@ fn table_discovery_withholds_peer_refused_rows_and_publishes_the_rest() {
                  UPDATE tables SET status = 'bogus' WHERE id = 't-unknown-status';
                  UPDATE tables SET id = '' WHERE id = 't-blank-id';
                  UPDATE tables SET id = ' t-padded-id ' WHERE id = 't-padded-id';
-                 UPDATE tables SET active_sale_id = ' sale-1 ' WHERE id = 't-garbled-sale';",
+                 UPDATE tables SET active_sale_id = ' sale-1 ' WHERE id = 't-garbled-sale';
+                 UPDATE tables SET updated_at = '9999-01-01T00:00:00Z' WHERE id = 't-future-stamp';
+                 UPDATE tables SET updated_at = 'zzzz' WHERE id = 't-garbled-stamp';
+                 UPDATE tables SET created_at = '2026-12-31T00:00:00Z',
+                     updated_at = '2026-12-30T00:00:00Z'
+                     WHERE id = 't-created-after-updated';
+                 UPDATE tables SET created_at = '', updated_at = ''
+                     WHERE id = 't-blank-stamps';",
             )
             .expect("garble rows the way a legacy database could hold them");
     }
 
     let states = super::collect_table_states(&manager);
     let ids: Vec<&str> = states.iter().map(|t| t.id.as_str()).collect();
+    // Blank stamps are the legacy spelling of absent: the peer
+    // treats an unstamped row as create-only, so it still publishes.
+    // A garbled or far-future updated_at is the opposite: the peer
+    // stores it verbatim as the row freshness, after which every
+    // legitimate later edit or status transition loses the
+    // newer-than comparison and the floor plan freezes.
     assert_eq!(
         ids,
-        vec!["t-good"],
-        "only the peer-acceptable table publishes: {states:?}"
+        vec!["t-blank-stamps", "t-good"],
+        "only the peer-acceptable tables publish: {states:?}"
     );
 }
 

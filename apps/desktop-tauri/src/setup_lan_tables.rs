@@ -97,7 +97,12 @@ pub(crate) fn collect_table_states(
 /// exact-match. Interior whitespace stays legitimate, matching the
 /// lease tracker's table identity. Geometry bounds mirror the core
 /// table validation the peer runs; the KDS snapshot gate above
-/// mirrors its peer vocabulary the same way.
+/// mirrors its peer vocabulary the same way. The stamps must be
+/// believable too (blank stays the legacy spelling of absent, which
+/// the peer treats as create-only): the peer stores a present
+/// `updated_at` verbatim as the row freshness, so a garbled or
+/// far-future spelling parks that freshness beyond every legitimate
+/// later edit or status transition, freezing the peer floor plan.
 fn table_discovery_plausible(table: &kasirmu_core::Table) -> bool {
     foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
         && validate_optional_identity_exact("active_sale_id", table.active_sale_id.as_deref())
@@ -110,4 +115,9 @@ fn table_discovery_plausible(table: &kasirmu_core::Table) -> bool {
         && table.width >= 2.0
         && table.height >= 2.0
         && kasirmu_core::TableStatus::from_str(&table.status).is_some()
+        && foundation::timestamp::bounded_stamps(&[
+            ("created_at", Some(table.created_at.as_str())),
+            ("updated_at", Some(table.updated_at.as_str())),
+        ])
+        .is_ok()
 }
