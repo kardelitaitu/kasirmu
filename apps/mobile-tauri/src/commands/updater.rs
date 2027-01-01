@@ -34,6 +34,10 @@ pub const SETTING_PREVIOUS_VERSION: &str = "updater.previous_version";
 /// Settings key for storing the pre-update backup snapshot path.
 pub const SETTING_LAST_BACKUP_PATH: &str = "updater.last_backup_path";
 
+/// Settings key for the last download whose digest verified: one row
+/// holding `<file name>\n<sha256>`, so the pair is atomic.
+pub const SETTING_VERIFIED_APK: &str = "updater.verified_apk";
+
 /// How many pre-update backups a tablet keeps in its cache directory.
 ///
 /// The updater writes one VACUUM INTO snapshot per install attempt and nothing
@@ -415,6 +419,74 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|name| name.ends_with(".apk") && is_downloaded_apk(name))
+}
+
+/// Record the download whose digest just verified, for launch to
+/// re-check. Written only on a verified exit of `start_apk_download`;
+/// a failure propagates, so a download that cannot be vouched for at
+/// launch is refused now rather than after the backup.
+fn record_verified_apk(
+    conn: &rusqlite::Connection,
+    file_name: &str,
+    sha256: &str,
+) -> Result<(), AppError> {
+    if safe_apk_file_name(file_name).is_err() || !sha256_hex_is_well_formed(sha256) {
+        return Err(AppError::Invalid(
+            "Refusing to record an unverified APK".to_string(),
+        ));
+    }
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        rusqlite::params![
+            SETTING_VERIFIED_APK,
+            format!("{file_name}\n{}", sha256.to_ascii_lowercase())
+        ],
+    )
+    .map_err(|e| AppError::Internal(format!("Record verified APK: {e}")))?;
+    Ok(())
+}
+
+/// The recorded verified download, or `None` when absent or garbled:
+/// a record that does not parse whole vouches for nothing.
+fn verified_apk_record(conn: &rusqlite::Connection) -> Option<(String, String)> {
+    let value: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            rusqlite::params![SETTING_VERIFIED_APK],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let (name, sha256) = value.split_once('\n')?;
+    (safe_apk_file_name(name).is_ok() && sha256_hex_is_well_formed(sha256))
+        .then(|| (name.to_string(), sha256.to_string()))
+}
+
+/// Refuse a launch whose bytes are not the download that verified.
+/// Path confinement alone accepted any non-empty managed-name file --
+/// swapped, corrupted or planted after verification -- and took the
+/// pre-update backup and rollback markers for it. An APK downloaded
+/// before this record existed has none: re-downloading records it
+/// (the already-verified exit), which is the honest recovery.
+async fn require_verified_apk(
+    path: &Path,
+    record: Option<(String, String)>,
+) -> Result<(), AppError> {
+    let refuse = || {
+        AppError::Invalid(
+            "Refusing to install an APK that does not match the verified download; download it again"
+                .to_string(),
+        )
+    };
+    let (name, sha256) = record.ok_or_else(refuse)?;
+    if path.file_name().and_then(|n| n.to_str()) != Some(name.as_str()) {
+        return Err(refuse());
+    }
+    let digest = sha256_file(path).await.map_err(|_| refuse())?;
+    digest
+        .eq_ignore_ascii_case(&sha256)
+        .then_some(())
+        .ok_or_else(refuse)
 }
 
 /// Every entry directly inside `dir`, or none when it cannot be read: both
@@ -978,6 +1050,10 @@ pub async fn start_apk_download(
         {
             // A verified copy is already here, so nothing below will run;
             // this exit path still owns the cache-bound rule.
+            {
+                let conn = state.db.lock().await;
+                record_verified_apk(&conn, &safe_file_name, &expected_sha256)?;
+            }
             prune_other_apks(&updates_dir, &target_path, &part_path).await;
             return Ok(target_path.to_string_lossy().to_string());
         }
@@ -999,6 +1075,10 @@ pub async fn start_apk_download(
         tokio::fs::rename(&part_path, &target_path)
             .await
             .map_err(|e| AppError::Internal(format!("Rename part to target: {e}")))?;
+        {
+            let conn = state.db.lock().await;
+            record_verified_apk(&conn, &safe_file_name, &expected_sha256)?;
+        }
         prune_other_apks(&updates_dir, &target_path, &part_path).await;
         return Ok(target_path.to_string_lossy().to_string());
     }
@@ -1225,6 +1305,11 @@ pub async fn start_apk_download(
     tokio::fs::rename(&part_path, &target_path)
         .await
         .map_err(|e| AppError::Internal(format!("Rename part to target: {e}")))?;
+
+    {
+        let conn = state.db.lock().await;
+        record_verified_apk(&conn, &safe_file_name, &expected_sha256)?;
+    }
 
     // ONLY on success, and only now. The renderer names each download after the
     // version and ABI it carries (`kasirmu-<version>-<abi>.apk`), so every
@@ -1553,6 +1638,15 @@ pub async fn prepare_and_launch_update(
             "Refusing to install an APK outside the updater's downloads: {apk_path}"
         )));
     }
+
+    // Re-verify the bytes against the digest the download proved,
+    // before the backup or markers move for a file that may have
+    // been swapped or corrupted since.
+    let record = {
+        let conn = state.db.lock().await;
+        verified_apk_record(&conn)
+    };
+    require_verified_apk(&path, record).await?;
 
     let backup_dir = cache_dir.join("backups");
     let _ = tokio::fs::create_dir_all(&backup_dir).await;
