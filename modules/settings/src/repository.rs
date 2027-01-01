@@ -14,7 +14,7 @@ use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedS
 use kasirmu_core::settings::keys::{
     CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
     RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
-    TAX_ROUNDING_MODE, is_secret_setting_key,
+    TAX_ROUNDING_MODE, device_base, is_secret_setting_key,
 };
 
 use rusqlite::Connection;
@@ -150,7 +150,11 @@ impl<'a> SettingsRepository<'a> {
     /// (`local_api.*`, `lan_server.*`, the audit-sweep marker) refuse
     /// on write too, asking platform-core's
     /// `manager_owned_key_refusal` exactly as the generic doors on
-    /// both shells do. The synthetic
+    /// both shells do. Device-bound identity keys
+    /// (`sync_terminal_id`, `machine_id`, `hardware_fingerprint`)
+    /// refuse on write too, asking platform-core's `device_base`:
+    /// with no permission check here, this door must not
+    /// re-identity the install. The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
@@ -203,6 +207,24 @@ impl<'a> SettingsRepository<'a> {
             platform_core::settings::Settings::manager_owned_key_refusal(key, None)
         {
             return Err(SettingsError::validation("key", refusal));
+        }
+        // Device-bound identity keys refuse on write too, asking
+        // platform-core's `device_base` identity question rather
+        // than restating the list: `sync_terminal_id` is the
+        // cleartext half of the client-credentials pair,
+        // `machine_id` a KDF factor, `hardware_fingerprint` the
+        // trial/licence identity — writing any of them through this
+        // unpermissioned mirror re-identities the install. The CLI
+        // settings door refuses them as never writable; reads are
+        // unaffected, matching the canonical `get_setting` surface
+        // where identifiers are not credentials.
+        if let Some(canonical) = device_base(key) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the device identity setting {canonical} — the settings mirror refuses to rewrite it"
+                ),
+            ));
         }
         let value =
             kasirmu_core::settings::Settings::validated_value(key, value, "settings-mirror")

@@ -1127,3 +1127,60 @@ fn set_refuses_manager_owned_keys_but_get_still_reads_them() {
         Some("true")
     );
 }
+
+/// Device-bound identity keys (`NON_EXPORTABLE_DEVICE_KEYS` in
+/// platform-core) name this install: `sync_terminal_id` is the
+/// cleartext half of the client-credentials pair, `machine_id` is a
+/// KDF factor, and `hardware_fingerprint` binds the trial/licence
+/// identity. The CLI settings door refuses them as never writable;
+/// this mirror has no permission check at all, so admitting them
+/// lets any future caller re-identity the install (duplicate
+/// terminal registration, changed KDF factor) through a generic
+/// key-value write. Reads stay allowed, as on the canonical
+/// `get_setting` surface: identifiers are not credentials.
+#[test]
+fn set_refuses_device_identity_keys_but_get_still_reads_them() {
+    use kasirmu_core::settings::keys::NON_EXPORTABLE_DEVICE_KEYS;
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // Seeded by the owning machinery, not through this door.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_terminal_id', 'term-a')",
+        [],
+    )
+    .unwrap();
+
+    for key in NON_EXPORTABLE_DEVICE_KEYS {
+        let err = repo
+            .set(key, "planted-identity")
+            .expect_err("device identity key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+        // The shared fold: a case variant names the same identity
+        // key to the refusal, even though storage keeps it distinct.
+        let variant = key.to_ascii_uppercase();
+        let err = repo
+            .set(&variant, "planted-identity")
+            .expect_err("case variant of a device identity key must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {variant}, got {err:?}"
+        );
+    }
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 1,
+        "no device identity row may land through the mirror"
+    );
+    assert_eq!(
+        repo.get("sync_terminal_id").unwrap().as_deref(),
+        Some("term-a"),
+        "device identity rows still read back, as on the canonical surface"
+    );
+}
