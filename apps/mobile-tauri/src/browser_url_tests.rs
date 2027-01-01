@@ -129,3 +129,31 @@ fn browser_url_refuses_local_and_single_label_hosts() {
         assert!(validated_browser_url(url).is_err(), "must refuse {url:?}");
     }
 }
+
+#[test]
+fn browser_url_refuses_reserved_special_use_tlds() {
+    // The local/single-label arm refuses names that can only mean
+    // this tablet or its LAN, but the other reserved special-use
+    // TLDs slipped through: `.test`, `.invalid` and `.example`
+    // (RFC 6761), `.onion` (RFC 7686) and `.alt` (RFC 9476) are
+    // never public hosts, so a server-supplied consent URL naming
+    // one can only be aiming the opener at a local resolver/hosts
+    // entry (`.test` is the conventional LAN/dev suffix) or at an
+    // onion service. Neither producer names such a host. A public
+    // host merely containing a reserved label stays allowed: the
+    // judgement is on the TLD, not on any label.
+    for url in [
+        "https://router.test/admin",
+        "https://pos.invalid/admin",
+        "https://accounts.example/auth",
+        "https://example.onion/auth",
+        "https://pos.alt/admin",
+        "https://router.test./admin",
+    ] {
+        assert!(validated_browser_url(url).is_err(), "must refuse {url:?}");
+    }
+    assert_eq!(
+        validated_browser_url("https://test.accounts.google.com/auth").unwrap(),
+        "https://test.accounts.google.com/auth"
+    );
+}

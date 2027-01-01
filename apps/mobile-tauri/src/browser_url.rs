@@ -62,8 +62,13 @@ pub(crate) fn validated_browser_url(url: &str) -> Result<String, AppError> {
 /// reserved for private use, `home.arpa` (root included -- it is
 /// two labels, so the single-label arm cannot catch it) is the
 /// home-network special-use domain, and an empty label is not a
-/// well-formed public name at all. Any other domain is left to DNS, which
-/// this gate does not second-guess.
+/// well-formed public name at all. The remaining reserved
+/// special-use TLDs are refused with them: `.test`, `.invalid`
+/// and `.example` (RFC 6761), `.onion` (RFC 7686) and `.alt`
+/// (RFC 9476) are never public hosts, so naming one can only aim
+/// the opener at a local resolver/hosts entry (`.test` is the
+/// conventional LAN/dev suffix) or at an onion service. Any other
+/// domain is left to DNS, which this gate does not second-guess.
 fn host_is_public(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let name = host.strip_suffix('.').unwrap_or(host);
@@ -77,6 +82,9 @@ fn host_is_public(host: &str) -> bool {
                 && name.contains('.')
                 && !name.ends_with(".local")
                 && !name.ends_with(".internal")
+                && ![".test", ".invalid", ".example", ".onion", ".alt"]
+                    .iter()
+                    .any(|tld| name.ends_with(tld))
                 && name != "home.arpa"
                 && !name.ends_with(".home.arpa")
         }
