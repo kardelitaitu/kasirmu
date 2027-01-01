@@ -349,7 +349,17 @@ mod debt;
 /// (REGISTERED_TOTAL 436 -> 439, debt rows unchanged) because this floor
 /// must equal the ledger total. Raising this records what landed; it does
 /// not approve it.
-const REGISTERED_FLOOR: usize = 439;
+/// The 439 -> 442 step, 2027-01-01 (accounting-period doors): three
+/// already-gated ledger doors were registered on the tablet --
+/// ledger::list_ledger_periods_scoped on SETTINGS_READ, and
+/// ledger::close_ledger_period_scoped and
+/// ledger::reopen_ledger_period_scoped on SETTINGS_EDIT, all gated in
+/// kasirmu_bridge::ledger behind generated shims. They move no debt row;
+/// the generated ledger total was raised in the same pass
+/// (REGISTERED_TOTAL 439 -> 442, debt rows unchanged) because this floor
+/// must equal the ledger total. Raising this records what landed; it does
+/// not approve it.
+const REGISTERED_FLOOR: usize = 442;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
