@@ -6,7 +6,7 @@
 //! minor-unit totals. Rows are ordered by account code, journal posting time,
 //! and line insertion, so repeated calls return deterministic output.
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use crate::ledger_store::LedgerStoreError;
 

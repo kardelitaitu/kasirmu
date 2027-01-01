@@ -752,7 +752,11 @@ fn payable_payment_fold_refuses_overflow() {
 }
 
 /// Configure the standard chart plus settlement mappings for tenant `default`.
-fn configure_settlement_ledger(conn: &Connection, control_code: &str, purpose: crate::ledger_mapping::LedgerMappingKey) {
+fn configure_settlement_ledger(
+    conn: &Connection,
+    control_code: &str,
+    purpose: crate::ledger_mapping::LedgerMappingKey,
+) {
     crate::Settings::set_default_currency(conn, "IDR").unwrap();
     crate::ledger_seed::seed_chart_of_accounts(conn, "default", "IDR").unwrap();
     let account = |code: &str| -> String {

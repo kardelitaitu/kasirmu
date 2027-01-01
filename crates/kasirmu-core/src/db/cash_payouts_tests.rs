@@ -554,7 +554,10 @@ fn configure_payout_ledger(conn: &Connection) {
         .unwrap()
     };
     for (key, code) in [
-        (crate::ledger_mapping::LedgerMappingKey::PayoutExpense, "6100"),
+        (
+            crate::ledger_mapping::LedgerMappingKey::PayoutExpense,
+            "6100",
+        ),
         (crate::ledger_mapping::LedgerMappingKey::PayoutCash, "1000"),
     ] {
         crate::ledger_mapping::upsert_ledger_account_mapping(

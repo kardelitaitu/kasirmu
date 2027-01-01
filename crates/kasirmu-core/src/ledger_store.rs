@@ -4,16 +4,17 @@
 //! account belongs to the tenant and currency, then inserts the journal header
 //! and lines in one transaction. The source key makes retries idempotent.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    payable_payment_journal, payout_journal, receivable_payment_journal, refund_journal,
-    refund_journal_with_cost, sale_journal, sale_journal_with_adjustments, validate_account,
-    Account, EntryDirection, Journal, JournalCost, JournalLine, JournalTax, LedgerError, SaleTender,
+    Account, EntryDirection, Journal, JournalCost, JournalLine, JournalTax, LedgerError,
+    SaleTender, payable_payment_journal, payout_journal, receivable_payment_journal,
+    refund_journal, refund_journal_with_cost, sale_journal, sale_journal_with_adjustments,
+    validate_account,
 };
-use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
+use crate::ledger_mapping::{LedgerMappingError, LedgerMappingKey, resolve_ledger_account_mapping};
 
 pub use crate::ledger_history::*;
 pub use crate::ledger_journals::*;
@@ -1138,9 +1139,9 @@ pub fn post_payout_journal_if_configured_in_tx(
     let resolve = |key: &LedgerMappingKey| -> Result<Option<String>, LedgerStoreError> {
         match resolve_ledger_account_mapping(tx, &tenant_id, &currency, key) {
             Ok(account_id) => Ok(Some(account_id)),
-            Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
-                Ok(None)
-            }
+            Err(
+                LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. },
+            ) => Ok(None),
             Err(error) => Err(LedgerStoreError::Mapping(error)),
         }
     };

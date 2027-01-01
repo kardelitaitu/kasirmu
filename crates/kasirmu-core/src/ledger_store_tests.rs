@@ -269,10 +269,12 @@ fn lists_accounts_with_scope_order_and_lifecycle_fidelity() {
     assert_eq!(rows[2], parent);
     assert_eq!(rows[3], child);
     assert!(!rows[2].active);
-    assert!(list_accounts(&conn, "tenant-2", "IDR")
-        .unwrap()
-        .iter()
-        .all(|account| account.id == "foreign"));
+    assert!(
+        list_accounts(&conn, "tenant-2", "IDR")
+            .unwrap()
+            .iter()
+            .all(|account| account.id == "foreign")
+    );
     assert!(list_accounts(&conn, "tenant-1", "USD").unwrap().is_empty());
 }
 
@@ -367,12 +369,16 @@ fn account_balances_use_normal_direction_and_include_zero_accounts() {
             },
         ]
     );
-    assert!(account_balances(&conn, "tenant-2", "IDR")
-        .unwrap()
-        .is_empty());
-    assert!(account_balances(&conn, "tenant-1", "USD")
-        .unwrap()
-        .is_empty());
+    assert!(
+        account_balances(&conn, "tenant-2", "IDR")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        account_balances(&conn, "tenant-1", "USD")
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -517,16 +523,18 @@ fn income_statement_scopes_period_and_computes_net_income() {
     .unwrap();
     assert_eq!(full_year.total_expense_minor, 100);
     assert_eq!(full_year.net_income_minor, 9_500);
-    assert!(income_statement(
-        &conn,
-        "tenant-2",
-        "IDR",
-        "2026-01-01T00:00:00Z",
-        "2027-01-01T00:00:00Z"
-    )
-    .unwrap()
-    .rows
-    .is_empty());
+    assert!(
+        income_statement(
+            &conn,
+            "tenant-2",
+            "IDR",
+            "2026-01-01T00:00:00Z",
+            "2027-01-01T00:00:00Z"
+        )
+        .unwrap()
+        .rows
+        .is_empty()
+    );
 }
 
 #[test]
@@ -1402,12 +1410,16 @@ fn account_ledger_is_tenant_and_currency_scoped() {
     assert_eq!(rows[0].source_id, "sale-1");
     assert_eq!(rows[0].direction, EntryDirection::Debit);
     assert_eq!(rows[0].amount_minor, 10_000);
-    assert!(account_ledger(&conn, "tenant-1", "cash", "USD")
-        .unwrap()
-        .is_empty());
-    assert!(account_ledger(&conn, "tenant-2", "cash", "IDR")
-        .unwrap()
-        .is_empty());
+    assert!(
+        account_ledger(&conn, "tenant-1", "cash", "USD")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        account_ledger(&conn, "tenant-2", "cash", "IDR")
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         account_ledger(&conn, "tenant-1", "sales", "IDR").unwrap()[0].direction
             == EntryDirection::Credit
@@ -1433,12 +1445,16 @@ fn lists_journals_with_tenant_currency_scope_and_offset_pagination() {
 
     let page = list_journals(&conn, "tenant-1", "IDR", 2, 1).unwrap();
     assert_eq!(page, all[1..3].to_vec());
-    assert!(list_journals(&conn, "tenant-2", "IDR", 10, 0)
-        .unwrap()
-        .is_empty());
-    assert!(list_journals(&conn, "tenant-1", "USD", 10, 0)
-        .unwrap()
-        .is_empty());
+    assert!(
+        list_journals(&conn, "tenant-2", "IDR", 10, 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_journals(&conn, "tenant-1", "USD", 10, 0)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1671,9 +1687,11 @@ fn reports_ignore_persisted_cross_currency_account_lines() {
     assert_eq!(trial.len(), 1);
     assert_eq!(trial[0].account_id, "cash");
     assert_eq!(trial[0].debit_minor, 100);
-    assert!(account_ledger(&conn, "tenant-1", "usd-cash", "IDR")
-        .unwrap()
-        .is_empty());
+    assert!(
+        account_ledger(&conn, "tenant-1", "usd-cash", "IDR")
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         account_ledger(&conn, "tenant-1", "cash", "IDR")
             .unwrap()
