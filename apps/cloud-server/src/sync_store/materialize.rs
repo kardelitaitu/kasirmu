@@ -920,6 +920,47 @@ pub(crate) fn materialize_ledger_journal_sqlite(conn: &Connection, tenant_id: &s
     Ok(())
 }
 
+/// One ledger account carried through the sync outbox.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct LedgerAccountPayload { pub(crate) id: String, pub(crate) code: String, pub(crate) name: String, pub(crate) account_type: String, pub(crate) currency: String, pub(crate) parent_id: Option<String>, pub(crate) active: bool }
+
+/// One ledger account mapping carried through the sync outbox.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct LedgerMappingPayload { pub(crate) id: String, pub(crate) currency: String, pub(crate) purpose: String, pub(crate) method: String, pub(crate) account_id: String, pub(crate) active: bool }
+
+/// One accounting period carried through the sync outbox.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct LedgerPeriodPayload { pub(crate) id: String, pub(crate) currency: String, pub(crate) starts_on: String, pub(crate) ends_on: String, pub(crate) closed_at: Option<String>, pub(crate) closed_by: Option<String> }
+
+pub(crate) fn parse_ledger_account_item(action: &str, payload: &str) -> Option<Result<LedgerAccountPayload, String>> { if action == "ledger.account.upsert" { Some(serde_json::from_str(payload).map_err(|e| format!("ledger account payload rejected: {e}"))) } else { None } }
+pub(crate) fn parse_ledger_mapping_item(action: &str, payload: &str) -> Option<Result<LedgerMappingPayload, String>> { if action == "ledger.mapping.upsert" { Some(serde_json::from_str(payload).map_err(|e| format!("ledger mapping payload rejected: {e}"))) } else { None } }
+pub(crate) fn parse_ledger_period_item(action: &str, payload: &str) -> Option<Result<LedgerPeriodPayload, String>> { if action == "ledger.period.upsert" { Some(serde_json::from_str(payload).map_err(|e| format!("ledger period payload rejected: {e}"))) } else { None } }
+
+pub(crate) fn materialize_ledger_account_sqlite(conn: &Connection, tenant_id: &str, p: &LedgerAccountPayload) -> Result<(), rusqlite::Error> {
+    if p.id.trim().is_empty() || p.code.trim().is_empty() || p.name.trim().is_empty() || p.currency.trim().is_empty() { return Err(rusqlite::Error::InvalidParameterName("invalid ledger account".into())); }
+    conn.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET code=excluded.code,name=excluded.name,account_type=excluded.account_type,currency=excluded.currency,parent_id=excluded.parent_id,active=excluded.active WHERE ledger_accounts.tenant_id=excluded.tenant_id", params![p.id, tenant_id, p.code, p.name, p.account_type, p.currency.trim().to_ascii_uppercase(), p.parent_id, p.active as i64])?; Ok(())
+}
+
+pub(crate) fn materialize_ledger_mapping_sqlite(conn: &Connection, tenant_id: &str, p: &LedgerMappingPayload) -> Result<(), rusqlite::Error> {
+    if p.id.trim().is_empty() || p.currency.trim().is_empty() || p.purpose.trim().is_empty() || p.account_id.trim().is_empty() { return Err(rusqlite::Error::InvalidParameterName("invalid ledger mapping".into())); }
+    conn.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=excluded.id,account_id=excluded.account_id,active=excluded.active", params![p.id, tenant_id, p.currency.trim().to_ascii_uppercase(), p.purpose, p.method, p.account_id, p.active as i64])?; Ok(())
+}
+
+pub(crate) fn materialize_ledger_period_sqlite(conn: &Connection, tenant_id: &str, p: &LedgerPeriodPayload) -> Result<(), rusqlite::Error> {
+    if p.id.trim().is_empty() || p.currency.trim().is_empty() || p.starts_on > p.ends_on { return Err(rusqlite::Error::InvalidParameterName("invalid ledger period".into())); }
+    conn.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ends_on=excluded.ends_on,closed_at=excluded.closed_at,closed_by=excluded.closed_by WHERE ledger_periods.tenant_id=excluded.tenant_id", params![p.id, tenant_id, p.currency.trim().to_ascii_uppercase(), p.starts_on, p.ends_on, p.closed_at, p.closed_by])?; Ok(())
+}
+
+pub(crate) async fn materialize_ledger_account_pg(tx: &deadpool_postgres::Transaction<'_>, tenant_id: &str, p: &LedgerAccountPayload) -> Result<(), tokio_postgres::Error> {
+    tx.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency,parent_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,account_type=EXCLUDED.account_type,currency=EXCLUDED.currency,parent_id=EXCLUDED.parent_id,active=EXCLUDED.active WHERE ledger_accounts.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.code,&p.name,&p.account_type,&p.currency,&p.parent_id,&p.active]).await.map(|_| ())
+}
+pub(crate) async fn materialize_ledger_mapping_pg(tx: &deadpool_postgres::Transaction<'_>, tenant_id: &str, p: &LedgerMappingPayload) -> Result<(), tokio_postgres::Error> {
+    tx.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=EXCLUDED.id,account_id=EXCLUDED.account_id,active=EXCLUDED.active", &[&p.id,&tenant_id,&p.currency,&p.purpose,&p.method,&p.account_id,&p.active]).await.map(|_| ())
+}
+pub(crate) async fn materialize_ledger_period_pg(tx: &deadpool_postgres::Transaction<'_>, tenant_id: &str, p: &LedgerPeriodPayload) -> Result<(), tokio_postgres::Error> {
+    tx.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET ends_on=EXCLUDED.ends_on,closed_at=EXCLUDED.closed_at,closed_by=EXCLUDED.closed_by WHERE ledger_periods.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.currency,&p.starts_on,&p.ends_on,&p.closed_at,&p.closed_by]).await.map(|_| ())
+}
+
 /// Materialize a ledger journal inside a PostgreSQL push transaction.
 pub(crate) async fn materialize_ledger_journal_pg(tx: &deadpool_postgres::Transaction<'_>, tenant_id: &str, journal: &LedgerJournalPayload) -> Result<(), tokio_postgres::Error> {
     let currency = match validate_ledger_journal(journal) {
