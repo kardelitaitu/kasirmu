@@ -37,6 +37,15 @@ fn a_healthy_session_resets_the_ladder() {
         ),
         LAN_BACKOFF_BASE
     );
+    // Exactly at the threshold counts as healthy: the boundary is
+    // inclusive, so a session lasting precisely LAN_SESSION_HEALTHY
+    // resets rather than doubling. Pinning only above/below would
+    // let a `>=` -> `>` slip through and keep a just-healthy peer
+    // climbing toward the 30-second cadence.
+    assert_eq!(
+        reconnect_delay(LAN_BACKOFF_MAX, true, LAN_SESSION_HEALTHY),
+        LAN_BACKOFF_BASE
+    );
 }
 
 /// A short session does not reset it — otherwise a peer that accepts and
@@ -58,8 +67,13 @@ fn a_short_session_keeps_climbing() {
 /// as long as the ladder has climbed.
 #[test]
 fn no_configured_peer_stays_at_the_base_wait() {
+    // The session must be SHORT here: with a long one the healthy
+    // reset would return the base on its own and this test would
+    // pass even if the no-config branch were deleted -- exactly
+    // the regression that leaves a server configured after boot
+    // unnoticed for as long as the ladder has climbed.
     assert_eq!(
-        reconnect_delay(LAN_BACKOFF_MAX, false, Duration::from_secs(600)),
+        reconnect_delay(LAN_BACKOFF_MAX, false, Duration::ZERO),
         LAN_BACKOFF_BASE
     );
 }
