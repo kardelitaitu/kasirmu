@@ -63,15 +63,40 @@ pub async fn list_sections_scoped(
 
 // ── Write Commands ───────────────────────────────────────────────────
 
+/// The sync event for one committed table change, if it may publish.
+/// Peers replace their floor-plan row with the carried table verbatim,
+/// applying by exact `table.id` lookup and storing `active_sale_id`
+/// as carried, so the carried identities get the same normalisation
+/// as the mobile status uplink: a legacy row holding padded spellings
+/// published a frame no peer could match -- or wedged the peer row to
+/// a sale no peer holds -- while the local transition answered Ok,
+/// and a blank/garbled identity names no row or sale a peer holds,
+/// so nothing publishes. An absent sale link stays absent (a free
+/// table); a present-but-blank link is not published as absent, which
+/// would hand peers an occupied row with no sale.
+fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan::TableSyncEvent> {
+    let mut table = table.clone();
+    table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
+    table.active_sale_id = match table.active_sale_id {
+        Some(sale_id) => Some(foundation::identity::trimmed_identity_strict_control(
+            Some(sale_id),
+        )?),
+        None => None,
+    };
+    Some(kasirmu_lan::TableSyncEvent::StatusChanged(
+        kasirmu_lan::TableStatusChanged { table, occurred_at },
+    ))
+}
+
 /// Publish one Table sync event on the kernel bus, best-effort.
 async fn publish_table_sync(state: &AppState, table: &Table) {
+    let occurred_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let Some(event) = table_status_event(table, occurred_at) else {
+        tracing::warn!("table.sync not published: carried identity names no peer row or sale");
+        return;
+    };
     let kernel = state.kernel.lock().await;
-    let bus = kernel.event_bus();
-    let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
-        table: table.clone(),
-        occurred_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    });
-    if let Err(e) = bus.publish(&event) {
+    if let Err(e) = kernel.event_bus().publish(&event) {
         tracing::warn!(error = %e, "table.sync publish failed");
     }
 }
