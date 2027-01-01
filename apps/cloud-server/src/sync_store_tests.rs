@@ -325,6 +325,35 @@ async fn sqlite_push_batch_materializes_ledger_mapping_end_to_end() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_materializes_ledger_period_end_to_end() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-a", "currency": "idr", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[item], "tenant-period").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT currency, starts_on, ends_on FROM ledger_periods WHERE id = 'period-a' AND tenant_id = 'tenant-period'",
+            [],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        )
+        .unwrap(),
+        ("IDR".into(), "2027-01-01".into(), "2027-01-31".into())
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
