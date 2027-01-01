@@ -70,7 +70,7 @@ end
   `math.randomseed` (the RNG is VM-global state behind the shared `math` table, so one
   plugin reseeding it would rig or freeze every other plugin's `math.random` sequence;
   `math.random` itself stays available, and a plugin needing deterministic randomness runs
-  its own PRNG in Lua).
+  its own PRNG in Lua). The full plugin-visible census (globals plus `string`/`table`/`math`/`utf8`/`os` keys, with types) is pinned exactly by `mutation_pin_sandbox_census_is_exact`: a new key from an mlua/Lua upgrade, a compat flag, or a removal-list typo fails that test and needs a remove/guard/allow decision before the pin moves.
 - Restricted `os` table retains read-only time access (`os.date`, `os.time`, `os.clock`) while stripping execution capabilities.
 - Safe libraries preserved: `math`, `string`, `table`, `pairs`, `ipairs`, `tonumber`, `tostring`, `type`, `pcall`, `xpcall`, `error`.
 - Shared library tables (`string`, `table`, `math`, `utf8`, restricted `os`) are read-only
