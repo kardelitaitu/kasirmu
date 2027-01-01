@@ -219,6 +219,16 @@ Lua scripts run in a hardened sandbox:
   held), `oz.apply_discount`, `oz.register_hook`, `oz.on` and `oz.off`
   raise a Lua error naming the poisoned lock instead of returning as
   if the discount, hook, callback or unsubscribe had taken effect.
+  Dispatch is fail-loud the same way: if the hook registry lock is
+  poisoned, firing an event (including `sale.before_complete`, whose
+  hooks queue discounts) refuses with a `hook registry lock poisoned`
+  error — checkout and preview refuse whole rather than completing
+  with every hook silently dropped — and keeps refusing until the
+  app restarts. A single hook whose owning plugin, environment, or
+  function has vanished is still skipped with a warning while the
+  remaining hooks run. Script errors name a stable chunk
+  (`plugin:<line>`, counted in the wrapped chunk) at load and in hook
+  tracebacks, never the host source path that loaded the script.
   The pending-discount queue behind `oz.apply_discount` is likewise
   bounded: at 64 queued discounts, further calls are refused with a
   "queue is full" error. `oz.log` is bounded the same way: a `level` over **128 bytes** is refused at the binding as a catchable Lua error naming only the size (`oz.log: level must be at most 128 bytes, got N` — the level is never echoed into the error or the log), exactly 128 bytes is accepted, a short unknown level still degrades to info, and the message is capped at 2,048 characters. Plugin error strings the host retains are likewise capped: a load or hook error over 4,096 bytes reaches the host cut on a char boundary with a `... [truncated]` marker, so keep plugin error messages short and put the detail first.

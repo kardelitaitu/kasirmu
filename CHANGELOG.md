@@ -86,6 +86,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **BigQuery export chunks `insertAll` by rows and payload bytes**: at most 500 rows and an estimated 9,000,000 payload bytes per request, sequentially, stopping at the first chunk that does not fully land; a stopped export reports the confirmed prefix (earlier chunks plus any rows the failed chunk confirmed) instead of zero, later chunks are never sent, a single oversized row travels alone, and `insertId` positions stay global across chunks so a same-bundle retry deduplicates.
 
 - **Plugin error strings are bounded at the load and hook doors**: a plugin-raised error over 4,096 bytes reaches the host cut on a char boundary with a `... [truncated]` marker instead of a multi-MiB string on every load or checkout.
+- **Poisoned plugin hook registry refuses instead of dropping hooks**: firing `sale.before_complete` with a poisoned hook-registry lock now refuses checkout and preview with `hook registry lock poisoned` (until restart) instead of silently completing at full price with every merchant hook dropped; a single vanished hook owner/env/function still warn-skips.
+- **Plugin script errors name a stable chunk**: load and hook errors read `plugin:<line>` instead of embedding the host crate source path and line that loaded the script.
 
 - **`oz.log` refuses an over-long level at the binding**: a level over 128 bytes is a catchable Lua error naming only the size, never echoed into the log; exactly 128 bytes and short unknown levels (degrading to info) are unchanged.
 
