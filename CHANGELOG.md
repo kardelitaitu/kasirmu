@@ -110,6 +110,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Blank KDS targets never fire at nobody**: a blank/padded target in the runtime plan is a non-route (a blank-only plan creates no ticket), and `create_from_sale` refuses a blank/padded `target_instance_id` as `Validation` creating nothing, instead of stamping a ticket no display can see.
 
+- **Notification currency parameter canonicalises its code spelling**: `idr` stores and renders as `IDR`; an unparseable code is retained verbatim and refused at send, never relabelled.
+
+- **Sale-line margin rows carry their line currency**: each row's normalised `currency` denominates its figures, and a garbage stored line currency refuses the query instead of projecting unlabelled money.
+
+- **Menu engineering refuses a garbage stored currency**: a blank/garbage code on a sale or refund row refuses `Validation` on `currency` instead of denominating money in no currency or silently never netting.
+
 - **Staff assignment dimension ids normalize**: `branch_ids`/`workspace_keys` are trimmed, blanks dropped, and duplicates collapsed in first-seen order at the spec boundary, instead of storing grant-nothing scope rows or aborting the write on a duplicate-key fault.
 
 - **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, so the local retention sweep cannot deflate its diagram; unpinned revisions are unchanged.
