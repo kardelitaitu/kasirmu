@@ -194,9 +194,11 @@ impl<'a> SettingsRepository<'a> {
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
-    /// instant and the trimmed `sync_terminal_id`, exactly as
-    /// `Settings::set` stamps it (a non-text stored identity names
-    /// no terminal and stamps unpaired, never its corrupt bytes) — so
+    /// instant and the trimmed `sync_terminal_id` — trimmed as the
+    /// canonical identity reader trims (Unicode whitespace), and a
+    /// stored identity no reader can read (non-text, or TEXT-typed
+    /// invalid UTF-8) names no terminal and stamps unpaired, never
+    /// its corrupt bytes — so
     /// a remote write older than this edit cannot overwrite it on
     /// arrival, and an overwrite never keeps the previous writer's
     /// origin identity.
@@ -333,18 +335,35 @@ impl<'a> SettingsRepository<'a> {
             OWNER,
             Grants::from_manifest_json(OWNER, MANIFEST),
         );
+        // The origin identity is resolved here, inside the write
+        // transaction, not by SQL TRIM: the canonical identity
+        // reader trims Unicode whitespace, so an ASCII-charset TRIM
+        // stamped a padded pseudo-terminal for an identity padded
+        // with em spaces, and a TEXT-typed row carrying invalid
+        // UTF-8 bytes passed the typeof guard and stamped corrupt
+        // bytes. Only a text row whose bytes are valid UTF-8 names
+        // a terminal, trimmed exactly as the reader trims; anything
+        // else stamps unpaired. The bytes are read as a BLOB so a
+        // corrupt row is data to classify, not a decode error.
+        let identity_rows = ns.own().query(
+            "SELECT typeof(value), CAST(value AS BLOB) FROM settings \
+             WHERE key = 'sync_terminal_id'",
+            rusqlite::params![],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )?;
+        let origin_terminal_id = match identity_rows.into_iter().next() {
+            Some((kind, bytes)) if kind == "text" => std::str::from_utf8(&bytes)
+                .map(|id| id.trim().to_owned())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         let rows = match ns.own().execute(
             "INSERT INTO settings (key, value, updated_at, origin_created_at, origin_terminal_id)
-             VALUES (?1, ?2, ?3, ?3,
-                     TRIM(COALESCE((SELECT value FROM settings
-                                     WHERE key = 'sync_terminal_id'
-                                       AND typeof(value) = 'text'),
-                                    ''),
-                          char(9, 10, 11, 12, 13, 32)))
+             VALUES (?1, ?2, ?3, ?3, ?4)
              ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3,
                                             origin_created_at = ?3,
                                             origin_terminal_id = excluded.origin_terminal_id",
-            rusqlite::params![key, value, now],
+            rusqlite::params![key, value, now, origin_terminal_id],
         ) {
             Ok(rows) => rows,
             // A pre-origin-stamp table shape (unmigrated fixture
