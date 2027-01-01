@@ -94,6 +94,18 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet KDS announces nothing for tickets ingest refuses whole**: placed-event plausibility now also judges the carried identities (optional store, station targets, line id/sku, line's parent ticket), so a garbled one no longer announces a board change that never landed; absent store and broadcast stations stay legitimate, and ingest still runs either way.
 
+- **Sales price doors refuse an over-ceiling unit price**: a stored catalog price, a price override, or a preview line above 1,000,000,000,000 minor units refuses `Invalid` instead of poisoning the persisted cart or previewing a basket checkout must refuse; the boundary itself stays legitimate.
+
+- **Catalog list refuses duplicate product identity**: two products under one id or one SKU refuse `Validation` naming `id`/`sku` instead of forwarding an ambiguous catalog whose displayed price can differ from the charged one; distinct identities stay legitimate.
+
+- **Terminal mirror refuses duplicate id rows**: `get_terminal` answers `Validation` on `id` when more than one row carries the id instead of presenting whichever row scans first (secret and active flag included); a single row is unchanged.
+
+- **Blank KDS targets never fire at nobody**: a blank/padded target in the runtime plan is a non-route (a blank-only plan creates no ticket), and `create_from_sale` refuses a blank/padded `target_instance_id` as `Validation` creating nothing, instead of stamping a ticket no display can see.
+
+- **Staff assignment dimension ids normalize**: `branch_ids`/`workspace_keys` are trimmed, blanks dropped, and duplicates collapsed in first-seen order at the spec boundary, instead of storing grant-nothing scope rows or aborting the write on a duplicate-key fault.
+
+- **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, so the local retention sweep cannot deflate its diagram; unpinned revisions are unchanged.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.

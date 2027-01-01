@@ -31,7 +31,7 @@ The module implements `foundation::contracts::Module`. Its lifecycle hooks are c
 2. **`on_start`** — logs "ready for terminal operations"
 3. **`on_stop`** — logs "cleaning up"
 
-The crate also contains `repository.rs` (`TerminalRepository`) and `service.rs` (`TerminalService`), but these are **not yet wired into the runtime** — and unlike the tax/inventory modules there is no `tests/boundary_contract.rs` pinning them to the live path.
+The crate also contains `repository.rs` (`TerminalRepository`) and `service.rs` (`TerminalService`), but these are **not yet wired into the runtime**. The mirror `TerminalRepository::get_terminal` refuses duplicate id rows as an ambiguous identity (`Validation` on `id` — "terminal id {id} matches more than one row; identity is ambiguous", reading at most two rows): the id column is the primary key, so duplicates mean a rebuilt/restored table whose rows can disagree on the secret and active flag, and first-row-wins could present a deactivated register as active, secret included. Identical duplicates refuse too; a single row still resolves. Pinned by `get_terminal_refuses_duplicate_id_rows`.
 
 ## Registration
 
@@ -65,7 +65,7 @@ Nothing on this page had drifted.
 
 - `modules/terminal/src/` still holds `repository.rs` and `service.rs` alongside the module
   file, so `TerminalRepository` and `TerminalService` exist and remain unwired — and there is
-  still no `tests/` directory in the crate, so nothing pins them to the live path.
+  `tests/boundary_contract.rs` exists but does not pin them to the live path.
 - `modules/terminal/manifest.json` still declares `dependencies: []` and
   `terminal:view`/`terminal:edit`, matching the Module Info table.
 - `TerminalModule` is registered in `platform/startup/src/lib.rs`, and the three lifecycle
