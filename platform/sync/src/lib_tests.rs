@@ -2521,8 +2521,8 @@ async fn engine_stops_pulling_when_the_server_repeats_the_cursor() {
     .expect("the engine must stop on a non-advancing cursor instead of looping for ever");
 
     assert!(
-        result.is_ok(),
-        "the page still applied and the cycle completes: {result:?}"
+        matches!(result, Err(SyncError::Transport(_))),
+        "page applied, but the stall must surface, not report clean: {result:?}"
     );
     assert_eq!(
         store.get_stock("prod-coffee").unwrap(),

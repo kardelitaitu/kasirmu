@@ -2803,8 +2803,8 @@ async fn harness_cursor_stall_stops_the_pull() {
     let status = status.read().await;
     assert_eq!(status.last_pulled, 2);
     assert!(
-        status.last_error.is_none(),
-        "a stall stop is logged, not a failed cycle, got {:?}",
+        status.last_error.is_some(),
+        "the stall must surface, not report clean, got {:?}",
         status.last_error
     );
 }
