@@ -21187,3 +21187,25 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lin
 Added create_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture creates a product with a nonzero cost, exercising the conditional products:edit_cost permission check before the store write.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 537/581 (92.43%) to 538/581 (92.60%). Focused suites passed 45 before and 46 after.
+
+## Round 518 — product update cost permission gate
+
+Added update_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture updates LATTE with a nonzero cost, exercising the conditional products:edit_cost permission check in update_product_scoped.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 538/581 (92.60%) to 539/581 (92.77%). Focused suites passed 46 before and 47 after.
+
+## Round 519 — updater missing APK path
+
+Added a_missing_apk_path_is_not_installable to apps/mobile-tauri/src/commands/updater_tests.rs. It exercises the managed APK validator when canonicalization fails for a missing download path, ensuring the install boundary fails closed.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/updater.rs held 750 lines constant and improved 467/750 (62.27%) to 468/750 (62.40%). Focused suites passed 106 before and 107 after.
+
+## Round 523 — repair tablet registration floor drift
+
+A full mobile sweep exposed a red HEAD in commands::registration_gate_tests::drift_pin_registration_floor_is_met: the handler list registered 442 commands while the floor remained 436. Six already-gated ledger journal/period commands had landed after the prior floor: list_ledger_journals_scoped, get_ledger_journal_scoped, reverse_ledger_journal_scoped, list_ledger_periods_scoped, close_ledger_period_scoped and reopen_ledger_period_scoped. Raised the documented floor to 442 and regenerated registration_gate_debt.generated.rs. Commit 9b24229a0. The registration floor and generated-ledger tests pass, mobile compilation passes, and the previously failing health identity test passed independently.
+
+Fresh triage found qris_listener.rs at 37/44 and license.rs at 17/19; their remaining dark lines are only #[tauri::command] decorators.
+
+## Round 532 — mobile customer update and audit failure arms
+
+Added two focused tests in apps/mobile-tauri/src/commands/customers_tests.rs: successful scoped update DTO and deletion surviving an audit INSERT failure. Same-filter customers.rs pair: 206/223 before, 208/223 after (+2 lines). Focused suite passed 47/47.

@@ -565,7 +565,8 @@ describe('NodeTopologyEditor — canvas pan', () => {
     expect(viewport.style.transform).toContain('translate(50px, 30px)');
     expect(document.querySelector('.topology-marquee')).toBeNull();
     expect(document.querySelectorAll('.topology-node.node-selected')).toHaveLength(1);
-  });  it('turning the Pan tool off restores the left-drag marquee', () => {
+  });
+  it('turning the Pan tool off restores the left-drag marquee', () => {
     renderEditor();
     const canvas = document.querySelector('.node-canvas-container') as HTMLElement;
 

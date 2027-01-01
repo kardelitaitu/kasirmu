@@ -16,13 +16,13 @@ use rusqlite::Connection;
 pub struct StaffService;
 
 impl StaffService {
-    /// Retrieve user by ID.
+    /// Retrieve a live user by ID (trashed reads as absent).
     pub fn get_user(conn: &Connection, id: &str) -> Result<Option<User>, StaffError> {
         let repo = StaffRepository::new(conn);
         repo.get_user(id)
     }
 
-    /// Retrieve role by ID.
+    /// Retrieve a live role by ID (trashed reads as absent).
     pub fn get_role(conn: &Connection, id: &str) -> Result<Option<Role>, StaffError> {
         let repo = StaffRepository::new(conn);
         repo.get_role(id)

@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps cart claim desktop event frame holder identity kds lease mobile never nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
+   "keywords": "announces apply apps cart claim desktop event frame holder identity kds lease line mobile nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21190,
+   "lines": 21212,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16900,7 +16900,11 @@
     "Round 513 — authenticated over-quota subscription doors",
     "Round 515 — sync conflict wrapper gates",
     "Round 516 — pre-session sync probe",
-    "Round 517 — product cost permission gate"
+    "Round 517 — product cost permission gate",
+    "Round 518 — product update cost permission gate",
+    "Round 519 — updater missing APK path",
+    "Round 523 — repair tablet registration floor drift",
+    "Round 532 — mobile customer update and audit failure arms"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
@@ -21857,7 +21861,7 @@
     "Parsing",
     "Related"
    ],
-   "keywords": "array capabilities default dependencies empty fields json kernel load lokasi must name permissions platform sales src string",
+   "keywords": "array capabilities dependencies empty fields json kernel load lokasi must name permissions platform runtime sales src string",
    "audited": "2026-12-08"
   },
   {

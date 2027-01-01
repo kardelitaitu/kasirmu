@@ -69,7 +69,11 @@ pub async fn link_device_google(
     }
     let mut account = linked?;
     // The link earned a sync credential whenever the server could issue one; store it now so
-    // the device is ready to sync (ADR #54 §2.5 step 7).
+    // the device is ready to sync (ADR #54 §2.5 step 7). Spell the tenant as the store leg
+    // records it (trimmed), so the wizard never provisions under a padded spelling.
+    account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
+        .unwrap_or_default()
+        .to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -158,6 +162,10 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
+    // As link_device_google: answer the tenant trimmed, as recorded.
+    account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
+        .unwrap_or_default()
+        .to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -263,17 +271,43 @@ pub async fn poll_device_pairing(
     // malformed: passing it through would strand the wizard polling
     // (it acts only on exact "claimed"), redact a terminal secret
     // that was never stored, or toast success for a pairing that
-    // never happened. Refuse without echoing the supplied status.
-    let refusal = match (resp.status.as_str(), &resp.tenant_id, &resp.terminal) {
-        ("pending", ..) => None,
-        ("claimed", Some(tenant), Some(_)) if !tenant.trim().is_empty() => None,
-        ("claimed", ..) => Some("pairing claimed without a tenant or terminal credential"),
+    // never happened. Attached is not yet issued, either: the
+    // payload finishClaim attaches is {issued:false, reason} when
+    // terminal registration failed server-side, and the wizard acts
+    // on exact "claimed" alone without reading `issued`, while the
+    // store leg no-ops on unissued and swallows a missing-halves
+    // fault. Judge the terminal by the same foundation rule the
+    // store leg uses (as the tablet twin does), so only an issued
+    // credential with both halves can answer claimed; the
+    // server-supplied reason is never echoed. Refuse without
+    // echoing the supplied status.
+    let credential_issued = resp.terminal.as_ref().is_some_and(|terminal| {
+        matches!(
+            foundation::sync_dto::judge_linked_terminal(
+                terminal.issued,
+                terminal.terminal_id.as_deref(),
+                terminal.device_secret.as_deref(),
+            ),
+            foundation::sync_dto::LinkedTerminalCredential::Present { .. }
+        )
+    });
+    let refusal = match (resp.status.as_str(), &resp.tenant_id) {
+        ("pending", _) => None,
+        ("claimed", Some(tenant)) if !tenant.trim().is_empty() && credential_issued => None,
+        ("claimed", _) => Some("pairing claimed without a tenant or terminal credential"),
         _ => Some("pairing poll returned an unrecognised status"),
     };
     if let Some(message) = refusal {
         return Err(AppError::Internal(message.into()));
     }
     if resp.status == "claimed" {
+        // Spell the tenant as the store leg records it: the tenant
+        // judgement is foundation's tolerant discipline (padding is
+        // trimmed, tenant_binding_to_record), so a padded wire
+        // spelling must not reach the wizard verbatim -- it hands
+        // tenant_id to provisioning, where the padded spelling
+        // would never match the trimmed recorded binding.
+        resp.tenant_id = foundation::identity::trimmed_identity(resp.tenant_id.take());
         kasirmu_bridge::desktop_link_guard::store_earned_credential(
             &state.bridge_ctx(),
             resp.tenant_id.as_deref(),

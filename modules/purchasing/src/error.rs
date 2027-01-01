@@ -16,6 +16,26 @@ next: none | perf: N/A
 use thiserror::Error;
 
 /// Errors that can originate in the purchasing domain.
+///
+/// `#[non_exhaustive]` is load-bearing: promotion will add variants
+/// (a receipt conflict, say), and downstream callers matching on this
+/// error must already carry a wildcard arm so that addition is not a
+/// breaking change. Nothing in-crate can see the attribute (it only
+/// restricts downstream crates), so it is pinned from outside the
+/// crate by this doctest - an exhaustive downstream match must not
+/// compile:
+///
+/// ```compile_fail
+/// use modules_purchasing::PurchasingError;
+///
+/// fn classify(err: &PurchasingError) -> &str {
+///     match err {
+///         PurchasingError::Db(_) => "db",
+///         PurchasingError::NotFound { .. } => "not_found",
+///         PurchasingError::Validation { .. } => "validation",
+///     }
+/// }
+/// ```
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PurchasingError {

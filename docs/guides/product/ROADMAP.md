@@ -637,7 +637,7 @@ This document defines the phased delivery plan for kasir.mu. Each phase has a cl
 
 ### Deliverables
 - [x] Standardized Chart of Accounts (Assets, Liabilities, Equity, Revenue, COGS, Expenses) — seeded 16-account standard chart and Settings management screen landed 2026-12-31
-- [ ] Automated double-entry journal creation triggered by refunds and voids (sales, cash drawer drops, and AR/AP settlements landed, opt-in by mapping, 2026-12-31)
+- [ ] Automated double-entry journal creation triggered by refunds and voids (sales, cash drawer drops, and AR/AP settlements landed, mapping-gated (seeded active at provisioning for new installs), 2026-12-31)
 - [ ] Accounts Payable (AP) & vendor invoice tracking with Net 30/60 payment terms
 - [ ] Operational expense recording (rent, utilities, operational overhead)
 - [ ] Automated Financial Statements: Balance Sheet, Income Statement (P&L), and Cash Flow Statement (income/balance queries, IPC and statements screen landed 2026-12-31; cash flow core-only, no screen)

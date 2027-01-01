@@ -129,9 +129,10 @@ export default function ShiftBar({ onShiftChange }: ShiftBarProps) {
         if (stale()) return;
         const activeLocs = locs.filter(l => l.is_active);
         setLocations(activeLocs);
-        if (activeLocs.length > 0) {
-          setSelectedLocationId(activeLocs[0]!.id);
-        }
+        // Unconditional, including the empty case: a store with no active
+        // locations must CLEAR the selection, not keep the previous store's
+        // id invisibly behind an empty picker for handleStartShift to send.
+        setSelectedLocationId(activeLocs[0]?.id ?? '');
       })
       .catch(() => {
         if (stale()) return;

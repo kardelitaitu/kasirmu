@@ -595,12 +595,16 @@ fn discovered_ticket_carrying_a_line_resident_on_another_ticket_is_refused() {
     // ticket and unambiguous tickets in the batch are untouched.
     let db = kasirmu_core::migrations::fresh_db();
     seed_pending_ticket(&db, "kds-a", "line-a");
-    apply_discovered_queue(
+    let landed = apply_discovered_queue(
         &db,
         &[
             queue_ticket("kds-b", "sale-b", "3x Steak", 3, "line-a", 3, "fryer"),
             queue_ticket("kds-ok", "sale-ok", "1x Soup", 1, "line-ok", 1, "grill"),
         ],
+    );
+    assert_eq!(
+        landed, 1,
+        "only the unambiguous ticket landed; the residency-refused carrier is not counted"
     );
     let store = kasirmu_core::db::Store::new(&db);
     assert!(
@@ -633,12 +637,13 @@ fn discovered_ticket_refreshing_its_own_resident_line_still_ingests() {
     // the normal re-ingest, not a move, and must still apply.
     let db = kasirmu_core::migrations::fresh_db();
     seed_pending_ticket(&db, "kds-a", "line-a");
-    apply_discovered_queue(
+    let landed = apply_discovered_queue(
         &db,
         &[queue_ticket(
             "kds-a", "sale-a", "2x Soup", 2, "line-a", 2, "grill",
         )],
     );
+    assert_eq!(landed, 1, "a refresh of its own resident line lands");
     let store = kasirmu_core::db::Store::new(&db);
     let refreshed = store
         .get_kds_order("kds-a")
@@ -674,7 +679,10 @@ fn placed_ticket_carrying_a_line_resident_on_another_ticket_is_refused() {
     moved.kds_order_id = "kds-b".into();
     let mut fresh = line_at("line-fresh", 1, 1);
     fresh.kds_order_id = "kds-b".into();
-    apply_placed(&db, &placed_for("kds-b", vec![moved, fresh]));
+    assert!(
+        !apply_placed(&db, &placed_for("kds-b", vec![moved, fresh])),
+        "a residency-refused placed ticket reports that nothing landed"
+    );
     let store = kasirmu_core::db::Store::new(&db);
     assert!(
         store.get_kds_order("kds-b").unwrap().is_none(),
@@ -701,7 +709,10 @@ fn placed_ticket_refreshing_its_own_resident_line_still_ingests() {
     seed_pending_ticket(&db, "kds-a", "line-a");
     let mut refresh = line("line-a", 2);
     refresh.kds_order_id = "kds-a".into();
-    apply_placed(&db, &placed_for("kds-a", vec![refresh]));
+    assert!(
+        apply_placed(&db, &placed_for("kds-a", vec![refresh])),
+        "a refresh of its own resident line reports that it landed"
+    );
     let store = kasirmu_core::db::Store::new(&db);
     let refreshed = store
         .get_kds_order("kds-a")
@@ -729,7 +740,10 @@ fn placed_ticket_with_an_unreadable_resident_owner_is_refused() {
     .unwrap();
     let mut moved = line("line-a", 3);
     moved.kds_order_id = "kds-b".into();
-    apply_placed(&db, &placed_for("kds-b", vec![moved]));
+    assert!(
+        !apply_placed(&db, &placed_for("kds-b", vec![moved])),
+        "an unreadable resident owner reports that nothing landed"
+    );
     let store = kasirmu_core::db::Store::new(&db);
     assert!(
         store.get_kds_order("kds-b").unwrap().is_none(),
@@ -1109,4 +1123,28 @@ fn line_stamps_are_stored_in_the_canonical_spelling() {
         Some("2026-12-28T10:05:00.000Z")
     );
     assert_eq!(stored[0].ready_at, None);
+}
+
+#[test]
+fn discovered_snapshot_of_only_a_residency_refused_carrier_lands_nothing() {
+    // The announce mirror of the residency refusal: a snapshot whose
+    // only ticket carries a line resident on another ticket is
+    // plausible ticket-by-ticket (clean identities, believable
+    // stamps), so the plausibility gate alone announced a board
+    // change that never landed. The landed count is the verdict the
+    // announcement now also requires: zero here.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    let landed = apply_discovered_queue(
+        &db,
+        &[queue_ticket(
+            "kds-b", "sale-b", "3x Steak", 3, "line-a", 3, "fryer",
+        )],
+    );
+    assert_eq!(landed, 0, "the only ticket was residency-refused");
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(
+        store.get_kds_order("kds-b").unwrap().is_none(),
+        "the carrier of a board-resident line id is refused"
+    );
 }

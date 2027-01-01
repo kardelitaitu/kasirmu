@@ -7,7 +7,8 @@
 //!
 //! The rule mirrors the CRDT, table-lease, and table-status arms: only a
 //! snapshot this store actually applied (or, for the KDS queue, at least
-//! plausibly attempted to ingest) is announced. The discovery arm used to
+//! plausibly attempted to ingest and landed a ticket from) is
+//! announced. The discovery arm used to
 //! emit unconditionally whenever a snapshot field was present, so a failed
 //! table apply, a table snapshot that applied zero rows (empty, or every
 //! row stale/unstamped), an empty KDS queue, and a queue snapshot whose
@@ -24,16 +25,14 @@
 
 /// What happened to one discovered KDS queue snapshot.
 ///
-/// `apply_discovered_queue` reports no count: per-ticket refusals are
-/// judged and logged inside `kds_ticket`, and ingest itself refuses a
-/// ticket whole when an identity it exact-matches is blank, padded, or
-/// control-bearing. So the strongest verdict available here is
-/// plausibility, judged ticket by ticket against those same refusals:
-/// a snapshot with at least one ticket that could land announces, and
-/// one whose tickets would all be refused announces nothing. A ticket
-/// refused only for a board-resident line or a store failure still
-/// announces one refetch, which reloads DB truth and is wasteful
-/// rather than wrong; tightening that needs a verdict out of ingest.
+/// Plausibility is judged ticket by ticket here, mirroring the
+/// refusals `apply_discovered_queue` and ingest apply, and then the
+/// landed count out of `apply_discovered_queue` is folded in
+/// (`with_landed_count`): a snapshot with at least one ticket that
+/// could land and did announces, and one whose tickets were all
+/// refused -- implausible, duplicated, carrying a line resident on
+/// another ticket, or lost to a store failure at ingest -- landed
+/// nothing and announces nothing.
 pub(crate) enum DiscoveredQueueOutcome {
     /// A non-empty snapshot was handed to ingest.
     Attempted,
@@ -56,7 +55,9 @@ impl DiscoveredQueueOutcome {
     /// impossible quantities/statuses/positions and unbelievable
     /// header or line stamps, and ingest refuses
     /// blank, padded, or control-bearing order, sale, store, target,
-    /// station, line, and sku identities whole. One ticket that could
+    /// station, line, and sku identities whole; interior whitespace
+    /// is part of the spelling ingest stores, so it refuses none of
+    /// them. One ticket that could
     /// land makes the snapshot attempted; none makes it all-refused.
     /// Absent store/target and no stations stay legitimate, as ingest
     /// treats them, and a header-only legacy ticket stays plausible.
@@ -101,8 +102,10 @@ impl DiscoveredQueueOutcome {
         let any_could_land = tickets.iter().any(|ticket| {
             !refused.contains(ticket.order.id.as_str())
                 && crate::kds_ticket::discovered_ticket_plausible(&ticket.order, &ticket.line_items)
-                && foundation::identity::classify_identity(&ticket.order.id).is_ok()
-                && foundation::identity::classify_identity(&ticket.order.sale_id).is_ok()
+                && foundation::identity::validate_identity_exact("kds_order_id", &ticket.order.id)
+                    .is_ok()
+                && foundation::identity::validate_identity_exact("sale_id", &ticket.order.sale_id)
+                    .is_ok()
                 && foundation::identity::validate_optional_identity_exact(
                     "store_id",
                     ticket.order.store_id.as_deref(),
@@ -126,6 +129,19 @@ impl DiscoveredQueueOutcome {
             DiscoveredQueueOutcome::Attempted
         } else {
             DiscoveredQueueOutcome::AllRefused
+        }
+    }
+
+    /// Fold in the landed count out of `apply_discovered_queue`: an
+    /// attempted snapshot that landed no ticket (every ticket
+    /// refused for a board-resident line, or a store failure at
+    /// ingest) changed nothing, so the attempt alone must not
+    /// announce it. The empty and no-state verdicts stand either
+    /// way; they land nothing by construction.
+    pub(crate) fn with_landed_count(self, landed: usize) -> Self {
+        match (self, landed) {
+            (DiscoveredQueueOutcome::Attempted, 0) => DiscoveredQueueOutcome::AllRefused,
+            (outcome, _) => outcome,
         }
     }
 

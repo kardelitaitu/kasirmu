@@ -87,3 +87,28 @@ fn a_garbled_stamp_may_not_apply_or_announce() {
         );
     }
 }
+
+/// A present-but-blank/padded/control `active_sale_id` must refuse
+/// the whole transition: core stores the link verbatim (it judges
+/// only status and freshness), so such a frame wedged the floor-plan
+/// row to a sale no terminal holds -- occupied, yet unopenable --
+/// and announced it. The uplink producer already refuses to publish
+/// that shape (`table_status_uplink`), so no legitimate frame
+/// carries it. An absent link (free table) and a canonical one
+/// still apply, and the stamp gate rides along unchanged.
+#[test]
+fn a_garbled_active_sale_link_may_not_apply() {
+    let stamp = "2027-01-01T00:00:00.000Z";
+    for garbled in ["", "   ", " sale-1", "sale-1 ", "sale\u{7}1"] {
+        assert!(
+            !table_status_may_apply(Some(garbled), stamp),
+            "garbled active_sale_id {garbled:?} must be refused whole"
+        );
+    }
+    assert!(table_status_may_apply(None, stamp));
+    assert!(table_status_may_apply(Some("sale-1"), stamp));
+    assert!(
+        !table_status_may_apply(Some("sale-1"), "zzzz-not-a-stamp"),
+        "the stamp gate still refuses beside a clean sale link"
+    );
+}

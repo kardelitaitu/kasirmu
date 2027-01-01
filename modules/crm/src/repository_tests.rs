@@ -1435,3 +1435,125 @@ fn read_projection_is_a_create_door_fixed_point() {
     assert_eq!(round_tripped.created_at, projected.created_at);
     assert_eq!(round_tripped.updated_at, projected.updated_at);
 }
+
+/// A stored balance that is not an integer (SQLite type affinity lets a
+/// REAL or TEXT value sit in an INTEGER column) is stored garbage in a
+/// money field: it must refuse by field name like every other stored
+/// garbage field, never truncate to a plausible balance and never
+/// surface as a transient database error a caller would retry.
+#[test]
+fn get_customer_refuses_stored_non_integer_balances() {
+    let conn = fresh();
+    for (id, loyalty, spent) in [
+        ("cust-real-points", "12.9", "100"),
+        ("cust-text-points", "'lots'", "100"),
+        ("cust-real-spent", "10", "999.99"),
+        ("cust-text-spent", "10", "'lots'"),
+    ] {
+        conn.execute(
+            &format!(
+                "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+                 VALUES (?1, 'Stored', {loyalty}, {spent}, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')"
+            ),
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for (id, field) in [
+        ("cust-real-points", "loyalty_points"),
+        ("cust-text-points", "loyalty_points"),
+        ("cust-real-spent", "total_spent_minor"),
+        ("cust-text-spent", "total_spent_minor"),
+    ] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+    }
+}
+
+/// The same type garbage in a stored TEXT field refuses by field name
+/// instead of surfacing as a transient database error, while a
+/// non-text stored contact projects absent under the same contract as
+/// invalid contact text.
+#[test]
+fn get_customer_refuses_stored_non_text_fields_and_drops_non_text_contact() {
+    let conn = fresh();
+    for (id, name, email, phone, currency, notes, created) in [
+        (
+            "cust-blob-name",
+            "X'00FF'",
+            "NULL",
+            "NULL",
+            "'IDR'",
+            "''",
+            "'2025-01-01T00:00:00.000Z'",
+        ),
+        (
+            "cust-blob-currency",
+            "'Stored'",
+            "NULL",
+            "NULL",
+            "X'00FF'",
+            "''",
+            "'2025-01-01T00:00:00.000Z'",
+        ),
+        (
+            "cust-blob-notes",
+            "'Stored'",
+            "NULL",
+            "NULL",
+            "'IDR'",
+            "X'00FF'",
+            "'2025-01-01T00:00:00.000Z'",
+        ),
+        (
+            "cust-blob-created",
+            "'Stored'",
+            "NULL",
+            "NULL",
+            "'IDR'",
+            "''",
+            "X'00FF'",
+        ),
+        (
+            "cust-blob-contact",
+            "'Stored'",
+            "X'00FF'",
+            "X'00FF'",
+            "'IDR'",
+            "''",
+            "'2025-01-01T00:00:00.000Z'",
+        ),
+    ] {
+        conn.execute(
+            &format!(
+                "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+                 VALUES (?1, {name}, {email}, {phone}, 10, 100, {currency}, {notes}, {created}, '2025-01-01T00:00:00.000Z')"
+            ),
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for (id, field) in [
+        ("cust-blob-name", "name"),
+        ("cust-blob-currency", "currency"),
+        ("cust-blob-notes", "notes"),
+        ("cust-blob-created", "created_at"),
+    ] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+    }
+    let contact = repo.get_customer("cust-blob-contact").unwrap().unwrap();
+    assert!(contact.email.is_none());
+    assert!(contact.phone.is_none());
+    assert_eq!(contact.loyalty_points, 10);
+}

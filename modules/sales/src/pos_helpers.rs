@@ -201,9 +201,9 @@ impl PaymentKind {
 
     /// The `sales.payment_method` stamp for one checkout submission
     /// (ADR-73 D1): the [`Self::SPLIT_MARKER`] whenever the caller supplied
-    /// a non-empty `payment_splits`, the header rail (lowercased, as every
-    /// door already stored it) otherwise. ONE definition for all four
-    /// checkout doors — bridge and tablet, main and shortfall-retry —
+    /// a non-empty `payment_splits`, the header rail (trimmed and lowercased,
+    /// the canonical spelling every reader matches) otherwise. ONE
+    /// definition for all four checkout doors — bridge and tablet, main and shortfall-retry —
     /// because the tablet stamping the raw header while the bridge stamped
     /// the marker is the divergence ADR-73 exists to close. An explicit
     /// one-leg split still stamps the marker: the splits were supplied, so
@@ -215,7 +215,7 @@ impl PaymentKind {
         } else {
             Self::Single
         };
-        kind.wire_method(&header_method.to_ascii_lowercase())
+        kind.wire_method(&header_method.trim().to_ascii_lowercase())
     }
 }
 
@@ -255,6 +255,18 @@ pub fn stamp_attempt_split_keys(attempt_id: Option<&str>, splits: &mut [PaymentS
 /// into `settled`.
 pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
     for split in splits.iter_mut() {
+        // The method name is canonicalized with the state: every
+        // downstream reader matches it against the bare vocabulary
+        // (the deferred filter that raises the kasbon receivable,
+        // `effective_gateway_status`, the refund ceiling SQL),
+        // lowercasing but never trimming, so a padded wire method
+        // (" pay_later ") settled as an unconfirmed electronic tender
+        // and raised no receivable. Twin seats (ledger mapping, the
+        // gift-card filter, the split-marker check) already read the
+        // method trimmed and case-insensitively; this stamp is the one
+        // seat both checkout doors pass through before settlement, so
+        // the stored row and every later match see that spelling.
+        split.method = split.method.trim().to_ascii_lowercase();
         for field in [
             &mut split.gateway_status,
             &mut split.gateway_reference,

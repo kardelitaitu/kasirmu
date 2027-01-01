@@ -452,3 +452,96 @@ fn manifest_capabilities_grant_exactly_the_declared_context() {
 
     kernel.stop_all().expect("stop_all");
 }
+
+/// Replay/restart discipline through the kernel, with promotions
+/// registered before its sales dependency so dependency order, not
+/// registration order, drives the lifecycle. The single-cycle pins
+/// above cannot see this surface: a second `start_all` must refuse
+/// rather than re-run `on_start` (once the engine migrates here, a
+/// double start that re-registered discount handlers could apply a
+/// promotion twice to the same cart), a stray `load_all` while started
+/// must not demote the module, stop must be replayable, and a restart
+/// after stop must come back with exactly the manifest capability set
+/// -- no duplicated grants and no `write:sales` creep across the
+/// restart boundary, which would hand the discount module a write
+/// grant over the sales rows its discounts attach to.
+#[test]
+fn kernel_replay_and_restart_preserve_exact_grants() {
+    use foundation::contracts::ModuleContext as _;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(PromotionsModule::new()))
+        .expect("register promotions first");
+    kernel
+        .register(Box::new(StubModule("sales")))
+        .expect("register sales stub");
+    kernel
+        .declare_from_manifest(MODULE_ID, &manifest.capabilities)
+        .expect("shipped manifest capabilities must declare cleanly");
+
+    kernel.load_all().expect("first load_all");
+    kernel.load_all().expect("replayed load_all is idempotent");
+    kernel.start_all().expect("first start_all");
+    assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get(MODULE_ID),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+    assert_eq!(
+        kernel.all_statuses().get("sales"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+
+    kernel
+        .load_all()
+        .expect("load_all while started is a no-op");
+    assert!(kernel.is_started(), "stray load must not demote");
+    assert_eq!(
+        kernel.all_statuses().get(MODULE_ID),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+
+    match kernel.start_all() {
+        Err(KernelError::Internal(_)) => {}
+        other => panic!("expected Internal refusal on double start, got {other:?}"),
+    }
+
+    kernel.stop_all().expect("first stop_all");
+    assert!(!kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get(MODULE_ID),
+        Some(&platform_kernel::ModuleStatus::Stopped)
+    );
+    kernel.stop_all().expect("replayed stop_all is tolerated");
+
+    kernel.start_all().expect("restart after stop");
+    assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get(MODULE_ID),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+
+    let ctx = kernel.context_for(MODULE_ID);
+    assert_eq!(
+        ctx.granted_capabilities(),
+        ["read:promotions", "read:sales", "write:promotions"],
+        "restart must preserve exactly the manifest capability set"
+    );
+    assert!(
+        !ctx.has_capability("write:sales"),
+        "restart must not widen promotions to a write grant over sales"
+    );
+    assert!(
+        kernel
+            .context_for("sales")
+            .granted_capabilities()
+            .is_empty(),
+        "promotions grant must not bleed into the sales context on restart"
+    );
+
+    kernel.stop_all().expect("stop after restart");
+}

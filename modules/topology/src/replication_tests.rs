@@ -2205,3 +2205,77 @@ fn empty_trusted_key_material_never_verifies() {
         verify_remote_topology_revision(&genuine, &test_config("branch-main", "tenant-1")).is_ok()
     );
 }
+
+// Revision numbers are minted from 1: 0 is the "nothing applied"
+// watermark sentinel and a negative number is one no producer mints.
+// Yet revision 0 fell into the duplicate shortcut on a fresh
+// terminal (0 <= watermark 0) and reported SkippedDuplicate success
+// with no signature check at all, and a validly signed revision-0
+// envelope passed verify_remote_topology_revision whole -- a
+// wrong-success on the replication trust boundary that a transport
+// or producer bug can mint, and that the replication report counts
+// as a healthy skip. Negative revisions refused only as a
+// misleading ConcurrencyGap via the `as u64` wrap. Both doors must
+// refuse revision < 1 whole as InvalidTopology, before idempotence.
+#[test]
+fn revision_below_one_refuses_at_apply_and_verify_doors() {
+    let config = test_config("branch-main", "tenant-1");
+
+    for bad_revision in [0, -3] {
+        // Signed correctly, so only the revision number is wrong.
+        let signed = create_signed_remote_revision(
+            "branch-main",
+            "tenant-1",
+            "org-hq",
+            bad_revision,
+            None,
+            TEST_KEY_ID,
+            TEST_KEY,
+        );
+        match verify_remote_topology_revision(&signed, &config) {
+            Err(TopologyReplicationError::InvalidTopology { revision, .. }) => {
+                assert_eq!(revision, bad_revision)
+            }
+            other => panic!(
+                "verify must refuse revision {bad_revision} as InvalidTopology, got {other:?}"
+            ),
+        }
+
+        // Even unsigned, apply must refuse -- never a duplicate skip.
+        let mut unsigned = signed.clone();
+        unsigned.key_id = None;
+        unsigned.signature = None;
+        unsigned.pinned = true;
+        let mut conn = fresh_conn();
+        match apply_single_replicated_revision(&mut conn, &unsigned, &config) {
+            Err(TopologyReplicationError::InvalidTopology { revision, .. }) => {
+                assert_eq!(revision, bad_revision)
+            }
+            other => panic!(
+                "apply must refuse revision {bad_revision} as InvalidTopology, got {other:?}"
+            ),
+        }
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "refused revision {bad_revision} must not move the watermark"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "refused revision {bad_revision} wrote a row");
+    }
+
+    // Positive control: revision 1, the first mintable number, still
+    // verifies, so the refusals above are about the number itself.
+    let genuine = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(verify_remote_topology_revision(&genuine, &config).is_ok());
+}

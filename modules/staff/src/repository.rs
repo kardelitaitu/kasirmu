@@ -43,11 +43,15 @@ impl<'a> StaffRepository<'a> {
         }
     }
 
-    /// Retrieve a user by ID.
+    /// Retrieve a live user by ID. A trashed row reads as absent:
+    /// this facade has no trash surface, and the projection carries
+    /// `pin_hash`, so a soft-deleted account must not present as an
+    /// ordinary live row (the core raw twin stays unfiltered for
+    /// the policy/trash doors that must see trashed rows).
     pub fn get_user(&self, id: &str) -> Result<Option<User>, StaffError> {
         let rows = self.ns.own().query(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
-             FROM users WHERE id = ?1",
+             FROM users WHERE id = ?1 AND deleted_at IS NULL",
             rusqlite::params![id],
             |row| {
                 let is_active: i64 = row.get(5)?;
@@ -80,11 +84,13 @@ impl<'a> StaffRepository<'a> {
         }
     }
 
-    /// Retrieve a role by ID.
+    /// Retrieve a live role by ID; a trashed role reads as absent,
+    /// as on [`Self::get_user`] — its grants revive only through
+    /// the restore door, never through a plain lookup.
     pub fn get_role(&self, id: &str) -> Result<Option<Role>, StaffError> {
         let rows = self.ns.own().query(
             "SELECT id, name, description, permissions, created_at, updated_at
-             FROM roles WHERE id = ?1",
+             FROM roles WHERE id = ?1 AND deleted_at IS NULL",
             rusqlite::params![id],
             |row| {
                 Ok(Role {

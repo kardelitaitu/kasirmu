@@ -87,6 +87,48 @@ fn canonical_stamp(
     }
 }
 
+/// Read one stored TEXT column, refusing a non-text stored value by
+/// field name. SQLite type affinity lets a BLOB sit in a TEXT column;
+/// projecting it through `row.get::<String>` surfaces a transient
+/// database error a caller would retry, while every other stored
+/// garbage value in these fields refuses as validation naming the
+/// field. Type garbage is the same stored corruption, so it gets the
+/// same classification.
+fn stored_text(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    field: &'static str,
+) -> Result<String, CrmError> {
+    match row.get::<_, rusqlite::types::Value>(index)? {
+        rusqlite::types::Value::Text(text) => Ok(text),
+        _ => Err(CrmError::validation(
+            field,
+            format!("stored customer {field} is not text"),
+        )),
+    }
+}
+
+/// Read one stored balance column, refusing a non-integer stored value
+/// by field name. Type affinity lets a REAL or TEXT value sit in an
+/// INTEGER column; that is stored garbage in a money field, so it
+/// refuses as validation like the create door refuses a negative
+/// balance, never as a transient database error. A stored negative
+/// integer still floors at zero, the projection every read door gives.
+fn stored_balance(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    field: &'static str,
+    customer_id: &str,
+) -> Result<i64, CrmError> {
+    match row.get::<_, rusqlite::types::Value>(index)? {
+        rusqlite::types::Value::Integer(value) => Ok(value.max(0)),
+        _ => Err(CrmError::validation(
+            field,
+            format!("customer {customer_id} carries a non-integer stored {field}"),
+        )),
+    }
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -112,11 +154,18 @@ impl<'a> CrmRepository<'a> {
              FROM customers WHERE id = ?1 AND erased_at IS NULL",
             rusqlite::params![id],
             |row| -> Result<Customer, CrmError> {
-                let email_str: Option<String> = row.get(2)?;
-                let email = email_str.and_then(|e| Email::new(e).ok());
-
-                let phone_str: Option<String> = row.get(3)?;
-                let phone = phone_str.and_then(|p| Phone::new(p).ok());
+                // A non-text stored contact (a BLOB in a TEXT column)
+                // is unparseable contact data, so it projects absent
+                // under the same contract as invalid text rather than
+                // failing the whole record as a database error.
+                let email = match row.get::<_, rusqlite::types::Value>(2)? {
+                    rusqlite::types::Value::Text(e) => Email::new(e).ok(),
+                    _ => None,
+                };
+                let phone = match row.get::<_, rusqlite::types::Value>(3)? {
+                    rusqlite::types::Value::Text(p) => Phone::new(p).ok(),
+                    _ => None,
+                };
 
                 // `currency` labels `total_spent_minor`, so a stored code
                 // that does not parse must not project verbatim beside
@@ -125,7 +174,7 @@ impl<'a> CrmRepository<'a> {
                 // classification the create door gives the same value;
                 // an unambiguous legacy spelling (lowercase, padded)
                 // canonicalises exactly as create canonicalises it.
-                let customer_id: String = row.get(0)?;
+                let customer_id = stored_text(row, 0, "id")?;
                 // The id is the identity the balances below attach to,
                 // so a stored blank, padded, or control-bearing id
                 // must not resolve: the create door refuses the same
@@ -147,7 +196,7 @@ impl<'a> CrmRepository<'a> {
                 // stores it, rather than reading as a second identity
                 // beside the trimmed one, and the cap counts the
                 // trimmed characters create counts.
-                let stored_name: String = row.get(1)?;
+                let stored_name = stored_text(row, 1, "name")?;
                 let name = stored_name.trim();
                 if name.is_empty() {
                     return Err(CrmError::validation(
@@ -165,7 +214,7 @@ impl<'a> CrmRepository<'a> {
                     ));
                 }
                 let name = name.to_owned();
-                let stored_currency: String = row.get(6)?;
+                let stored_currency = stored_text(row, 6, "currency")?;
                 let currency = match stored_currency.trim().parse::<foundation::Currency>() {
                     Ok(parsed) => parsed.to_string(),
                     Err(_) => {
@@ -187,8 +236,8 @@ impl<'a> CrmRepository<'a> {
                 // through the same canonicaliser create uses; an
                 // unambiguous offset or non-millisecond spelling
                 // canonicalises exactly as create canonicalises it.
-                let stored_created: String = row.get(8)?;
-                let stored_updated: String = row.get(9)?;
+                let stored_created = stored_text(row, 8, "created_at")?;
+                let stored_updated = stored_text(row, 9, "updated_at")?;
                 let (created_at, created) =
                     match canonical_stamp("created_at", &stored_created, &customer_id)? {
                         Some(stamp) => stamp,
@@ -222,15 +271,19 @@ impl<'a> CrmRepository<'a> {
                     ));
                 }
 
+                let loyalty_points = stored_balance(row, 4, "loyalty_points", &customer_id)?;
+                let total_spent_minor =
+                    stored_balance(row, 5, "total_spent_minor", &customer_id)?;
+                let notes = stored_text(row, 7, "notes")?;
                 Ok(Customer {
                     id: customer_id,
                     name,
                     email,
                     phone,
-                    loyalty_points: row.get::<_, i64>(4)?.max(0),
-                    total_spent_minor: row.get::<_, i64>(5)?.max(0),
+                    loyalty_points,
+                    total_spent_minor,
                     currency,
-                    notes: row.get(7)?,
+                    notes,
                     created_at,
                     updated_at,
                 })

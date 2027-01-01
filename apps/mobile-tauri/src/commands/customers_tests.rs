@@ -195,6 +195,98 @@ async fn scoped_customer_write_command_targets_only_the_session_store() {
     );
 }
 
+#[tokio::test]
+async fn scoped_customer_update_returns_the_updated_customer() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_owner_user(&conn);
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        StoreDatabaseManager::new(temp_dir.path().to_path_buf(), kasirmu_core::migrations::ALL);
+    state.session_store.write().unwrap().insert(
+        "store-a-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let created = create_customer_scoped("store-a-token".into(), create_args("Alice"), app.state())
+        .await
+        .unwrap();
+    let updated = update_customer_scoped(
+        "store-a-token".into(),
+        update_args(&created.id, "Alice Updated"),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.id, created.id);
+    assert_eq!(updated.name, "Alice Updated");
+}
+
+#[tokio::test]
+async fn customer_delete_survives_audit_write_failure() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_owner_user(&conn);
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        StoreDatabaseManager::new(temp_dir.path().to_path_buf(), kasirmu_core::migrations::ALL);
+    state.session_store.write().unwrap().insert(
+        "store-a-token".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let store_a = app
+        .state::<AppState>()
+        .db_manager
+        .open_store("store-a")
+        .unwrap();
+    {
+        let db = store_a.lock().unwrap();
+        seed_customer_in_store(&db, "cust-1", "Alice");
+        db.execute_batch(
+            "CREATE TRIGGER block_customer_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'blocked audit'); END;",
+        )
+        .unwrap();
+    }
+
+    delete_customer_scoped("store-a-token".into(), "cust-1".into(), app.state())
+        .await
+        .unwrap();
+    let customers = list_customers_scoped("store-a-token".into(), app.state())
+        .await
+        .unwrap();
+    assert!(
+        customers.is_empty(),
+        "the deletion stands when audit logging fails"
+    );
+}
+
 // ── Name validation (shared by create + update) ─────────────────
 
 #[test]

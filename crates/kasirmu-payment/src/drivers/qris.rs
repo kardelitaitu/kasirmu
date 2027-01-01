@@ -797,28 +797,36 @@ impl QrisPaymentProcessor {
         Ok(tx)
     }
 
-    /// Resolve a `sale` that Midtrans refused as a duplicate order id.
+    /// Resolve a charge Midtrans refused as a duplicate order id.
     ///
-    /// `sale_is_keyed` invites `ResilientProcessor` to retry this sale, and
-    /// the retry of a charge that landed (reply lost) is exactly the 406
-    /// duplicate `authorize` already resolves. `sale` did not: it reported
-    /// a terminal failure, so the caller recorded nothing while a live —
-    /// possibly already paid — QR existed at the gateway and its settlement
-    /// webhook would arrive unattributable.
+    /// `sale_is_keyed` invites `ResilientProcessor` to retry a sale, and
+    /// a keyed `authorize` retry is likewise safe to repeat; either
+    /// retry of a charge that landed (reply lost) is exactly this 406
+    /// duplicate. Reporting it as a terminal failure records nothing
+    /// while a live — possibly already paid — QR exists at the gateway
+    /// and its settlement webhook would arrive unattributable.
     ///
-    /// One status query (not `capture`'s 60 s poll: `sale`'s contract is to
-    /// return as soon as the QR exists). Pending resolves to the same
-    /// `Issued`/`SCAN_QR|<order_id>` shape a fresh charge returns, minus
+    /// One status query (not `capture`'s 60 s poll: both contracts
+    /// return as soon as the QR exists, and `pending` — the customer
+    /// has not scanned yet — is the normal landed state, not a reason
+    /// to poll until the duplicate stands). Pending resolves `Issued`
+    /// in the caller's own message shape (`sale_shape`: the sale arm's
+    /// `SCAN_QR|<order_id>`, otherwise authorize's bare status), minus
     /// the QR string the duplicate response does not carry; settled
-    /// resolves `Confirmed`. Anything that does not prove this landed
-    /// transaction IS this sale — different order id, amount or currency,
-    /// an unrecognised status, a failed status query — keeps the original
-    /// duplicate as the honest answer.
-    async fn resolve_duplicate_sale(
+    /// resolves `Confirmed` under the handle each arm already returns
+    /// (order id for sale, transaction id for authorize — a settled
+    /// authorize body naming no transaction id keeps the duplicate,
+    /// as capture refuses that shape). A landed terminal state reports
+    /// its own Declined/Expired. Anything that does not prove this
+    /// landed transaction IS this charge — different order id, amount
+    /// or currency, an unrecognised status, a failed status query —
+    /// keeps the original duplicate as the honest answer.
+    async fn resolve_duplicate_charge(
         &self,
         request: &PaymentRequest,
         order_id: &str,
         duplicate: PaymentError,
+        sale_shape: bool,
     ) -> Result<PaymentResult, PaymentError> {
         let tx = match self.fetch_status(order_id).await {
             Ok(tx) => tx,
@@ -848,16 +856,29 @@ impl QrisPaymentProcessor {
                 transaction_id: Some(order_id.to_string()),
                 auth_code: None,
                 amount_charged: amount,
-                message: Some(format!("SCAN_QR|{order_id}")),
+                message: Some(if sale_shape {
+                    format!("SCAN_QR|{order_id}")
+                } else {
+                    tx.transaction_status.clone()
+                }),
             }),
-            "settlement" | "capture" => Ok(PaymentResult {
-                success: true,
-                phase: PaymentPhase::Confirmed,
-                transaction_id: Some(order_id.to_string()),
-                auth_code: None,
-                amount_charged: amount,
-                message: Some(tx.transaction_status.clone()),
-            }),
+            "settlement" | "capture" => {
+                if !sale_shape && tx.transaction_id.trim().is_empty() {
+                    return Err(duplicate);
+                }
+                Ok(PaymentResult {
+                    success: true,
+                    phase: PaymentPhase::Confirmed,
+                    transaction_id: Some(if sale_shape {
+                        order_id.to_string()
+                    } else {
+                        tx.transaction_id.clone()
+                    }),
+                    auth_code: None,
+                    amount_charged: amount,
+                    message: Some(tx.transaction_status.clone()),
+                })
+            }
             "deny" | "cancel" | "failure" => {
                 Err(PaymentError::Declined(if tx.status_message.is_empty() {
                     format!("QRIS payment {}", tx.transaction_status)
@@ -959,29 +980,19 @@ impl PaymentProcessor for QrisPaymentProcessor {
         let charge = match self.charge_qris(request, &order_id).await {
             Ok(charge) => charge,
             Err(duplicate @ PaymentError::Duplicate(_)) => {
-                // The same order id already landed at the gateway — a retried
-                // charge after a timeout. Reporting a failure here is useless to
-                // the caller: the money may well have moved. Resolve the landed
-                // transaction and return its real state; if the resolve fails too,
-                // the original duplicate is the honest answer.
-                return match self.capture(&order_id).await {
-                    // The landed transaction must be THIS authorize:
-                    // same order id with a different amount (key
-                    // reuse / sanitisation collision) resolved as
-                    // Confirmed success booking the landed amount,
-                    // while sale()'s duplicate arm already refuses
-                    // that shape. Currency is IDR on both sides
-                    // (charge_qris refuses non-IDR before posting),
-                    // but check it anyway so the cross-check is
-                    // complete if that guard ever moves.
-                    Ok(resolved)
-                        if resolved.amount_charged.minor_units == request.amount.minor_units
-                            && resolved.amount_charged.currency == request.amount.currency =>
-                    {
-                        Ok(resolved)
-                    }
-                    Ok(_) | Err(_) => Err(duplicate),
-                };
+                // The same order id already landed at the gateway — a
+                // retried charge after a timeout. Resolve the landed
+                // transaction in one status query, as the sale arm
+                // does: resolving through capture()'s settlement poll
+                // made the normal landed state (`pending`, customer
+                // not yet scanned) poll the full budget and then
+                // surface as a terminal Duplicate while a live QR
+                // existed, and masked a landed deny/expire the same
+                // way. Amount/currency/linkage are cross-checked in
+                // the resolver; unproven, the duplicate stands.
+                return self
+                    .resolve_duplicate_charge(request, &order_id, duplicate, false)
+                    .await;
             }
             Err(other) => return Err(other),
         };
@@ -1086,7 +1097,7 @@ impl PaymentProcessor for QrisPaymentProcessor {
             Ok(charge) => charge,
             Err(duplicate @ PaymentError::Duplicate(_)) => {
                 return self
-                    .resolve_duplicate_sale(request, &order_id, duplicate)
+                    .resolve_duplicate_charge(request, &order_id, duplicate, true)
                     .await;
             }
             Err(other) => return Err(other),

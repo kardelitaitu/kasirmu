@@ -129,11 +129,29 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet discovery announces nothing for a queue snapshot ingest refuses whole**: a discovered KDS snapshot whose every ticket would be refused (garbled carried identities, a duplicated ticket or shared line id, impossible quantities, unbelievable header or line stamps) no longer announces a board change that never landed; one ticket that could land still announces, and ingest runs either way.
 
+- **Desktop pairing refuses a claimed poll whose terminal was never issued**: `{issued:false, reason}`, a missing half, or a blank half now refuses as an internal error with nothing stored (reason never echoed), matching the tablet, instead of reporting success for a pairing whose credential was never stored.
+
+- **Desktop claimed pairing answers the tenant trimmed as recorded**: a padded wire tenant id no longer reaches the wizard/provisioning verbatim.
+
+- **Tablet KDS announces only tickets that landed**: a plausible placed ticket refused for a board-resident line or lost at ingest, and a discovered snapshot in which no ticket landed, announce no board change.
+
+- **Tablet fresher cached terminal identity wins the device-id resolve race**: a MultiTerminal-stamped cache is returned, not overwritten, by a concurrent `get_device_id` resolve.
+
 - **Tablet KDS uplink frames normalise carried identities**: ready/recall and line-bump frames publish padded ticket, sale, and line ids trimmed, and publish nothing when any carried identity is blank or control-carrying, instead of emitting a frame no peer could match.
 
 - **Tablet table-status uplink normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
 
 - **Desktop KDS frames normalise carried identities**: ready/recall, placed, and line-bumped frames publish padded ticket, sale, store, station, and line identities (line id, parent ticket, SKU) trimmed, and publish nothing when any carried identity is blank or control-carrying, or a placed line names another ticket — instead of emitting a frame no peer could match while the local transition answered Ok; a malformed station refuses the frame whole rather than widening a routed ticket to broadcast, and an absent store stays absent.
+
+- **Desktop KDS placed frames refuse shapes peers reject whole**: a placed ticket with no lines (a failed line read included), impossible or overflowing line quantities, a duplicated line id or position, a negative position, a non-positive display number, or an unbelievable line stamp publishes nothing (warn-logged, local creation still succeeds) instead of reporting success for a ticket no peer lands; believable line stamps publish canonicalised.
+
+- **Desktop KDS frames never broadcast on a failed station read**: ready/recall, placed, and line-bump frames publish nothing when the station routing read fails, instead of widening a routed ticket to every station; only a successful read returning no stations means broadcast.
+
+- **Android QRIS colon/dash-grouped amounts never auto-confirm**: `Rp 50:000` and the semicolon, en/em-dash, unicode-minus, middle-dot and bullet groupings (prefix and suffix form) refuse like the other separator-grouped figures instead of truncating to the first group; a labelled balance in that format stays set aside, and times/clause separators after a plain figure still parse. The Rust twin still spells only `-/_'`.
+
+- **Tablet KDS announces nothing for placed tickets construction refuses**: placed-event plausibility now runs the same construction apply runs, so impossible quantities, duplicated lines, a line past pending, a non-positive display number, and unbelievable header/line stamps announce no board change that never landed; ingest still runs either way.
+
+- **Tablet discovery announces landed snapshot tickets with interior-whitespace ids**: a snapshot ticket whose order or sale id carries interior whitespace — a spelling ingest stores verbatim — now announces like the other carried identities already did, instead of leaving a landed ticket off the kitchen board until a later refetch.
 
 - **Desktop table-status sync normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
 

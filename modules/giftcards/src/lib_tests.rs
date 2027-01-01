@@ -1895,3 +1895,73 @@ fn card_door_alone_admits_non_positive_amounts_so_amount_door_must_run_first() {
     attempt_redemption(&active, 5_000, Some("IDR"), &sale, 0)
         .expect("positive redemption within balance and due is admitted");
 }
+
+#[test]
+fn list_query_debug_unredacts_the_bearer_search_term_the_filter_redacts() {
+    // Hazard pin, bearer-credential Debug twin: since the PIN was
+    // removed the card number is the sole bearer credential for the
+    // balance, and `GiftCardFilter` hand-writes `Debug` to redact
+    // `search` for exactly that reason -- it is matched against
+    // `card_number`, so it can carry the full number verbatim. The
+    // list query assembled FROM that filter derives `Debug` instead:
+    // its bound params carry the same term as a LIKE pattern, so a
+    // stray `{:?}` on the query (or its params) in the list path
+    // prints a redeemable card number the filter rendering withheld.
+    // The SQL text itself is clean (the term is bound, never
+    // interpolated), so this is a rendering leak, not an injection.
+    // The durable fix belongs with the type definitions (a
+    // hand-written redacting `Debug` for the query/param types --
+    // the param enum loses which text was the search term, so text
+    // params must redact as a class -- or no `Debug` at all); when
+    // it lands, the `contains` assertions below must flip
+    // deliberately. The params assertions pin the functional
+    // contract a redaction fix must not break: binding still needs
+    // the exact pattern.
+    const BEARER: &str = "GC-BEARER-987654321";
+    let filter = GiftCardFilter {
+        search: Some(BEARER.into()),
+        status: Some("active".into()),
+        issued_to: None,
+        min_balance: Some(5_000),
+    };
+
+    // Control: the filter rendering withholds the term.
+    let filter_dbg = format!("{filter:?}");
+    assert!(
+        !filter_dbg.contains(BEARER),
+        "GiftCardFilter Debug must redact search: {filter_dbg}"
+    );
+    assert!(filter_dbg.contains("<redacted>"), "{filter_dbg}");
+
+    let query = models::gift_card_list_query(&filter);
+
+    // Functional contract: the search term is a bound LIKE pattern,
+    // in placeholder order, and never reaches the SQL text.
+    assert!(
+        !query.sql.contains(BEARER),
+        "search term must stay bound, not interpolated: {}",
+        query.sql
+    );
+    assert_eq!(
+        query.params,
+        vec![
+            models::GiftCardListParam::Text(format!("%{BEARER}%")),
+            models::GiftCardListParam::Text("active".into()),
+            models::GiftCardListParam::MinBalance(5_000),
+        ],
+        "params carry the exact pattern the caller binds"
+    );
+
+    // The hazard: both renderings of the assembled query print the
+    // bearer term the filter withheld.
+    let query_dbg = format!("{query:?}");
+    assert!(
+        query_dbg.contains(BEARER),
+        "hazard: GiftCardListQuery Debug currently prints the bearer          search term: {query_dbg}"
+    );
+    let params_dbg = format!("{:?}", query.params);
+    assert!(
+        params_dbg.contains(BEARER),
+        "hazard: list params Debug currently prints the bearer          search term: {params_dbg}"
+    );
+}

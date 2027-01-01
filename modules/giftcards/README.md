@@ -63,6 +63,8 @@ first. `GiftCardsModule` itself still only registers with the kernel,
 declares its dependency on `sales`, and logs its lifecycle transitions;
 no handlers yet.
 
+Known hazard, pinned not fixed: `GiftCardFilter`'s hand-written `Debug` redacts `search` (it can carry the full bearer card number), but the assembled `GiftCardListQuery` and its `GiftCardListParam`s derive `Debug`, so rendering the query or its params prints that same term as a bound LIKE pattern. The SQL text never contains it. Do not log the query/params until the query types gain a redacting `Debug` (or lose `Debug`); pinned by `list_query_debug_unredacts_the_bearer_search_term_the_filter_redacts`.
+
 ## Promotion Checklist
 
 - [x] Command bodies in `commands.rs` (2026-12-31, from `kasirmu-bridge`)

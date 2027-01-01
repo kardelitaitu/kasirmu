@@ -884,7 +884,7 @@ export default function WarehouseConsole() {
           stock movements it scopes.
 
           ⚠️ ONE THING THE MOUNT DOES NOT DO: record which location the shift belongs
-          to. ShiftBar keeps its OWN location picker (ShiftBar.tsx:221 reads
+          to. ShiftBar keeps its OWN location picker (ShiftBar.tsx:235 reads
           `locations.find(l => l.id === activeShift?.location_id)`), and this console
           passes no `onShiftChange`, so the console's `locationId` (:457, the one the
           stock views use) and the shift's location can differ. The console summarises

@@ -37,7 +37,7 @@ ticket tables and the pure 3-phase router stay in `kasirmu-core`.
 - `orders.rs` — ticket list/queue/get/lines and status/item/line writes,
   including the Expo recall decision and sale fan-out gating
 - `devices.rs` — KDS device registration, listing, status, deactivation, ack
-- `routing.rs` — device resolution for an order and routing-rule sets; `resolve_targets` returns device ids sorted, so resolving the same order twice yields the identical list (pinned by `resolve_targets_order_is_deterministic_sorted`)
+- `routing.rs` — device resolution for an order and routing-rule sets; `resolve_targets` returns device ids sorted, so resolving the same order twice yields the identical list (pinned by `resolve_targets_order_is_deterministic_sorted`). `save_rules` refuses a padded or control-bearing scope (`restaurant_pos_id`), `matcher_value`, or `target_station` as `KitchenError::Validation` naming the field, before any store write — those spellings match verbatim downstream and would save yet never match; interior whitespace stays legitimate, and blank spellings keep the store's `KitchenError::Core` refusal. Pinned by `padded_rule_identities_refuse_instead_of_silently_never_matching`
 
 Callers must gate: nothing here resolves a session or checks a permission.
 

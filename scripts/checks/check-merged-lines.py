@@ -28,11 +28,16 @@ WHAT IT CHECKS
 ==============
 
 TWO STATEMENTS ON ONE LINE, in `.ts`/`.tsx` under `ui/src`, reported when the first
-half ENDS a statement or a line comment and the second half BEGINS a declaration or a
-call. The two-sided shape is what separates a real merge from prose that quotes code,
-which is the only false-positive class observed: three JSDoc/doc-comment lines in
-`ui/src/__tests__` mention code after a comment marker and are NOT findings, so the
-comment arm additionally requires the line not to begin with a comment marker.
+half ENDS a statement and the second half BEGINS a declaration, a call, an
+assignment, or an update. The
+two-sided shape is what separates a real merge from prose that quotes code, which
+is the only false-positive class observed: three JSDoc/doc-comment lines in
+`ui/src/__tests__` mention code after a comment marker and are NOT findings, so a
+line beginning with a comment marker is skipped outright. There is deliberately
+no "comment then code" arm: in TypeScript `//` comments to end of line, so code
+after it is comment text, never a second statement. (A COMMENT_CODE regex for
+that shape sat here until 2027-01-01; it was anchored at a leading `//`, which
+the skip already discarded, so it could never fire and was removed.)
 
 Run over the whole repository at the time of writing it reports zero findings, so it
 starts green. That is a property worth stating: a gate that begins life red gets
@@ -44,12 +49,19 @@ after the semicolon, not only the declaration words the first incidents
 happened to merge: measured 2027-01-01, an export, switch, try, class,
 break, continue, do, async, type, interface, enum, import, yield, delete,
 void or new second half all graded clean while the const shape was caught,
-and the widened arm still reports zero findings over ui/src. A plain
-identifier-call or assignment second half is NOT graded yet, for a measured
-reason rather than an oversight: four such merged lines exist in ui/src
-today, so widening to that shape turns this gate red until those lines are
-split -- the split belongs with the UI files, and the widening should land
-with it, not before it.
+and the widened arm still reports zero findings over ui/src. The plain
+identifier-call or assignment second half (`foo();  bar()`, a member
+assignment after an `addEventListener(...);`) is graded too, as of
+2027-01-01: the census that day found exactly four such merged lines in
+ui/src and no false positives, and those four were split in the same slice
+that widened the arm, so the gate stayed green throughout. Two shapes are
+deliberately not graded, both measured: a single space after the semicolon
+is ordinary inline-handler style (228 lines in ui/src match
+`; <identifier>(`), and the semicolons inside a `for (...)` header are
+separators, not statement terminators. A trailing comment quoting code
+(`foo();  // then bar();  baz()`) is comment text, so the scan runs on the
+line with comments removed -- quote-aware, so a `//` inside a string
+literal does not hide a merge after it.
 
 WHY ONLY `.ts`/`.tsx`, measured rather than assumed (round 125). The generator that caused
 this wrote `.rs`, `.py` AND `.sh` as well, so the risk was NOT obviously TypeScript-only
@@ -96,11 +108,75 @@ STMT_DECL = re.compile(
     r"function|if|for|while|return|throw|await|export|import|class|switch|"
     r"try|do|break|continue|async|type|interface|enum|yield|delete|void|new)\b"
 )
-# a line comment whose text is then followed by real code on the SAME line
-COMMENT_CODE = re.compile(
-    r"^\s*//.*\S\s{2,}(?:const|let|var|useEffect|useState|useRef|useCallback|"
-    r"return|if|setTimeout|closeHistory)\b"
+
+# first half ends a statement, second half is a plain identifier/member call
+# or assignment -- the shape the keyword arm cannot see (`});  it(...)`,
+# `await renderReady();    expect(...)`, `...;      ref.current = () => {`).
+# The two-space gap is the merge signature: one space is inline-handler style.
+STMT_IDENT = re.compile(
+    r";\s{2,}[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*\s*(?:\?\.)?\s*"
+    r"(?:\(|=(?![=>])|\+=|-=|\*=|/=|%=|\+\+|--)"
 )
+
+
+def _code_only(line: str) -> str:
+    """The line with comments removed, quote-aware.
+
+    A trailing comment quoting a merged line (`foo();  // then bar();  baz()`)
+    is comment text, not a second statement, so `//` cuts the line and a
+    `/* ... */` span is dropped (code after it still counts). A `//` inside a
+    string literal is not a comment and must not hide a merge after it, so
+    quote state is tracked; an apostrophe in JSX text can hold that state
+    open to end of line, which only ever leaves comment text scannable --
+    the pre-existing behaviour, never a hidden merge.
+    """
+    out = []
+    i = 0
+    quote = None
+    while i < len(line):
+        c = line[i]
+        if quote is not None:
+            out.append(c)
+            if c == "\\" and i + 1 < len(line):
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in "'\"`":
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        if line.startswith("//", i):
+            break
+        if line.startswith("/*", i):
+            end = line.find("*/", i + 2)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _in_for_header(code: str, pos: int) -> bool:
+    """True when the semicolon at `pos` sits inside a `for (...)` header,
+    where semicolons separate clauses rather than end statements."""
+    for m in re.finditer(r"\bfor\s*(?:await\s*)?\(", code[:pos]):
+        depth = 0
+        for c in code[m.end() - 1:pos]:
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+        if depth > 0:
+            return True
+    return False
 
 
 def scan_source(src: str):
@@ -112,7 +188,13 @@ def scan_source(src: str):
             continue  # a pure doc line quoting code is not a merge
         if "<<<" in line or ">>>" in line:
             continue  # merge-conflict remnants are a different checker's job
-        if STMT_DECL.search(line) or COMMENT_CODE.search(line):
+        code = _code_only(line)
+        merged = any(
+            not _in_for_header(code, m.start())
+            for pat in (STMT_DECL, STMT_IDENT)
+            for m in pat.finditer(code)
+        )
+        if merged:
             out.append((i + 1, line.strip()[:96]))
     return out
 
@@ -182,6 +264,9 @@ def _self_test() -> int:
     add("a new merged after a semicolon IS found", [
         "  foo();  new Widget();",
     ], 1)
+    add("a comment quoting a merged line is NOT found", [
+        "// was: foo();  const x = 1;",
+    ], 0)
     add("a doc line quoting code is NOT found", [
         "//   :467  if (!sessionToken) { setLoyaltyAccount(null); return; }",
     ], 0)
@@ -193,6 +278,48 @@ def _self_test() -> int:
     ], 0)
     add("a merge conflict marker is NOT found", [
         "<<<<<<< HEAD  const a = 1;",
+    ], 0)
+    add("an identifier call merged after a semicolon IS found", [
+        "    await renderReady();    expect(captured).toEqual([",
+    ], 1)
+    add("an it() merged after a closing brace IS found", [
+        "  });  it('turning the tool off restores the marquee', () => {",
+    ], 1)
+    add("a member call merged after a semicolon IS found", [
+        "  foo();  bar.baz();",
+    ], 1)
+    add("a member assignment merged after a semicolon IS found", [
+        "    document.addEventListener('mouseup', handleUp);      cleanupRef.current = () => {",
+    ], 1)
+    add("an update merged after a semicolon IS found", [
+        "  foo();  count++;",
+    ], 1)
+    add("a single-space identifier call is NOT found", [
+        "  onClick={() => { setOpen(false); load(); }}",
+    ], 0)
+    add("a trailing comment quoting an identifier call is NOT found", [
+        "  foo();  // then bar();  baz();",
+    ], 0)
+    add("a block comment quoting an identifier call is NOT found", [
+        "  foo();  /* then bar();  baz() */",
+    ], 0)
+    add("a merge after a block comment IS found", [
+        "  /* note */ foo();  bar();",
+    ], 1)
+    add("a merge after a URL string IS found", [
+        '  const u = "https://example.test";  load();',
+    ], 1)
+    add("for-header separators are NOT found", [
+        "  for (let i = 0;  i < n;  i++) { tick(i); }",
+    ], 0)
+    add("for-header call clauses are NOT found", [
+        "  for (init();  check();  step()) { tick(); }",
+    ], 0)
+    add("a merge after a for header IS found", [
+        "  for (let i = 0; i < n; i++) tick(i);  done();",
+    ], 1)
+    add("a comparison second half is NOT found", [
+        "  foo();  x == y;",
     ], 0)
 
     bad = 0

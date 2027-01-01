@@ -2094,6 +2094,7 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
     // _G write refused.
     let env = lua.lua.create_table().unwrap();
     let mt = lua.lua.create_table().unwrap();
+    mt.set("__index", lua.lua.globals()).unwrap();
     let refuse = lua
         .lua
         .create_function(|_, _: (mlua::Value, mlua::Value, mlua::Value)| {
@@ -2111,6 +2112,7 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
     // carries a refusing metatable, while _G installs fine.
     let env = lua.lua.create_table().unwrap();
     let mt = lua.lua.create_table().unwrap();
+    mt.set("__index", lua.lua.globals()).unwrap();
     let mt_mt = lua.lua.create_table().unwrap();
     mt_mt.set("__newindex", refuse).unwrap();
     mt.set_metatable(Some(mt_mt)).unwrap();
@@ -2204,8 +2206,8 @@ fn oversized_line_data_refuses_instead_of_silently_dropping_the_discount() {
 fn load_str_in_env_without_an_index_chain_refuses_and_defines_nothing() {
     // The documented env contract is a table chaining __index to
     // the sandboxed globals. A bare env (no metatable at all) cannot
-    // even resolve the sandbox wrapper's pcall, so the load must
-    // refuse fail-closed: Err, no hook left in the env, and nothing
+    // resolve any library or global, so the load must refuse
+    // fail-closed: Err, no hook left in the env, and nothing
     // leaked into the shared globals behind the error.
     let lua = runtime();
     let env = lua.lua.create_table().unwrap();
@@ -2237,6 +2239,29 @@ fn load_str_in_env_without_an_index_chain_refuses_and_defines_nothing() {
             mlua::Value::Nil
         ),
         "env definitions must not leak into the shared globals"
+    );
+
+    // A metatable that carries no __index chain is the same
+    // refusal: the env still resolves no library or global.
+    let env = lua.lua.create_table().unwrap();
+    env.set_metatable(Some(lua.lua.create_table().unwrap()))
+        .unwrap();
+    let err = lua
+        .load_str_in_env(
+            "function validate_order(_, _, _) return { 'env only' } end",
+            &env,
+        )
+        .expect_err("an env metatable without __index must refuse the load");
+    assert!(
+        matches!(err, LuaError::Script(_)),
+        "unchained-env refusal must be a Script error, got: {err}"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>("validate_order").unwrap(),
+            mlua::Value::Nil
+        ),
+        "no hook may stay live in the unchained env behind the refusal"
     );
 }
 
@@ -5010,6 +5035,9 @@ fn script_errors_name_a_stable_chunk_not_the_host_source_path() {
         .expect_err("runtime error must refuse");
 
     let env = lua.inner().create_table().unwrap();
+    let env_mt = lua.inner().create_table().unwrap();
+    env_mt.set("__index", lua.inner().globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
     let env_err = lua
         .load_str_in_env("error(\"env boom\")", &env)
         .expect_err("env runtime error must refuse");
@@ -5066,6 +5094,101 @@ fn sandbox_removes_string_dump_and_math_randomseed() {
     assert!(
         result.is_ok(),
         "dump/randomseed must be nil while random stays: {result:?}"
+    );
+}
+
+/// A load that shadows the global `error` with a no-op and then
+/// raises must still fail, with its partial definitions rolled
+/// back. The load doors used to wrap plugin code in
+/// `pcall(function() ... end)` and re-raise with a bare `error(err)`
+/// lookup in the plugin's own environment AFTER the code ran, so
+/// `error = function() end` turned that re-raise into a no-op: the
+/// load reported success, the rollback never ran, and a hook
+/// defined before the failure stayed live behind a load the
+/// manager believed had succeeded. The same mask worked through
+/// the per-plugin env door, and a shadow left by an earlier
+/// successful load masked the next load's failure too.
+#[test]
+fn failed_load_cannot_be_masked_by_shadowing_error() {
+    // Shared-globals door.
+    let lua = runtime();
+    let result = lua.load_str(
+        "local raise = error \
+         function validate_order() return { 'masked' } end \
+         error = function() end \
+         raise('boom')",
+    );
+    assert!(
+        result.is_err(),
+        "a load that shadows error and raises must fail, got {result:?}"
+    );
+    assert!(
+        matches!(
+            lua.inner()
+                .globals()
+                .raw_get::<mlua::Value>("validate_order")
+                .unwrap(),
+            mlua::Value::Nil
+        ),
+        "the partial hook definition must be rolled back"
+    );
+    assert!(
+        matches!(
+            lua.inner()
+                .globals()
+                .raw_get::<mlua::Value>("error")
+                .unwrap(),
+            mlua::Value::Function(_)
+        ),
+        "the shadowed error global must be rolled back"
+    );
+
+    // Per-plugin env door (the one the plugin manager loads through).
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", lua.lua.globals()).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    let result = lua.load_str_in_env(
+        "local raise = error \
+         function validate_order() return { 'masked' } end \
+         error = function() end \
+         raise('boom')",
+        &env,
+    );
+    assert!(
+        result.is_err(),
+        "an env load that shadows error and raises must fail, got {result:?}"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>("validate_order").unwrap(),
+            mlua::Value::Nil
+        ),
+        "the partial env hook definition must be rolled back"
+    );
+
+    // A shadow left by an earlier SUCCESSFUL load must not mask
+    // the next load's failure either.
+    let lua = runtime();
+    lua.load_str("error = function() end").unwrap();
+    let result = lua.load_str(
+        "function validate_order() return { 'masked' } end \
+         assert(false, 'boom')",
+    );
+    assert!(
+        result.is_err(),
+        "a pre-existing error shadow must not mask a failed load, got {result:?}"
+    );
+    assert!(
+        matches!(
+            lua.inner()
+                .globals()
+                .raw_get::<mlua::Value>("validate_order")
+                .unwrap(),
+            mlua::Value::Nil
+        ),
+        "the partial hook definition must be rolled back"
     );
 }
 

@@ -31,6 +31,7 @@ namespace, and the manifest says what it is allowed to do.
 
 - A refused plugin root installs a degraded manager that fails checkout validation closed; it is not equivalent to an absent manager.
 - **The loaded set is aggregate-capped.** At most **128 plugins** (`loader::MAX_PLUGINS`) retaining at most **64 MiB of script bytes** in total (`loader::MAX_TOTAL_SCRIPT_BYTES`, on top of the 1 MiB per-script cap). Crossing either cap refuses the whole load as `PluginError::Manifest` — the excess plugin is never silently skipped, since that would disarm its rules while the rest of the set looks healthy; exactly-at-cap loads. Pinned by `plugin_count_over_cap_refuses_loudly`, `plugin_count_at_cap_still_loads`, `total_script_bytes_over_cap_refuses_at_cap_loads`.
+- **One canonical script file may be declared only once.** A duplicate `scripts` declaration — exact repeat or symlink alias of an already-declared file — refuses that plugin as `PluginError::Manifest` naming the script, before its bytes are read or executed; it is not silently deduplicated (a signed plugin's digest covers the declared list), since executing one chunk twice would register its `oz.on` handlers twice. Pinned by `duplicate_script_declaration_refuses_only_that_plugin` and `script_declared_via_symlink_alias_refuses_the_plugin`.
 
 - **A plugin cannot reach another plugin's or a core table.** `PluginDb` validates
   SQL through compiled regexes; the regex list is verified at CI time by

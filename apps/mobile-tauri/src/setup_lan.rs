@@ -15,7 +15,7 @@ use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::lan_table_lease::{
     TableLeaseAnnouncement, apply_table_lease_event, reconcile_discovered_leases,
 };
-use crate::lan_table_status::{TableStatusOutcome, table_status_stamp_may_apply};
+use crate::lan_table_status::{TableStatusOutcome, table_status_may_apply};
 use crate::state::AppState;
 use crate::{clear_lan_client_handle, install_lan_client_handle};
 use tauri::{Emitter, Manager};
@@ -282,17 +282,23 @@ async fn apply_table_event<R: tauri::Runtime>(
             // `tabs:changed` that forced a pointless reload
             // of the floor plan and the open bills. The
             // decision lives in `lan_table_status`.
-            // A garbled stamp refuses whole before the
-            // store: core's text-order fallback would
+            // A garbled stamp or sale link refuses
+            // whole before the store: core's text-order fallback would
             // apply it, store it as `updated_at`, and
             // wedge the floor plan against every later
-            // legitimate transition. The decision lives
+            // legitimate transition, and core stores
+            // the sale link verbatim, wedging the row
+            // to a sale no terminal holds. The
+            // decision lives
             // in `lan_table_status`.
-            let outcome = if !table_status_stamp_may_apply(&sc.occurred_at) {
+            let outcome = if !table_status_may_apply(
+                sc.table.active_sale_id.as_deref(),
+                &sc.occurred_at,
+            ) {
                 tracing::warn!(
                     table_id = %sc.table.id,
                     occurred_at = %sc.occurred_at,
-                    "refusing a replicated table status transition with a garbled stamp"
+                    "refusing a replicated table status transition with a garbled stamp or sale link"
                 );
                 TableStatusOutcome::NotApplied
             } else {
@@ -398,8 +404,7 @@ async fn apply_kds_event<R: tauri::Runtime>(
                         "refusing to announce an implausible replicated KDS ticket"
                     );
                 }
-                crate::kds_ticket::apply_placed(&db, placed);
-                outcome
+                outcome.with_landed(crate::kds_ticket::apply_placed(&db, placed))
             }
             kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
                 // The verdict, not the attempt: a
@@ -562,8 +567,9 @@ async fn apply_discovery_event<R: tauri::Runtime>(
             // snapshot ticket reaches ingest whole,
             // so impossible quantities would land
             // verbatim on the kitchen queue.
-            crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
+            let landed = crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
             DiscoveredQueueOutcome::from_snapshot_tickets(true, &queue.tickets)
+                .with_landed_count(landed)
         };
         if outcome.should_announce() {
             crate::ipc_specta::emit_kds_orders_changed(lan_app_handle);

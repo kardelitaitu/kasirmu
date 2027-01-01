@@ -325,3 +325,58 @@ fn resolve_targets_order_is_deterministic_sorted() {
         );
     }
 }
+
+#[test]
+fn padded_rule_identities_refuse_instead_of_silently_never_matching() {
+    // Rule fields are matched verbatim downstream: matcher_value
+    // against the line SKU / product category, target_station
+    // against device station_ids, restaurant_pos_id against the
+    // session scope. The store only refused blank spellings, so a
+    // padded paste (" BURGER", "grill ") saved successfully and
+    // then never matched anything — routing silently fell back to
+    // the zone default while the operator believed the rule live.
+    // Padded/control spellings must refuse by field and preserve
+    // the previous set; interior whitespace is part of a spelling
+    // and stays legitimate.
+    let (conn, _order_id, _grill, _bar) = routed_conn();
+    let rule = |value: &str, station: &str| KdsRoutingRuleInput {
+        priority: 1,
+        matcher: KdsRuleMatcher::Sku,
+        matcher_value: value.into(),
+        target_station: station.into(),
+        is_active: true,
+    };
+    let saved = save_rules(&conn, "pos-main", &[rule("BURGER", "grill")]).unwrap();
+
+    for (scope, rules, field) in [
+        ("pos-main", vec![rule(" BURGER", "grill")], "matcher_value"),
+        ("pos-main", vec![rule("BURGER", "grill ")], "target_station"),
+        (
+            " pos-main",
+            vec![rule("BURGER", "grill")],
+            "restaurant_pos_id",
+        ),
+    ] {
+        let err = save_rules(&conn, scope, &rules).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation { field: f, .. } if f == field
+            ),
+            "padded {field} must refuse by field: {err:?}"
+        );
+        assert_eq!(
+            list_rules(&conn, "pos-main").unwrap(),
+            saved,
+            "refused save preserves the previous rule set"
+        );
+    }
+    assert!(
+        list_rules(&conn, " pos-main").unwrap().is_empty(),
+        "padded scope stored nothing under its own spelling"
+    );
+
+    let corrected = save_rules(&conn, "pos-main", &[rule("ICE TEA", "grill")]).unwrap();
+    assert_eq!(corrected.len(), 1, "interior whitespace stays a spelling");
+    assert_eq!(corrected[0].matcher_value, "ICE TEA");
+}

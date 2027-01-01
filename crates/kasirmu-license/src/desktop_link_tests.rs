@@ -72,6 +72,47 @@ async fn consume_desktop_link_code_refuses_an_unverified_success() {
     }
 }
 
+/// A 200 naming no account is not a link: both producers answer
+/// success only with the tenant and address they proved, so a blank
+/// tenant or email on a success status is a contradictory body
+/// (server fault or a hijacked origin replaying a success shape).
+/// Returning it as Ok is worse than a wrong display string: the
+/// shells hand `tenant_id` to the credential store, where a blank
+/// tenant on an unbound install is not refused and records no
+/// binding, yet the issued terminal credential the body carries is
+/// still stored -- the device syncs under a credential no account
+/// was proven for, and no binding exists to judge the next link
+/// against. Internal, not a field validation: the code may already
+/// be spent server-side on either door.
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_consume_success_naming_no_account_is_refused_on_both_doors() {
+    for body in [
+        r#"{"tenantId":"","provider":"google","email":"owner@example.com","terminal":{"issued":true,"terminalId":"mach-1","deviceSecret":"ds-1"}}"#,
+        r#"{"tenantId":"t-1","provider":"google","email":"   "}"#,
+    ] {
+        let (origin, server) = one_shot_server("HTTP/1.1 200 OK", body.to_string());
+        let reply = consume_desktop_link(&origin, "key-abc", "mach-1", "code-1").await;
+        server.join().expect("server thread");
+        assert!(
+            matches!(reply, Err(LicenseError::Internal(_))),
+            "blank identity must refuse: {body} -> {reply:?}"
+        );
+    }
+    for body in [
+        r#"{"tenantId":"  ","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"mach-1","deviceSecret":"ds-1"}}"#,
+        r#"{"tenantId":"t-1","email":"","verified":true}"#,
+    ] {
+        let (origin, server) = one_shot_server("HTTP/1.1 200 OK", body.to_string());
+        let reply = consume_desktop_link_code(&origin, "key-abc", "mach-1", "654321").await;
+        server.join().expect("server thread");
+        assert!(
+            matches!(reply, Err(LicenseError::Internal(_))),
+            "blank identity must refuse: {body} -> {reply:?}"
+        );
+    }
+}
+
 #[cfg(feature = "sync-http")]
 #[tokio::test]
 async fn a_refused_address_or_a_rate_limit_maps_to_a_field_error() {
@@ -468,6 +509,31 @@ async fn login_web_password_posts_the_address_and_the_password() {
     );
     assert!(request.contains(r#""email":"owner@kasir.mu""#), "{request}");
     assert!(request.contains(r#""password":"s3cret-pw""#), "{request}");
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_sessionless_sign_in_success_is_refused_on_both_doors() {
+    // The wizard completes the account step on any Ok and never reads
+    // the token, so a 200 carrying an empty or blank token is a
+    // contradictory success: it would report sign-in complete with no
+    // session behind it. Internal, not a field error -- the code or
+    // password may already have been accepted server-side.
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"token":""}"#.to_string());
+    let reply = verify_web_login_code(&origin, "owner@kasir.mu", "123456").await;
+    server.join().expect("server thread");
+    assert!(
+        matches!(reply, Err(LicenseError::Internal(_))),
+        "empty token must refuse: {reply:?}"
+    );
+
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"token":"   "}"#.to_string());
+    let reply = login_web_password(&origin, "owner@kasir.mu", "s3cret-pw").await;
+    server.join().expect("server thread");
+    assert!(
+        matches!(reply, Err(LicenseError::Internal(_))),
+        "blank token must refuse: {reply:?}"
+    );
 }
 
 #[cfg(feature = "sync-http")]

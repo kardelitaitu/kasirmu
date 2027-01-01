@@ -159,7 +159,8 @@ export function useTopologyEditorBendDrag(deps: TopologyBendDragDeps): {
       }
     };
     document.addEventListener('mousemove', handleMove);
-    document.addEventListener('mouseup', handleUp);      bendDragCleanupRef.current = () => {
+    document.addEventListener('mouseup', handleUp);
+    bendDragCleanupRef.current = () => {
       document.removeEventListener('mousemove', handleMove);
       document.removeEventListener('mouseup', handleUp);
       bendDragCleanupRef.current = null;

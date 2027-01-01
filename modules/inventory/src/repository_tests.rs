@@ -972,3 +972,48 @@ fn get_product_refuses_a_blank_or_overlong_stored_name() {
         .expect("a 255-char name must still read back");
     assert_eq!(p.name.chars().count(), 255);
 }
+
+/// Stored-SKU twin of the stored-name refusal above: every
+/// producer door caps the SKU at 50 chars (core create, PG
+/// create, snapshot sync-apply in both engines), but
+/// `products.sku` is unconstrained TEXT with no CHECK and the
+/// `Sku` newtype carries no length cap, so a restored/imported
+/// row can still carry a longer identity. Forwarding it hands
+/// back a sellable product whose sales and stock deductions
+/// can never propagate: the snapshot door on every other
+/// terminal refuses the same SKU, so money and stock diverge
+/// between terminals. Refuse by field name; the 50-char
+/// boundary (counted in chars, not bytes, like the write
+/// doors) stays legitimate.
+#[test]
+fn get_product_refuses_an_overlong_stored_sku() {
+    let conn = fresh();
+    seed_product(&conn, "p-sku", "SKU-1", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    let overlong = "\u{00E9}".repeat(51);
+    conn.execute(
+        "UPDATE products SET sku = ?1 WHERE id = 'p-sku'",
+        rusqlite::params![overlong],
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-sku")
+        .expect_err("an overlong stored SKU must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "sku"),
+        "the refusal must be a typed Validation naming sku, got: {err:?}"
+    );
+
+    let at_limit = "\u{00E9}".repeat(50);
+    conn.execute(
+        "UPDATE products SET sku = ?1 WHERE id = 'p-sku'",
+        rusqlite::params![at_limit],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-sku")
+        .unwrap()
+        .expect("a 50-char SKU must still read back");
+    assert_eq!(p.sku.as_str().chars().count(), 50);
+}

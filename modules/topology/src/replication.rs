@@ -459,6 +459,28 @@ fn check_revision_containment(
     Ok(())
 }
 
+/// Revision-number floor (I3/I4): revisions are minted from 1, so 0
+/// is the "nothing applied" watermark sentinel and a negative
+/// number is one no producer mints. Without this gate revision 0
+/// fell into the duplicate shortcut on a fresh terminal
+/// (0 <= watermark 0) and reported `SkippedDuplicate` success with
+/// no signature check, a validly signed revision-0 envelope passed
+/// verification whole, and a negative revision refused only as a
+/// misleading `ConcurrencyGap` via the `as u64` wrap. Refuse whole
+/// before idempotence at both doors; a revision below 1 was never
+/// legitimately applied, so no idempotent replay is lost.
+fn check_revision_at_least_one(
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    if item.revision < 1 {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: "revision must be at least 1".to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Unsigned-but-persisted field validation (I3): the canonical
 /// payload signs tenant/org/branch/revision/base/diagram only, yet
 /// the apply door stores `actor`, `published_by`, `change_note`,
@@ -509,6 +531,7 @@ pub fn verify_remote_topology_revision<'a>(
     config: &TopologyReplicationConfig,
 ) -> Result<(&'a str, Vec<Value>, Vec<Value>), TopologyReplicationError> {
     check_revision_containment(item, config)?;
+    check_revision_at_least_one(item)?;
 
     // 3b. Unsigned-but-persisted fields must be producer-canonical
     // before anything is stored (see the helper): first apply has
@@ -832,6 +855,7 @@ pub fn apply_single_replicated_revision(
     // outside the tenant/org/branch boundary is refused, never
     // skipped as a duplicate (I5 precedes I4).
     check_revision_containment(item, config)?;
+    check_revision_at_least_one(item)?;
 
     let local_watermark = get_local_topology_watermark(conn, &item.branch_id)?;
 

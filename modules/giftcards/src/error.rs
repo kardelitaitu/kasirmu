@@ -15,6 +15,26 @@ next: none | perf: N/A
 use thiserror::Error;
 
 /// Errors that can originate in the gift-card domain.
+///
+/// `#[non_exhaustive]` is load-bearing: promotion will add variants
+/// (an insufficient-balance refusal, say), and downstream callers
+/// matching on this error to classify a redemption refusal must
+/// already carry a wildcard arm so that addition is not a breaking
+/// change. Nothing in-crate can see the attribute (it only restricts
+/// downstream crates), so it is pinned from outside the crate by
+/// this doctest - an exhaustive downstream match must not compile:
+///
+/// ```compile_fail
+/// use modules_giftcards::GiftCardsError;
+///
+/// fn classify(err: &GiftCardsError) -> &str {
+///     match err {
+///         GiftCardsError::Db(_) => "db",
+///         GiftCardsError::NotFound { .. } => "not_found",
+///         GiftCardsError::Validation { .. } => "validation",
+///     }
+/// }
+/// ```
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum GiftCardsError {

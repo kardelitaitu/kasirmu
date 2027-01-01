@@ -130,6 +130,27 @@ impl<'a> InventoryRepository<'a> {
         let sku_str: String = row.get(1)?;
         let sku = Sku::try_new(sku_str)
             .ok_or_else(|| InventoryError::validation("sku", "invalid SKU"))?;
+        // Stored-SKU guard, twin of the stored-name guard below:
+        // every producer door caps the SKU at 50 chars (core
+        // create, PG create, snapshot sync-apply in both
+        // engines), but `products.sku` is unconstrained TEXT
+        // with no CHECK and the `Sku` newtype carries no length
+        // cap, so a restored or imported row can still carry a
+        // longer identity. Forwarding it hands back a sellable
+        // product whose sales and stock deductions can never
+        // propagate: the snapshot door on every other terminal
+        // refuses the same SKU, so money and stock diverge
+        // between terminals. The 50-char boundary (chars, not
+        // bytes, like the write doors) stays legitimate.
+        if sku.as_str().chars().count() > 50 {
+            return Err(InventoryError::validation(
+                "sku",
+                format!(
+                    "SKU must not exceed 50 characters, got {}",
+                    sku.as_str().chars().count()
+                ),
+            ));
+        }
         // Stored-name guard, same fail-closed shape as the price
         // arms above: every producer door (create, update,
         // snapshot sync-apply, PG create) refuses a blank name

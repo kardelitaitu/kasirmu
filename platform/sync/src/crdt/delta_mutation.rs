@@ -84,9 +84,9 @@ impl DeltaMutation {
     /// Fails closed: a payload missing `movement_id`, `sku`, `quantity`,
     /// `terminal_id` or `clock` is rejected rather than defaulted, because a
     /// defaulted delta would apply a wrong quantity to the wrong product.
-    /// An empty `movement_id` or `sku` is likewise rejected: the producer
-    /// always mints both, and an empty movement id is not an identity the
-    /// merge could dedupe on (distinct movements would collapse into one).
+    /// An empty `movement_id`, `sku`, or `terminal_id` is likewise rejected: the producer
+    /// always mints all three, and an empty identity cannot safely participate in
+    /// merge ordering or deduplication.
     /// Unknown extra fields are ignored, so a newer peer can extend the
     /// payload without breaking an older reader.
     pub fn try_from_json(value: &Value) -> Result<Self, DeltaError> {
@@ -94,6 +94,7 @@ impl DeltaMutation {
         for (field, identity) in [
             ("movement_id", delta.movement_id.as_str()),
             ("sku", delta.sku.as_str()),
+            ("terminal_id", delta.terminal_id.as_str()),
         ] {
             if identity.trim().is_empty() {
                 return Err(DeltaError::EmptyIdentity(field));

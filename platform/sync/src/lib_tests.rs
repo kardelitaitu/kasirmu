@@ -2577,7 +2577,7 @@ async fn engine_stops_pulling_when_the_server_cycles_the_cursor() {
 }
 
 #[test]
-fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
+fn cursor_stalled_is_true_for_a_repeated_or_regressing_non_null_cursor() {
     assert!(
         crate::cursor_stalled(Some("c1"), Some("c1")),
         "the same cursor is a stall"
@@ -2593,6 +2593,40 @@ fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
     assert!(
         !crate::cursor_stalled(Some("c1"), None),
         "the server ending the stream is not a stall"
+    );
+    // The A -> B -> A cycle across ticks: the third page hands
+    // back a position behind the cursor it was fetched from.
+    assert!(
+        crate::cursor_stalled(
+            Some("2026-01-03T00:00:00.000Z|remote-2"),
+            Some("2026-01-02T00:00:00.000Z|remote-1")
+        ),
+        "a cursor behind the one sent is a stall, though it is not a repeat"
+    );
+    assert!(
+        crate::cursor_stalled(
+            Some("2026-01-03T00:00:00.000Z|remote-2"),
+            Some("2026-01-03T00:00:00.000Z|remote-1")
+        ),
+        "the same instant with an earlier id is behind"
+    );
+    assert!(
+        !crate::cursor_stalled(
+            Some("2026-01-03T00:00:00.000Z|remote-2"),
+            Some("2026-01-03T00:00:00.000Z|remote-3")
+        ),
+        "the same instant with a later id advances"
+    );
+    assert!(
+        crate::cursor_stalled(
+            Some("2026-01-03T00:00:00.000Z|remote-2"),
+            Some("2026-01-03T13:00:00.000+14:00|remote-9")
+        ),
+        "an offset spelling of an earlier instant cannot sort past a later Z stamp"
+    );
+    assert!(
+        !crate::cursor_stalled(Some("2026-01-03T00:00:00.000Z|remote-2"), Some("opaque")),
+        "an unparseable next cursor is opaque: only an exact repeat stalls"
     );
 }
 

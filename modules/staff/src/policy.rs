@@ -735,8 +735,23 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, StaffP
     }
     // A trashed role grants nothing at the authorize root, so it
     // confers no org-global reach either: the id alone is not the
-    // grant, the live role is.
-    if store.get_live_role(&role_id)?.is_none() {
+    // grant, the live role is. The live role must also still
+    // CARRY the grant the exemption is derived from — `*` for
+    // Owner (the authoring ceiling's verdict), `staff:manage_roles`
+    // for Admin: a preset row narrowed away from that key, or
+    // whose grants cannot be read, authorizes nothing like the
+    // preset at the gate, so it confers no unrestricted reach
+    // either; its holder falls back to their assignment's
+    // restricted reach (or the absent-row refusal).
+    let Some(role) = store.get_live_role(&role_id)? else {
+        return Ok(false);
+    };
+    let holds_exemption_grant = if role_id == kasirmu_core::builtin_roles::OWNER {
+        role.has_permission("*")
+    } else {
+        role.has_permission(permissions::STAFF_MANAGE_ROLES)
+    };
+    if !holds_exemption_grant {
         return Ok(false);
     }
     // The preset id alone is not the reach either: an Owner/Admin

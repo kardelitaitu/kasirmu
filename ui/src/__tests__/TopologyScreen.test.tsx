@@ -559,7 +559,8 @@ describe('TopologyScreen', () => {
   // ── Seed ──────────────────────────────────────────────────────
 
   it('seeds the editor with loaded workspace instances', async () => {
-    await renderReady();    expect(capturedEditorProps.workspaceInstances).toEqual([
+    await renderReady();
+    expect(capturedEditorProps.workspaceInstances).toEqual([
       {
         instanceId: 'ws-existing',
         typeKey: 'store-pos',
