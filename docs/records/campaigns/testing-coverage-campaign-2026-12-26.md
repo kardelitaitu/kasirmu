@@ -21249,3 +21249,7 @@ An isolated git-archive same-filter pair avoided the shared checkout index lock.
 Added `configure_with_a_migrated_state_starts_the_lan_daemons` to `apps/mobile-tauri/src/setup_lan_tests.rs`. The migrated fixture uses `fresh_db`, installs `AppState::for_test_with_conn` into a Tauri mock app, calls `configure`, and waits briefly for daemon startup. The focused test passed 1/1.
 
 An isolated git-archive same-filter pair measured `setup_lan.rs` at 154/375 (41.07%) before and 155/375 (41.33%) after, identical denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/setup-lan554-before.json` and `setup-lan554-after.json`.
+
+## Round 555 — cached image verification fail-closed paths
+
+Added `cached_image_verifies_missing_and_non_regular_entries_as_absent` to `apps/mobile-tauri/src/image_download_tests.rs`. The focused test passed 1/1 and pins both missing files and directory entries as absent without opening them as image data. An isolated same-filter pair measured `image_download.rs` at 464/516 (89.92%) before and 465/516 (90.12%) after, identical denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/image555-before.json` and `/Volumes/External/kasirmu-tmp/image555-after.json`.
