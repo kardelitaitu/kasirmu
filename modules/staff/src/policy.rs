@@ -448,7 +448,12 @@ fn effective_caller_role(
 ///
 /// The builtin Owner is exempt: it is the one org-global role whose seed is `*`,
 /// derived from `builtin_roles::OWNER` — the same constant the last-owner guard
-/// and `is_org_global_caller` already read, never a new name list. Admin is
+/// and `is_org_global_caller` already read, never a new name list. The id
+/// alone does not carry the exemption, though: a stored Owner row whose
+/// grants cannot be read, or no longer carry `*`, authorizes nothing at
+/// the gate, so it is judged by the grants it actually holds like every
+/// other caller — the same grant-based verdict the assignment door's
+/// full-access arm already gives. Admin is
 /// deliberately NOT exempt: its grant list is finite, and the ceiling is
 /// "what the author holds", not "what an org-global caller is". An unresolvable
 /// caller holds nothing, so every non-empty request is refused (fail closed).
@@ -463,10 +468,9 @@ pub fn enforce_role_authoring_grants(
     requested: &[String],
 ) -> Result<(), StaffPolicyError> {
     let caller = effective_caller_role(store, caller_user_id)?;
-    if caller
-        .as_ref()
-        .is_some_and(|role| role.id == kasirmu_core::builtin_roles::OWNER)
-    {
+    if caller.as_ref().is_some_and(|role| {
+        role.id == kasirmu_core::builtin_roles::OWNER && role.has_permission("*")
+    }) {
         return Ok(());
     }
     for key in requested {

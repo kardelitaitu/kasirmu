@@ -2235,3 +2235,63 @@ fn unreadable_role_grants_are_not_a_subset_nor_assignable_by_a_non_owner() {
     enforce_role_assignment_policy(&store, "user-owner", None, "role-corrupt", true)
         .expect("Owner may assign an unreadable-grants role");
 }
+
+#[test]
+fn authoring_ceiling_owner_exemption_requires_the_full_access_grant() {
+    // Kills: the Owner exemption keyed on the role ID alone. The
+    // exemption exists because the Owner seed grants `*`; a stored
+    // Owner row whose grants cannot be read (or no longer carry
+    // `*`) authorizes nothing at the gate — `permission_keys`
+    // collapses malformed JSON to the empty set — yet the ceiling
+    // still waved through every requested key, including `*`
+    // itself, for its holder. The trashed-Owner arm already treats
+    // the exemption as a role grant; unreadable grants are the
+    // same verdict, and the assignment door's full-access arm
+    // already judges the caller by `has_permission("*")`, not by
+    // id. A narrowed-but-readable Owner row falls back to the
+    // ordinary rule: author what you hold, nothing wider.
+    let conn = seeded();
+    let store = Store::new(&conn);
+    enforce_role_authoring_grants(&store, "user-owner", &["*".to_string()])
+        .expect("seeded Owner holds full access and is exempt");
+
+    for stored in ["[\"*\",42]", "[]"] {
+        conn.execute(
+            "UPDATE roles SET permissions = ?1 WHERE id = 'role-owner'",
+            [stored],
+        )
+        .unwrap();
+        require_permission_for_user(&store, "user-owner", permissions::STAFF_MANAGE_ROLES)
+            .expect_err("stored Owner grants prove no manage-roles key");
+        for key in ["sales:void", "*"] {
+            let err = enforce_role_authoring_grants(&store, "user-owner", &[key.to_string()])
+                .expect_err("Owner id without the full-access grant is not exempt");
+            assert!(
+                matches!(err, StaffPolicyError::PermissionDenied(_)),
+                "stored {stored} key {key}: got {err:?}"
+            );
+        }
+    }
+
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"sales:view\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:view".to_string()])
+        .expect("narrowed Owner row may still author what it holds");
+    let err = enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect_err("narrowed Owner row may not author beyond its grants");
+    assert!(
+        matches!(err, StaffPolicyError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"*\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    enforce_role_authoring_grants(&store, "user-owner", &["*".to_string()])
+        .expect("restored full-access grant restores the exemption");
+}
