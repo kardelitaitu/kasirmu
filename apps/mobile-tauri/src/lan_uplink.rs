@@ -145,18 +145,50 @@ pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<
 /// peer can raise its conflict warning against the open bill. The
 /// caller remembers the returned key so the release door, which only
 /// carries the tab id, can publish under the same key.
+///
+/// The carried identities get the same normalisation as the other
+/// uplink frames: peers key the lease by exact table/terminal match,
+/// so padded spellings published a claim no peer could match (or
+/// release) while the local door answered Ok. A blank/garbled tab,
+/// table number or terminal names nothing a peer holds, so nothing
+/// publishes and the returned key is empty -- the refused sentinel
+/// the release builder also refuses, so no frame ever carries it. A
+/// present-but-blank table number must not fall back to the tab key:
+/// that would claim a lease under the wrong identity. Only an absent
+/// table number keys on the (trimmed) tab.
 pub(crate) fn table_lease_claim_uplink(
     tab_id: &str,
     table_number: Option<&str>,
     terminal_id: &str,
     acquired_at: String,
 ) -> (String, Option<String>) {
-    let table_id = table_number.unwrap_or(tab_id).to_string();
+    let refused = || (String::new(), None);
+    let Some(tab_id) =
+        foundation::identity::trimmed_identity_strict_control(Some(tab_id.to_string()))
+    else {
+        return refused();
+    };
+    let Some(terminal_id) =
+        foundation::identity::trimmed_identity_strict_control(Some(terminal_id.to_string()))
+    else {
+        return refused();
+    };
+    let table_id = match table_number {
+        Some(table_number) => {
+            match foundation::identity::trimmed_identity_strict_control(Some(
+                table_number.to_string(),
+            )) {
+                Some(table_id) => table_id,
+                None => return refused(),
+            }
+        }
+        None => tab_id.clone(),
+    };
     let event = kasirmu_lan::TableSyncEvent::LockAcquired(kasirmu_lan::TableLockAcquired {
         table_id: table_id.clone(),
-        terminal_id: terminal_id.to_string(),
-        terminal_label: Some(terminal_id.to_string()),
-        held_cart_id: Some(tab_id.to_string()),
+        terminal_label: Some(terminal_id.clone()),
+        terminal_id,
+        held_cart_id: Some(tab_id),
         lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
         acquired_at,
     });
@@ -167,15 +199,23 @@ pub(crate) fn table_lease_claim_uplink(
 /// key the claim broadcast under (see `table_lease_claim_uplink`): a
 /// peer tracker clears only a lease whose table and terminal both
 /// match, so publishing the tab id for a table-number claim would
-/// leave the lease standing until its TTL.
+/// leave the lease standing until its TTL. Both identities normalise
+/// exactly as the claim normalised them, so a release spelling either
+/// padded still frees what the claim took; a blank/garbled spelling
+/// (including the claim's refused empty key) names no lease a peer
+/// holds, so nothing publishes.
 pub(crate) fn table_lease_release_uplink(
     table_id: &str,
     terminal_id: &str,
     released_at: String,
 ) -> Option<String> {
+    let table_id =
+        foundation::identity::trimmed_identity_strict_control(Some(table_id.to_string()))?;
+    let terminal_id =
+        foundation::identity::trimmed_identity_strict_control(Some(terminal_id.to_string()))?;
     let event = kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
-        table_id: table_id.to_string(),
-        terminal_id: terminal_id.to_string(),
+        table_id,
+        terminal_id,
         released_at,
     });
     serde_json::to_string(&event).ok()

@@ -265,6 +265,126 @@ fn lease_release_publishes_lock_released_frame() {
     assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
 }
 
+/// Padded lease identities travel trimmed, and the returned key is the
+/// trimmed key: peers key the lease by exact table/terminal match, so
+/// a padded claim named a table no peer holds while the local door
+/// answered Ok, and a release spelling the same identities padded
+/// must normalise identically or it frees nothing. Without a table
+/// number the trimmed tab is both key and held cart.
+#[test]
+fn lease_claim_normalises_padded_identities_and_release_matches() {
+    let (key, frame) = table_lease_claim_uplink(
+        "  sale-42 ",
+        Some(" Table 7\n"),
+        "\ttablet-7 ",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "Table 7");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    assert_eq!(v["terminal_label"], "tablet-7");
+    assert_eq!(v["held_cart_id"], "sale-42");
+    let json = table_lease_release_uplink(
+        " Table 7 ",
+        " tablet-7\n",
+        "2026-12-30T05:10:01.000Z".to_string(),
+    )
+    .expect("release publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table_id"], "Table 7");
+    assert_eq!(v["terminal_id"], "tablet-7");
+    let (key, frame) = table_lease_claim_uplink(
+        " sale-42 ",
+        None,
+        "tablet-7",
+        "2026-12-30T05:05:01.000Z".to_string(),
+    );
+    assert_eq!(key, "sale-42");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["table_id"], "sale-42");
+    assert_eq!(v["held_cart_id"], "sale-42");
+}
+
+/// A present-but-blank or garbled table number names no table a peer
+/// holds: nothing publishes, and the returned key must not fall back
+/// to the tab -- that would claim (and later release) a lease keyed
+/// on the wrong identity. The empty key is the refused sentinel the
+/// release builder also refuses, so no frame ever carries it.
+#[test]
+fn lease_claim_present_blank_or_garbled_table_number_publishes_nothing() {
+    for table_number in ["", "   ", "Table\u{7}7"] {
+        let (key, frame) = table_lease_claim_uplink(
+            "sale-42",
+            Some(table_number),
+            "tablet-7",
+            "2026-12-30T05:05:01.000Z".to_string(),
+        );
+        assert!(
+            frame.is_none(),
+            "table_number {table_number:?} must publish nothing"
+        );
+        assert_eq!(
+            key, "",
+            "table_number {table_number:?} must not key on the tab"
+        );
+    }
+}
+
+/// A blank/garbled tab or terminal names no open bill or holder a
+/// peer can match (the release door refuses the same tab spelling,
+/// so such a claim could never be freed before its TTL): nothing
+/// publishes, with the same refused empty key.
+#[test]
+fn lease_claim_blank_or_garbled_tab_or_terminal_publishes_nothing() {
+    for (tab_id, terminal_id) in [
+        ("", "tablet-7"),
+        ("   ", "tablet-7"),
+        ("sale-\u{7}42", "tablet-7"),
+        ("sale-42", ""),
+        ("sale-42", "   "),
+        ("sale-42", "tablet-\u{7}7"),
+    ] {
+        let (key, frame) = table_lease_claim_uplink(
+            tab_id,
+            Some("Table 7"),
+            terminal_id,
+            "2026-12-30T05:05:01.000Z".to_string(),
+        );
+        assert!(
+            frame.is_none(),
+            "tab {tab_id:?} terminal {terminal_id:?} must publish nothing"
+        );
+        assert_eq!(key, "", "tab {tab_id:?} terminal {terminal_id:?}");
+    }
+}
+
+/// The release builder refuses the same blank/garbled spellings the
+/// claim refuses, including the refused empty key a claim returns:
+/// publishing one would name a lease no peer holds while the local
+/// door answers Ok.
+#[test]
+fn lease_release_blank_or_garbled_identity_publishes_nothing() {
+    for (table_id, terminal_id) in [
+        ("", "tablet-7"),
+        ("   ", "tablet-7"),
+        ("Table\u{7}7", "tablet-7"),
+        ("Table 7", ""),
+        ("Table 7", "   "),
+        ("Table 7", "tablet-\u{7}7"),
+    ] {
+        assert!(
+            table_lease_release_uplink(
+                table_id,
+                terminal_id,
+                "2026-12-30T05:10:01.000Z".to_string(),
+            )
+            .is_none(),
+            "table {table_id:?} terminal {terminal_id:?} must publish nothing"
+        );
+    }
+}
+
 fn line_item() -> kasirmu_core::KdsLineItem {
     kasirmu_core::KdsLineItem {
         id: "line-9".to_string(),
