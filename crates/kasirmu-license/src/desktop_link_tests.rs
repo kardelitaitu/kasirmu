@@ -317,6 +317,55 @@ async fn start_desktop_link_posts_the_verifier_and_returns_the_consent_url() {
 
 #[cfg(feature = "sync-http")]
 #[tokio::test]
+async fn a_consent_url_that_is_not_googles_is_refused() {
+    // The producer mints exactly one shape: Google's consent endpoint
+    // (apps/license-server/web_oauth_google.go googleAuthEndpoint).
+    // The desktop opener accepts any public https host, so a success
+    // body naming a foreign host -- plain, userinfo-confused, a
+    // lookalike subdomain, fragment-smuggled, downgraded to http, or
+    // on a non-default port -- would open a credential-harvesting
+    // page in a flow the app itself started. Refuse every one here,
+    // without echoing the supplied URL into the error.
+    for authorize_url in [
+        "https://evil.example/o/oauth2/v2/auth?state=s-1",
+        "https://accounts.google.com@evil.example/o/oauth2/v2/auth?state=s-1",
+        "https://accounts.google.com.evil.example/o/oauth2/v2/auth?state=s-1",
+        "https://evil.example#@accounts.google.com/o/oauth2/v2/auth?state=s-1",
+        "http://accounts.google.com/o/oauth2/v2/auth?state=s-1",
+        "https://accounts.google.com:8443/o/oauth2/v2/auth?state=s-1",
+        " https://accounts.google.com/o/oauth2/v2/auth?state=s-1",
+        "   ",
+    ] {
+        let body = serde_json::json!({ "authorizeUrl": authorize_url }).to_string();
+        let (origin, server) = one_shot_server("HTTP/1.1 200 OK", body);
+        match start_desktop_link(
+            &origin,
+            "key-abc",
+            "mach-1",
+            "s-1",
+            "verifier-1",
+            "http://127.0.0.1:49152",
+        )
+        .await
+        {
+            Err(LicenseError::Internal(message)) => {
+                assert!(
+                    message.contains("consent URL"),
+                    "{authorize_url:?} refused for the wrong reason: {message}"
+                );
+                assert!(
+                    !message.contains("evil.example"),
+                    "the refused URL must not be echoed: {message}"
+                );
+            }
+            other => panic!("{authorize_url:?} must be refused, got {other:?}"),
+        }
+        server.join().expect("server thread");
+    }
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
 async fn consume_desktop_link_parses_the_linked_account() {
     let (origin, server) = one_shot_server(
         "HTTP/1.1 200 OK",
@@ -638,7 +687,8 @@ async fn an_unactivated_device_starts_and_finishes_a_link_without_a_key() {
     // reading an empty bearer as a broken tenant. Both calls carry it.
     let (origin, server) = one_shot_server(
         "HTTP/1.1 200 OK",
-        r#"{"authorizeUrl":"https://accounts.example/consent"}"#.to_string(),
+        r#"{"authorizeUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=state-1"}"#
+            .to_string(),
     );
     let url = start_desktop_link(
         &origin,
@@ -652,7 +702,10 @@ async fn an_unactivated_device_starts_and_finishes_a_link_without_a_key() {
     .expect("start the link");
     let request = server.join().expect("server thread");
 
-    assert_eq!(url, "https://accounts.example/consent");
+    assert_eq!(
+        url,
+        "https://accounts.google.com/o/oauth2/v2/auth?state=state-1"
+    );
     assert!(request.contains(r#""pre_activation":true"#), "{request}");
     assert!(
         !request.to_ascii_lowercase().contains("authorization:"),

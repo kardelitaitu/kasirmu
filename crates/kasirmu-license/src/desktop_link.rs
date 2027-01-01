@@ -241,12 +241,43 @@ pub async fn start_desktop_link(
         .json()
         .await
         .map_err(|e| LicenseError::Internal(format!("link start response: {e}")))?;
-    if body.authorize_url.is_empty() {
+    if !consent_url_is_googles(&body.authorize_url) {
         return Err(LicenseError::Internal(
-            "link start answered without a consent URL".to_string(),
+            "link start answered with a consent URL that is not Google's".to_string(),
         ));
     }
     Ok(body.authorize_url)
+}
+
+/// Whether a link-start success names Google's consent endpoint, the
+/// only shape the producer mints (`googleAuthEndpoint` in
+/// apps/license-server/web_oauth_google.go). The desktop opener
+/// accepts any public https host, so without this gate a
+/// compromised or misconfigured server could aim the browser the
+/// app itself opened at a credential-harvesting lookalike --
+/// plain, userinfo-confused (`accounts.google.com@evil.example`),
+/// a lookalike subdomain, or fragment-smuggled -- and the merchant
+/// would type their Google password into it mid-link. Judged with
+/// a real parser, not by splitting on '/': whitespace, control
+/// characters and backslashes are refused outright rather than
+/// left for the parser to strip or fold into a different URL than
+/// the string carries, and credentials, a non-default port and a
+/// fragment are shapes the producer never emits. The refused URL
+/// is never echoed: it may carry credentials.
+#[cfg(feature = "sync-http")]
+fn consent_url_is_googles(url: &str) -> bool {
+    !url.is_empty()
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+        && reqwest::Url::parse(url).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.host_str() == Some("accounts.google.com")
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.port().is_none()
+                && u.fragment().is_none()
+        })
 }
 
 /// Exchanges the loopback code for the linked account.
