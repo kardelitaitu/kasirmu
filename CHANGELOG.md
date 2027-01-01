@@ -216,6 +216,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Sync same-id remote conflict winner now applies**: winner identity is the whole item, not the id alone, so a server echo with a newer payload under the local row's id counts as remote-won and applies instead of reading as local-won and marking the stale row synced.
 
+- **Desktop refuses KDS recalls with unbelievable stamps**: a replicated recall whose `occurred_at` is unparseable, before the 2000-01-01 stamp floor, or more than 24 hours ahead of the desktop clock is refused whole with a warning instead of defeating the stale-recall guard and un-serving a finished ticket; a believable stamp is compared in canonical UTC spelling. The tablet recall arm is not yet bounded.
+
+- **Desktop KDS snapshot refuses unbelievable header stamps**: the snapshot writers keep the previous snapshot rather than publish a ticket whose `received_at` (or present progress stamp) is garbled, pre-floor, or more than 24 hours ahead; a blank optional stamp stays the legacy spelling of absent. The gate does not judge line stamps.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
