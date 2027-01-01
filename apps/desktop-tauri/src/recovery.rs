@@ -275,18 +275,37 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
     // The pin hashes only the main file, but validation, the name check
     // below and the staged copy all read through a `-wal` sidecar, so a
     // wal added or changed after prepare would promote a database nobody
-    // confirmed while the pin still passes. Refuse until the candidate
-    // is checkpointed into the pinned file and the restore re-prepared.
-    // Canonicalize first: SQLite puts the sidecar beside the real file
-    // behind a symlinked candidate, not beside the link name.
+    // confirmed while the pin still passes. A non-empty `-journal`
+    // rollback journal is the same gap in the other journal mode: the
+    // candidate is mid-transaction or crash-torn, its pre-transaction
+    // pages live only in the journal, and a writer committing between
+    // this check and the staged copy would promote an unconfirmed
+    // database. Refuse until the candidate is a single self-contained
+    // file again and the restore is re-prepared. (An empty journal and
+    // a stray `-shm` without a wal hold no pages, so they do not
+    // refuse.) Canonicalize first: SQLite puts the sidecars beside the
+    // real file behind a symlinked candidate, not beside the link name.
     let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_owned());
-    let wal = with_suffix(&resolved, "-wal");
-    if std::fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0) {
-        return Err(format!(
-            "candidate {} carries an uncheckpointed '-wal' sidecar the hash pin does not cover; \
-             refusing to promote it (checkpoint the candidate, then re-prepare the restore)",
-            candidate.display()
-        ));
+    for (sidecar, description, remedy) in [
+        (
+            "-wal",
+            "an uncheckpointed '-wal' sidecar",
+            "checkpoint the candidate, then re-prepare the restore",
+        ),
+        (
+            "-journal",
+            "a '-journal' rollback-journal sidecar",
+            "let the candidate finish or roll back its transaction, then re-prepare the restore",
+        ),
+    ] {
+        let path = with_suffix(&resolved, sidecar);
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
+            return Err(format!(
+                "candidate {} carries {description} the hash pin does not cover; \
+                 refusing to promote it ({remedy})",
+                candidate.display()
+            ));
+        }
     }
     let pinned = request
         .candidate_sha256
