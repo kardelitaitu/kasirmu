@@ -1110,6 +1110,9 @@ fn validate_ledger_mapping(p: &LedgerMappingPayload) -> Result<String, &'static 
     if (p.purpose == "tender") != !p.method.trim().is_empty() {
         return Err("invalid ledger mapping method");
     }
+    if p.purpose == "tender" && p.method.trim().is_empty() {
+        return Err("invalid ledger mapping method");
+    }
     Ok(p.currency.trim().to_ascii_uppercase())
 }
 
@@ -1167,13 +1170,14 @@ pub(crate) fn materialize_ledger_mapping_sqlite(
 ) -> Result<(), rusqlite::Error> {
     let currency =
         validate_ledger_mapping(p).map_err(|e| rusqlite::Error::InvalidParameterName(e.into()))?;
+    let method = p.method.trim().to_ascii_lowercase();
     let account_ok: Option<i64> = conn.query_row("SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1", params![p.account_id, tenant_id, currency], |r| r.get(0)).optional()?;
     if account_ok.is_none() {
         return Err(rusqlite::Error::InvalidParameterName(
             "ledger mapping account missing or mismatched".into(),
         ));
     }
-    conn.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=excluded.id,account_id=excluded.account_id,active=excluded.active", params![p.id, tenant_id, currency, p.purpose, p.method, p.account_id, p.active as i64])?;
+    conn.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=excluded.id,account_id=excluded.account_id,active=excluded.active", params![p.id, tenant_id, currency, p.purpose, method, p.account_id, p.active as i64])?;
     Ok(())
 }
 
@@ -1243,6 +1247,7 @@ pub(crate) async fn materialize_ledger_mapping_pg(
                 .map(|_| ());
         }
     };
+    let method = p.method.trim().to_ascii_lowercase();
     let account = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = TRUE", &[&p.account_id, &tenant_id, &currency]).await?;
     if account.is_none() {
         return tx
@@ -1253,7 +1258,7 @@ pub(crate) async fn materialize_ledger_mapping_pg(
             .await
             .map(|_| ());
     }
-    tx.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=EXCLUDED.id,account_id=EXCLUDED.account_id,active=EXCLUDED.active", &[&p.id,&tenant_id,&currency,&p.purpose,&p.method,&p.account_id,&p.active]).await.map(|_| ())
+    tx.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=EXCLUDED.id,account_id=EXCLUDED.account_id,active=EXCLUDED.active", &[&p.id,&tenant_id,&currency,&p.purpose,&method,&p.account_id,&p.active]).await.map(|_| ())
 }
 pub(crate) async fn materialize_ledger_period_pg(
     tx: &deadpool_postgres::Transaction<'_>,

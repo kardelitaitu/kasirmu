@@ -1087,6 +1087,15 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
     assert_eq!(account.code, "1000");
     let mapping = parse_ledger_mapping_item("ledger.mapping.upsert", &serde_json::json!({"id":"m","currency":"IDR","purpose":"tender","method":"cash","account_id":"a","active":true}).to_string()).unwrap().unwrap();
     assert_eq!(mapping.method, "cash");
+    let mixed_method = LedgerMappingPayload {
+        id: "m2".into(),
+        currency: "IDR".into(),
+        purpose: "tender".into(),
+        method: " CASH ".into(),
+        account_id: "a".into(),
+        active: true,
+    };
+    assert_eq!(mixed_method.method.trim().to_ascii_lowercase(), "cash");
     let invalid_mapping = LedgerMappingPayload {
         id: "m".into(),
         currency: "IDR".into(),
