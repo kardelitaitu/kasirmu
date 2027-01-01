@@ -1557,3 +1557,62 @@ fn get_customer_refuses_stored_non_text_fields_and_drops_non_text_contact() {
     assert!(contact.phone.is_none());
     assert_eq!(contact.loyalty_points, 10);
 }
+
+/// Erasure is fail-closed on a non-text tombstone stamp too: SQLite
+/// type affinity lets a BLOB, INTEGER, or REAL sit in the TEXT
+/// `erased_at` column (legacy/mirrored corruption), and NULL is the
+/// only live spelling, so any non-NULL value is still a tombstone.
+/// The read door already hides such a row (`erased_at IS NULL`), but
+/// the create door read the stamp as `Option<String>`, so reusing
+/// the retired id surfaced a transient database error a caller
+/// would retry forever instead of the permanent Validation on id
+/// every other tombstone spelling gives. Both doors pin it: get
+/// reads absent, create refuses reuse as Validation on id, and the
+/// tombstone row (money columns included) is left untouched.
+#[test]
+fn non_text_erased_at_tombstone_never_resurrects_or_frees_id() {
+    let conn = fresh();
+    for (id, erased_at) in [
+        ("cust-erased-blob", "X'00FF'"),
+        ("cust-erased-int", "0"),
+        ("cust-erased-real", "1.5"),
+    ] {
+        conn.execute(
+            &format!(
+                "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at, erased_at)
+                 VALUES (?1, 'Erased customer', NULL, NULL, 0, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', {erased_at})"
+            ),
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-erased-blob", "cust-erased-int", "cust-erased-real"] {
+        assert!(
+            repo.get_customer(id).unwrap().is_none(),
+            "non-text erased_at must read as erased, not live, for {id}"
+        );
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "New Person"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id reusing non-text tombstone {id}, got {err:?}"
+        );
+        drop(tx);
+        let (name, total_spent): (String, i64) = conn
+            .query_row(
+                "SELECT name, total_spent_minor FROM customers WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Erased customer", "tombstone row must be untouched");
+        assert_eq!(
+            total_spent, 12345,
+            "tombstone money columns must be untouched"
+        );
+    }
+}

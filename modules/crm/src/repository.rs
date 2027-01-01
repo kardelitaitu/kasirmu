@@ -408,12 +408,21 @@ impl<'a> CrmRepository<'a> {
         // caller's transaction; a tombstone planted concurrently after
         // it still refuses at the primary key, so no interleaving
         // resurrects the erased customer.
+        // Read the stamp as a raw value, not `Option<String>`: type
+        // affinity lets a BLOB/INTEGER/REAL sit in this TEXT column,
+        // and NULL is the only live spelling, so any non-NULL value
+        // is a tombstone. Decoding as text would surface that stored
+        // corruption as a transient database error a caller retries
+        // forever, instead of the permanent refusal below.
         let erased = ns.own().query(
             "SELECT erased_at FROM customers WHERE id = ?1",
             rusqlite::params![customer.id],
-            |row| row.get::<_, Option<String>>(0),
+            |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
-        if matches!(erased.first(), Some(Some(_))) {
+        if matches!(
+            erased.first(),
+            Some(value) if !matches!(value, rusqlite::types::Value::Null)
+        ) {
             return Err(CrmError::validation(
                 "id",
                 format!(
