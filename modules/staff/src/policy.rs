@@ -713,6 +713,41 @@ fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPol
     Ok(ids)
 }
 
+/// Refuse a requested scope that would narrow the sole effective
+/// Owner below org-wide.
+///
+/// The last-owner guard in [`enforce_role_assignment_policy`]
+/// counts EFFECTIVE org-global Owners and refuses demoting or
+/// deactivating the last one — but it never sees the requested
+/// scope, so re-scoping that same account to one branch (or
+/// binding it to one location under a `global` mode) took the
+/// effective count from one to zero with the Owner role spelling
+/// intact and no demotion to refuse. The requested spec is
+/// org-wide exactly when `Assignment::is_org_wide` would say so
+/// of the row it writes: `global` mode over the organization.
+/// Narrowing one of two effective Owners, a non-Owner, or an
+/// already non-effective owner-spelled account (whose spelling —
+/// the recovery path — a re-scope preserves) stays allowed.
+fn refuse_narrowing_sole_effective_owner(
+    store: &Store<'_>,
+    target_user_id: Option<&str>,
+    requested: Option<&AssignmentSpec>,
+) -> Result<(), StaffPolicyError> {
+    let (Some(target_id), Some(spec)) = (target_user_id, requested) else {
+        return Ok(());
+    };
+    if spec.scope_mode == ScopeMode::Global && spec.scope_type == ScopeType::Organization {
+        return Ok(());
+    }
+    let effective_owners = effective_active_owner_ids(store)?;
+    if effective_owners.len() == 1 && effective_owners.iter().any(|id| id == target_id) {
+        return Err(StaffPolicyError::PermissionDenied(
+            "cannot narrow the last active Owner below org-global scope".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The single refusal for "that account is outside your reach, or the reach
 /// you asked for exceeds your own" (H3).
 ///
@@ -892,6 +927,10 @@ pub fn staff_within_reach(
 ///   dimensions plus the ADR #47 resource axis through
 ///   [`Store::assignment_covers_resource`]. A requested `global` mode reads as
 ///   all/all, so only a caller who already holds it can grant it.
+/// - **narrowing the sole effective Owner** → REFUSED on both arms:
+///   a requested scope that is not org-wide (`global` over the
+///   organization) may not take the effective Owner count from one
+///   to zero, the scope-door twin of the last-owner demote guard.
 /// - **`requested` absent on a create** (`target_user_id` also absent) → refused
 ///   for a restricted caller: the row `create_user_in_tx` writes when no spec is
 ///   supplied is the schema default `global`/all/all, wider than every
@@ -909,7 +948,10 @@ pub fn enforce_staff_scope_policy(
     requested: Option<&AssignmentSpec>,
 ) -> Result<(), StaffPolicyError> {
     let Some(caller) = caller_staff_reach(store, caller_user_id)? else {
-        return Ok(());
+        // Org-global reach grants any scope — except the one write
+        // that removes the last effective Owner without demoting
+        // them (see `refuse_narrowing_sole_effective_owner`).
+        return refuse_narrowing_sole_effective_owner(store, target_user_id, requested);
     };
     if let Some(target_id) = target_user_id
         && !store.assignment_covers_assignment(&caller, target_id)?
@@ -934,7 +976,10 @@ pub fn enforce_staff_scope_policy(
     if resource_covered != Some(true) {
         return Err(staff_scope_refusal());
     }
-    Ok(())
+    // Judged last on the restricted arm, after the target is
+    // proven within reach, so the distinct refusal is no oracle
+    // for an out-of-scope account.
+    refuse_narrowing_sole_effective_owner(store, target_user_id, Some(spec))
 }
 
 /// Whether `requested`'s scope differs from `current` on any field the write

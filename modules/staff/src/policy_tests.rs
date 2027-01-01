@@ -2469,3 +2469,100 @@ fn last_owner_count_requires_an_effective_org_global_owner() {
         .unwrap();
     }
 }
+
+#[test]
+fn scope_policy_must_not_narrow_sole_effective_owner() {
+    // Twin of the last-owner demote/deactivate guard: that guard
+    // counts EFFECTIVE org-global Owners, but the scope door let an
+    // org-global Admin (or the Owner themself) re-scope the sole
+    // effective Owner to one branch — or bind them to one location
+    // under a `global` mode — leaving zero effective Owners while
+    // the role spelling stayed Owner, so no demotion ever fired.
+    // Nobody could then administer the org or mint a full-access
+    // assignment outside that scope. A requested scope that is not
+    // org-wide must refuse exactly when it would take the effective
+    // Owner count from one to zero.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    // Scoped all/all is still not org-wide (`is_org_wide` requires
+    // `global` mode), so it removes the effective Owner too.
+    let scoped_all_all = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    // `global` dimensions bound to one location on the resource
+    // axis are likewise not org-wide.
+    let location_bound = AssignmentSpec {
+        scope_mode: ScopeMode::Global,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Location,
+        scope_id: Some("loc-1".to_string()),
+    };
+    for spec in [&branch_scoped, &scoped_all_all, &location_bound] {
+        for caller in ["user-admin", "user-owner"] {
+            let err = enforce_staff_scope_policy(&store, caller, Some("user-owner"), Some(spec))
+                .expect_err("narrowing the sole effective Owner must refuse");
+            assert!(
+                matches!(err, StaffPolicyError::PermissionDenied(_)),
+                "{caller} {spec:?}: got {err:?}"
+            );
+        }
+    }
+
+    // Controls: re-saving the org-wide scope, narrowing a
+    // non-Owner, and leaving the scope untouched all stay allowed.
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner"),
+        Some(&AssignmentSpec::org_wide()),
+    )
+    .expect("org-wide re-save keeps the effective Owner");
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-cashier"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing a non-Owner is ordinary scope work");
+    enforce_staff_scope_policy(&store, "user-admin", Some("user-owner"), None)
+        .expect("an update that leaves scope untouched changes no Owner count");
+
+    // With a second effective Owner the same narrowing is
+    // legitimate: one org-global Owner remains either way.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing one of two effective Owners is allowed");
+}
