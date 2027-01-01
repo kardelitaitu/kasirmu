@@ -21279,3 +21279,10 @@ A clean git-archive same-filter pair for `commands::auth::tests` passed 32 tests
 Added `notify_memory_pressure_command_updates_state_and_clamps` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the registered command through a Tauri MockRuntime, verifies the 255 input is clamped to Android’s maximum level, and confirms the shared sync gate receives it.
 
 A clean git-archive same-filter pair for `commands::health::tests` passed 29 tests before and 30 after. `health.rs` moved from 97/164 (59.15%) to 108/164 (65.85%), identical denominators, closing 11 lines. Reports: `/Volumes/External/kasirmu-tmp/pair110-health/before.json` and `/Volumes/External/kasirmu-tmp/pair110-health/after.json`.
+
+
+## Round 111 — mobile storage health command wrapper
+
+Added `get_storage_health_command_reports_the_database_volume` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the command with a MockRuntime and a temporary database path, asserting nonzero capacity, valid available/total ordering, and the 500 MiB threshold.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 30 tests before and 31 after. `health.rs` moved from 108/164 (65.85%) to 116/164 (70.73%), identical denominators, closing 8 lines. Reports: `/Volumes/External/kasirmu-tmp/pair111-storage/before.json` and `/Volumes/External/kasirmu-tmp/pair111-storage/after.json`.
