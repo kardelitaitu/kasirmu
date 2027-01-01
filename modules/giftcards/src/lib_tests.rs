@@ -1475,3 +1475,53 @@ fn redemption_replay_refuses_non_debit_stored_deltas() {
         "largest debit refuses one minor unit less"
     );
 }
+
+#[test]
+fn terminal_status_cards_neither_spend_nor_take_top_up() {
+    // The stored status vocabulary is exactly active/frozen/redeemed/
+    // expired (the gift_cards CHECK constraint): `redeemed` is stamped
+    // when a redemption drains the balance to zero, and `expired` is
+    // terminal. Both money doors must refuse those statuses even when
+    // every other door would pass -- ample balance, no expiry date,
+    // matching denomination -- or a widened status allowlist lets a
+    // closed card spend residual/synced value again, or lets a top-up
+    // credit a dead card whose value redemption will never release.
+    // Mutation evidence: allowing `redeemed` at the redemption door
+    // and `expired` at the top-up door each survived this crate's
+    // whole suite before this pin (redeemed top-up was only ever
+    // stacked behind an expiry fault, and neither terminal status was
+    // ever presented to the redemption door). An unknown status from
+    // a synced row fails closed the same way: the doors are an
+    // allowlist, not a denylist of known-bad statuses.
+    for status in ["redeemed", "expired", "closed"] {
+        let card = gift_card(5_000, status, None);
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(&card, 1, Some("IDR"))),
+            "status",
+            "{status} card must not redeem"
+        );
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&card, Some("IDR"))),
+            "status",
+            "{status} card must not take a top-up"
+        );
+    }
+
+    // Controls: the two live statuses keep their exact doors -- active
+    // spends and takes top-up, frozen refuses to spend but takes the
+    // top-up that reactivates it.
+    let active = gift_card(5_000, "active", None);
+    assert!(models::validate_card_for_redemption(&active, 1, Some("IDR")).is_ok());
+    assert!(models::validate_card_for_top_up(&active, Some("IDR")).is_ok());
+    let frozen = gift_card(5_000, "frozen", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &frozen,
+            1,
+            Some("IDR")
+        )),
+        "status",
+        "frozen card must not redeem"
+    );
+    assert!(models::validate_card_for_top_up(&frozen, Some("IDR")).is_ok());
+}
