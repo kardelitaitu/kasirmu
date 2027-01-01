@@ -413,9 +413,9 @@ impl<R: Resolver> ReqwestSender<R> {
         // exactly what the literal/localhost shape check refuses.
         if req.own_ports.contains(&destination.port) && answers.iter().any(|ip| is_loopback_ip(*ip))
         {
-            return SendOutcome::Refused {
+            return Err(SendOutcome::Refused {
                 code: "own_listener_port",
-            };
+            });
         }
         let mut addrs: Vec<SocketAddr> = answers
             .iter()
