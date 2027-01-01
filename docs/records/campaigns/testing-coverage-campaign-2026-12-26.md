@@ -20954,3 +20954,9 @@ Commit: `0ee80c09e`.
 Added `get_preset_features_command_returns_known_keys_and_rejects_unknown_presets` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The command now runs through the tablet shell boundary for a known `simple-retail` preset and confirms an unknown preset refuses. The focused test passed 1/1.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **10/55 = 18.18%** to **20/55 = 36.36%**, with identical denominators and ten newly covered lines. Commit `214adf53a` contains the test.
+
+### Round 462 — tablet first-run state command
+
+Added `get_first_run_state_command_reports_unprovisioned_fresh_install` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The command now runs through the tablet shell on a fresh migrated database and proves the wire state is `unprovisioned`. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **20/55 = 36.36%** to **30/55 = 54.55%**, identical denominators and ten newly covered lines. Commit `f565d8a6e` contains the test.
