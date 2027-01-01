@@ -1058,8 +1058,14 @@ fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
             },
         ],
     };
-    materialize_ledger_journal_sqlite(&conn, "tenant-a", &journal).unwrap();
-    materialize_ledger_journal_sqlite(&conn, "tenant-a", &journal).unwrap();
+    let mut mixed_case = journal.clone();
+    mixed_case.currency = "idr".into();
+    mixed_case
+        .lines
+        .iter_mut()
+        .for_each(|line| line.currency = "idr".into());
+    materialize_ledger_journal_sqlite(&conn, "tenant-a", &mixed_case).unwrap();
+    materialize_ledger_journal_sqlite(&conn, "tenant-a", &mixed_case).unwrap();
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |r| r
             .get::<_, i64>(0))
