@@ -2191,3 +2191,52 @@ fn legacy_type_corrupt_and_noncanonical_code_rates_are_never_returned_as_usable(
         "blob-rate-only pair must not appear in latest rates"
     );
 }
+
+#[test]
+fn legacy_corrupt_currency_rows_are_never_listed_as_usable() {
+    // Twin of the usable_stored_rate rule for the currencies table:
+    // minor_exponent scales every amount in that currency, so a
+    // legacy/foreign row with a negative, oversized, or type-corrupt
+    // exponent must read as absent -- never mis-scale money, and
+    // never turn the whole list into a Db projection error that
+    // hides the valid currencies beside it. ISO-4217 exponents run
+    // 0..=3 (foundation::money::Currency::minor_unit_exponent).
+    let conn = fresh();
+    conn.execute("DELETE FROM currencies", []).unwrap();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "KWD", "414", "Kuwaiti Dinar", 3, "KD");
+    conn.execute_batch(
+        "INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZA', '901', 'Negative exponent', -1, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZB', '902', 'Oversized exponent', 9, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZC', '903', 'Text exponent', 'two', 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZD', '904', 'Real exponent', 2.5, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('usd', '905', 'Lowercase twin', 2, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZ', '906', 'Short code', 2, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZE', '907', x'6c6567616379', 2, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZF', '908', 'Blob symbol', 2, x'6c6567616379');",
+    )
+    .unwrap();
+
+    let repo = CurrencyRepository::new(&conn);
+    let listed = repo
+        .list_currencies()
+        .expect("one corrupt currency row must not break the whole list");
+    let codes: Vec<(&str, u32)> = listed
+        .iter()
+        .map(|c| (c.code.as_str(), c.minor_exponent))
+        .collect();
+    assert_eq!(
+        codes,
+        [("EUR", 2), ("KWD", 3), ("USD", 2)],
+        "only canonical currencies with a real ISO exponent may be listed"
+    );
+}

@@ -138,10 +138,31 @@ impl<'a> CurrencyRepository<'a> {
     }
 
     /// List all currencies from the ISO-4217 table, ordered by code.
+    ///
+    /// Unusable stored rows read as absent, mirroring
+    /// `usable_stored_rate`: the schema carries no CHECK on
+    /// `minor_exponent`, so a legacy/foreign writer can leave a
+    /// negative, oversized, or type-corrupt exponent behind. That
+    /// exponent scales every amount in the currency -- listing a
+    /// `9` mis-scales money by orders of magnitude, and projecting
+    /// a negative or TEXT/REAL exponent into `u32` turned the
+    /// whole list into a Db error hiding the valid currencies
+    /// beside it. ISO-4217 exponents run 0..=3 (see
+    /// `foundation::money::Currency::minor_unit_exponent`), and a
+    /// non-canonical code (`usd`, `ZZ`) names no currency a
+    /// converter can match. BLOB name/symbol rows are likewise
+    /// absent instead of breaking projection for every row.
     pub fn list_currencies(&self) -> Result<Vec<CurrencyDto>, CurrencyError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT code, name, minor_exponent, symbol FROM currencies ORDER BY code")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT code, name, minor_exponent, symbol FROM currencies
+             WHERE typeof(code) = 'text'
+               AND code GLOB '[A-Z][A-Z][A-Z]'
+               AND typeof(name) = 'text'
+               AND typeof(symbol) = 'text'
+               AND typeof(minor_exponent) = 'integer'
+               AND minor_exponent BETWEEN 0 AND 3
+             ORDER BY code",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok(CurrencyDto {
                 code: row.get(0)?,
