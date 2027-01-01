@@ -15,6 +15,31 @@ next: none | perf: N/A
 use thiserror::Error;
 
 /// Errors that can originate in the kitchen domain.
+///
+/// The non_exhaustive attribute is load-bearing: the service layer
+/// has already grown variants at promotion (Core, Internal,
+/// OrderNotFound) and may grow more, and downstream callers
+/// matching on this error to classify a kitchen refusal must
+/// already carry a wildcard arm so that addition is not a
+/// breaking change. Nothing in-crate can see the attribute (it
+/// only restricts downstream crates), so it is pinned from
+/// outside the crate by this doctest - an exhaustive downstream
+/// match must not compile:
+///
+/// ```compile_fail
+/// use modules_kitchen::KitchenError;
+///
+/// fn classify(err: &KitchenError) -> &str {
+///     match err {
+///         KitchenError::Db(_) => "db",
+///         KitchenError::NotFound { .. } => "not_found",
+///         KitchenError::Core(_) => "core",
+///         KitchenError::Internal(_) => "internal",
+///         KitchenError::OrderNotFound(_) => "order_not_found",
+///         KitchenError::Validation { .. } => "validation",
+///     }
+/// }
+/// ```
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum KitchenError {
