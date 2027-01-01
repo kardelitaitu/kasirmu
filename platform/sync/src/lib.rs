@@ -474,13 +474,50 @@ pub fn build_batches_with_margin(
 ///
 /// Propagates the first queue-write failure. A duplicate-id replay is the ONLY
 /// rejection that marks synced; every other reason still dead-letters the row.
-/// Whether a pull page's `next_cursor` repeats the cursor we asked from — the
-/// server is not advancing. Streaming that page again would re-fetch it for
-/// ever inside one cycle (a hot loop pegging the till), so each paginated pull
-/// path stops instead. `next` must be `Some`: a `None` ends the stream and is
-/// handled by the caller's `has_more` / `is_none` break.
+/// Whether a pull page's `next_cursor` fails to advance past the
+/// cursor we asked from — the server is not making progress.
+/// Streaming that page again would re-fetch it for ever inside
+/// one cycle (a hot loop pegging the till), so each paginated
+/// pull path stops instead. `next` must be `Some`: a `None` ends
+/// the stream and is handled by the caller's `has_more` /
+/// `is_none` break.
+///
+/// A repeat is only the shortest stall. A cursor is a
+/// `(created_at, id)` position (both producers mint
+/// `"created_at|id"`, and the pull door validates that shape), so
+/// a `next` naming a position at or behind `sent` is the same
+/// stall in longer form: a server cycling A -> B -> A never
+/// repeats the cursor it was just sent, yet the third page hands
+/// back a position behind the one it was fetched from. The
+/// paginated lanes catch that with [`cursor_revisited`] inside
+/// one cycle; the HTTP daemon pulls one page per tick, so this
+/// stateless comparison is what surfaces the cycle across ticks
+/// (and across restarts, with no persisted cursor history to
+/// reset on an operator rewind — a rewound `sent` is simply the
+/// earlier position the next page must advance past). Positions
+/// compare by canonical stamp, so an offset spelling of an
+/// earlier instant cannot sort past a later `Z` stamp. A cursor
+/// that does not parse as a position is opaque here: only an
+/// exact repeat of it stalls, and the pull door's own validation
+/// refuses it on the next request.
 pub(crate) fn cursor_stalled(sent: Option<&str>, next: Option<&str>) -> bool {
-    next.is_some() && sent == next
+    let Some(next) = next else {
+        return false;
+    };
+    if sent == Some(next) {
+        return true;
+    }
+    fn position(cursor: &str) -> Option<(String, &str)> {
+        let (stamp, id) = cursor.split_once('|')?;
+        if id.is_empty() {
+            return None;
+        }
+        Some((crate::queue::canonical_anchor_stamp(stamp)?, id))
+    }
+    match (sent.and_then(position), position(next)) {
+        (Some(sent_pos), Some(next_pos)) => next_pos <= sent_pos,
+        _ => false,
+    }
 }
 
 /// Whether a paginated pull's `next_cursor` revisits a cursor

@@ -2674,6 +2674,75 @@ async fn http_harness_non_advancing_cursor_surfaces_stall() {
     );
 }
 
+/// The longer cycle across ticks: cursors advance A -> B -> A over
+/// three ticks, never repeating the cursor just sent, so the
+/// immediate-repeat guard alone reports clean every tick while the
+/// pull re-serves applied pages for ever and rows beyond the cycle
+/// never arrive. The engine and PG lanes stop this shape inside
+/// one cycle (`cursor_revisited`); this lane pulls one page per
+/// tick, so the regressing third cursor (A handed back after B was
+/// sent) must surface the same stall.
+#[tokio::test]
+async fn http_harness_cursor_cycle_across_ticks_surfaces_stall() {
+    use crate::transport::{PullResponse, PushOutcome, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    let cursor_a = "2026-01-02T00:00:00.000Z|remote-1";
+    let cursor_b = "2026-01-03T00:00:00.000Z|remote-2";
+    let (transport, script) = SyncTransport::scripted(
+        vec![Ok(vec![PushOutcome::Accepted])],
+        vec![
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-1", 10, "default")],
+                next_cursor: Some(cursor_a.into()),
+            }),
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-2", 5, "default")],
+                next_cursor: Some(cursor_b.into()),
+            }),
+            Ok(PullResponse {
+                items: vec![stock_adjustment("remote-1", 10, "default")],
+                next_cursor: Some(cursor_a.into()),
+            }),
+        ],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert!(
+        status.read().await.last_error.is_none(),
+        "first page advancing to A reports clean"
+    );
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+    assert!(
+        status.read().await.last_error.is_none(),
+        "second page advancing A -> B reports clean"
+    );
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.pull_calls().len(),
+        3,
+        "one page per tick, three ticks"
+    );
+    let s = status.read().await;
+    let err = s
+        .last_error
+        .as_deref()
+        .expect("a cursor cycling back across ticks must surface, not report clean");
+    assert!(
+        err.contains("non-advancing cursor"),
+        "error names the stall: {err}"
+    );
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn).get_stock("prod-coffee").unwrap(),
+        65,
+        "the replayed page item applied exactly once"
+    );
+}
+
 /// Control for the stall surface above: a page whose cursor
 /// ADVANCES past the one it was fetched from is ordinary
 /// pagination -- it applies, persists the new cursor, and reports

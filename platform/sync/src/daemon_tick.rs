@@ -782,9 +782,11 @@ async fn run_tick_inner(
                     Ok(pull_resp) => {
                         pulled = pull_resp.items.len();
                         // Forward progress, the engine/PG rule
-                        // (`cursor_stalled`): a page handing back the
-                        // cursor it was fetched from would be
-                        // re-served for ever. Those lanes stop their
+                        // (`cursor_stalled`): a page handing back a
+                        // cursor at or behind the one it was fetched
+                        // from — a repeat, or the A -> B -> A cycle
+                        // across ticks — would be re-served for
+                        // ever. Those lanes stop their
                         // pagination loop; this lane pulls one page
                         // per tick, so without a surface it persisted
                         // the repeated cursor and reported clean
