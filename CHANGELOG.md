@@ -140,7 +140,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, and a pin set after this terminal first applied the revision is honoured on duplicate replay (still skipping as a duplicate), so the local retention sweep cannot deflate its diagram; an unpinned replay never clears a stored pin.
 
-- **CRM mirror refuses a stored blank customer name**: `get_customer` answers `Validation` on `name` instead of projecting an unnamed identity; a padded stored name reads back trimmed.
+- **CRM mirror refuses a stored blank or overlong customer name**: `get_customer` answers `Validation` on `name` instead of projecting an unnamed or uneditable identity; the cap is 255 trimmed characters, and a padded stored name within it reads back trimmed.
 
 - **CRM mirror refuses stored garbage or inverted customer stamps**: `get_customer` answers `Validation` on the stamp's own field for a blank, garbage, date-only, or out-of-range stored `created_at`/`updated_at`, and on `updated_at` for an inverted pair; offset spellings read back canonicalised to UTC milliseconds.
 
@@ -223,6 +223,16 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **Tablet discovery refuses KDS tickets with unbelievable header stamps**: a discovered ticket whose `received_at` (or present progress stamp) is unparseable, pre-floor, or more than 24 hours ahead is refused whole while the rest of the snapshot still ingests, and a snapshot refused entire for unbelievable stamps announces nothing; believable stamps land in canonical UTC spelling and a blank optional stamp lands absent.
 
 - **Tablet refuses KDS tickets with unbelievable line stamps**: placed and discovered tickets whose line `created_at`, or present progress stamp, is unparseable, pre-floor, or more than 24 hours ahead are refused whole instead of wedging the line against every later legitimate stamp in the progress merge; believable line stamps are stored in canonical UTC spelling and a blank optional stamp lands absent.
+
+- **Loyalty balance doors refuse invisible-only identity**: a customer id or gift-card number made only of whitespace, control, or format characters (U+00AD, U+200B–U+200D, U+2060, U+FEFF) resolves to `None` at both balance lookups instead of reaching a stored invisible-keyed row; a visible character beside a format character still matches byte-exactly.
+
+- **Settings mirror write begins immediate**: `SettingsRepository::set` holds the write lock before its capacity scan, like the tracked funnel, so a concurrent writer serialises instead of failing the mirror write with busy-snapshot; refusals still write nothing.
+
+- **Global staff assignment no longer renders or persists as list-restricted**: saving `global` stores all/all with no dimension lists, an explicit-`all` scoped dimension drops its stale list, and the assignment DTO renders effective scope, so a stale list cannot resurrect on a later scoped save.
+
+- **Kitchen auto-print skips terminal tickets**: automatic chit printing fires only for `pending`/`preparing`/`ready` tickets, so replaying create-from-sale after a ticket was served or cancelled cannot reprint it; manual reprint still works.
+
+- **Topology trusted signing keys redact in Debug output**: `TrustedKeyRegistry` prints sorted key ids with `<redacted>` values — including inside `TopologyReplicationConfig` — so replication HMAC material never prints via `{:?}`.
 
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
