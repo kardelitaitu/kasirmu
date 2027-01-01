@@ -93,14 +93,36 @@ def parse_ts(text: str) -> tuple[dict[str, int], int]:
     m = re.search(r"MINOR_UNIT_EXPONENT:[^=]*=\s*\{(.*?)\n\s*\};", text, re.S)
     if not m:
         raise ValueError("MINOR_UNIT_EXPONENT object not found")
-    out = {code: int(exp) for code, exp in re.findall(r"([A-Z]{3})\s*:\s*(\d+)", m.group(1))}
+    # Grade every entry the object actually carries, and refuse the rest of
+    # its text rather than skip it. A quoted key (`"USD": 0`) is the same
+    # entry at runtime but the old bare-key pattern never matched it, so the
+    # currency graded at the `?? 2` default and a wrong exponent passed; an
+    # expression value (`USD: 2 - 2`) graded at its first number. Entries are
+    # therefore matched with optional quotes, comments are stripped, and any
+    # residue (spread, computed key, expression, lowercase dead key) refuses:
+    # an entry this parser cannot grade is not an entry that agrees.
+    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", m.group(1), flags=re.S)
+    entry_re = re.compile(r'(?:"([A-Z]{3})"|' + "'([A-Z]{3})'" + r'|([A-Z]{3}))\s*:\s*(\d+)')
+    out = {}
+    for match in entry_re.finditer(body):
+        code = match.group(1) or match.group(2) or match.group(3)
+        out[code] = int(match.group(4))
+    residue = entry_re.sub("", body).replace(",", "").strip()
+    if residue:
+        raise ValueError(
+            "MINOR_UNIT_EXPONENT carries text this parser cannot grade: %r "
+            "(an ungraded entry must not read as agreement)" % residue[:80]
+        )
     fallback = re.search(r"MINOR_UNIT_EXPONENT\[[^\]]+\]\s*\?\?\s*(\d+)", text)
     if not fallback:
         raise ValueError("the `?? N` origin fallback was not found")
     return out, int(fallback.group(1))
 
 
-ROW_RE = re.compile(r"\('([A-Z]{3})',\s*'\d{3}',\s*'[^']*',\s*(\d+),")
+# The name may carry SQL's doubled-quote escape (`'Cote d''Ivoire'`): with a
+# plain `[^']*` the whole row failed to match and its exponent was never
+# graded, so a wrong seed for such a currency passed unseen.
+ROW_RE = re.compile(r"\('([A-Z]{3})',\s*'\d{3}',\s*'(?:[^']|'')*',\s*(\d+),")
 
 
 def parse_sql(text: str) -> dict[str, int]:
@@ -285,6 +307,35 @@ def self_test() -> int:
         bad.append("  sql parser: two disagreeing rows for one code must be refused")
     except ValueError:
         pass
+    # Entries the old parsers silently skipped or misread. A quoted TS key
+    # is a live entry: graded, so a quoted USD at 0 against the rust default
+    # of 2 is drift, not absence. An expression value and a spread carry
+    # exponents this parser cannot grade and must refuse, not grade at the
+    # first number or skip. A seed name with SQL's doubled-quote escape is
+    # a live row and must be graded like any other.
+    try:
+        got = parse_ts(ts_fixture.replace("IDR: 0, KWD: 3,", 'IDR: 0, "USD": 0,'))
+        if got != ({"IDR": 0, "USD": 0}, 2):
+            bad.append("  ts parser: a quoted key must be graded, got %r" % (got,))
+        elif not compare({"IDR": 0}, 2, got[0], got[1], {}):
+            bad.append("  ts parser: quoted USD at 0 must drift from the rust default")
+    except ValueError as exc:
+        bad.append("  ts parser: refused a quoted key (%s)" % exc)
+    for label, fixture in (
+        ("an expression value", ts_fixture.replace("KWD: 3,", "USD: 2 - 2,")),
+        ("a spread entry", ts_fixture.replace("KWD: 3,", "...EXTRA,")),
+    ):
+        try:
+            parse_ts(fixture)
+            bad.append("  ts parser: %s must be refused, not graded or skipped" % label)
+        except ValueError:
+            pass
+    try:
+        got = parse_sql("    ('XOF', '952', 'Cote d''Ivoire', 0, 'F'),\n")
+        if got != {"XOF": 0}:
+            bad.append("  sql parser: a doubled-quote name row must be graded, got %r" % (got,))
+    except ValueError as exc:
+        bad.append("  sql parser: refused a doubled-quote name row (%s)" % exc)
     # The loader and main() over a fixture TREE. The compare/parser cases above
     # never call load(), so its refusals -- the non-empty claim in the module
     # docstring (point 3), the cross-file seed agreement, the missing-file
@@ -405,7 +456,7 @@ def self_test() -> int:
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n\n" + "\n".join(bad) + "\n")
         return 2
-    print("SELF-TEST OK (%d compare case(s) + 10 parser case(s) + %d fixture-tree "
+    print("SELF-TEST OK (%d compare case(s) + 14 parser case(s) + %d fixture-tree "
           "case(s), live tree untouched)" % (len(SELF_TEST_CASES), tree_cases))
     return 0
 
