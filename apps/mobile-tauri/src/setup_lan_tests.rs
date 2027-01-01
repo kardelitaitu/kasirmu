@@ -137,6 +137,18 @@ fn configure_with_managed_state_starts_the_lan_daemons() {
     configure(&mut app).expect("configured LAN daemons");
 }
 
+#[test]
+fn configure_with_a_migrated_state_starts_the_lan_daemons() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let state = AppState::for_test_with_conn(conn);
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configured LAN daemons");
+    std::thread::sleep(std::time::Duration::from_millis(25));
+}
+
 /// Lock order: terminal id before db, never db held while waiting
 /// for the terminal id. The bridge feature toggle
 /// (`kasirmu_bridge::features::set_feature`, reachable from this
