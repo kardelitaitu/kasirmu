@@ -35,7 +35,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// overlong name, a negative or
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
-/// outside 1..=5 / claimed twice, rather than laundering
+/// outside 1..=5 / claimed twice, or an `image_hash` mirror
+/// disagreeing with the slot-1 image, rather than laundering
 /// any of them onto the wire (see [`product_dto`]), a list
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
@@ -120,7 +121,8 @@ pub fn map_products_to_dtos(
 /// over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, an out-of-range /
-/// duplicate image slot, or one tax rate assigned twice the
+/// duplicate image slot, an `image_hash` mirror disagreeing
+/// with the slot-1 image, or one tax rate assigned twice the
 /// same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
@@ -144,10 +146,11 @@ pub fn map_pwd_to_dto(
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
 /// `images` when an image slot is outside 1..=5 or claimed
-/// twice, naming `tax_rate_ids` when one tax rate is assigned
-/// more than once, and naming `currency` when the price
-/// currency bytes
-/// are not a valid currency code. The
+/// twice, naming `image_hash` when the mirror disagrees with
+/// the slot-1 image assignment, naming `tax_rate_ids` when one
+/// tax rate is assigned more than once, and naming `currency`
+/// when the price currency bytes are not a valid currency code.
+/// The
 /// store read path parses currency fail-closed, so this shape
 /// arrives only through a caller-constructed
 /// `ProductWithDetails`; the previous `unwrap_or("USD")` silently
@@ -286,6 +289,33 @@ fn product_dto(
             });
         }
         seen_slots[image.slot as usize] = true;
+    }
+    // Mirror-agreement guard, twin of the slot guard above:
+    // `products.image_hash` is a denormalized mirror of the slot-1
+    // `product_images` row, kept in the same transaction by the
+    // only writer (`set_product_image` / clear-with-promotion in
+    // kasirmu-core), because the POS grid reads the product row
+    // only while the detail view reads the slot assignments. A
+    // restored/imported row, or a caller-constructed input, whose
+    // mirror names a different primary than slot 1 — or claims a
+    // primary no assignment backs, or never landed for an assigned
+    // slot 1 — shows one primary image on the grid and another in
+    // detail for the same sellable product, so the operator can
+    // ring up the item they saw rather than the one whose price
+    // and stock checkout resolves. Alternatives without a primary
+    // and no images at all claim no mirror and stay legitimate.
+    // The hashes themselves are not echoed: they are
+    // caller-controlled and the error reaches logs and the wire.
+    let slot_one_hash = pwd
+        .images
+        .iter()
+        .find(|image| image.slot == 1)
+        .map(|image| image.hash.as_str());
+    if pwd.product.image_hash.as_deref() != slot_one_hash {
+        return Err(CoreError::Validation {
+            field: "image_hash",
+            message: "product image_hash must mirror the slot-1 image assignment".to_string(),
+        });
     }
     // Duplicate tax-assignment guard, same fail-closed shape as
     // the image-slot guard above: `product_taxes` carries

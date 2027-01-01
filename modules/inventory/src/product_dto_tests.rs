@@ -115,7 +115,7 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     conn.execute_batch(
         "UPDATE products SET cost_minor = 321, brand = 'BrandX', rack_location = 'A-01',
              notes = 'Some notes', unit = 'pcs', is_active = 1, popularity_score = 42.5,
-             image_hash = 'deadbeef', price_updated_at = '2025-03-04T05:06:07.000Z'
+             image_hash = 'hash-primary', price_updated_at = '2025-03-04T05:06:07.000Z'
          WHERE id = 'p1';
          UPDATE products SET product_type = 'restaurant' WHERE id = 'p2';
          INSERT INTO tax_rates (id, name, rate_bps) VALUES
@@ -140,7 +140,7 @@ fn map_products_to_dtos_maps_every_field_and_per_sku_tax_assignments() {
     assert_eq!(latte.unit.as_deref(), Some("pcs"));
     assert!(latte.is_active);
     assert_eq!(latte.popularity_score, 42.5);
-    assert_eq!(latte.image_hash.as_deref(), Some("deadbeef"));
+    assert_eq!(latte.image_hash.as_deref(), Some("hash-primary"));
     assert_eq!(latte.created_at, "2025-01-01T00:00:00.000Z");
     assert_eq!(latte.price_updated_at, "2025-03-04T05:06:07.000Z");
     assert_eq!(latte.product_type, "retail");
@@ -599,6 +599,7 @@ fn map_dto_refuses_out_of_range_or_duplicate_image_slots() {
 
     // Boundary slots 1 and 5 stay legitimate and map verbatim.
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.image_hash = Some("hash-primary".to_string());
     pwd.images = vec![img(1, "hash-primary"), img(5, "hash-last")];
     let dto = map_pwd_to_dto(&store, Some(pwd))
         .unwrap()
@@ -893,4 +894,86 @@ fn map_dto_refuses_a_duplicate_tax_rate_assignment() {
         tax_rate_ids,
         vec!["r-city".to_string(), "r-vat".to_string()]
     );
+}
+
+/// Mirror-agreement twin of the image-slot refusal above:
+/// `products.image_hash` is a denormalized mirror of the slot-1
+/// `product_images` row, maintained in the same transaction by the
+/// only writer (`set_product_image` / clear-with-promotion), and the
+/// two representations reach different surfaces — the POS grid reads
+/// `image_hash`, the detail view reads the slot assignments. A
+/// restored/imported row (or caller-constructed input) whose mirror
+/// disagrees with slot 1 therefore shows one primary image on the
+/// grid and another in detail for the same sellable product, so the
+/// operator can ring up the item they saw rather than the one whose
+/// price and stock checkout resolves. Refuse by field name on both
+/// mapping paths, same fail-closed shape as the image-slot guard;
+/// an agreeing pair, alternatives without a primary, and no images
+/// at all stay legitimate.
+#[test]
+fn map_dto_refuses_an_image_hash_mirror_that_disagrees_with_slot_one() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch(
+        "INSERT INTO product_images (product_id, slot, hash, position) VALUES
+            ('p1', 1, 'hash-primary', 0), ('p1', 2, 'hash-alt', 1);
+         UPDATE products SET image_hash = 'hash-primary' WHERE id = 'p1';",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let template = store.get_product("LATTE").unwrap().unwrap().images[0].clone();
+    let img = |slot: i32, hash: &str| {
+        let mut image = template.clone();
+        image.slot = slot;
+        image.hash = hash.to_string();
+        image
+    };
+
+    for (mirror, images) in [
+        // Mirror names a different primary than slot 1.
+        (
+            Some("hash-stale"),
+            vec![img(1, "hash-primary"), img(2, "hash-alt")],
+        ),
+        // Mirror claims a primary no slot-1 assignment backs.
+        (Some("hash-primary"), vec![img(2, "hash-alt")]),
+        // Slot 1 assigned but the grid mirror never landed.
+        (None, vec![img(1, "hash-primary")]),
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.image_hash = mirror.map(str::to_string);
+        pwd.images = images;
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a disagreeing image mirror must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "image_hash"),
+            "the refusal must be a typed Validation naming image_hash, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a disagreeing image mirror too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "image_hash"),
+            "the batch refusal must name image_hash, got: {err:?}"
+        );
+    }
+
+    // An agreeing mirror/slot-1 pair maps verbatim.
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("an agreeing image mirror must still map");
+    assert_eq!(dto.image_hash.as_deref(), Some("hash-primary"));
+    assert_eq!(dto.images.unwrap()[0].hash, "hash-primary");
+
+    // Alternatives without a primary, and no images at all, stay
+    // legitimate: neither claims a slot-1 mirror.
+    for images in [vec![img(2, "hash-alt")], vec![]] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.image_hash = None;
+        pwd.images = images;
+        let dto = map_pwd_to_dto(&store, Some(pwd))
+            .unwrap()
+            .expect("no primary image must still map");
+        assert_eq!(dto.image_hash, None);
+    }
 }
