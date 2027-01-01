@@ -696,6 +696,26 @@ fn legacy_update_without_scope_fields_writes_the_global_arm() {
     assert!(updated.window.as_ref().unwrap().effective_from.is_none());
 }
 
+/// Twin parity: the scoped update arm returns the row's stored
+/// `created_at`, but the legacy global arm rides the core writer
+/// that returns an empty one. The DTO must not vend a blank
+/// creation stamp for a row that has one — a consumer sorting or
+/// displaying by it would treat the just-updated rate as
+/// unstamped, and the list door beside this one reports the real
+/// value for the same row.
+#[test]
+fn legacy_update_dto_carries_the_stored_created_at() {
+    let conn = temp_conn();
+    let created = run_create_tax_rate(&conn, &create_args("VAT", 500)).unwrap();
+    assert!(!created.created_at.is_empty());
+    let updated = run_update_tax_rate(&conn, &update_args(&created.id, "VAT 2", 600)).unwrap();
+    assert_eq!(updated.created_at, created.created_at);
+    let listed = run_list_tax_rates(&conn).unwrap();
+    let row = listed.iter().find(|r| r.id == created.id).unwrap();
+    assert_eq!(updated.created_at, row.created_at);
+    assert_eq!(updated.updated_at, row.updated_at);
+}
+
 /// Category assignment, dependency counts and delete round-trip over
 /// the pure bodies the scoped doors delegate to.
 #[test]

@@ -475,13 +475,25 @@ pub fn run_update_tax_rate(
         dto.window = Some(window_dto(&stored.window));
         dto
     } else {
-        let rate = store.update_tax_rate(
+        let mut rate = store.update_tax_rate(
             &args.id,
             &args.name,
             args.rate_bps,
             args.is_default,
             args.is_inclusive,
         )?;
+        // The legacy core writer returns an empty `created_at`
+        // (the scoped writer carries the stored one over). Re-read
+        // the row this update just wrote so the DTO vends the real
+        // creation stamp, matching the scoped arm and the list
+        // door; reading after the write also means a row whose
+        // stored flags/rate this update repaired is projected in
+        // its repaired shape. A row archived by another writer in
+        // between keeps the writer's stamp rather than turning a
+        // landed update into a not-found.
+        if let Some(stored) = store.get_tax_rate(&args.id)? {
+            rate.created_at = stored.created_at;
+        }
         let mut dto = to_dto(rate);
         dto.scope = Some(scope_dto(&kasirmu_core::db::tax::TaxRateScope::Global));
         dto.window = Some(window_dto(&TaxRateWindow {
