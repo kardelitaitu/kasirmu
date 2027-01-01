@@ -147,6 +147,63 @@ fn table_status_publishes_status_changed_frame() {
     assert_eq!(v["table"]["capacity"], 4);
 }
 
+/// A legacy row holding padded identities publishes them trimmed:
+/// peers apply the frame by exact `table.id` lookup and store
+/// `active_sale_id` verbatim, so the padded spellings matched no peer
+/// row -- or wedged the peer row to a sale no peer holds -- while the
+/// local transition answered Ok.
+#[test]
+fn table_status_normalises_padded_carried_identities() {
+    let mut t = table();
+    t.id = "  table-1\n".to_string();
+    t.active_sale_id = Some("\tsale-42 ".to_string());
+    let json = table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string())
+        .expect("padded identities still publish, trimmed");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table"]["id"], "table-1");
+    assert_eq!(v["table"]["active_sale_id"], "sale-42");
+}
+
+/// A blank or garbled carried identity names no row or sale a peer
+/// holds, so nothing publishes -- the same refusal as the KDS frames.
+/// An occupied row whose sale link is blank/garbled must not publish
+/// either: peers store the link verbatim, wedging their row to a
+/// phantom sale, and publishing it as absent would hand peers an
+/// occupied row with no sale, which core refuses locally.
+#[test]
+fn table_status_with_blank_or_garbled_identity_publishes_nothing() {
+    for id in ["", "   ", "table-\u{7}1"] {
+        let mut t = table();
+        t.id = id.to_string();
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+            "table id {id:?} must publish nothing"
+        );
+    }
+    for sale in ["", "   ", "sale-\u{7}42"] {
+        let mut t = table();
+        t.active_sale_id = Some(sale.to_string());
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+            "active_sale_id {sale:?} must publish nothing"
+        );
+    }
+}
+
+/// No sale link is legitimate for a free table and publishes as
+/// absent -- the identity gate must not refuse the unlinked row.
+#[test]
+fn table_status_without_sale_link_publishes_absent_link() {
+    let mut t = table();
+    t.status = "available".to_string();
+    t.active_sale_id = None;
+    let json = table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string())
+        .expect("unlinked table still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table"]["status"], "available");
+    assert_eq!(v["table"]["active_sale_id"], serde_json::Value::Null);
+}
+
 /// A claim naming a table publishes `table.lock_acquired` keyed by
 /// that table (the key peers match), with the tab as held cart, this
 /// terminal as holder and label, and the default lease TTL — and the

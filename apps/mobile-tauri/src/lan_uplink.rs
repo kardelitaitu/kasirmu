@@ -113,9 +113,26 @@ pub(crate) fn kds_line_bumped_uplink(
 /// The uplink frame for one committed table status change, serialised
 /// ready for `send_lan_uplink`. Peers replace their floor-plan row with
 /// the carried table verbatim, so the whole row travels, not a delta.
+/// The carried identities get the same normalisation as the KDS
+/// frames: peers apply by exact `table.id` lookup and store
+/// `active_sale_id` verbatim, so a legacy row holding padded spellings
+/// published a frame no peer could match -- or wedged the peer row to
+/// a sale no peer holds -- while the local transition answered Ok,
+/// and a blank/garbled identity names no row or sale a peer holds, so
+/// nothing publishes. An absent sale link stays absent (a free table);
+/// a present-but-blank link is not published as absent, which would
+/// hand peers an occupied row with no sale.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
+    let mut table = table.clone();
+    table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
+    table.active_sale_id = match table.active_sale_id {
+        Some(sale_id) => Some(foundation::identity::trimmed_identity_strict_control(
+            Some(sale_id),
+        )?),
+        None => None,
+    };
     let event = kasirmu_lan::TableSyncEvent::StatusChanged(kasirmu_lan::TableStatusChanged {
-        table: table.clone(),
+        table,
         occurred_at,
     });
     serde_json::to_string(&event).ok()
