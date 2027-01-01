@@ -1062,3 +1062,32 @@ fn price_doors_refuse_over_ceiling_unit_price() {
         "the ceiling boundary shortfall wire price stays legitimate"
     );
 }
+
+#[test]
+fn stamp_tender_states_canonicalizes_padded_method_names() {
+    // The tender method is matched verbatim downstream: the deferred
+    // filter that raises the kasbon receivable, the ADR-64 state
+    // derivation, and the refund ceiling SQL all compare against the
+    // bare vocabulary ("pay_later", "cash", ...), lowercasing but
+    // never trimming. A padded wire method therefore settled as an
+    // unconfirmed electronic tender and raised no receivable -- the
+    // debt was lost while the sale completed. Twin seats (ledger
+    // mapping, gift-card filter, split-marker check) already read the
+    // method trimmed and case-insensitively, so the stamp canonicalizes
+    // to that same spelling before settlement sees the splits.
+    let mut splits = vec![split(" Pay_Later "), split("CASH"), split(" open_bill")];
+    stamp_tender_states(&mut splits);
+    let methods: Vec<&str> = splits.iter().map(|s| s.method.as_str()).collect();
+    assert_eq!(methods, vec!["pay_later", "cash", "open_bill"]);
+    let states: Vec<Option<&str>> = splits.iter().map(|s| s.gateway_status.as_deref()).collect();
+    assert_eq!(
+        states,
+        vec![Some("pending"), Some("settled"), Some("pending")],
+        "a padded deferred tender is pending, not unconfirmed"
+    );
+    // The header stamp is the same vocabulary on the sales row.
+    assert_eq!(
+        PaymentKind::stamped_method::<PaymentSplitArg>(" Pay_Later ", None),
+        "pay_later"
+    );
+}
