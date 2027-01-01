@@ -631,3 +631,45 @@ fn discovery_snapshot_refuses_future_dated_lease() {
         "future-stamped snapshot entry installs nothing"
     );
 }
+
+#[test]
+fn direct_acquire_with_garbled_held_cart_is_refused_whole() {
+    // The discovery arm refuses a present-but-blank/padded/control
+    // `held_cart_id` because it is matched verbatim downstream: such
+    // a lease squats uncheckably, with no cart-keyed release able to
+    // clear it (the release door names the trimmed cart). The direct
+    // receive arm carried no such gate, so the same frame arriving
+    // live installed and announced the phantom holder, refusing
+    // rivals until TTL expiry. Refuse it whole, exactly as the
+    // snapshot arm does; an absent cart stays legitimate.
+    for garbled in ["", "   ", " cart-1 ", "cart-\u{7}1"] {
+        let mut tracker = TableLeaseTracker::new();
+        assert_eq!(
+            apply_table_lease_event(
+                &mut tracker,
+                &lock_event_for("table-lease-1", "terminal-a", garbled),
+                NOW_MS,
+            ),
+            None,
+            "garbled held_cart_id {garbled:?} must not announce"
+        );
+        assert!(
+            tracker.active_leases(NOW_MS).is_empty(),
+            "garbled held_cart_id {garbled:?} must install nothing"
+        );
+        // The table stays free for a real holder.
+        assert!(matches!(
+            apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 1_000),
+            Some(TableLeaseAnnouncement::Acquired(_))
+        ));
+    }
+    let mut tracker = TableLeaseTracker::new();
+    let mut absent = lock_event("terminal-a");
+    if let TableSyncEvent::LockAcquired(lock) = &mut absent {
+        lock.held_cart_id = None;
+    }
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &absent, NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
