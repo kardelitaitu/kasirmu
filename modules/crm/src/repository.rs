@@ -126,6 +126,19 @@ impl<'a> CrmRepository<'a> {
                 // an unambiguous legacy spelling (lowercase, padded)
                 // canonicalises exactly as create canonicalises it.
                 let customer_id: String = row.get(0)?;
+                // The id is the identity the balances below attach to,
+                // so a stored blank, padded, or control-bearing id
+                // must not resolve: the create door refuses the same
+                // value by field name, and answering it would hand
+                // every blank-id caller the same shared customer —
+                // loyalty points and lifetime spend included. A
+                // padded spelling naming no row still reads absent
+                // (exact-id lookup); only a matching stored row
+                // refuses, through the same identity seam the
+                // terminal/inventory lookups use.
+                foundation::validate_identity_exact("id", &customer_id).map_err(|err| {
+                    CrmError::validation(err.field, format!("customer {}", err.message))
+                })?;
                 // The name is the identity the balances below attach to,
                 // so a stored blank name must not project as an unnamed
                 // customer: the create door refuses the same value by
@@ -242,17 +255,14 @@ impl<'a> CrmRepository<'a> {
                 ),
             ));
         }
-        // Twin parity with the kasirmu-core and bridge create doors: a blank
-        // or padded id plants an unreachable or duplicate identity, a blank
-        // or overlong name plants an unnamed customer, and `currency` labels
+        // Twin parity with the kasirmu-core and bridge create doors: a blank,
+        // padded, or control-bearing id plants an unreachable or duplicate
+        // identity, a blank or overlong name plants an unnamed customer,
+        // and `currency` labels
         // `total_spent_minor`, so it is stored as the canonical uppercase
         // code or refused — never verbatim garbage.
-        if customer.id.trim().is_empty() || customer.id.trim() != customer.id {
-            return Err(CrmError::validation(
-                "id",
-                "customer id must not be empty or whitespace-padded",
-            ));
-        }
+        foundation::validate_identity_exact("id", &customer.id)
+            .map_err(|err| CrmError::validation(err.field, format!("customer {}", err.message)))?;
         let name = customer.name.trim();
         if name.is_empty() {
             return Err(CrmError::validation(

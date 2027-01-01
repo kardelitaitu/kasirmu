@@ -1165,3 +1165,59 @@ fn get_customer_refuses_stored_garbage_or_inverted_stamps_and_canonicalises_offs
     assert_eq!(offset.loyalty_points, 40);
     assert_eq!(offset.total_spent_minor, 12345);
 }
+
+/// The create door refuses a blank or padded id, so the read door must
+/// not resolve a stored blank, padded, or control-bearing id either:
+/// such a row is legacy/mirrored material, and answering it hands every
+/// blank-id caller the same shared customer identity — loyalty points
+/// and lifetime spend included — so accrual or redemption keyed on a
+/// blank id lands on a stranger's balance. The create door must also
+/// refuse a control-bearing id instead of planting an identity no
+/// canonical reader can exact-match, splitting the balance beside the
+/// canonical row. A padded spelling naming no row still reads absent
+/// (exact-id lookup, pinned above); only a matching stored row refuses.
+#[test]
+fn stored_noncanonical_customer_id_refuses_and_create_refuses_control_id() {
+    let conn = fresh();
+    for id in ["", " cust-padded", "cust-padded ", "cust\tcontrol"] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 40, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["", " cust-padded", "cust-padded ", "cust\tcontrol"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for stored {id:?}, got {err:?}"
+        );
+    }
+    assert!(
+        repo.get_customer(" cust-absent ").unwrap().is_none(),
+        "a padded spelling naming no row stays absent, not an error"
+    );
+
+    for id in ["cust\ncontrol", "cust\u{7}control"] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "Control"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for create {id:?}, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM customers WHERE name = 'Control'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "no control-bearing id may plant a row");
+}
