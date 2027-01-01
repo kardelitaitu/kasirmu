@@ -2210,6 +2210,66 @@ async fn stopped_enable_refuses_when_primary_moves_after_gate() {
     );
 }
 
+/// Secret rotation is gated on the served store, but the act
+/// re-resolves that store when it restarts the listeners: a primary
+/// reassignment landing between gate and act (the locations door
+/// takes no lifecycle op lock) must not let a branch-scoped editor
+/// rotate the credential of — and restart the API onto — the
+/// foreign branch that became primary after their gate judged
+/// their own, revoking its named keys along the way. The image-dir
+/// closure runs in exactly that gate-to-act gap, so it flips the
+/// primary there (the stopped-enable / LAN-rotation twin).
+#[tokio::test]
+async fn rotate_secret_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so rotating the stopped API's secret is legitimate.
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let secret_before = door_snapshot(&state).await.3;
+    rotate_secret_door(&state, "branch-token", dir)
+        .await
+        .unwrap();
+    let secret_after_control = door_snapshot(&state).await.3;
+    assert_ne!(
+        secret_after_control, secret_before,
+        "own-branch rotation must actually rotate"
+    );
+
+    // Same rotation, but the primary moves to store-b after the
+    // gate judged store-1: the rotation must refuse whole, leaving
+    // the secret (and every named key it protects) untouched.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = rotate_secret_door(&state, "branch-token", flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "rotation gated on store-1 rotated the new primary store-b credential: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.3,
+        secret_after_control,
+        "a refused rotation must not change the secret"
+    );
+}
+
 /// Status names the served store and its loopback port/base URL, so
 /// it is a read of THAT store, not just the session store: a
 /// branch-scoped `settings:read` holder assigned to store-1 must not
