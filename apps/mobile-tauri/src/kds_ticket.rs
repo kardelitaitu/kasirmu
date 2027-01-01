@@ -38,8 +38,11 @@ use rusqlite::OptionalExtension as _;
 /// sentinel -- so any other spelling is wire drift; ingest
 /// upserts it verbatim, so a re-place carrying one relabelled a
 /// resident ticket, a blank spelling blanking its branch
-/// identity), or a non-positive
-/// `display_number` (the producer mints it from a daily counter
+/// identity), or a blank `table_number` (copied from the
+/// bound `tables` row, whose write doors refuse blank names, or
+/// `None` for takeaway; ingest upserts it verbatim, so a
+/// re-place carrying a blank one lost where the dish goes), or a
+/// non-positive `display_number` (minted from a daily counter
 /// starting at 1 and legacy tickets carry `None`; ingest upserts it
 /// verbatim, so a re-place carrying zero or negative would relabel
 /// a real ticket), or a negative or duplicated `line_position`
@@ -82,6 +85,7 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
     let mut line_positions = std::collections::HashSet::with_capacity(placed.items.len());
     if !ticket_prefix_believable(&placed.ticket_prefix)
+        || !table_number_believable(placed.table_number.as_deref())
         || placed.display_number.is_some_and(|n| n < 1)
         || placed.items.iter().any(|i| {
             i.kds_order_id != placed.kds_order_id
@@ -486,7 +490,10 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// normalization -- trimmed, ASCII-uppercased, blank as the
 /// empty sentinel -- as on the placed door; ingested verbatim it
 /// would relabel or blank a resident ticket's branch identity),
-/// a non-positive `display_number` (daily
+/// a blank `table_number` (copied from the bound `tables` row
+/// or `None` for takeaway, as on the placed door; verbatim it
+/// would blank a resident ticket's table), a non-positive
+/// `display_number` (daily
 /// counter from 1, or `None` legacy), a negative
 /// `prep_time_seconds` (only ever 0 or a clamped duration), a
 /// negative or duplicated `line_position` (producer-enumerated
@@ -535,6 +542,7 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
             })
         })
         && ticket_prefix_believable(&order.ticket_prefix)
+        && table_number_believable(order.table_number.as_deref())
         && order.display_number.is_none_or(|n| n >= 1)
         && order.prep_time_seconds >= 0
         && kds_status_known(&order.status)
@@ -588,6 +596,17 @@ fn line_display_name_believable(line: &KdsLineItem) -> bool {
 /// producer-minted and must still land.
 fn ticket_prefix_believable(prefix: &str) -> bool {
     prefix.trim() == prefix && prefix.to_ascii_uppercase() == prefix
+}
+
+/// Whether a ticket's `table_number` is a shape the producer can
+/// mint: it copies the `tables` row bound to the sale (core
+/// `complete_sale_to_kds_fanout`), or `None` for takeaway, and
+/// every table write door refuses a blank name -- so a present
+/// table is never blank. Padding and length are not judged: the
+/// table doors store the name untrimmed and unbounded, so a
+/// padded or long name can be producer-minted and must land.
+fn table_number_believable(table_number: Option<&str>) -> bool {
+    table_number.is_none_or(|table| !table.trim().is_empty())
 }
 
 /// Whether a line's own stamps can be believed: `created_at` is
