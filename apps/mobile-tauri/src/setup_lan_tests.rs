@@ -127,6 +127,16 @@ fn configure_without_managed_state_fails_loudly_at_boot() {
     let _ = configure(&mut app);
 }
 
+#[test]
+fn configure_with_managed_state_starts_the_lan_daemons() {
+    let state = AppState::for_test();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configured LAN daemons");
+}
+
 /// Lock order: terminal id before db, never db held while waiting
 /// for the terminal id. The bridge feature toggle
 /// (`kasirmu_bridge::features::set_feature`, reachable from this

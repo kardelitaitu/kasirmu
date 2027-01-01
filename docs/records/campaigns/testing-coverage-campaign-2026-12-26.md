@@ -21231,3 +21231,10 @@ The tablet campaign now has a deterministic full pair. In a git-archive snapshot
 The floor follows the CI command shape. The --all-targets run also passed 1490 tests (1 skipped) and measured 9644/11397 = 84.61875932262876% across 88 files. The extra 181 lines come from additional targets, including shell main code. Applying the raise-only rule gives 84.618759... - 2.0 = 82.618759..., truncated to 82.6. kasirmu-mobile therefore rises from 72.7 to 82.6.
 
 Reports: /Volumes/External/kasirmu-tmp/mob546a.json, mob546b.json, and mob546all.json. This floor records the tested level; it is not a target and does not claim the remaining shell surface is covered.
+
+## Round 547 — mobile LAN configure wiring
+
+Added configure_with_managed_state_starts_the_lan_daemons to apps/mobile-tauri/src/setup_lan_tests.rs. The existing suite only proved that missing managed state panics; this case builds a Tauri MockRuntime with AppState::for_test() managed and runs the real LAN configure path, exercising daemon wiring and no-config branches without requiring a native runtime.
+
+Evidence: focused test passed (1/1). Same-filter pair on setup_lan::tests: before 15 tests, 123/375 lines (32.80%); after 16 tests, 154/375 (41.07%); identical denominator, +31 covered lines. Reports: /Volumes/External/kasirmu-tmp/setup-lan552-before.json and /Volumes/External/kasirmu-tmp/setup-lan552-after.json.
+
