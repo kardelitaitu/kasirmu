@@ -31,6 +31,19 @@ func dashboardMux(t *testing.T) (*tests.TestApp, http.Handler) {
 	return app, mux
 }
 
+// futureTestExpiry returns an expiry one year from now, truncated to
+// the second so RFC3339 round-trips are exact. Fixtures that mean
+// "active / not yet expired" must use this instead of a hardcoded
+// calendar date: the old 2027-01-01 fixtures all flipped to expired
+// at New Year 2027 and pause/renew handlers started refusing them.
+func futureTestExpiry() time.Time {
+	return time.Now().UTC().AddDate(1, 0, 0).Truncate(time.Second)
+}
+
+func futureTestExpiryRFC3339() string {
+	return futureTestExpiry().Format(time.RFC3339)
+}
+
 // seedDashboardTenant creates a tenant + active subscription + machine and
 // issues a session token for the tenant.
 func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenantID string, token string) {
@@ -59,7 +72,7 @@ func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenant
 	sub.Set("max_stores", 3)
 	sub.Set("max_pos_instances", 5)
 	sub.Set("starts_at", "2026-01-01T00:00:00Z")
-	sub.Set("expires_at", "2027-01-01T00:00:00Z")
+	sub.Set("expires_at", futureTestExpiryRFC3339())
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")
 	if err := app.Save(sub); err != nil {
@@ -431,7 +444,7 @@ func TestMeContract_FullShape(t *testing.T) {
 
 	tenantID, token := seedDashboardTenant(t, app, "contract-me@test.com")
 	// Seed an activated license key so licenseSummary returns a non-nil block.
-	seedLicenseKey(t, app, "OZ-CONTRACT-KEY-001", "pro", "activated", "2027-01-01T00:00:00Z")
+	seedLicenseKey(t, app, "OZ-CONTRACT-KEY-001", "pro", "activated", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-CONTRACT-KEY-001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded license key not found: %v", err)
@@ -499,8 +512,8 @@ func TestMeContract_FullShape(t *testing.T) {
 	}
 
 	// Property: every date field the frontend parses must be RFC3339 UTC —
-	// the JS fmtDate/daysUntil helpers assume `2027-01-01T00:00:00Z` shape.
-	// A date-only string ("2027-01-01") or non-UTC zone would break them.
+	// the JS fmtDate/daysUntil helpers assume an RFC3339 UTC shape.
+	// A date-only string or non-UTC zone would break them.
 	dateFields := []struct {
 		name  string
 		value string

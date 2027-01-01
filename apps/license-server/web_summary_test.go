@@ -61,7 +61,8 @@ func TestLicenseSummary_ActivatedKey(t *testing.T) {
 
 	const tenantID = "licsactenant001"
 	seedTenant(t, app, tenantID, "licsactenant001", "active")
-	seedLicenseKey(t, app, "OZ-SUMMARY-ACT-01", "pro", "activated", "2027-01-01T00:00:00Z")
+	expiry := futureTestExpiryRFC3339()
+	seedLicenseKey(t, app, "OZ-SUMMARY-ACT-01", "pro", "activated", expiry)
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-SUMMARY-ACT-01'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)
@@ -86,8 +87,8 @@ func TestLicenseSummary_ActivatedKey(t *testing.T) {
 		t.Errorf("status = %v, want activated", m["status"])
 	}
 	// expiresAt must be RFC3339 UTC (contract), not the raw storage form.
-	if m["expiresAt"] != "2027-01-01T00:00:00Z" {
-		t.Errorf("expiresAt = %v, want RFC3339 2027-01-01T00:00:00Z", m["expiresAt"])
+	if m["expiresAt"] != expiry {
+		t.Errorf("expiresAt = %v, want RFC3339 %s", m["expiresAt"], expiry)
 	}
 }
 

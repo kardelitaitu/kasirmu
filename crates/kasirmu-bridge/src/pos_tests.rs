@@ -6321,15 +6321,42 @@ async fn s20d_compute_cart_tax_nonzero_exclusive_integer() {
 
 #[tokio::test]
 async fn s20d_override_price_extreme_minor_units() {
+    // The money ceiling (MONEY-BOUNDS) bounds the override door: one
+    // minor unit above it refuses and leaves the line untouched,
+    // while the ceiling itself is a legitimate extreme price that
+    // persists verbatim.
+    let cap = foundation::money::MAX_MINOR_UNITS;
     let bridge = owner_bridge("s20d-override-extreme");
     let (cart_id, line_id) = started_cart_with_line(&bridge).await;
+    let err = override_line_price_scoped(
+        &bridge.ctx(),
+        "tok",
+        OverrideLinePriceScopedArgs {
+            cart_id,
+            line_id,
+            new_price_minor: cap + 1,
+        },
+    )
+    .await
+    .expect_err("an over-ceiling override price must refuse");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.contains("exceeds the maximum")),
+        "expected the ceiling Invalid, got {err:?}"
+    );
+    let cart = load_cart(&bridge, "s20d-override-extreme", &cart_id);
+    assert_eq!(
+        cart.lines()[0].overridden_price.map(|m| m.minor_units),
+        None,
+        "the refused override leaves the line unoverridden"
+    );
+
     override_line_price_scoped(
         &bridge.ctx(),
         "tok",
         OverrideLinePriceScopedArgs {
             cart_id,
             line_id,
-            new_price_minor: i64::MAX,
+            new_price_minor: cap,
         },
     )
     .await
@@ -6337,13 +6364,13 @@ async fn s20d_override_price_extreme_minor_units() {
     let cart = load_cart(&bridge, "s20d-override-extreme", &cart_id);
     assert_eq!(
         cart.lines()[0].overridden_price.map(|m| m.minor_units),
-        Some(i64::MAX),
-        "the extreme price persists verbatim in minor units"
+        Some(cap),
+        "the ceiling price persists verbatim in minor units"
     );
     assert_eq!(
         cart.lines()[0].total().map(|m| m.minor_units),
-        Some(i64::MAX),
-        "qty 1 x i64::MAX is representable"
+        Some(cap),
+        "qty 1 x the ceiling is representable"
     );
 }
 
@@ -8038,13 +8065,17 @@ async fn s26c_preview_faults_refuse_instead_of_pricing_a_guess() {
 #[tokio::test]
 async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
     // A line total that overflows i64 has no payable: Invalid on
-    // both doors, never a wrapped or saturated total.
+    // both doors, never a wrapped or saturated total. The unit price
+    // sits AT the money ceiling (the most the wire doors accept), so
+    // the overflow is driven by quantity alone.
+    let cap = foundation::money::MAX_MINOR_UNITS;
+    let overflow_qty = i64::MAX / cap + 1;
     let bridge = owner_bridge("s26c-preview-overflow");
     let err = preview_promoted_total_from_lines_scoped(
         &bridge.ctx(),
         "tok",
         s26c_from_lines(
-            vec![s26c_preview_line("S26C-HUGE", 2, i64::MAX / 2 + 1, "USD")],
+            vec![s26c_preview_line("S26C-HUGE", overflow_qty, cap, "USD")],
             vec![],
         ),
     )
@@ -8058,8 +8089,8 @@ async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
     let mut cart = kasirmu_core::Cart::new(usd());
     cart.add_line(kasirmu_core::CartLine::new(
         Sku::new("S26C-HUGE"),
-        2,
-        price(i64::MAX / 2 + 1),
+        overflow_qty,
+        price(cap),
     ))
     .unwrap();
     let cart_id = cart.id();
@@ -8106,8 +8137,8 @@ async fn s26c_preview_overflow_refuses_both_doors_and_before_plugin_hooks() {
     let mut cart = kasirmu_core::Cart::new(usd());
     cart.add_line(kasirmu_core::CartLine::new(
         Sku::new("PLUGIN-COFFEE"),
-        2,
-        price(i64::MAX / 2 + 1),
+        overflow_qty,
+        price(cap),
     ))
     .unwrap();
     let cart_id = cart.id();
@@ -8980,13 +9011,17 @@ async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
     // A cart whose total overflows i64 cannot be priced; both doors
     // refuse Invalid instead of settling a wrapped total. The preview
     // pinned its own overflow arm (s26c); these are the checkout
-    // doors' Sale::from_cart refusals.
+    // doors' Sale::from_cart refusals. The unit price sits AT the
+    // money ceiling (the most the wire doors accept), so the
+    // overflow is driven by quantity alone.
+    let cap = foundation::money::MAX_MINOR_UNITS;
+    let overflow_qty = i64::MAX / cap + 1;
     let bridge = owner_bridge("s31e-overflow-main");
     let mut cart = kasirmu_core::Cart::new(usd());
     cart.add_line(kasirmu_core::CartLine::new(
         Sku::new("S31E-HUGE"),
-        2,
-        price(i64::MAX / 2 + 1),
+        overflow_qty,
+        price(cap),
     ))
     .unwrap();
     let cart_id = cart.id();
@@ -9010,8 +9045,8 @@ async fn s31e_checkout_cart_overflow_refuses_both_doors_and_writes_no_sale() {
     let bridge = owner_bridge("s31e-overflow-shortfall");
     let mut args = s25d_shortfall_args();
     args.lines[0].sku = "S31E-HUGE".into();
-    args.lines[0].qty = 2;
-    args.lines[0].unit_price_minor = i64::MAX / 2 + 1;
+    args.lines[0].qty = overflow_qty;
+    args.lines[0].unit_price_minor = cap;
     let err = complete_sale_with_resolved_shortfalls_scoped(&bridge.ctx(), "tok", args)
         .await
         .expect_err("an overflowing basket must refuse the shortfall checkout");

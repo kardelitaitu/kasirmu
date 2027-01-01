@@ -96,7 +96,7 @@ func TestAdminStatsB32_TopSubsRenewalIsCleanDate(t *testing.T) {
 	}
 	// recentSignups/expiringSoon render as 2006-01-02; the renewal column
 	// used GetString("expires_at") and leaked the raw PocketBase format
-	// ("2027-01-01 00:00:00.000Z") into the dashboard table.
+	// (PocketBase storage form) into the dashboard table.
 	for _, ts := range body.TopSubscribers {
 		if ts.Renewal == "" {
 			continue // no expiry — empty is fine
