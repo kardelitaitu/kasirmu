@@ -71,7 +71,7 @@ object QrisNotificationParser {
     // in extractAmount, like a signed or fractional figure, unless
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
-        "^[\\s\\p{Z}\u00AD\u200B-\u200D\u2060\uFEFF]*" +
+        "^[\\s\\p{Z}\\p{Cf}]*" +
             "(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?(?:-?nya)?\\b",
         RegexOption.IGNORE_CASE
     )
@@ -89,8 +89,8 @@ object QrisNotificationParser {
     // reading, so any following digit refuses, not just a 3-group.
     private val SPACE_GROUPED_SUFFIX_REGEX = Regex(
         "^(?:[\\s\\p{Z}]\\d{3}(?!\\d)" +
-            "|[\\s\\p{Z}]*[\u00AD\u200B-\u200D\u2060\uFEFF]" +
-            "[\\s\\p{Z}\u00AD\u200B-\u200D\u2060\uFEFF]*" +
+            "|[\\s\\p{Z}]*\\p{Cf}" +
+            "[\\s\\p{Z}\\p{Cf}]*" +
             "(?:\\d|[.,]\\d))"
     )
     // Separator-grouped thousands or an exponent directly after a
@@ -105,20 +105,24 @@ object QrisNotificationParser {
     private val SEPARATOR_GROUPED_SUFFIX_REGEX = Regex(
         "^(?:[-/_']\\d{3}(?!\\d)|[eE][+-]?\\d)"
     )
-    // Invisible format characters that can hide inside a figure.
-    private val FORMAT_CHARS = setOf(
-        '\u00AD', '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF'
-    )
+    // Invisible format characters that can hide inside a figure:
+    // every Unicode format character (category Cf -- soft hyphen,
+    // zero-width space/joiners, word joiner, BOM, and equally the
+    // left-to-right/right-to-left marks, bidi embeddings/isolates
+    // and Arabic letter mark an enumerated zero-width list missed,
+    // each just as invisible inside a word or figure). The regex
+    // guards spell the same set \p{Cf}.
+    private fun isFormatChar(c: Char): Boolean =
+        c.category == CharCategory.FORMAT
 
     // Keyword-scan normalisation (see keywordScanVariants): Unicode
     // whitespace -- NBSP and friends, U+0085 included as in the Rust
     // twin, which \s and \p{Z} alone miss -- and the invisible format
     // characters above.
     private val SCAN_WHITESPACE_REGEX = Regex("[\\s\\p{Z}\u0085]+")
-    private val SCAN_FORMAT_REGEX =
-        Regex("[\u00AD\u200B-\u200D\u2060\uFEFF]+")
+    private val SCAN_FORMAT_REGEX = Regex("\\p{Cf}+")
     private val SCAN_SPACED_REGEX =
-        Regex("[\\s\\p{Z}\u0085\u00AD\u200B-\u200D\u2060\uFEFF]+")
+        Regex("[\\s\\p{Z}\u0085\\p{Cf}]+")
     // Exotic whitespace only -- every Unicode space except the
     // ASCII space itself (which is also category Zs, so \\p{Z}
     // cannot spell this set), plus U+0085: NBSP, ogham, en/em and
@@ -127,7 +131,7 @@ object QrisNotificationParser {
     // the refusal-only joined reading (see exoticJoinedVariant).
     private val SCAN_EXOTIC_REGEX = Regex(
         "[\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029" +
-            "\u202F\u205F\u3000\u00AD\u200B-\u200D\u2060\uFEFF]+"
+            "\u202F\u205F\u3000\\p{Cf}]+"
     )
 
     // Currency token immediately before a figure, stripped before
@@ -641,7 +645,7 @@ object QrisNotificationParser {
      */
     private fun hasAttachedSign(text: String, matchStart: Int): Boolean {
         var index = matchStart - 1
-        while (index >= 0 && text[index] in FORMAT_CHARS) index--
+        while (index >= 0 && isFormatChar(text[index])) index--
         return index >= 0 && (text[index] == '-' || text[index] == '\u2212')
     }
 
@@ -666,7 +670,7 @@ object QrisNotificationParser {
             return true
         }
         val sepIndex = span.first - 1
-        if (sepIndex >= 1 && text[sepIndex] in FORMAT_CHARS &&
+        if (sepIndex >= 1 && isFormatChar(text[sepIndex]) &&
             text[sepIndex - 1].isDigit()
         ) {
             return true
@@ -675,7 +679,7 @@ object QrisNotificationParser {
         if (figure.length != 3 || figure.any { !it.isDigit() }) return false
         val spaceIndex = span.first - 1
         if (spaceIndex < 1 ||
-            (!text[spaceIndex].isWhitespace() && text[spaceIndex] !in FORMAT_CHARS)
+            (!text[spaceIndex].isWhitespace() && !isFormatChar(text[spaceIndex]))
         ) {
             return false
         }

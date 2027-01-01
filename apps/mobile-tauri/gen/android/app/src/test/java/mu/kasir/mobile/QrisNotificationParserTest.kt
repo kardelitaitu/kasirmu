@@ -1593,4 +1593,54 @@ class QrisNotificationParserTest {
         )
         assertNull(chatResult)
     }
+
+    // Invisible format characters beyond the enumerated zero-width
+    // set: the left-to-right / right-to-left marks (U+200E/U+200F),
+    // bidi embeddings and isolates (U+202A-U+202E, U+2066-U+2069)
+    // and the Arabic letter mark (U+061C) are just as invisible as
+    // U+200B, but the scan variants and amount guards listed only
+    // U+00AD/U+200B-U+200D/U+2060/U+FEFF. A reject or outgoing word
+    // split by one of them ("ga<LRM>gal", "Anda memba<isolate>yar")
+    // evaded every refusal while the plain payment keywords still
+    // matched, so a failed or outgoing payment read as money
+    // arriving; inside a figure ("Rp 50<LRM>.000", "Rp 50<ALM>rb",
+    // "-<RLM>Rp 50.000", "50<embedding>500 Rp") the capture
+    // truncated to 50/500 or lost its sign, confirming the wrong
+    // sale. Every Unicode format character (category Cf) must be
+    // treated alike. Refusing is fail-safe.
+    @Test
+    fun formatCharactersBeyondZeroWidthSetNeverHideRefusalsOrTruncate() {
+        for ((pkg, text) in listOf(
+            "com.bca" to "Pembayaran QRIS Rp 50.000 ga\u200Egal",
+            "com.bca" to
+                "Anda memba\u2066yar Rp 50.000, transaksi berhasil",
+            "com.bca" to "Dana masuk Rp 50\u200E.000 dari BUDI",
+            "id.dana" to "Dana masuk Rp 50\u061Crb dari BUDI",
+            "com.bca" to "Dana masuk -\u200FRp 50.000 dari BUDI",
+            "com.bca" to "Dana masuk 50\u202A500 Rp dari BUDI"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        assertNull(QrisNotificationParser.extractAmount(
+            "Dana masuk Rp 50\u200E.000 dari BUDI"))
+        for ((pkg, text) in listOf(
+            "com.bca" to "QRIS\u200E masuk Rp 50.000 dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI\u200E"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, settled!!.amountMinor)
+        }
+    }
+
 }
