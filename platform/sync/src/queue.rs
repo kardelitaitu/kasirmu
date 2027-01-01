@@ -443,10 +443,32 @@ impl SyncQueue {
         resolved: &ResolvedItem,
     ) -> Result<(), CoreError> {
         // Determine the resolution type from the winner identity.
-        let resolution_tag = match (&resolved.local, &resolved.remote) {
-            (Some(local), _) if resolved.winner.id == local.id => "local won",
-            (_, Some(remote)) if resolved.winner.id == remote.id => "remote won",
-            _ => "crdt merge",
+        // The WHOLE item is the identity, never the id alone: the
+        // server row can carry the same item id as the local row
+        // (the echoed item with the server's newer payload), and
+        // id-only matching read that remote win as "local won" —
+        // the winning row was never applied and the local row was
+        // marked synced behind it. The resolvers clone the winning
+        // side verbatim, so exact equality names the side; a winner
+        // equal to both sides is the identical-item replay and
+        // counts as local (its effect is already this terminal's),
+        // and a winner equal to neither is the merged row.
+        let winner_is_local = resolved
+            .local
+            .as_ref()
+            .is_some_and(|local| local == &resolved.winner);
+        let winner_is_remote = resolved
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote == &resolved.winner);
+        let remote_won = winner_is_remote && !winner_is_local;
+        let is_new_winner = !winner_is_local && !winner_is_remote;
+        let resolution_tag = if remote_won {
+            "remote won"
+        } else if is_new_winner {
+            "crdt merge"
+        } else {
+            "local won"
         };
         let tx = store.conn().unchecked_transaction()?;
         // Mark the local item with a conflict marker and sync it,
@@ -482,16 +504,6 @@ impl SyncQueue {
         }
         // If the winner is a merged item (neither purely local nor remote),
         // enqueue it for the next sync cycle.
-        let remote_won = match (&resolved.local, &resolved.remote) {
-            (Some(local), _) if resolved.winner.id == local.id => false,
-            (_, Some(remote)) if resolved.winner.id == remote.id => true,
-            _ => false,
-        };
-        let is_new_winner = match (&resolved.local, &resolved.remote) {
-            (Some(local), _) if resolved.winner.id == local.id => false,
-            (_, Some(remote)) if resolved.winner.id == remote.id => false,
-            _ => true,
-        };
         // SYNC-REMOTE-WINS-DROPS-THE-WINNER-01: when the SERVER's row wins, the
         // terminal kept the losing local value forever — the marker string said
         // "remote won" while nothing applied the winner, and the local row only
