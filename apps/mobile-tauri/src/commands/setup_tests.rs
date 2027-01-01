@@ -88,6 +88,20 @@ fn enabled_features_wire_is_the_ui_key() {
     assert_eq!(wire_keys(&result), vec!["features".to_string()]);
 }
 
+#[tokio::test]
+async fn get_first_run_state_command_reports_unprovisioned_fresh_install() {
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let result = get_first_run_state(app.state(), "new-terminal".into())
+        .await
+        .unwrap();
+    let json = serde_json::to_value(result).unwrap();
+    assert_eq!(json["state"], "unprovisioned");
+}
+
 #[test]
 fn get_preset_features_command_returns_known_keys_and_rejects_unknown_presets() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
