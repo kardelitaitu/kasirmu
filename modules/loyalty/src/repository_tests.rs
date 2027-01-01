@@ -1861,3 +1861,82 @@ fn locked_database_lookup_errors_never_reports_absence_and_replay_recovers() {
         assert_eq!(card.initial_balance_minor, 50_000);
     }
 }
+
+// ── Invariant: non-canonical status is never laundered to spendable ──
+//
+// `status` is the third spend-decision column beside currency and
+// expiry_date, and the one the pins above never probed: the schema
+// CHECK vocabulary refuses non-canonical values at insert, so seeding
+// one needs `ignore_check_constraints` — the shape a row restored
+// with checks ignored, or written before the CHECK existed, would
+// carry. Downstream, foundation's `validate_card_for_redemption`
+// requires status == "active" exactly and `validate_card_for_top_up`
+// admits only "active"/"frozen" (a frozen card reactivates on
+// top-up), so a read door that trimmed or case-folded the stored
+// status would launder 'ACTIVE' / ' active ' into a spendable card
+// and ' frozen ' into a reactivatable one, while every canonical
+// seed still passed. Corrupt status text must project verbatim so
+// the spend doors keep refusing; a BLOB status must error like the
+// other spend-decision columns, never coerce to "active".
+#[test]
+fn noncanonical_status_projects_verbatim_never_as_spendable() {
+    let conn = fresh();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for (id, number, status) in [
+        ("gc-status-upper", "GC-STATUS-UPPER", "ACTIVE"),
+        ("gc-status-padded", "GC-STATUS-PADDED", " active "),
+        ("gc-status-blank", "GC-STATUS-BLANK", ""),
+        ("gc-status-frozen-pad", "GC-STATUS-FROZEN-PAD", " frozen "),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+             VALUES (?1, ?2, 9000, 9000, 'IDR', ?3, '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![id, number, status],
+        )
+        .unwrap();
+    }
+    // x'616374697665' is the ASCII spelling of "active".
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-status-blob', 'GC-STATUS-BLOB', 9000, 9000, 'IDR', x'616374697665', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(status) FROM gift_cards WHERE id = 'gc-status-blob'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "blob", "status seed must store BLOB");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for (number, status) in [
+        ("GC-STATUS-UPPER", "ACTIVE"),
+        ("GC-STATUS-PADDED", " active "),
+        ("GC-STATUS-BLANK", ""),
+        ("GC-STATUS-FROZEN-PAD", " frozen "),
+    ] {
+        let card = repo.get_gift_card_by_number(number).unwrap().unwrap();
+        assert_eq!(
+            card.status, status,
+            "corrupt status for {number} must project verbatim, never normalized"
+        );
+        assert_ne!(
+            card.status, "active",
+            "corrupt status for {number} must never project as spendable"
+        );
+        assert_eq!(card.current_balance_minor, 9_000);
+    }
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-STATUS-BLOB"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB status must error, not project a card with a coerced status"
+    );
+}
