@@ -114,6 +114,22 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, so the local retention sweep cannot deflate its diagram; unpinned revisions are unchanged.
 
+- **CRM mirror refuses a stored blank customer name**: `get_customer` answers `Validation` on `name` instead of projecting an unnamed identity; a padded stored name reads back trimmed.
+
+- **Exchange-rate reads skip type-corrupt and non-canonical stored rates**: a non-canonical stored code, a non-INTEGER rate, or a non-TEXT identity/date column reads as absent instead of failing projection as a database error on every read.
+
+- **Settings mirror write refuses device-identity and peer-named hazard keys**: `sync_terminal_id`/`machine_id`/`hardware_fingerprint` and sync/report destination keys refuse `Validation` on the untrusted-equivalent mirror door; reads and typed credit keys are unchanged.
+
+- **Inventory projection refuses an over-ceiling stored cost**: `Validation` on `cost_minor` at the same ceiling as price, instead of laundering it into sale-line cost and overflowing COGS/margin sums.
+
+- **Sales wire unit price refuses over-ceiling at add-line and shortfall**: the shared resolver refuses `Invalid`, so an over-ceiling wire price can neither persist into the cart nor rebuild a basket settlement must refuse.
+
+- **Scoped Owner/Admin assignment confers no org-global reach**: a branch/location/entity-bound preset assignment keeps only its restricted reach; org-wide or legacy absent rows keep the org-global reading.
+
+- **Terminal exact id match pins BINARY collation**: a rebuilt table declaring `COLLATE NOCASE`/`RTRIM` cannot loosen exact matching into resolving a case-variant or unpadded spelling, secret included.
+
+- **Topology replication applies pulled revisions in revision order**: a permuted-but-complete batch no longer gap-refuses whole on every retry; a genuinely missing revision still gaps at the missing number.
+
 - **Sync pull anchors advance by instant, not stamp spelling**: anchors are stored canonicalised to UTC millisecond `Z`, so an offset or legacy naive spelling cannot strand or rewind the resume point; recovery boundaries persist canonicalised, and PostgreSQL anchor-expiry compares by instant when both stamps canonicalise.
 
 - **Created-at last-write-wins compares instants**: offset and legacy naive spellings judge by the instant they name, a stamp naming no instant never beats a real one, and ties stay remote-authoritative.
