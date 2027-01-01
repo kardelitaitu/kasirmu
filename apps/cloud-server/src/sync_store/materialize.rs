@@ -1079,6 +1079,36 @@ pub(crate) fn parse_ledger_period_item(
     }
 }
 
+fn validate_ledger_mapping(p: &LedgerMappingPayload) -> Result<String, &'static str> {
+    if p.id.trim().is_empty()
+        || p.currency.trim().is_empty()
+        || p.purpose.trim().is_empty()
+        || p.account_id.trim().is_empty()
+    {
+        return Err("invalid ledger mapping");
+    }
+    let supported = matches!(
+        p.purpose.as_str(),
+        "revenue"
+            | "returns"
+            | "tender"
+            | "expense"
+            | "cash"
+            | "receivable"
+            | "payable"
+            | "cogs"
+            | "inventory"
+            | "tax"
+    );
+    if !supported {
+        return Err("invalid ledger mapping purpose");
+    }
+    if (p.purpose == "tender") != !p.method.trim().is_empty() {
+        return Err("invalid ledger mapping method");
+    }
+    Ok(p.currency.trim().to_ascii_uppercase())
+}
+
 fn validate_ledger_account(p: &LedgerAccountPayload) -> Result<String, &'static str> {
     if p.id.trim().is_empty()
         || p.code.trim().is_empty()
@@ -1126,16 +1156,8 @@ pub(crate) fn materialize_ledger_mapping_sqlite(
     tenant_id: &str,
     p: &LedgerMappingPayload,
 ) -> Result<(), rusqlite::Error> {
-    if p.id.trim().is_empty()
-        || p.currency.trim().is_empty()
-        || p.purpose.trim().is_empty()
-        || p.account_id.trim().is_empty()
-    {
-        return Err(rusqlite::Error::InvalidParameterName(
-            "invalid ledger mapping".into(),
-        ));
-    }
-    let currency = p.currency.trim().to_ascii_uppercase();
+    let currency =
+        validate_ledger_mapping(p).map_err(|e| rusqlite::Error::InvalidParameterName(e.into()))?;
     let account_ok: Option<i64> = conn.query_row("SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1", params![p.account_id, tenant_id, currency], |r| r.get(0)).optional()?;
     if account_ok.is_none() {
         return Err(rusqlite::Error::InvalidParameterName(
@@ -1194,7 +1216,15 @@ pub(crate) async fn materialize_ledger_mapping_pg(
     tenant_id: &str,
     p: &LedgerMappingPayload,
 ) -> Result<(), tokio_postgres::Error> {
-    let currency = p.currency.trim().to_ascii_uppercase();
+    let currency = match validate_ledger_mapping(p) {
+        Ok(currency) => currency,
+        Err(message) => {
+            return tx
+                .execute("SELECT CAST($1 AS integer)", &[&message])
+                .await
+                .map(|_| ());
+        }
+    };
     let account = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = TRUE", &[&p.account_id, &tenant_id, &currency]).await?;
     if account.is_none() {
         return tx

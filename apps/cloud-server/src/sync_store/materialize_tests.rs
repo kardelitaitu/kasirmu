@@ -1084,6 +1084,20 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
     assert_eq!(account.code, "1000");
     let mapping = parse_ledger_mapping_item("ledger.mapping.upsert", &serde_json::json!({"id":"m","currency":"IDR","purpose":"tender","method":"cash","account_id":"a","active":true}).to_string()).unwrap().unwrap();
     assert_eq!(mapping.method, "cash");
+    let invalid_mapping = LedgerMappingPayload {
+        id: "m".into(),
+        currency: "IDR".into(),
+        purpose: "bogus".into(),
+        method: "".into(),
+        account_id: "a".into(),
+        active: true,
+    };
+    assert!(validate_ledger_mapping(&invalid_mapping).is_err());
+    let missing_method = LedgerMappingPayload {
+        purpose: "tender".into(),
+        ..invalid_mapping
+    };
+    assert!(validate_ledger_mapping(&missing_method).is_err());
     let period = parse_ledger_period_item("ledger.period.upsert", &serde_json::json!({"id":"p","currency":"IDR","starts_on":"2027-01-01","ends_on":"2027-01-31","closed_at":null,"closed_by":null}).to_string()).unwrap().unwrap();
     assert_eq!(period.ends_on, "2027-01-31");
     let anonymous_close = LedgerPeriodPayload {
