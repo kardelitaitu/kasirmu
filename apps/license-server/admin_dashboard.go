@@ -724,6 +724,13 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
+		// Grace is a function of tier + expiry on every other re-sign
+		// path (renew, grant, webhooks); recompute it here too, or a
+		// downgrade keeps the old tier's longer grace in the record,
+		// the signed payload, and /status, and an upgrade never
+		// receives its published window.
+		graceUntil := calculateGraceUntil(req.TierKey, sub.GetDateTime("expires_at").Time())
+		sub.Set("grace_until", graceUntil.Format(time.RFC3339))
 		sub.Set("tier_key", req.TierKey)
 		sub.Set("status", "active")
 		sub.Set("max_stores", maxStores)
@@ -742,7 +749,7 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			AllowedTypes:    allowedTypes,
 			StartsAt:        formatDateField(sub, "starts_at"),
 			ExpiresAt:       formatDateField(sub, "expires_at"),
-			GraceUntil:      formatDateField(sub, "grace_until"),
+			GraceUntil:      graceUntil.Format(time.RFC3339),
 			IssuedAt:        time.Now().UTC().Format(time.RFC3339),
 			Features:        featureGrantsForTenant(app, tenant.Id),
 		}
