@@ -642,3 +642,55 @@ fn map_dto_refuses_an_over_ceiling_price_instead_of_laundering_it() {
         .expect("the ceiling boundary price must still map");
     assert_eq!(dto.price.minor_units, foundation::money::MAX_MINOR_UNITS);
 }
+
+/// Duplicate-identity laundering through the batch DTO mapper: the
+/// single-product door in this crate (`InventoryRepository::
+/// get_product`, a2fbece4f) refuses two stored rows sharing one id
+/// rather than picking whichever price an unordered SELECT scanned
+/// first, but the catalog list door forwarded both rows verbatim.
+/// A restored/imported table rebuilt without the primary key /
+/// tenant-SKU uniqueness, or a caller-constructed list, can carry
+/// two sellable entries under one id at different prices, or one
+/// SKU under two ids: the operator picks the entry they see, while
+/// checkout resolves identity (id/SKU) to whichever row its own
+/// lookup finds first, so the charged price can differ from the
+/// displayed one. Refuse by field name, same fail-closed shape as
+/// the price/cost/popularity/image-slot guards; distinct
+/// identities (even sharing a display name) stay legitimate.
+#[test]
+fn map_products_to_dtos_refuses_duplicate_product_identity() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+
+    // Same id, different SKU and price: ambiguous identity.
+    let mut twin = latte.clone();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    twin.product.price.minor_units = 999;
+    let err = map_products_to_dtos(&store, vec![latte.clone(), twin])
+        .expect_err("two products sharing one id must refuse, not both reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "the refusal must be a typed Validation naming id, got: {err:?}"
+    );
+
+    // Same SKU, different id and price: checkout resolves by SKU.
+    let mut twin = latte.clone();
+    twin.product.id = "p1-alt".to_string();
+    twin.product.price.minor_units = 999;
+    let err = map_products_to_dtos(&store, vec![latte.clone(), twin])
+        .expect_err("two products sharing one SKU must refuse, not both reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sku"),
+        "the refusal must be a typed Validation naming sku, got: {err:?}"
+    );
+
+    // Distinct id and SKU stay legitimate even under one name.
+    let mut other = latte.clone();
+    other.product.id = "p9".to_string();
+    other.product.sku = foundation::Sku::new("LATTE-DECAF");
+    let dtos = map_products_to_dtos(&store, vec![latte, other])
+        .expect("distinct identities must still map");
+    assert_eq!(dtos.len(), 2);
+}

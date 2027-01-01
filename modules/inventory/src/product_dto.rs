@@ -35,11 +35,46 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// over-ceiling price or a negative cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
-/// any of them onto the wire (see [`product_dto`]).
+/// any of them onto the wire (see [`product_dto`]), and a list
+/// carrying two products under one id or one SKU rather than
+/// forwarding an ambiguous catalog identity.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
 ) -> Result<Vec<ProductDto>, CoreError> {
+    // Duplicate-identity guard, twin of the single-product door
+    // (`InventoryRepository::get_product` refuses two stored rows
+    // sharing one id): a restored/imported table rebuilt without
+    // the primary key / tenant-SKU uniqueness, or a
+    // caller-constructed list, can carry two sellable entries
+    // under one id at different prices, or one SKU under two ids.
+    // Forwarding both lets the operator pick the entry they see
+    // while checkout resolves identity to whichever row its own
+    // lookup finds first, so the charged price can differ from
+    // the displayed one. Refuse by field name before any tax
+    // read; distinct identities stay legitimate.
+    let mut seen_ids = std::collections::HashSet::with_capacity(products.len());
+    let mut seen_skus = std::collections::HashSet::with_capacity(products.len());
+    for pwd in &products {
+        if !seen_ids.insert(pwd.product.id.as_str()) {
+            return Err(CoreError::Validation {
+                field: "id",
+                message: format!(
+                    "multiple products share id {}; refusing to forward an ambiguous catalog",
+                    pwd.product.id
+                ),
+            });
+        }
+        if !seen_skus.insert(pwd.product.sku.as_str()) {
+            return Err(CoreError::Validation {
+                field: "sku",
+                message: format!(
+                    "multiple products share SKU {}; refusing to forward an ambiguous catalog",
+                    pwd.product.sku.as_str()
+                ),
+            });
+        }
+    }
     let skus: Vec<String> = products
         .iter()
         .map(|pwd| pwd.product.sku.to_string())
