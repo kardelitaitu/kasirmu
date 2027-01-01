@@ -516,6 +516,59 @@ async fn sqlite_push_batch_rejects_cross_tenant_ledger_period_id() {
     assert!(store.push_batch(&[second], "tenant-other").await.is_err());
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_mixed_ledger_items_isolates_invalid_row() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-mixed', 'tenant-mixed', '1000', 'Cash', 'asset', 'IDR'), ('revenue-mixed', 'tenant-mixed', '4000', 'Revenue', 'revenue', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let valid = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-mixed-valid", "source_type": "sale", "source_id": "sale-mixed-valid",
+            "description": "Valid sale", "currency": "IDR",
+            "lines": [
+                {"id":"debit-mixed","account_id":"cash-mixed","direction":"debit","amount_minor":100,"currency":"IDR"},
+                {"id":"credit-mixed","account_id":"revenue-mixed","direction":"credit","amount_minor":100,"currency":"IDR"}
+            ]
+        }).to_string(),
+        ..sample_item("ledger-mixed-valid")
+    };
+    let invalid = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::json!({
+            "id": "journal-mixed-invalid", "source_type": "sale", "source_id": "sale-mixed-invalid",
+            "description": "Invalid sale", "currency": "IDR", "lines": []
+        })
+        .to_string(),
+        ..sample_item("ledger-mixed-invalid")
+    };
+    let store = SyncStore::sqlite(conn.clone());
+    // Ledger materialization is fail-closed at page scope: an invalid
+    // journal must not leave its neighboring accepted row behind.
+    assert!(
+        store
+            .push_batch(&[valid, invalid], "tenant-mixed")
+            .await
+            .is_err()
+    );
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-mixed'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
