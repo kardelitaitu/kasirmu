@@ -46,7 +46,11 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// catalog that would charge that tax twice or silently fall
 /// through to the category/default rate, and a product under a
 /// blank/padded/control-bearing id rather than forwarding an
-/// identity no exact-match door can resolve.
+/// identity no exact-match door can resolve, and a product
+/// under a blank/padded/control-bearing `category_id` or
+/// `default_supplier_id` reference rather than forwarding a
+/// sellable entry whose category tax / supplier silently
+/// resolve to nothing.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -129,8 +133,9 @@ pub fn map_products_to_dtos(
 /// duplicate image slot or an out-of-grammar image hash, an
 /// `image_hash` mirror disagreeing
 /// with the slot-1 image, one tax rate assigned twice
-/// or under a noncanonical id, or a blank/padded/control-bearing
-/// product id the same way.
+/// or under a noncanonical id, a blank/padded/control-bearing
+/// product id, or a noncanonical `category_id` /
+/// `default_supplier_id` reference the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -159,7 +164,9 @@ pub fn map_pwd_to_dto(
 /// grammar, naming `image_hash` when the mirror disagrees with
 /// the slot-1 image assignment, naming `tax_rate_ids` when one
 /// tax rate is assigned more than once or under a
-/// blank/padded/control-bearing id, and naming `currency`
+/// blank/padded/control-bearing id, naming `category_id` /
+/// `default_supplier_id` when either reference is blank,
+/// padded, or control-bearing, and naming `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
 /// store read path parses currency fail-closed, so this shape
@@ -190,6 +197,44 @@ fn product_dto(
         return Err(CoreError::Validation {
             field: "id",
             message: "product id must not be blank, padded, or contain control characters; refusing to forward a catalog identity no exact-match door can resolve".to_string(),
+        });
+    }
+    // Noncanonical-reference guard, twin of the repository
+    // door's stored-reference guard: `category_id` and
+    // `default_supplier_id` are matched exactly downstream --
+    // the category-tax resolver keys on `category_id` verbatim
+    // (a miss silently falls through to the default tax rate
+    // and drops KDS category routing), and supplier lookup keys
+    // on `default_supplier_id` verbatim, which this mapper also
+    // puts on the wire. Both columns are FKs, so a blank,
+    // padded, or control-bearing spelling arrives only via a
+    // restored/imported row (or a caller-constructed input);
+    // forwarding it puts a sellable entry on the wire whose
+    // category tax and supplier silently resolve to nothing.
+    // The values themselves are not echoed: they are
+    // caller-controlled and may carry control characters into
+    // logs and the wire. Absent references and a legacy
+    // interior-space spelling stay legitimate.
+    if foundation::validate_optional_identity_exact(
+        "category_id",
+        pwd.product.category_id.as_deref(),
+    )
+    .is_err()
+    {
+        return Err(CoreError::Validation {
+            field: "category_id",
+            message: "product category id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose category tax cannot resolve".to_string(),
+        });
+    }
+    if foundation::validate_optional_identity_exact(
+        "default_supplier_id",
+        pwd.product.default_supplier_id.as_deref(),
+    )
+    .is_err()
+    {
+        return Err(CoreError::Validation {
+            field: "default_supplier_id",
+            message: "product default supplier id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose supplier cannot resolve".to_string(),
         });
     }
     // Stored-SKU guard, twin of the stored-name guard below:
