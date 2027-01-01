@@ -4870,7 +4870,7 @@ fn recall_for_instance_refuses_other_displays_and_recalls_its_own() {
 }
 
 /// Replacing a ticket's lines is one unit of work: when a replacement
-/// line is refused by the schema mid-write, the old lines (with their
+/// line is refused, the old lines (with their
 /// workflow state) and the old summary survive untouched.
 #[test]
 fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
@@ -4893,8 +4893,8 @@ fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
         .unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "line_items"));
 
-    // A zero-qty second line fails its CHECK after the old lines were
-    // deleted and the first replacement inserted inside the transaction.
+    // A zero-qty second line is refused by name before any write, so
+    // the old lines are never deleted for a replacement that cannot land.
     let err = s
         .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
             id: order.id.clone(),
@@ -4918,7 +4918,10 @@ fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
             ]),
         })
         .unwrap_err();
-    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        matches!(err, CoreError::Validation { field: "qty", .. }),
+        "got {err:?}"
+    );
 
     let after = s.get_kds_order(&order.id).unwrap().unwrap();
     assert_eq!(after.items_summary, order.items_summary);
