@@ -38,10 +38,19 @@ use crate::{ExportError, SettingsStore};
 #[path = "cloud_destination_bigquery.rs"]
 mod bigquery;
 
+#[path = "cloud_destination_snowflake.rs"]
+mod snowflake;
+
 #[path = "cloud_destination_selection.rs"]
 mod selection;
 
 use bigquery::{bigquery_chunks, bigquery_insert_payload, earlier_batches_note};
+#[cfg(test)]
+use snowflake::SNOWFLAKE_STATEMENT_TIMEOUT_SECS;
+use snowflake::{
+    SNOWFLAKE_COLUMNS, snowflake_bindings, snowflake_chunks, snowflake_insert_failure,
+    snowflake_login_body, snowflake_session_token, snowflake_statement_body, snowflake_urls,
+};
 
 #[cfg(test)]
 use selection::CLOUD_REPORT_TYPES;
@@ -566,7 +575,9 @@ impl CloudExporter {
         }
         let token = snowflake_session_token(&auth_body)?;
 
-        // Step 2: Build INSERT statements in batches (50 rows per batch),
+        // Step 2: Build INSERT statements in batches (see
+        // `snowflake_chunks`: at most 50 rows and a bounded estimated
+        // statement-body size per batch),
         // stopping at the first batch that does not complete so later
         // rows are never written past an outcome the operator has not
         // seen. Only HTTP 200 means the statement finished: the SQL
@@ -582,7 +593,8 @@ impl CloudExporter {
         // confirmed prefix, never a bare error that discards it.
         // (Auth transport errors stay errors: nothing was inserted.)
         let mut exported: u64 = 0;
-        for chunk in ndjson.chunks(50) {
+        for range in snowflake_chunks(ndjson) {
+            let chunk = &ndjson[range];
             let sql = snowflake_insert_statement(
                 &config.database,
                 &config.schema,
@@ -695,24 +707,12 @@ fn is_safe_snowflake_account_url(url: &str) -> bool {
             .any(|c| c.is_whitespace() || c == '@' || c == '?' || c == '#')
 }
 
-/// Columns the Snowflake exporter writes, in bind order.
-const SNOWFLAKE_COLUMNS: [&str; 5] = [
-    "exported_at",
-    "tenant_id",
-    "store_name",
-    "report_type",
-    "report_data",
-];
-
-/// Seconds the Snowflake statements API is told a batch may take.
-const SNOWFLAKE_STATEMENT_TIMEOUT_SECS: u64 = 60;
-
 /// Connect bound for every warehouse request. Short on purpose: this covers
 /// a host that neither accepts the connection nor refuses it, which needs
 /// no server cooperation to detect.
 const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Overall bound. Must stay above [`SNOWFLAKE_STATEMENT_TIMEOUT_SECS`] or
+/// Overall bound. Must stay above `SNOWFLAKE_STATEMENT_TIMEOUT_SECS` or
 /// the client would abort batches the warehouse is still legitimately
 /// running — a worse bug than the hang being fixed. Pinned by a test.
 const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -1160,120 +1160,6 @@ fn bigquery_export_result(
             "Exported {} rows to BigQuery {}.{}",
             row_count, config.dataset, config.table
         ),
-    }
-}
-
-/// Snowflake login and statement URLs for an account base URL. A
-/// trailing slash on the configured URL must not produce `//session`.
-fn snowflake_urls(account_url: &str) -> (String, String) {
-    let base = account_url.trim_end_matches('/');
-    (
-        format!("{base}/session/v1/login-request"),
-        format!("{base}/api/v2/statements"),
-    )
-}
-
-/// The Snowflake session login request body.
-fn snowflake_login_body(config: &SnowflakeConfig) -> serde_json::Value {
-    serde_json::json!({
-        "data": {
-            "LOGIN_NAME": config.username,
-            "PASSWORD": config.password,
-        }
-    })
-}
-
-/// The session token from a Snowflake login response body.
-///
-/// A blank/whitespace token is no session: it refuses here, like a
-/// missing token (and like the GCP access-token parser), rather than
-/// travelling to the statements endpoint as an empty bearer.
-fn snowflake_session_token(body: &serde_json::Value) -> Result<&str, ExportError> {
-    body["data"]["token"]
-        .as_str()
-        .filter(|token| !token.trim().is_empty())
-        .ok_or_else(|| ExportError::Internal("Snowflake auth failed — no token returned".into()))
-}
-
-/// Bindings for one INSERT batch: 1-based string keys in request order,
-/// five per row in [`SNOWFLAKE_COLUMNS`] order. Each value is a RAW
-/// (unescaped) string — the driver applies the escaping (COR-35).
-fn snowflake_bindings(chunk: &[serde_json::Value]) -> serde_json::Map<String, serde_json::Value> {
-    let mut bindings = serde_json::Map::new();
-    let mut bind_index = 0usize;
-    for row in chunk {
-        let exported_at = row
-            .get("exported_at")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let tenant_id = row.get("tenant_id").and_then(|v| v.as_str()).unwrap_or("");
-        let store_name = row.get("store_name").and_then(|v| v.as_str()).unwrap_or("");
-        let report_type = row
-            .get("report_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown");
-        let report_data = serde_json::to_string(row).unwrap_or_default();
-        for value in [
-            exported_at,
-            tenant_id,
-            store_name,
-            report_type,
-            &report_data,
-        ] {
-            bind_index += 1;
-            bindings.insert(
-                bind_index.to_string(),
-                serde_json::json!({ "type": "TEXT", "value": value }),
-            );
-        }
-    }
-    bindings
-}
-
-/// The Snowflake statements-API request body for one INSERT batch.
-fn snowflake_statement_body(
-    sql: &str,
-    bindings: serde_json::Map<String, serde_json::Value>,
-    config: &SnowflakeConfig,
-) -> serde_json::Value {
-    serde_json::json!({
-        "statement": sql,
-        "bindings": bindings,
-        "timeout": SNOWFLAKE_STATEMENT_TIMEOUT_SECS,
-        "database": config.database,
-        "schema": config.schema,
-        "warehouse": config.warehouse,
-    })
-}
-
-/// Classify a Snowflake INSERT batch that did not complete as an
-/// export result. `rows_exported` is the confirmed prefix from
-/// earlier batches; a 202 batch is still executing, so its outcome
-/// is unknown and a blind retry could duplicate it if it lands.
-fn snowflake_insert_failure(
-    status: &str,
-    body: &serde_json::Value,
-    rows_exported: u64,
-) -> CloudExportResult {
-    let detail = body
-        .get("message")
-        .and_then(|m| m.as_str())
-        .unwrap_or("unknown error");
-    let message = if status.starts_with("202") {
-        format!(
-            "Snowflake INSERT still executing ({status}): {detail}; outcome unknown after {rows_exported} confirmed rows \u{2014} check the statement before retrying"
-        )
-    } else if rows_exported > 0 {
-        format!(
-            "Snowflake INSERT returned {status}: {detail}; {rows_exported} rows from earlier batches were already exported"
-        )
-    } else {
-        format!("Snowflake INSERT returned {status}: {detail}")
-    };
-    CloudExportResult {
-        success: false,
-        rows_exported,
-        message,
     }
 }
 
