@@ -249,6 +249,45 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_account_code_collision() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let payload = serde_json::json!({
+        "id": "account-a",
+        "code": "1000",
+        "name": "Cash",
+        "account_type": "asset",
+        "currency": "IDR",
+        "parent_id": null,
+        "active": true
+    })
+    .to_string();
+    let item = OfflineQueueItem {
+        action: "ledger.account.upsert".into(),
+        payload,
+        ..sample_item("ledger-account-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let mut collision = item;
+    collision.id = "ledger-account-collision".into();
+    collision.payload = collision.payload.replace("account-a", "account-b");
+    assert!(store.push_batch(&[collision], "tenant-a").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE tenant_id = 'tenant-a' AND code = '1000'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
