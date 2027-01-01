@@ -320,14 +320,14 @@ def self_test() -> int:
         elif not compare({"IDR": 0}, 2, got[0], got[1], {}):
             bad.append("  ts parser: quoted USD at 0 must drift from the rust default")
     except ValueError as exc:
-        bad.append("  ts parser: refused a quoted key (%s)" % exc)
+        bad.append(f"  ts parser: refused a quoted key ({exc})")
     for label, fixture in (
         ("an expression value", ts_fixture.replace("KWD: 3,", "USD: 2 - 2,")),
         ("a spread entry", ts_fixture.replace("KWD: 3,", "...EXTRA,")),
     ):
         try:
             parse_ts(fixture)
-            bad.append("  ts parser: %s must be refused, not graded or skipped" % label)
+            bad.append(f"  ts parser: {label} must be refused, not graded or skipped")
         except ValueError:
             pass
     try:

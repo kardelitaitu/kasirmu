@@ -121,6 +121,7 @@ SELF-TEST
 from __future__ import annotations
 
 import argparse
+import bisect
 import os
 import re
 import shutil
@@ -386,11 +387,7 @@ def _grade_production(
             offset += len(code) + 1
 
         def line_index(pos: int) -> int:
-            idx = 0
-            for i, start in enumerate(starts):
-                if start <= pos:
-                    idx = i
-            return idx
+            return bisect.bisect_right(starts, pos) - 1
 
         for label, pattern in PATTERNS:
             for match in pattern.finditer(joined):
