@@ -20966,3 +20966,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose fr
 Added `get_enabled_features_command_reads_a_fresh_registry` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The registered command now runs through the tablet shell against a fresh migrated database and confirms the empty feature registry response. The focused test passed 1/1.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **30/55 = 54.55%** to **39/55 = 70.91%**, identical denominators and nine newly covered lines. Commit `e3a10a41c` contains the test.
+
+### Round 464 — tablet provisioning refusal command
+
+Added `provision_device_command_refuses_an_invalid_fresh_install_payload` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The tablet command now executes through the provisioning boundary on a fresh migrated database and proves an invalid empty location is refused without relying on native runtime state. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **39/55 = 70.91%** to **50/55 = 90.91%**, identical denominators and eleven newly covered lines. Commit `d2c50157e` contains the test.
