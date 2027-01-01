@@ -3161,6 +3161,62 @@ fn import_snapshot_blank_barcodes_do_not_occupy_the_unique_slot() {
 }
 
 #[test]
+fn import_snapshot_barcode_swap_between_snapshot_products_lands() {
+    // A barcode reassigned between two products server-side is a
+    // legitimate baseline: each row's new barcode is the other's old
+    // one. Upserting in snapshot order collided with the UNIQUE
+    // barcode index on the first row, aborting the whole import --
+    // and every retry served the same order, so the catalog, tax
+    // rates and users stayed stale forever behind one barcode swap.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut a = product("SWAP-1", "One", 100);
+    a.barcode = Some("8991001".into());
+    let mut b = product("SWAP-2", "Two", 200);
+    b.barcode = Some("8991002".into());
+    import_snapshot(&store, &audit_snapshot(vec![a, b], vec![], vec![])).unwrap();
+
+    // Another tenant's row sharing the SKU is not this snapshot's to
+    // rewrite: its barcode must survive the release below.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, barcode)
+             VALUES ('id-other-tenant', 'SWAP-1', 'Other', 100, 'USD', 'other-tenant', '8999999')",
+            [],
+        )
+        .unwrap();
+
+    let mut a2 = product("SWAP-1", "One", 100);
+    a2.barcode = Some("8991002".into());
+    let mut b2 = product("SWAP-2", "Two", 200);
+    b2.barcode = Some("8991001".into());
+    let imported = import_snapshot(&store, &audit_snapshot(vec![a2, b2], vec![], vec![])).unwrap();
+    assert_eq!(imported, 2);
+    let barcode_of = |sku: &str| -> String {
+        store
+            .conn()
+            .query_row(
+                "SELECT barcode FROM products WHERE tenant_id = 'default' AND sku = ?1",
+                [sku],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(barcode_of("SWAP-1"), "8991002");
+    assert_eq!(barcode_of("SWAP-2"), "8991001");
+    let other_tenant: String = store
+        .conn()
+        .query_row(
+            "SELECT barcode FROM products WHERE tenant_id = 'other-tenant'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other_tenant, "8999999", "other tenant's barcode untouched");
+}
+
+#[test]
 fn import_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
     // Authoring refuses a malformed date and an empty period
     // (TaxRateWindow::validate); the resolver treats an unparseable

@@ -861,6 +861,34 @@ pub(crate) fn import_snapshot(
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut count = 0usize;
 
+    // Release the barcodes of the rows this snapshot rewrites before
+    // any upsert runs. A barcode reassigned between two snapshot
+    // products (a swap, or a move whose donor row is also in the
+    // snapshot) collided with the UNIQUE barcode index on the first
+    // upsert in snapshot order, aborting the whole import -- and
+    // every retry served the same order, so one legitimate
+    // reassignment poisoned the baseline forever. Clearing first,
+    // inside the same transaction, lets the upserts land the new
+    // assignment; a later failure rolls the clear back with the
+    // rest. Scoped to the tenant the upsert below targets (the
+    // column default it inserts under), so another tenant's row
+    // sharing the SKU keeps its barcode. A barcode held by a row
+    // OUTSIDE the snapshot is not touched: that collision still
+    // refuses the import rather than stealing the slot.
+    {
+        let mut clear = tx
+            .prepare(
+                "UPDATE products SET barcode = NULL
+                 WHERE tenant_id = 'default' AND sku = ?1 AND barcode IS NOT NULL",
+            )
+            .map_err(|e| SyncError::Replication(format!("prepare barcode release: {e}")))?;
+        for p in &snapshot.products {
+            clear
+                .execute(rusqlite::params![p.sku])
+                .map_err(|e| SyncError::Replication(format!("release barcode: {e}")))?;
+        }
+    }
+
     // Upsert products by SKU.
     {
         let mut stmt = tx
