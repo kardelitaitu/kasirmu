@@ -62,7 +62,7 @@ templates, runtime plan, ledger and recovery journal live in, reached
 through the `kasirmu_core::Settings` facade plus one prefix-scoped
 template key listing (grant-marked in `src/persistence.rs`).
 
-`TrustedKeyRegistry` Debug output is redacted: key ids print (sorted, for rotation diagnosis) with every value as `<redacted>`, including through `TopologyReplicationConfig`, so HMAC key material never reaches a log line. Pinned by `trusted_key_registry_debug_never_prints_key_material`.
+`TrustedKeyRegistry` Debug output is redacted: key ids print (sorted, for rotation diagnosis) with every value as `<redacted>`, including through `TopologyReplicationConfig`, so HMAC key material never reaches a log line. Pinned by `trusted_key_registry_debug_never_prints_key_material`. Empty registered key material verifies as untrusted (`verify_remote_topology_revision` refuses it as `UntrustedKeyId`, rotation-to-empty included), pinned by `empty_trusted_key_material_never_verifies`.
 
 ## Layout
 
