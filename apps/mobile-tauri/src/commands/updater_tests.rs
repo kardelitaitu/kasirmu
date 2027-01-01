@@ -1408,6 +1408,15 @@ fn a_renderer_supplied_apk_name_must_be_a_clean_download_name() {
 }
 
 #[tokio::test]
+async fn a_missing_apk_path_is_not_installable() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).expect("create updates dir");
+    let missing = updates.join("kasirmu-0.0.42-android-arm64-v8a.apk");
+    assert!(!is_managed_apk_path(&missing, &updates).await);
+}
+
+#[tokio::test]
 async fn only_a_finished_download_inside_the_updates_dir_is_installable() {
     let root = tempfile::tempdir().expect("temp dir");
     let updates = root.path().join("updates");

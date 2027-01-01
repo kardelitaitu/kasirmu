@@ -21193,3 +21193,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581
 Added update_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture updates LATTE with a nonzero cost, exercising the conditional products:edit_cost permission check in update_product_scoped.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 538/581 (92.60%) to 539/581 (92.77%). Focused suites passed 46 before and 47 after.
+
+## Round 519 — updater missing APK path
+
+Added a_missing_apk_path_is_not_installable to apps/mobile-tauri/src/commands/updater_tests.rs. It exercises the managed APK validator when canonicalization fails for a missing download path, ensuring the install boundary fails closed.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/updater.rs held 750 lines constant and improved 467/750 (62.27%) to 468/750 (62.40%). Focused suites passed 106 before and 107 after.
