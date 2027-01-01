@@ -954,6 +954,49 @@ fn validate_ledger_journal(journal: &LedgerJournalPayload) -> Result<String, Str
     Ok(currency)
 }
 
+fn sqlite_journal_replay_matches(
+    conn: &Connection,
+    tenant_id: &str,
+    journal: &LedgerJournalPayload,
+    currency: &str,
+) -> Result<Option<bool>, rusqlite::Error> {
+    let existing: Option<(String, String, String, String)> = conn
+        .query_row(
+            "SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2",
+            params![journal.id, tenant_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((source_type, source_id, description, existing_currency)) = existing else {
+        return Ok(None);
+    };
+    if source_type != journal.source_type
+        || source_id != journal.source_id
+        || description != journal.description
+        || existing_currency != currency
+    {
+        return Ok(Some(false));
+    }
+    let existing_lines: Vec<(String, String, String, i64, String)> = conn
+        .prepare("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY id")?
+        .query_map(params![journal.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<_, _>>()?;
+    let incoming_lines: Vec<_> = journal
+        .lines
+        .iter()
+        .map(|line| {
+            (
+                line.id.clone(),
+                line.account_id.clone(),
+                line.direction.clone(),
+                line.amount_minor,
+                currency.to_owned(),
+            )
+        })
+        .collect();
+    Ok(Some(existing_lines == incoming_lines))
+}
+
 /// Validate and materialize a ledger journal atomically in SQLite.
 pub(crate) fn materialize_ledger_journal_sqlite(
     conn: &Connection,
@@ -974,33 +1017,9 @@ pub(crate) fn materialize_ledger_journal_sqlite(
             "ledger journal ID belongs to another tenant".into(),
         ));
     }
-    let existing: Option<(String, String, String, String)> = conn.query_row("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2", params![journal.id, tenant_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
-    if let Some((source_type, source_id, description, existing_currency)) = existing {
-        if source_type == journal.source_type
-            && source_id == journal.source_id
-            && description == journal.description
-            && existing_currency == currency
-        {
-            let existing_lines: Vec<(String, String, String, i64, String)> = conn
-                .prepare("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY id")?
-                .query_map(params![journal.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-                .collect::<Result<_, _>>()?;
-            let incoming_lines: Vec<(String, String, String, i64, String)> = journal
-                .lines
-                .iter()
-                .map(|line| {
-                    (
-                        line.id.clone(),
-                        line.account_id.clone(),
-                        line.direction.clone(),
-                        line.amount_minor,
-                        currency.clone(),
-                    )
-                })
-                .collect();
-            if existing_lines == incoming_lines {
-                return Ok(());
-            }
+    if let Some(matches) = sqlite_journal_replay_matches(conn, tenant_id, journal, &currency)? {
+        if matches {
+            return Ok(());
         }
         return Err(rusqlite::Error::InvalidParameterName(
             "ledger journal payload mismatch".into(),
@@ -1499,6 +1518,45 @@ pub(crate) async fn materialize_ledger_period_pg(
     tx.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET ends_on=EXCLUDED.ends_on,closed_at=EXCLUDED.closed_at,closed_by=EXCLUDED.closed_by WHERE ledger_periods.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&currency,&p.starts_on,&p.ends_on,&p.closed_at,&p.closed_by]).await.map(|_| ())
 }
 
+async fn pg_journal_replay_matches(
+    tx: &deadpool_postgres::Transaction<'_>,
+    tenant_id: &str,
+    journal: &LedgerJournalPayload,
+    currency: &str,
+) -> Result<Option<bool>, tokio_postgres::Error> {
+    let Some(row) = tx
+        .query_opt("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = $1 AND tenant_id = $2", &[&journal.id, &tenant_id])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let matches = row.get::<_, String>(0) == journal.source_type
+        && row.get::<_, String>(1) == journal.source_id
+        && row.get::<_, String>(2) == journal.description
+        && row.get::<_, String>(3) == currency;
+    if !matches {
+        return Ok(Some(false));
+    }
+    let existing_lines = tx
+        .query("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = $1 ORDER BY id", &[&journal.id])
+        .await?;
+    let mut expected_lines: Vec<_> = journal.lines.iter().collect();
+    expected_lines.sort_by_key(|line| &line.id);
+    Ok(Some(
+        existing_lines.len() == expected_lines.len()
+            && existing_lines
+                .iter()
+                .zip(expected_lines)
+                .all(|(row, line)| {
+                    row.get::<_, String>(0) == line.id
+                        && row.get::<_, String>(1) == line.account_id
+                        && row.get::<_, String>(2) == line.direction
+                        && row.get::<_, i64>(3) == line.amount_minor
+                        && row.get::<_, String>(4) == currency
+                }),
+    ))
+}
+
 /// Materialize a ledger journal inside a PostgreSQL push transaction.
 pub(crate) async fn materialize_ledger_journal_pg(
     tx: &deadpool_postgres::Transaction<'_>,
@@ -1532,30 +1590,9 @@ pub(crate) async fn materialize_ledger_journal_pg(
             .await
             .map(|_| ());
     }
-    let existing = tx.query_opt("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = $1 AND tenant_id = $2", &[&journal.id, &tenant_id]).await?;
-    if let Some(row) = existing {
-        let matches = row.get::<_, String>(0) == journal.source_type
-            && row.get::<_, String>(1) == journal.source_id
-            && row.get::<_, String>(2) == journal.description
-            && row.get::<_, String>(3) == currency;
+    if let Some(matches) = pg_journal_replay_matches(tx, tenant_id, journal, &currency).await? {
         if matches {
-            let existing_lines = tx.query("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = $1 ORDER BY id", &[&journal.id]).await?;
-            let mut expected_lines: Vec<_> = journal.lines.iter().collect();
-            expected_lines.sort_by_key(|line| &line.id);
-            let same_lines = existing_lines.len() == expected_lines.len()
-                && existing_lines
-                    .iter()
-                    .zip(expected_lines)
-                    .all(|(row, line)| {
-                        row.get::<_, String>(0) == line.id
-                            && row.get::<_, String>(1) == line.account_id
-                            && row.get::<_, String>(2) == line.direction
-                            && row.get::<_, i64>(3) == line.amount_minor
-                            && row.get::<_, String>(4) == currency
-                    });
-            if same_lines {
-                return Ok(());
-            }
+            return Ok(());
         }
         return tx
             .execute(
