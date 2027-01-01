@@ -457,6 +457,41 @@ async fn resolve_boot_store_bound_instance_missing_falls_back_to_primary() {
     assert_eq!(resolution.store_id, "store-main");
 }
 
+/// A bound instance row that lives in the bound store's database file but
+/// belongs to ANOTHER store is not the bound instance. Cross-store rows do
+/// live in a store file (the scoped getter refuses them for exactly that
+/// reason), and the set-binding door gates only the bound STORE, never that
+/// the named instance belongs to it — so a mismatched pair can be signed
+/// legitimately. Existence alone auto-booted the tablet into the bound store
+/// paired with a foreign store's instance; the pair must match, else the
+/// documented primary-store fallback applies.
+#[tokio::test]
+async fn resolve_boot_store_foreign_store_instance_falls_back_to_primary() {
+    let (state, _dir, keyring) = binding_state();
+    {
+        let conn = state.db_manager.open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        store
+            .create_location_profile(&make_profile("store-main", "Main"))
+            .unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET location_id = 'store-main' WHERE id = 'ws-a-1'",
+            [],
+        )
+        .unwrap();
+    }
+    let db = state.db.lock().await;
+    let resolution =
+        resolve_boot_store_core(&db, &state.db_manager, "tablet-1", Some(&keyring)).unwrap();
+    assert!(
+        !resolution.is_bound,
+        "a foreign store's instance must not auto-boot under the bound store"
+    );
+    assert_eq!(resolution.store_id, "store-main");
+    assert_eq!(resolution.instance_id, None);
+}
+
 /// A READ FAILURE on the bound store's instance lookup is NOT "the bound
 /// instance no longer exists". The core used
 /// `get_workspace_instance(...).ok()`, which collapsed EVERY error — a store
