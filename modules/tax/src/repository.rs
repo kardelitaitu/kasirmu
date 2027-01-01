@@ -122,7 +122,8 @@ impl<'a> TaxRepository<'a> {
         Ok(rows.into_iter().next().flatten())
     }
 
-    /// List all active tax rates, ordered by name.
+    /// List all active tax rates, ordered by name with id breaking
+    /// duplicate-name ties deterministically.
     ///
     /// TAX-03: honours the `is_active` soft-delete flag exactly like
     /// `kasirmu_core::db::Store::list_tax_rates` — archived (immutable) rates
@@ -135,7 +136,7 @@ impl<'a> TaxRepository<'a> {
         let rows = self.ns.own().query_try(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at,
                     is_active
-             FROM tax_rates ORDER BY name",
+             FROM tax_rates ORDER BY name, id",
             [],
             project_row,
         )?;
