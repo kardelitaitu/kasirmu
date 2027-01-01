@@ -687,8 +687,37 @@ pub async fn local_api_status_scoped(
     // store switch landing between gate and read must not leak the
     // foreign branch now served.
     let _op = state.local_api_op.lock().await;
-    require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_READ).await?;
-    build_status(&state).await
+    let authorized =
+        require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_READ)
+            .await?;
+    run_status_locked(&state, Some(&authorized)).await
+}
+
+/// Status body for the gated door, which holds the op lock and
+/// passes the store its branch gate judged as `authorized_store`.
+/// The snapshot re-resolves the served store (the running
+/// handle's, else the persisted selection / primary), and a
+/// primary reassignment landing between gate and read (the
+/// locations door takes no lifecycle op lock) must not leak the
+/// foreign branch now served — its id, port, or base URL — to a
+/// caller only authorized on the old store, so a snapshot naming
+/// any other store refuses whole (the mint rule). A running
+/// server diverged from the persisted selection still reports
+/// the store it serves, which is the store the gate judged, so
+/// that read stays legitimate.
+async fn run_status_locked(
+    state: &AppState,
+    authorized_store: Option<&str>,
+) -> Result<LocalApiStatus, AppError> {
+    let status = build_status(state).await?;
+    if let Some(authorized) = authorized_store
+        && status.store_id != authorized
+    {
+        return Err(AppError::PermissionDenied(
+            "the store this status was authorized for is no longer the served store".into(),
+        ));
+    }
+    Ok(status)
 }
 
 /// Enable or disable the local API server (persisted across restarts).
