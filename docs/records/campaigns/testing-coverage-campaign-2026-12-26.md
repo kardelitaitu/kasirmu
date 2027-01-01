@@ -21315,3 +21315,11 @@ Added apps/mobile-tauri/src/lan_identity_tests.rs (1 case): first_use_refuses_wh
 Focused run: 1 passed. Clean same-filter pair (lan_identity::tests) had 15 -> 16 tests and closed lan_identity.rs from 50/55 (90.91%) to 51/55 (92.73%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair115-lan-identity/before.json and /Volumes/External/kasirmu-tmp/pair115-lan-identity/after.json.
 
 Open objectives: continue improving test coverage.
+
+## Round 117 — LAN dial bracket refusal (2027-01-02, mobile)
+
+Added the missing malformed address [::1 to the existing LAN dial matrix in apps/mobile-tauri/src/lan_dial_tests.rs. This reaches the unmatched-bracket refusal in dialable_server_addr.
+
+Focused LAN dial suite: 13/13 passed. Clean same-filter pair (lan_dial::tests) closed lan_dial.rs from 47/48 (97.92%) to 48/48 (100%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair117-dial/before.json and /Volumes/External/kasirmu-tmp/pair117-dial/after.json.
+
+Open objectives: continue improving test coverage.
