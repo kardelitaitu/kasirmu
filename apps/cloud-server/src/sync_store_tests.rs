@@ -1641,6 +1641,16 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         account_id: "cash-pg".into(),
         active: true,
     };
+    let mapping_item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::to_string(&mapping).unwrap(),
+        tenant_id: tenant.clone(),
+        ..sample_item("pg-ledger-mapping-push")
+    };
+    assert!(matches!(
+        store.push_batch(&[mapping_item], &tenant).await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
     let tx = client.transaction().await.unwrap();
     crate::sync_store::materialize::materialize_ledger_mapping_pg(&tx, &tenant, &mapping)
         .await
@@ -1664,6 +1674,16 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         closed_at: None,
         closed_by: None,
     };
+    let period_item = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::to_string(&period).unwrap(),
+        tenant_id: tenant.clone(),
+        ..sample_item("pg-ledger-period-push")
+    };
+    assert!(matches!(
+        store.push_batch(&[period_item], &tenant).await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
     let tx = client.transaction().await.unwrap();
     crate::sync_store::materialize::materialize_ledger_period_pg(&tx, &tenant, &period)
         .await
