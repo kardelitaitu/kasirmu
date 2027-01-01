@@ -1408,3 +1408,72 @@ fn set_holds_the_write_lock_before_its_capacity_scan() {
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Failure injection (2027-01-01): a storage failure DURING an
+/// overwrite must preserve the prior row whole — value, `updated_at`,
+/// and the origin stamp that decides last-writer-wins against remote
+/// writes — and surface as a storage error, never as success or as a
+/// validation refusal. The insert-side aborts are pinned above
+/// (degrade-arm phrases, fallback failure); the overwrite side is the
+/// atomicity invariant a future split of the UPSERT into
+/// delete-then-insert (or any multi-statement autocommit form) would
+/// break by losing the old row before the failure. A trigger stands
+/// in for the storage layer refusing the update mid-write.
+#[test]
+fn set_overwrite_storage_failure_preserves_the_prior_row() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_terminal_id', 'term-a')",
+        [],
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    repo.set("store.name", "Toko").unwrap();
+    let prior: (String, String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT value, updated_at, origin_created_at, origin_terminal_id \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(prior.0, "Toko");
+    assert_eq!(prior.3.as_deref(), Some("term-a"));
+
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_overwrite BEFORE UPDATE ON settings \
+         WHEN OLD.key = 'store.name' \
+         BEGIN SELECT RAISE(ABORT, 'overwrite refused'); END;",
+    )
+    .unwrap();
+    let err = repo
+        .set("store.name", "Toko Baru")
+        .expect_err("a refused overwrite must surface, not report success");
+    assert!(
+        matches!(err, SettingsError::Db(_) | SettingsError::Namespace(_)),
+        "expected a storage error, got {err:?}"
+    );
+    let after: (String, String, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT value, updated_at, origin_created_at, origin_terminal_id \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        after, prior,
+        "the prior row must survive a failed overwrite whole"
+    );
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+
+    // The failed write must not poison the connection or leave a
+    // transaction open: once storage accepts writes again, the same
+    // overwrite lands.
+    conn.execute_batch("DROP TRIGGER refuse_overwrite").unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    assert_eq!(
+        repo.get("store.name").unwrap().as_deref(),
+        Some("Toko Baru")
+    );
+}
