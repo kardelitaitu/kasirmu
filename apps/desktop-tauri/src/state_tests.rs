@@ -1891,3 +1891,37 @@ fn startup_terminal_is_resolved_only_for_a_registered_device() {
     );
     assert_eq!(resolve_startup_terminal_id(&conn, None, None), None);
 }
+
+#[test]
+fn startup_terminal_is_not_resolved_for_a_deactivated_terminal() {
+    // An admin deactivating this terminal (bridge update door,
+    // is_active = 0) must retire its identity at the next boot: the
+    // pinned terminal_id drives LAN discovery, table leases, the
+    // hardware profile and inventory pub/sub attribution, so a
+    // deactivated terminal that still resolves keeps acting under an
+    // identity the admin withdrew -- the same refusal the bridge
+    // stock-transfer door already applies to inactive terminals.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut reg = kasirmu_core::FeatureRegistry::default();
+    reg.enable(kasirmu_core::Feature::MultiTerminal);
+    kasirmu_core::Settings::save_features(&conn, &reg).expect("enable multi-terminal");
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, is_active) VALUES ('t-1', 't-1', 'dev-abc', 0)",
+        [],
+    )
+    .expect("register the deactivated terminal");
+
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-abc".to_string()), None),
+        None,
+        "a deactivated terminal must not be pinned at startup"
+    );
+
+    // Reactivation restores the pin: the row, not the device, decides.
+    conn.execute("UPDATE terminals SET is_active = 1 WHERE id = 't-1'", [])
+        .expect("reactivate the terminal");
+    assert_eq!(
+        resolve_startup_terminal_id(&conn, Some("dev-abc".to_string()), None),
+        Some("t-1".to_string())
+    );
+}

@@ -188,8 +188,13 @@ pub type LogoPicker = Arc<
 /// connection and the two host names the environment carries, not of a live
 /// `AppHandle`: the feature gate, the device id and the registered-terminal
 /// lookup are all facts a test can name. `None` means the install is either
-/// single-terminal, has no device id, or has never registered this device as
-/// a terminal — every one of those is the same answer to the caller.
+/// single-terminal, has no device id, has never registered this device as
+/// a terminal, or registered it and an admin later deactivated it — every
+/// one of those is the same answer to the caller. A deactivated row must
+/// not pin: the pinned id drives LAN discovery, table leases, the
+/// hardware profile and inventory pub/sub attribution, so resolving it
+/// would keep a withdrawn identity acting (the bridge stock-transfer
+/// door already refuses inactive terminals the same way).
 fn resolve_startup_terminal_id(
     conn: &rusqlite::Connection,
     computer_name: Option<String>,
@@ -202,13 +207,21 @@ fn resolve_startup_terminal_id(
     let device_id = startup_device_id(computer_name, hostname)?;
     let store = kasirmu_core::db::Store::new(conn);
     match store.get_terminal_by_device_id(&device_id) {
-        Ok(Some(terminal)) => {
+        Ok(Some(terminal)) if terminal.is_active => {
             tracing::info!(
                 terminal_id = %terminal.id,
                 device_id = %device_id,
                 "terminal_id set at startup for multi-terminal"
             );
             Some(terminal.id)
+        }
+        Ok(Some(terminal)) => {
+            tracing::warn!(
+                terminal_id = %terminal.id,
+                device_id = %device_id,
+                "registered terminal is deactivated; not pinning terminal_id at startup"
+            );
+            None
         }
         _ => None,
     }
