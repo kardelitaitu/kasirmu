@@ -881,3 +881,46 @@ fn discovered_ticket_with_implausible_line_positions_is_refused() {
         &[line_at("l-1", 1, 0), line_at("l-2", 1, 1)]
     ));
 }
+
+#[test]
+fn placed_ticket_with_an_unbelievable_stamp_is_refused() {
+    // `occurred_at` becomes the ticket's `received_at` verbatim, and
+    // the board orders by that text (oldest first). A garbled stamp
+    // ("zzzz..." sorts after every RFC-3339 year) buries the ticket
+    // behind the whole queue, a pre-floor stamp jumps it to the
+    // front, and a far-future stamp buries it just as surely while
+    // also pinning it past every retention sweep. The announce gate
+    // already judges the stamp parseable, but apply ran regardless,
+    // so the ticket landed with the wedge in it. No producer mints
+    // such a stamp; refuse whole, like the lease and claim doors.
+    for stamp in [
+        "not-a-timestamp",
+        "zzzzzzzzzzzzzzzzzzzz",
+        "1999-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
+        "",
+        " 2026-12-28T10:00:00Z",
+    ] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.occurred_at = stamp.into();
+        assert!(
+            order_from_placed(&event).is_none(),
+            "stamp {stamp:?} must refuse the ticket whole"
+        );
+    }
+    assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
+}
+
+#[test]
+fn placed_ticket_stamp_is_stored_in_the_canonical_spelling() {
+    // Stamps are compared as text, so an offset spelling stored
+    // verbatim misorders against the canonical UTC shape every
+    // local row carries ("2026-12-28T17:00:00+07:00" is the same
+    // instant as the fixture's 10:00Z but sorts seven hours later).
+    // The received_at that lands must be the canonical rendering,
+    // never the spelling the wire happened to use.
+    let mut event = placed(vec![line("l-1", 1)]);
+    event.occurred_at = "2026-12-28T17:00:00+07:00".into();
+    let order = order_from_placed(&event).expect("a believable offset stamp builds");
+    assert_eq!(order.received_at, "2026-12-28T10:00:00.000Z");
+}

@@ -42,7 +42,17 @@ use rusqlite::OptionalExtension as _;
 /// verbatim, so a negative would jump its dish ahead of position
 /// 0 within its course and a duplicate would leave dish order --
 /// and which same-sku line a later item replacement carries
-/// progress onto, FIFO in position order -- ambiguous).
+/// progress onto, FIFO in position order -- ambiguous), or an
+/// unbelievable `occurred_at` (it becomes `received_at`, which the
+/// board orders by as text: a garbled stamp sorts after every
+/// RFC-3339 year and buries the ticket behind the whole queue, a
+/// pre-floor stamp jumps it to the front, and a far-future stamp
+/// buries it just as surely and pins it past retention; the
+/// announce gate already judged the stamp parseable, but apply ran
+/// regardless, so the ticket landed with the wedge in it). A
+/// believable stamp is stored in the canonical UTC spelling, never
+/// the offset spelling the wire used, which would misorder against
+/// every locally stamped row.
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
     let mut line_positions = std::collections::HashSet::with_capacity(placed.items.len());
@@ -61,6 +71,11 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     if item_count < 1 {
         return None;
     }
+    // The foundation default tolerance (24h), not the lease doors'
+    // five minutes: a ticket is a kitchen order, and refusing a real
+    // one over a peer clock six minutes fast loses the dish, while a
+    // stamp a day or more ahead of this clock is no honest placement.
+    let received_at = foundation::timestamp::bounded_stamp(&placed.occurred_at).ok()?;
     Some(KdsOrder {
         id: placed.kds_order_id.clone(),
         sale_id: placed.sale_id.clone(),
@@ -76,7 +91,7 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
         item_count,
         display_number: placed.display_number,
         ticket_prefix: placed.ticket_prefix.clone(),
-        received_at: placed.occurred_at.clone(),
+        received_at,
         started_at: None,
         ready_at: None,
         served_at: None,
@@ -101,7 +116,7 @@ pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
     let Some(order) = order_from_placed(placed) else {
         tracing::warn!(
             order = %placed.kds_order_id,
-            "refusing a replicated KDS ticket with impossible quantities or foreign lines"
+            "refusing a replicated KDS ticket with impossible quantities, foreign lines, or an unbelievable stamp"
         );
         return;
     };
