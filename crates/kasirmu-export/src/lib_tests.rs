@@ -1063,6 +1063,116 @@ fn bundle_csv_readonly_destination_dir_reexports_and_keeps_permissions() {
     assert_eq!(parent_entries, vec!["bundle".to_string()]);
 }
 
+// ── Bundle CSV: destination changed after preflight ────────────
+//
+// Preflight runs before staging, and staging a large bundle takes
+// time. If the destination changes in between — another process, a
+// sync folder, the operator — the install step must re-check rather
+// than act on the stale verdict: the swap must not delete a file or
+// a directory tree that appeared at the destination, and the
+// in-place install must not clobber a case variant or drop the old
+// completeness marker before failing on a squatting directory.
+// These call the private install seams directly, which is the state
+// the public entry point is in once staging completes.
+
+#[test]
+fn swap_refuses_destination_that_became_a_file_after_preflight() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-swap-became-file");
+    let dest = scratch.path().join("bundle");
+    std::fs::write(&dest, b"sentinel-file").unwrap();
+    let staging = scratch.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("metadata.json"), b"{}").unwrap();
+
+    let result = swap_staged_bundle(&staging, &dest, scratch.path(), "bundle");
+
+    assert!(result.is_err(), "swap over a file must refuse: {result:?}");
+    assert_eq!(
+        std::fs::read(&dest).unwrap(),
+        b"sentinel-file",
+        "the file that appeared at the destination must survive"
+    );
+    assert!(!staging.exists(), "staging must be cleaned on refusal");
+}
+
+#[test]
+fn swap_refuses_section_directory_that_appeared_after_preflight() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-swap-section-dir");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(dest.join("daily_revenue.csv")).unwrap();
+    std::fs::write(dest.join("daily_revenue.csv/keep.txt"), b"keep").unwrap();
+    let staging = scratch.path().join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join("metadata.json"), b"{}").unwrap();
+
+    let result = swap_staged_bundle(&staging, &dest, scratch.path(), "bundle");
+
+    assert!(
+        result.is_err(),
+        "swap must refuse a squatting section directory: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("daily_revenue.csv/keep.txt")).unwrap(),
+        b"keep",
+        "the squatting directory tree must survive"
+    );
+    assert!(!staging.exists(), "staging must be cleaned on refusal");
+}
+
+#[test]
+fn in_place_install_refuses_case_variant_that_appeared_after_preflight() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-inplace-variant");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("Metadata.json"), b"sentinel-variant").unwrap();
+
+    let result = install_bundle_in_place(&full_bundle(), &dest, dest.to_str().unwrap());
+
+    assert!(
+        result.is_err(),
+        "in-place install must refuse a case variant: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("Metadata.json")).unwrap(),
+        b"sentinel-variant",
+        "the case variant must survive untouched"
+    );
+    assert!(
+        !dest.join("daily_revenue.csv").exists(),
+        "no section may be installed past the refusal"
+    );
+    let entries: Vec<_> = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["Metadata.json".to_string()]);
+}
+
+#[test]
+fn in_place_install_refuses_section_directory_and_keeps_old_marker() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-inplace-section-dir");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(dest.join("daily_revenue.csv")).unwrap();
+    std::fs::write(dest.join("daily_revenue.csv/keep.txt"), b"keep").unwrap();
+    std::fs::write(dest.join("metadata.json"), b"old-marker").unwrap();
+
+    let result = install_bundle_in_place(&full_bundle(), &dest, dest.to_str().unwrap());
+
+    assert!(
+        result.is_err(),
+        "in-place install must refuse a squatting section directory: {result:?}"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("metadata.json")).unwrap(),
+        b"old-marker",
+        "the previous completeness marker must survive a refused install"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("daily_revenue.csv/keep.txt")).unwrap(),
+        b"keep"
+    );
+}
+
 // ── Custom report builder ──────────────────────────────────────
 
 /// Recording [`CustomReportStore`] double: captures the constructed
