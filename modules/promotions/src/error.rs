@@ -13,6 +13,26 @@ next: none | perf: N/A
 use thiserror::Error;
 
 /// Errors that can originate in the promotions domain.
+///
+/// `#[non_exhaustive]` is load-bearing: promotion will add variants
+/// (a coupon already redeemed, say), and downstream callers matching
+/// on this error to classify a discount refusal must already carry a
+/// wildcard arm so that addition is not a breaking change. Nothing
+/// in-crate can see the attribute (it only restricts downstream
+/// crates), so it is pinned from outside the crate by this doctest -
+/// an exhaustive downstream match must not compile:
+///
+/// ```compile_fail
+/// use modules_promotions::PromotionsError;
+///
+/// fn classify(err: &PromotionsError) -> &str {
+///     match err {
+///         PromotionsError::Db(_) => "db",
+///         PromotionsError::NotFound { .. } => "not_found",
+///         PromotionsError::Validation { .. } => "validation",
+///     }
+/// }
+/// ```
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum PromotionsError {
