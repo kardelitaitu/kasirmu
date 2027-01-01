@@ -1978,3 +1978,78 @@ async fn permuted_pull_batch_applies_in_revision_order_and_true_gap_still_refuse
         "the provable prefix stays applied, the gap stops the cycle"
     );
 }
+
+// A pin set on the server after this terminal first applied the
+// revision arrives, if it arrives at all, on a duplicate replay:
+// the first apply landed unpinned, so honouring the pin only on
+// first apply leaves the row sweepable and the retention sweep
+// deflates a revision the server marked known-good. Replay must
+// converge with first-apply-pinned state (I4), in the fail-safe
+// direction only: a pinned duplicate sets the pin, an unpinned
+// duplicate never clears a pin already stored (it may be a local
+// pin, and the flag is unsigned outer metadata).
+#[test]
+fn pinned_duplicate_replay_sets_pin_and_unpinned_replay_never_clears_it() {
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(!rev1.pinned);
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("valid unpinned revision apply must succeed");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+
+    // Same signed content, now pinned on the server: duplicate skip,
+    // but the pin must land on the stored row.
+    let mut pinned_replay = rev1.clone();
+    pinned_replay.pinned = true;
+    let outcome = apply_single_replicated_revision(&mut conn, &pinned_replay, &config)
+        .expect("pinned duplicate replay must skip, not refuse");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "remote pin on a duplicate replay must be stored");
+
+    // The stored pin protects the diagram from a zero-budget sweep.
+    let deflated = crate::revisions::cleanup_old_topology_revisions(&conn, 0).unwrap();
+    assert_eq!(deflated, 0, "pin learned on replay must not deflate");
+    let diagram: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(diagram.is_some(), "pinned diagram must stay restorable");
+
+    // An unpinned duplicate afterwards must not clear the pin.
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("unpinned duplicate replay must skip, not refuse");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 1, "unpinned replay must never clear a stored pin");
+}

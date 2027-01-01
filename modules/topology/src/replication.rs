@@ -785,6 +785,19 @@ pub fn apply_single_replicated_revision(
         // Idempotence is for the same content: a divergent envelope
         // at an applied number refuses instead of skipping silently.
         check_duplicate_revision_content(conn, item)?;
+        // A pin set on the server after this terminal first applied
+        // the revision can only arrive on a duplicate replay, so
+        // honour it here too or the retention sweep deflates a
+        // known-good snapshot the first-apply path would have kept.
+        // Fail-safe direction only: set, never clear -- an unpinned
+        // replay must not drop a pin stored locally or remotely.
+        if item.pinned {
+            conn.execute(
+                "UPDATE topology_revisions SET pinned = 1
+                 WHERE branch_id = ?1 AND revision = ?2",
+                params![item.branch_id, item.revision],
+            )?;
+        }
         return Ok(RevisionApplyOutcome::SkippedDuplicate {
             revision: incoming_rev,
         });
