@@ -66,6 +66,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Licence activation refuses a blank `machine_id`**: a whitespace-only id answers 400 before the key is consumed or any seat registered, and a padded id seats under its trimmed form.
 
+- **Licence `/status` trims `machine_id`**: a padded id names the seat registered under its trimmed form, so a revoked device no longer answers `device_revoked=false` and `revoke:true` with a padded id actually revokes instead of silently revoking nothing; a whitespace-only id reads as no machine supplied.
+
 - **Sync engine surfaces an empty pull page with a cursor as a stall**: `SyncEngine` now matches both daemons — a garbled empty page carrying a `next_cursor` returns a `Transport` error with the durable pull anchor retained and the cursor never persisted, instead of following it into a possible row-skip or an endless pull loop; a genuinely empty page stays a clean cycle.
 
 - **Cloud exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: Postgres history/latest/pair reads now also skip stored same-currency rows (any case spelling) and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate — a garbage date can no longer shadow the current rate as "latest" forever, and a same-currency-only pair answers 404.
