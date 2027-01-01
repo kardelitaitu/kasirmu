@@ -331,7 +331,16 @@ mod debt;
 /// parent pin described it. The generated ledger was regenerated in the
 /// same pass (REGISTERED_TOTAL 522 -> 525; debt rows unchanged). Raising
 /// this floor records that they landed; it does not approve them.
-const REGISTERED_FLOOR: usize = 525;
+/// The 525 -> 528 step, 2027-01-01 (accounting-period doors, PR #194):
+/// three doors arrived ALREADY GATED in `kasirmu_bridge::ledger` and
+/// moved no debt row -- `ledger::list_ledger_periods_scoped` on
+/// SETTINGS_READ, and `ledger::close_ledger_period_scoped` and
+/// `ledger::reopen_ledger_period_scoped` on SETTINGS_EDIT. No shipped UI
+/// screen invokes them yet; they are recorded as scoped orphans in the
+/// IPC parity allowlist with the period-management UI as the owed
+/// follow-up. Raising this floor records that they landed; it does not
+/// approve them.
+const REGISTERED_FLOOR: usize = 528;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

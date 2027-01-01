@@ -264,8 +264,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // no bridge root. 8 -> 11 (2026-12-31, PR #191 main merge): ae5de1a1c
     // added the journal doors in the same bridge module -- list/get
     // journal on SETTINGS_READ, reverse journal on SETTINGS_EDIT; the key
-    // set is unchanged.
-    ("ledger", 11, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // set is unchanged. 11 -> 14 (2027-01-01, PR #194): the accounting
+    // period doors landed in the same bridge module --
+    // list_ledger_periods_scoped on SETTINGS_READ, close_ledger_period_scoped
+    // and reopen_ledger_period_scoped on SETTINGS_EDIT; the key set is
+    // unchanged.
+    ("ledger", 14, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // LAN peer pin enrolment doors gate on settings:edit in the bridge.
     ("lan_peers", 3, &["SETTINGS_EDIT"]),

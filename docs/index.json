@@ -18769,13 +18769,14 @@
    "path": "docs/records/journal/JOURNAL-part-16.md",
    "class": "records",
    "title": "Engineering Journal - part 16",
-   "lines": 18,
+   "lines": 23,
    "headings": [
     "Engineering Journal - part 16",
     "2026-12-31 — Journal rotation: part 15 frozen, part 16 opened",
-    "2026-12-31 — Docs audit 19:25 WIB (scheduled)"
+    "2026-12-31 — Docs audit 19:25 WIB (scheduled)",
+    "2027-01-01 — Accounting-period IPC doors registered; census pins raised (PR #194)"
    ],
-   "keywords": "append cogs commit index lanes lines pajak refund retur reversal tax"
+   "keywords": "append cogs commit ledger lines pajak refund retur reversal scoped tax"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
