@@ -2075,3 +2075,91 @@ fn global_assignment_never_renders_or_persists_as_list_restricted() {
     assert!(!dto.workspaces_all);
     assert_eq!(dto.workspace_keys, vec!["retail-pos".to_string()]);
 }
+
+/// Full-access (`*`) roles are Owner-only to assign: `staff:manage_roles`
+/// lets an Admin assign roles beyond their own grants, but minting a new
+/// Owner (create or promote) is ownership transfer, which the Admin preset
+/// explicitly excludes — and the authoring ceiling already refuses Admin
+/// a `*` grant, so assignment must not be the way around it. Editing an
+/// account that already holds the role mints nothing and stays on the
+/// manage-roles arm, as does demoting one of two Owners.
+#[test]
+fn full_access_role_assignment_is_owner_only() {
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-star', 'Star', 'Crafted full access', '[\"*\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Admin holds staff:manage_roles, yet may neither create an Owner
+    // nor promote the cashier to Owner or to a crafted `*` role.
+    for (target, role) in [
+        (None, "role-owner"),
+        (Some("user-cashier"), "role-owner"),
+        (Some("user-cashier"), "role-star"),
+    ] {
+        let err = enforce_role_assignment_policy(&store, "user-admin", target, role, true)
+            .expect_err("non-Owner must not assign a full-access role");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "only an Owner may assign a role with full access"),
+            "target {target:?} role {role}: got {err:?}"
+        );
+    }
+
+    // A trashed full-access role revives whole on restore, so handing
+    // it out is the same transfer.
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-star'",
+        [],
+    )
+    .unwrap();
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-cashier"),
+        "role-star",
+        true,
+    )
+    .expect_err("trashed full-access role is still Owner-only to assign");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+
+    // A divergent account whose assignment demoted it to Lite is not
+    // an in-place Owner edit: naming the stale users.role_id Owner
+    // spelling re-mints full access, so an Admin is refused there too.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-divergent', 'divergent', 'hash', 'Divergent', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-divergent', 'role-lite', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-divergent"),
+        "role-owner",
+        true,
+    )
+    .expect_err("stale Owner spelling must not read as an in-place edit");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+
+    // The Owner may assign full access, and an Admin editing the
+    // existing Owner in place (no new grant minted) stays allowed.
+    enforce_role_assignment_policy(&store, "user-owner", None, "role-owner", true)
+        .expect("Owner may create an Owner");
+    enforce_role_assignment_policy(
+        &store,
+        "user-owner",
+        Some("user-cashier"),
+        "role-star",
+        true,
+    )
+    .expect("Owner may assign a full-access role");
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-owner", true)
+        .expect("editing the existing Owner in place mints no new grant");
+}

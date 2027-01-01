@@ -473,6 +473,14 @@ pub fn enforce_role_authoring_grants(
 ///   taking over every grant it holds.
 /// - A caller may not change their own role (no self-promotion).
 /// - The last active Owner may not be deactivated, demoted, or edited away.
+/// - A full-access (`*`) role may only be ASSIGNED by a caller who
+///   already holds `*`: `staff:manage_roles` lets an Admin assign roles
+///   beyond their own grants, but minting a new Owner is ownership
+///   transfer — the one thing the Admin preset excludes — and the
+///   authoring ceiling already refuses a non-Owner a `*` grant, so
+///   assignment must not be the way around it. Editing an account that
+///   already holds the role mints nothing and stays on the
+///   manage-roles arm above.
 pub fn enforce_role_assignment_policy(
     store: &Store<'_>,
     caller_user_id: &str,
@@ -583,6 +591,38 @@ pub fn enforce_role_assignment_policy(
                     ));
                 }
             }
+        }
+    }
+
+    // Full-access assignment is Owner-only (see the doc bullet above).
+    // Judged on the target role's stored grants, trashed or not — a
+    // trashed `*` role revives whole on restore — and skipped when the
+    // target already holds that exact role under the spelling
+    // authorization reads, because an in-place edit mints no new grant.
+    // A missing target role proves no `*` and falls through to the
+    // downstream write's missing-role refusal, as the subset arm does.
+    let caller_holds_full_access = caller_role.is_some_and(|role| role.has_permission("*"));
+    if !caller_holds_full_access
+        && let Some(role) = store.get_role(target_role_id)?
+        && role.permission_keys().iter().any(|grant| grant == "*")
+    {
+        let already_holds = match target_user_id {
+            // An unreadable assignment proves no current grant either:
+            // the users.role_id fallback would call a corrupt row an
+            // in-place edit while the write re-mints the role whole.
+            Some(target_id) if !assignment_unreadable(store, target_id)? => {
+                match store.get_user(target_id)? {
+                    Some(target) => effective_role_id(store, &target)? == target_role_id,
+                    None => false,
+                }
+            }
+            Some(_) => false,
+            None => false,
+        };
+        if !already_holds {
+            return Err(StaffPolicyError::PermissionDenied(
+                "only an Owner may assign a role with full access".into(),
+            ));
         }
     }
 
