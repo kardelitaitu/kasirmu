@@ -21209,3 +21209,7 @@ Fresh triage found qris_listener.rs at 37/44 and license.rs at 17/19; their rema
 ## Round 532 — mobile customer update and audit failure arms
 
 Added two focused tests in apps/mobile-tauri/src/commands/customers_tests.rs: successful scoped update DTO and deletion surviving an audit INSERT failure. Same-filter customers.rs pair: 206/223 before, 208/223 after (+2 lines). Focused suite passed 47/47.
+
+## Round 533 — updater prune failure arm
+
+Added pruning_logs_and_keeps_an_owned_apk_directory_it_cannot_remove to apps/mobile-tauri/src/commands/updater_tests.rs. An APK-shaped directory exercises the best-effort remove failure warning while preserving the current download. Same-filter updater.rs pair: 468/750 before and 469/750 after (+1 line). Focused test passed.

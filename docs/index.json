@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21212,
+   "lines": 21216,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16904,7 +16904,8 @@
     "Round 518 — product update cost permission gate",
     "Round 519 — updater missing APK path",
     "Round 523 — repair tablet registration floor drift",
-    "Round 532 — mobile customer update and audit failure arms"
+    "Round 532 — mobile customer update and audit failure arms",
+    "Round 533 — updater prune failure arm"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },

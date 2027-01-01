@@ -629,6 +629,25 @@ async fn an_empty_version_snapshot_is_never_pruned_nor_counted() {
 }
 
 #[tokio::test]
+async fn pruning_logs_and_keeps_an_owned_apk_directory_it_cannot_remove() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let keep = dir.path().join("kasirmu-0.0.44-android-arm64-v8a.apk");
+    let keep_part = dir.path().join("kasirmu-0.0.45-android-arm64-v8a.apk.part");
+    std::fs::write(&keep, b"current").expect("seed current apk");
+    std::fs::create_dir(dir.path().join("kasirmu-0.0.43-android-arm64-v8a.apk"))
+        .expect("seed an apk-shaped directory");
+
+    prune_other_apks(dir.path(), &keep, &keep_part).await;
+
+    assert!(
+        dir.path()
+            .join("kasirmu-0.0.43-android-arm64-v8a.apk")
+            .is_dir()
+    );
+    assert!(keep.is_file());
+}
+
+#[tokio::test]
 async fn pruning_leaves_unrelated_files_alone() {
     let dir = tempfile::tempdir().expect("temp dir");
     seed_snapshots(dir.path(), 5);
