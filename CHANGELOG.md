@@ -135,6 +135,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop KDS frames normalise carried identities**: ready/recall, placed, and line-bumped frames publish padded ticket, sale, store, station, and line identities (line id, parent ticket, SKU) trimmed, and publish nothing when any carried identity is blank or control-carrying, or a placed line names another ticket — instead of emitting a frame no peer could match while the local transition answered Ok; a malformed station refuses the frame whole rather than widening a routed ticket to broadcast, and an absent store stays absent.
 
+- **Desktop KDS placed frames refuse shapes peers reject whole**: a placed ticket with no lines (a failed line read included), impossible or overflowing line quantities, a duplicated line id or position, a negative position, a non-positive display number, or an unbelievable line stamp publishes nothing (warn-logged, local creation still succeeds) instead of reporting success for a ticket no peer lands; believable line stamps publish canonicalised.
+
+- **Desktop KDS frames never broadcast on a failed station read**: ready/recall, placed, and line-bump frames publish nothing when the station routing read fails, instead of widening a routed ticket to every station; only a successful read returning no stations means broadcast.
+
 - **Desktop table-status sync normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
 
 - **Tablet table-lease uplink frames normalise carried identities**: claim and release frames publish padded tab, table, and terminal identities trimmed, and publish nothing when any is blank or control-carrying; a present-but-blank table number never falls back to the tab key, while an absent one still keys on the tab. Caller-supplied tab/table identity remains exact-or-refused at the door.
