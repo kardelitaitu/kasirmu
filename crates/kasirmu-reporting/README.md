@@ -14,8 +14,7 @@ Implemented — three report engines live in `src/`:
 - `margin.rs` — margin computation; `margin_percent` reports `0.0` for a non-positive line total (fully discounted or negative stored total), so a loss line can never sign-flip into a positive percent; each margin row carries its line's normalised ISO-4217 `currency` denominating every minor-unit figure on the row, a blank/garbage stored line currency refuses the whole query `Validation` on `currency` instead of projecting unlabelled money, and a lowercase/padded legacy spelling canonicalises. a legacy line with no product snapshot resolves its SKU to the sale tenant's own product first (then any tenant's, deterministically) for its fallback name and cost, so a shared SKU never books another tenant's cost. Pinned by `margin_query_legacy_line_prefers_the_sales_own_tenant_product`, `margin_query_carries_normalised_line_currency` and `margin_query_refuses_stored_garbage_line_currency`
 - `eod.rs` — end-of-day sheet types and builder (moved from the bridge
   history module 2026-12-28; the bridge re-exports and delegates); the
-  the headline is the first slice in descending-total order (currency
-  code breaks ties) that rang sales with a non-zero total — a zero-total
+  slices rank by total magnitude (`unsigned_abs`, so a −1,000,000 slice outranks +100 and `i64::MIN` stays rankable; currency code breaks ties) and the headline is the first such slice that rang sales with a non-zero total (pinned by `eod_headline_ranks_negative_totals_by_magnitude`) — a zero-total
   sale slice (fully discounted/free) does not headline over receivable
   collections in another currency, a negative-total slice does, and only
   when no slice qualifies does the largest collection currency (or, with

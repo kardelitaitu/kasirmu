@@ -49,6 +49,8 @@ Auto-print fires only for active tickets (`pending`, `preparing`, `ready`): both
 
 Chit printing tries the `kitchen` printer first and falls back to the `default` receipt printer when the kitchen printer is missing **or its print fails** — a registered-but-disconnected kitchen printer must not swallow the chit, since auto-print is best-effort and nobody would see the failure. The same device registered under both ids is attempted once, never retried as its own fallback; with no printer registered the chit is silently skipped. Pinned by `failing_kitchen_printer_falls_back_to_default`.
 
+Core ticket creation/replacement (`create_kds_line_items`/`update_kds_order_items`, via `derive_kds_summary`, `crates/kasirmu-core/src/db/kds_lines.rs:513`) refuses any line `qty <= 0` and a quantity sum overflowing `i64` as `CoreError::Validation` on `qty` ("kds line quantity must be positive, got {qty}" / "kds line quantity sum overflow") before any line lands — never the schema CHECK as a raw Db error, and a negative line cannot launder the ticket count ([10, −5] is not 5). Pinned by `derive_kds_summary_refuses_negative_zero_and_overflowing_qty`, `create_kds_line_items_refuses_negative_and_zero_qty_by_name`, and `update_kds_order_items_refuses_negative_laundering_and_overflow_sum`.
+
 ## Remaining promotion work
 
 The `kitchen-display` disable guard in `kasirmu_core::features` still
