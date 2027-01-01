@@ -208,11 +208,39 @@ pub async fn start_device_pairing(
             .enumerate()
             .all(|(i, b)| i == 4 || b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(b));
     let qr_ok = crate::browser_url::pairing_qr_url_ok(&s.qr_url, &s.code);
+    // Parseable is not believable: the minted expiry is ten minutes
+    // out (pairingSessionTTL), so judge it against this clock with
+    // the five-minute skew tolerance the LAN stamp gates use. An
+    // already-expired stamp renders a dead code the wizard replaces
+    // at once -- minting again every poll tick if the server keeps
+    // answering so -- and a far-future stamp never expires locally,
+    // so the wizard polls a token the server buried after ten
+    // minutes forever with no refresh. A desktop clock skewed past
+    // the tolerance refuses here instead of stranding either way.
+    let expiry_ok = chrono::DateTime::parse_from_rfc3339(&s.expires_at).is_ok_and(|expiry| {
+        let now = chrono::Utc::now();
+        let expiry = expiry.with_timezone(&chrono::Utc);
+        // Live strictly before the expiry instant (the UI's own
+        // `Date.now() >= expires` reading), and no further out than
+        // the minted TTL plus the skew tolerance, inclusive.
+        foundation::time_verdict::deadline_verdict(
+            now,
+            expiry,
+            foundation::time_verdict::Boundary::Exclusive,
+        )
+        .is_live()
+            && foundation::time_verdict::deadline_verdict(
+                expiry,
+                now + chrono::Duration::minutes(15),
+                foundation::time_verdict::Boundary::Inclusive,
+            )
+            .is_live()
+    });
     let ok = code_ok
         && qr_ok
+        && expiry_ok
         && s.poll_token.len() == 64
-        && s.poll_token.bytes().all(|b| b.is_ascii_hexdigit())
-        && chrono::DateTime::parse_from_rfc3339(&s.expires_at).is_ok();
+        && s.poll_token.bytes().all(|b| b.is_ascii_hexdigit());
     ok.then_some(s)
         .ok_or_else(|| AppError::Internal("pairing start returned a malformed session".into()))
 }
