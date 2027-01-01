@@ -36,8 +36,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
 /// any of them onto the wire (see [`product_dto`]), and a list
-/// carrying two products under one id or one SKU rather than
-/// forwarding an ambiguous catalog identity.
+/// carrying two products under one id, one SKU, or one barcode
+/// rather than forwarding an ambiguous catalog identity.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -47,14 +47,19 @@ pub fn map_products_to_dtos(
     // sharing one id): a restored/imported table rebuilt without
     // the primary key / tenant-SKU uniqueness, or a
     // caller-constructed list, can carry two sellable entries
-    // under one id at different prices, or one SKU under two ids.
-    // Forwarding both lets the operator pick the entry they see
-    // while checkout resolves identity to whichever row its own
-    // lookup finds first, so the charged price can differ from
+    // under one id at different prices, one SKU under two ids, or
+    // one barcode under two ids (`uq_products_barcode` is the
+    // stored uniqueness the rebuilt table lost). Forwarding both
+    // lets the operator pick the entry they see while checkout
+    // resolves identity to whichever row its own lookup finds
+    // first — for a barcode, the scanner doors' `query_row` — so
+    // the charged price (and the stock deducted) can differ from
     // the displayed one. Refuse by field name before any tax
-    // read; distinct identities stay legitimate.
+    // read; distinct identities stay legitimate, and an absent
+    // barcode is not an identity many products share.
     let mut seen_ids = std::collections::HashSet::with_capacity(products.len());
     let mut seen_skus = std::collections::HashSet::with_capacity(products.len());
+    let mut seen_barcodes = std::collections::HashSet::with_capacity(products.len());
     for pwd in &products {
         if !seen_ids.insert(pwd.product.id.as_str()) {
             return Err(CoreError::Validation {
@@ -73,6 +78,17 @@ pub fn map_products_to_dtos(
                     pwd.product.sku.as_str()
                 ),
             });
+        }
+        if let Some(barcode) = &pwd.product.barcode {
+            if !seen_barcodes.insert(barcode.as_str()) {
+                return Err(CoreError::Validation {
+                    field: "barcode",
+                    message: format!(
+                        "multiple products share barcode {}; refusing to forward an ambiguous catalog",
+                        barcode.as_str()
+                    ),
+                });
+            }
         }
     }
     let skus: Vec<String> = products
