@@ -683,6 +683,29 @@ impl ImageDownloadManager {
         // is empty, so the cycle reaches the cycle-end eviction in
         // `download_missing` and the budget bound still holds.
 
+        let Some(present) = self.scan_present_images(cache_dir, &referenced_valid).await else {
+            return;
+        };
+        let missing = Self::missing_images(&referenced, &present);
+
+        // Download up to CYCLE_CAP, MAX_IN_FLIGHT at a time. Each task
+        // fetches one hash and returns its bytes; the caller writes the file
+        // atomically and updates the LRU (self-healing on failure — the
+        // missing set is recomputed every cycle).
+        self.download_missing(&missing, &base_url, &token, cache_dir)
+            .await;
+
+        // Phase 3: no persistence needed (missing set recomputed per cycle).
+    }
+
+    /// Scan the cache for referenced images whose bytes still verify.
+    /// `None` aborts the cycle: a scan that cannot prove what is
+    /// present must download and evict nothing (see below).
+    async fn scan_present_images(
+        &mut self,
+        cache_dir: &std::path::Path,
+        referenced_valid: &std::collections::HashSet<&str>,
+    ) -> Option<std::collections::HashSet<String>> {
         // Phase 2: compute missing set (referenced minus present on disk).
         // O-M33: Scan the images directory once with read_dir into a HashSet and diff
         // in memory, rather than issuing N sequential try_exists stat syscalls.
@@ -711,7 +734,7 @@ impl ImageDownloadManager {
                     error = %e,
                     "image download: present scan failed, retrying next cycle"
                 );
-                return;
+                return None;
             }
         };
         if let Some(dir) = dir.as_mut() {
@@ -724,78 +747,104 @@ impl ImageDownloadManager {
                             error = %e,
                             "image download: present scan failed mid-scan, retrying next cycle"
                         );
-                        return;
+                        return None;
                     }
                 };
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                let Some(hash) = name.strip_suffix(".webp") else {
-                    continue;
-                };
-                if !referenced_valid.contains(hash) {
-                    continue;
-                }
-                // A per-entry error on a referenced hash is partial
-                // proof, like a mid-scan failure: abort, don't skip.
-                let ft = match entry.file_type().await {
-                    Ok(ft) => ft,
-                    Err(e) => {
-                        tracing::warn!(hash, error = %e, "image download: entry unreadable");
-                        return;
-                    }
-                };
-                if !ft.is_file() {
-                    // A directory (or other non-regular entry)
-                    // squatting on a referenced content-addressed
-                    // name wedged the cache forever: it read as
-                    // missing, the image was downloaded, and the
-                    // atomic rename onto a directory failed every
-                    // cycle. Nothing legitimate lives there, so
-                    // retire it and let the download land.
-                    tracing::warn!(
-                        hash,
-                        "image download: non-regular entry squatting on referenced hash, retiring it"
-                    );
-                    if ft.is_dir() {
-                        let _ = tokio::fs::remove_dir_all(entry.path()).await;
-                    } else {
-                        let _ = tokio::fs::remove_file(entry.path()).await;
-                    }
-                    self.lru.remove(hash);
-                    continue;
-                }
-                match cached_image_verifies(&entry.path(), hash).await {
-                    Ok(true) => {
-                        present.insert(hash.to_owned());
-                        // A verified present file is a cache hit: refresh
-                        // its recency, or a frequently referenced image
-                        // keeps its seed-time rank and is evicted ahead
-                        // of newer entries nothing references.
-                        if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
-                            self.lru.touch(hash, meta.len());
-                        }
-                    }
-                    Ok(false) => {
-                        tracing::warn!(
-                            hash,
-                            "image download: cached file does not verify, re-downloading"
-                        );
-                        let _ = tokio::fs::remove_file(entry.path()).await;
-                        self.lru.remove(hash);
-                    }
-                    Err(e) => {
-                        // Unreadable is not corrupt; abort (see above).
-                        tracing::warn!(hash, error = %e, "image download: file unreadable");
-                        return;
-                    }
+                if !self
+                    .handle_present_entry(entry, referenced_valid, &mut present)
+                    .await
+                {
+                    return None;
                 }
             }
         }
+        Some(present)
+    }
 
+    /// Classify one cache entry during the present scan. Returns
+    /// `false` when the entry is partial proof and the cycle must
+    /// abort; `true` to keep scanning.
+    async fn handle_present_entry(
+        &mut self,
+        entry: tokio::fs::DirEntry,
+        referenced_valid: &std::collections::HashSet<&str>,
+        present: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return true;
+        };
+        let Some(hash) = name.strip_suffix(".webp") else {
+            return true;
+        };
+        if !referenced_valid.contains(hash) {
+            return true;
+        }
+        // A per-entry error on a referenced hash is partial
+        // proof, like a mid-scan failure: abort, don't skip.
+        let ft = match entry.file_type().await {
+            Ok(ft) => ft,
+            Err(e) => {
+                tracing::warn!(hash, error = %e, "image download: entry unreadable");
+                return false;
+            }
+        };
+        if !ft.is_file() {
+            // A directory (or other non-regular entry)
+            // squatting on a referenced content-addressed
+            // name wedged the cache forever: it read as
+            // missing, the image was downloaded, and the
+            // atomic rename onto a directory failed every
+            // cycle. Nothing legitimate lives there, so
+            // retire it and let the download land.
+            tracing::warn!(
+                hash,
+                "image download: non-regular entry squatting on referenced hash, retiring it"
+            );
+            if ft.is_dir() {
+                let _ = tokio::fs::remove_dir_all(entry.path()).await;
+            } else {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+            self.lru.remove(hash);
+            return true;
+        }
+        match cached_image_verifies(&entry.path(), hash).await {
+            Ok(true) => {
+                present.insert(hash.to_owned());
+                // A verified present file is a cache hit: refresh
+                // its recency, or a frequently referenced image
+                // keeps its seed-time rank and is evicted ahead
+                // of newer entries nothing references.
+                if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
+                    self.lru.touch(hash, meta.len());
+                }
+            }
+            Ok(false) => {
+                tracing::warn!(
+                    hash,
+                    "image download: cached file does not verify, re-downloading"
+                );
+                let _ = tokio::fs::remove_file(entry.path()).await;
+                self.lru.remove(hash);
+            }
+            Err(e) => {
+                // Unreadable is not corrupt; abort (see above).
+                tracing::warn!(hash, error = %e, "image download: file unreadable");
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Referenced images not verified present, de-duplicated and
+    /// primary-first (stable sort by slot).
+    fn missing_images(
+        referenced: &[(String, i32)],
+        present: &std::collections::HashSet<String>,
+    ) -> Vec<(String, i32)> {
         let mut missing: Vec<(String, i32)> = Vec::new();
         let mut queued: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (hash, slot) in &referenced {
+        for (hash, slot) in referenced {
             // Grammar first: an invalid hash never reaches a URL or a
             // filesystem path. De-duplicated so the same hash in
             // several slots is fetched once, not raced against itself.
@@ -814,15 +863,7 @@ impl ImageDownloadManager {
         // Primary-first: stable sort by slot (slot 1 before 2..5), keeping
         // the assignment order within the same slot.
         missing.sort_by_key(|(_, slot)| *slot);
-
-        // Download up to CYCLE_CAP, MAX_IN_FLIGHT at a time. Each task
-        // fetches one hash and returns its bytes; the caller writes the file
-        // atomically and updates the LRU (self-healing on failure — the
-        // missing set is recomputed every cycle).
-        self.download_missing(&missing, &base_url, &token, cache_dir)
-            .await;
-
-        // Phase 3: no persistence needed (missing set recomputed per cycle).
+        missing
     }
 
     /// Download up to `cycle_cap()` missing images, `max_in_flight()` at a

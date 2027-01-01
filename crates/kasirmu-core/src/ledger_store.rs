@@ -644,7 +644,7 @@ fn missing_pair_mapping(tenant_id: &str, currency: &str, purpose: &str) -> Ledge
         tenant_id: tenant_id.to_owned(),
         currency: currency.to_owned(),
         purpose: purpose.to_owned(),
-        method: String::new(),
+        method: String::default(),
     })
 }
 
@@ -1153,70 +1153,7 @@ pub fn post_journal_in_tx(
     journal.validate()?;
     let currency = journal.lines[0].currency.trim();
 
-    let existing_journal: Option<(String, String, String, String, String, String)> = tx.query_row(
-        "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
-        [journal.id.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-    ).optional()?;
-    if let Some((
-        journal_id,
-        existing_tenant_id,
-        existing_source_type,
-        existing_source_id,
-        existing_description,
-        existing_currency,
-    )) = existing_journal
-    {
-        if existing_tenant_id != journal.tenant_id {
-            return Err(LedgerStoreError::ConflictingJournalTenant {
-                journal_id,
-                existing_tenant_id,
-            });
-        }
-        if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
-            return Err(LedgerStoreError::ConflictingJournal {
-                journal_id,
-                existing_source_type,
-                existing_source_id,
-            });
-        }
-        let stored_lines = {
-            let mut lines = Vec::new();
-            let mut statement = tx.prepare(
-                "SELECT account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY rowid",
-            )?;
-            let rows = statement.query_map([journal.id.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })?;
-            for row in rows {
-                lines.push(row?);
-            }
-            lines
-        };
-        let payload_matches = existing_description == journal.description
-            && existing_currency == currency
-            && stored_lines.len() == journal.lines.len()
-            && stored_lines
-                .iter()
-                .zip(&journal.lines)
-                .all(|(stored, expected)| {
-                    let expected_direction = match expected.direction {
-                        EntryDirection::Debit => "debit",
-                        EntryDirection::Credit => "credit",
-                    };
-                    stored.0 == expected.account_id
-                        && stored.1 == expected_direction
-                        && stored.2 == expected.amount_minor
-                        && stored.3 == expected.currency.trim()
-                });
-        if !payload_matches {
-            return Err(LedgerStoreError::JournalPayloadMismatch { journal_id });
-        }
+    if check_existing_journal(tx, journal, currency)? {
         return Ok(PostStatus::AlreadyPosted);
     }
 
@@ -1229,6 +1166,121 @@ pub fn post_journal_in_tx(
         &journal.id,
     )?;
 
+    if check_journal_source(tx, journal)? {
+        return Ok(PostStatus::AlreadyPosted);
+    }
+    ensure_journal_accounts_exist(tx, journal)?;
+    insert_journal(tx, journal, currency)?;
+    Ok(PostStatus::Posted)
+}
+
+/// One stored ledger line: `(account_id, direction, amount_minor, currency)`.
+type StoredJournalLine = (String, String, i64, String);
+
+/// Replay/conflict gate for a journal id that is already stored.
+/// `Ok(true)` is an exact replay (already posted); `Ok(false)`
+/// means no journal carries this id yet. Any other stored payload
+/// under the id is refused, never overwritten.
+fn check_existing_journal(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+    currency: &str,
+) -> Result<bool, LedgerStoreError> {
+    let existing_journal: Option<(String, String, String, String, String, String)> = tx.query_row(
+        "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
+        [journal.id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+    ).optional()?;
+    let Some((
+        journal_id,
+        existing_tenant_id,
+        existing_source_type,
+        existing_source_id,
+        existing_description,
+        existing_currency,
+    )) = existing_journal
+    else {
+        return Ok(false);
+    };
+    if existing_tenant_id != journal.tenant_id {
+        return Err(LedgerStoreError::ConflictingJournalTenant {
+            journal_id,
+            existing_tenant_id,
+        });
+    }
+    if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
+        return Err(LedgerStoreError::ConflictingJournal {
+            journal_id,
+            existing_source_type,
+            existing_source_id,
+        });
+    }
+    let stored_lines = stored_journal_lines(tx, &journal.id)?;
+    if !stored_payload_matches(
+        &existing_description,
+        &existing_currency,
+        currency,
+        &stored_lines,
+        journal,
+    ) {
+        return Err(LedgerStoreError::JournalPayloadMismatch { journal_id });
+    }
+    Ok(true)
+}
+
+fn stored_journal_lines(
+    tx: &rusqlite::Transaction<'_>,
+    journal_id: &str,
+) -> Result<Vec<StoredJournalLine>, LedgerStoreError> {
+    let mut lines = Vec::new();
+    let mut statement = tx.prepare(
+        "SELECT account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY rowid",
+    )?;
+    let rows = statement.query_map([journal_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        lines.push(row?);
+    }
+    Ok(lines)
+}
+
+fn stored_payload_matches(
+    existing_description: &str,
+    existing_currency: &str,
+    currency: &str,
+    stored_lines: &[StoredJournalLine],
+    journal: &Journal,
+) -> bool {
+    existing_description == journal.description
+        && existing_currency == currency
+        && stored_lines.len() == journal.lines.len()
+        && stored_lines
+            .iter()
+            .zip(&journal.lines)
+            .all(|(stored, expected)| {
+                let expected_direction = match expected.direction {
+                    EntryDirection::Debit => "debit",
+                    EntryDirection::Credit => "credit",
+                };
+                stored.0 == expected.account_id
+                    && stored.1 == expected_direction
+                    && stored.2 == expected.amount_minor
+                    && stored.3 == expected.currency.trim()
+            })
+}
+
+/// Source-key gate: `Ok(true)` when this exact journal already
+/// owns the source key; a different journal owning it is refused.
+fn check_journal_source(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+) -> Result<bool, LedgerStoreError> {
     let existing_id: Option<String> = tx.query_row(
         "SELECT id FROM ledger_journals WHERE tenant_id = ?1 AND source_type = ?2 AND source_id = ?3",
         params![journal.tenant_id, journal.source_type, journal.source_id],
@@ -1236,7 +1288,7 @@ pub fn post_journal_in_tx(
     ).optional()?;
     if let Some(existing_id) = existing_id {
         if existing_id == journal.id {
-            return Ok(PostStatus::AlreadyPosted);
+            return Ok(true);
         }
         return Err(LedgerStoreError::ConflictingSource {
             source_type: journal.source_type.clone(),
@@ -1244,7 +1296,13 @@ pub fn post_journal_in_tx(
             existing_id,
         });
     }
+    Ok(false)
+}
 
+fn ensure_journal_accounts_exist(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+) -> Result<(), LedgerStoreError> {
     for line in &journal.lines {
         let account_exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1)",
@@ -1259,7 +1317,14 @@ pub fn post_journal_in_tx(
             });
         }
     }
+    Ok(())
+}
 
+fn insert_journal(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+    currency: &str,
+) -> Result<(), LedgerStoreError> {
     tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, journal.tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
     for (index, line) in journal.lines.iter().enumerate() {
         let line_id = format!("{}:{index}", journal.id);
@@ -1269,7 +1334,7 @@ pub fn post_journal_in_tx(
         };
         tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line_id, journal.id, line.account_id, direction, line.amount_minor, line.currency.trim()])?;
     }
-    Ok(PostStatus::Posted)
+    Ok(())
 }
 
 #[cfg(test)]
