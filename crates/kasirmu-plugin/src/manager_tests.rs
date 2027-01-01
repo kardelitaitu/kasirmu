@@ -1841,9 +1841,11 @@ fn load_or_degraded_missing_dir_is_healthy_no_plugins() {
 fn poisoned_manager_locks_degrade_without_panicking_the_till() {
     // A panic while holding a manager lock must not cascade: the
     // discount snapshot reads empty (preview shows no plugin
-    // discount rather than crashing), hook dispatch is a no-op,
-    // and bridge dispatch fails loudly naming the poisoned lock so
-    // the operator sees why callbacks stopped.
+    // discount rather than crashing), while hook and bridge
+    // dispatch both fail loudly naming the poisoned lock. Hook
+    // dispatch must not no-op: sale.before_complete hooks queue
+    // discounts, so silently skipping every hook would price the
+    // sale at full price with no signal, unlike the bridge twin.
     let (_dir, root) = create_plugin_dir(
         "poison-target",
         "oz.apply_discount(\"cart\", 10)\n",
@@ -1869,8 +1871,14 @@ fn poisoned_manager_locks_degrade_without_panicking_the_till() {
         mgr.pending_discounts_snapshot().is_empty(),
         "poisoned discount queue must read empty, not panic"
     );
-    mgr.fire_event("sale.before_complete", mlua::Value::Nil)
-        .expect("poisoned hook registry must no-op, not panic");
+    let hook_err = mgr
+        .fire_event("sale.before_complete", mlua::Value::Nil)
+        .expect_err("poisoned hook registry must fail loudly, not silently drop hooks")
+        .to_string();
+    assert!(
+        hook_err.contains("hook registry lock poisoned"),
+        "hook refusal must name the poisoned lock, got: {hook_err}"
+    );
     let err = mgr
         .fire_bridge_event("sale.before_complete", mlua::Value::Nil)
         .expect_err("poisoned bridge lock must fail loudly")

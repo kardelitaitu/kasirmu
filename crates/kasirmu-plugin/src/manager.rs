@@ -988,9 +988,10 @@ impl PluginManager {
     /// must refuse loudly rather than silently skip the plugin:
     /// skipping in `validate_order` would pass checkout unvalidated,
     /// and skipping in the pricing doors would silently drop the
-    /// discount or tax override. (`fire_event` keeps its documented
-    /// warn-and-skip: event hooks are notifications, not checkout
-    /// gates.)
+    /// discount or tax override. (`fire_event` keeps warn-and-skip
+    /// for a single hook whose owner/env vanished, but a poisoned
+    /// hook registry refuses: every hook is then unknown, and
+    /// sale.before_complete hooks queue discounts.)
     fn plugin_env(lua: &mlua::Lua, sandbox: &PluginSandbox) -> Result<mlua::Table, LuaError> {
         lua.registry_value::<mlua::Table>(&sandbox.env_key)
             .map_err(|e| {
@@ -1229,7 +1230,12 @@ impl PluginManager {
                 Some(hooks) => hooks.clone(),
                 None => return Ok(()),
             },
-            Err(_) => return Ok(()),
+            // A poisoned registry refuses loudly, matching
+            // fire_bridge_event: the hook list is unknown, and
+            // sale.before_complete hooks queue discounts, so a
+            // silent no-op would price the sale at full price
+            // with every merchant hook dropped and no signal.
+            Err(_) => return Err(LuaError::Script("hook registry lock poisoned".into())),
         };
 
         let lua = self.runtime.inner();
