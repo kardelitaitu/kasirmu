@@ -1658,3 +1658,43 @@ async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
     assert_eq!(status.store_id, "store-b");
     assert_eq!(status.port, 3100, "refused save persisted its port");
 }
+
+/// LAN status names the served store, so its read gate must judge
+/// the store served when it reads, not when it was called: a store
+/// switch landing while the status door waits on the op lock must
+/// not let a branch-scoped reader learn the foreign branch now
+/// served (the mutation doors already gate inside the lock).
+#[tokio::test]
+async fn lan_status_regates_against_served_store_after_op_lock_wait() {
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Wake};
+
+    struct NoopWaker;
+    impl Wake for NoopWaker {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // branch-token is scoped to store-1, which is served initially.
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(status_door(&state, "branch-token"));
+    let waker = std::task::Waker::from(Arc::new(NoopWaker));
+    assert!(
+        matches!(
+            door.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        ),
+        "status door did not wait on the op lock"
+    );
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "status gated against the pre-switch store read store-b: {result:?}"
+    );
+}

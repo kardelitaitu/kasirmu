@@ -1937,6 +1937,156 @@ async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
     );
 }
 
+/// A loopback lifecycle door that waits on the op lock must be
+/// branch-gated against the store served when it ACTS, not the
+/// store served when it was called (the LAN twin fixed for
+/// `update_config_door`): a store switch landing while the door
+/// waits must not let a branch-scoped editor change the port,
+/// toggle, or rotate the secret of the API now serving a branch
+/// outside their assignment. Status and mint take the same lock:
+/// status names the served store and mint credentials it, so a
+/// switch landing between gate and act must not leak or credential
+/// the foreign branch either.
+#[tokio::test]
+async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Wake};
+
+    struct NoopWaker;
+    impl Wake for NoopWaker {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    fn assert_pending<F: std::future::Future>(door: &mut std::pin::Pin<Box<F>>) {
+        let waker = std::task::Waker::from(Arc::new(NoopWaker));
+        assert!(
+            matches!(
+                door.as_mut().poll(&mut Context::from_waker(&waker)),
+                Poll::Pending
+            ),
+            "door did not wait on the op lock"
+        );
+    }
+
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let before = door_snapshot(&state).await;
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+
+    // Port change gated on store-1, switched to store-b mid-wait.
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(set_port_door(&state, "branch-token", 4021, dir));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "port change gated against the pre-switch store landed on store-b: {result:?}"
+    );
+
+    // Toggle, same shape.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(set_enabled_door(&state, "branch-token", false, dir));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "toggle gated against the pre-switch store landed on store-b: {result:?}"
+    );
+
+    // Secret rotation, same shape: the secret must not rotate.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(rotate_secret_door(&state, "branch-token", dir));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "rotation gated against the pre-switch store landed on store-b: {result:?}"
+    );
+
+    // Status read, same shape.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(local_api_status_scoped("branch-token".into(), app.state()));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "status gated against the pre-switch store read store-b: {result:?}"
+    );
+
+    // Token mint, same shape.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(local_api_mint_token_scoped(
+        "branch-token".into(),
+        "foreign".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    ));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "mint gated against the pre-switch store credentialed store-b: {result:?}"
+    );
+
+    // Nothing mutated across the refused doors (store selection is
+    // the switch itself, excluded from the comparison).
+    let after = door_snapshot(&state).await;
+    assert_eq!(
+        (after.0, after.1, after.3),
+        (before.0, before.1, before.3),
+        "a refused door mutated enabled/port/secret"
+    );
+}
+
 /// Status names the served store and its loopback port/base URL, so
 /// it is a read of THAT store, not just the session store: a
 /// branch-scoped `settings:read` holder assigned to store-1 must not

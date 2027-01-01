@@ -316,6 +316,10 @@ async fn persist_lan(
 }
 
 async fn status_door(state: &AppState, token: &str) -> Result<LanStatusDto, AppError> {
+    // Gate inside the op lock, as in update_config_door: status
+    // names the served store, and a store switch landing between
+    // gate and read must not leak the foreign branch now served.
+    let _op = state.local_api_op.lock().await;
     gate(state, token, permissions::SETTINGS_READ).await?;
     build_status(state).await
 }

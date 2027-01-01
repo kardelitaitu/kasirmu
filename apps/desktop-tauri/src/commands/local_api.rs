@@ -226,7 +226,16 @@ async fn run_set_enabled(
     enabled: bool,
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
+    run_set_enabled_locked(state, image_dir, enabled).await
+}
 
+/// `run_set_enabled` body for callers already holding the op lock
+/// (the gated door, which must gate inside the lock).
+async fn run_set_enabled_locked(
+    state: &AppState,
+    image_dir: PathBuf,
+    enabled: bool,
+) -> Result<LocalApiStatus, AppError> {
     if !enabled {
         // Persist BEFORE stopping: stop is infallible, persist is not.
         // Stopping first and then failing to persist enabled=0 would
@@ -279,12 +288,21 @@ async fn run_set_port(
     image_dir: PathBuf,
     port: u16,
 ) -> Result<LocalApiStatus, AppError> {
+    let _op = state.local_api_op.lock().await;
+    run_set_port_locked(state, image_dir, port).await
+}
+
+/// `run_set_port` body for callers already holding the op lock.
+async fn run_set_port_locked(
+    state: &AppState,
+    image_dir: PathBuf,
+    port: u16,
+) -> Result<LocalApiStatus, AppError> {
     if !(1024..=65535).contains(&port) {
         return Err(AppError::Invalid(
             "port must be between 1024 and 65535".into(),
         ));
     }
-    let _op = state.local_api_op.lock().await;
 
     // Collision refusal before any persist (and before the
     // serving-port no-op); the LAN save holds this same op lock.
@@ -377,7 +395,14 @@ async fn run_rotate_secret(
     image_dir: PathBuf,
 ) -> Result<LocalApiRotateResult, AppError> {
     let _op = state.local_api_op.lock().await;
+    run_rotate_secret_locked(state, image_dir).await
+}
 
+/// `run_rotate_secret` body for callers already holding the op lock.
+async fn run_rotate_secret_locked(
+    state: &AppState,
+    image_dir: PathBuf,
+) -> Result<LocalApiRotateResult, AppError> {
     // Validate before mutating (same shape as the store switch): when
     // the server is running, rotation restarts it, so first prove the
     // restart inputs still resolve — persisted port readable, served
@@ -444,6 +469,15 @@ async fn run_set_store(
     store_id: &str,
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
+    run_set_store_locked(state, image_dir, store_id).await
+}
+
+/// `run_set_store` body for callers already holding the op lock.
+async fn run_set_store_locked(
+    state: &AppState,
+    image_dir: PathBuf,
+    store_id: &str,
+) -> Result<LocalApiStatus, AppError> {
     let store_id = store_id.trim();
     let (target, previous) = {
         let db = state.db.lock().await;
@@ -508,6 +542,10 @@ pub async fn local_api_status_scoped(
     session_token: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate inside the op lock: status names the served store, and a
+    // store switch landing between gate and read must not leak the
+    // foreign branch now served.
+    let _op = state.local_api_op.lock().await;
     require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_READ).await?;
     build_status(&state).await
 }
@@ -551,8 +589,13 @@ async fn set_enabled_door(
     enabled: bool,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate inside the op lock: the branch check judges the served
+    // store, and a store switch landing while this door waits must
+    // not leave it authorised against the previous store while it
+    // acts on the API now serving another branch.
+    let _op = state.local_api_op.lock().await;
     require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
-    run_set_enabled(state, image_dir()?, enabled).await
+    run_set_enabled_locked(state, image_dir()?, enabled).await
 }
 
 /// Change the listen port. Setting the port the server already
@@ -592,8 +635,10 @@ async fn set_port_door(
     port: u16,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate inside the op lock, as in set_enabled_door.
+    let _op = state.local_api_op.lock().await;
     require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
-    run_set_port(state, image_dir()?, port).await
+    run_set_port_locked(state, image_dir()?, port).await
 }
 
 /// Branch-scope gate for a store target under `permission`; returns
@@ -698,10 +743,14 @@ async fn set_store_door(
     store_id: &str,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate inside the op lock, as in set_enabled_door: the target
+    // resolution (empty = primary) and the switch then judge and
+    // act on the same served state a queued switch cannot move.
+    let _op = state.local_api_op.lock().await;
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT, true).await?;
-    run_set_store(state, image_dir()?, store_id).await
+    run_set_store_locked(state, image_dir()?, store_id).await
 }
 
 /// Rotate the per-install signing secret.
@@ -749,8 +798,10 @@ async fn rotate_secret_door(
     token: &str,
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiRotateResult, AppError> {
+    // Gate inside the op lock, as in set_enabled_door.
+    let _op = state.local_api_op.lock().await;
     require_permission_on_served_store(state, token, permissions::SETTINGS_EDIT).await?;
-    run_rotate_secret(state, image_dir()?).await
+    run_rotate_secret_locked(state, image_dir()?).await
 }
 
 /// Mint a long-lived API token signed with the per-install secret.
@@ -776,7 +827,10 @@ pub async fn local_api_mint_token_scoped(
 ) -> Result<kasirmu_api::auth::TokenResponse, AppError> {
     // The token is a credential for the SERVED store and carries no
     // store binding: this judges the store served at mint time, and
-    // secret rotation revokes outstanding tokens.
+    // secret rotation revokes outstanding tokens. Gate inside the
+    // op lock so a store switch cannot land between gate and mint
+    // and leave the token credentialing the foreign branch.
+    let _op = state.local_api_op.lock().await;
     require_permission_on_served_store(&state, &session_token, permissions::SETTINGS_EDIT).await?;
     let scope = local_api::resolve_mint_permissions(preset.as_deref(), full_access)
         .map_err(AppError::Invalid)?;
