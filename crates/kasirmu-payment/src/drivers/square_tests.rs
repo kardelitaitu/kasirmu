@@ -113,6 +113,8 @@ fn square_payment_result_completed() {
             currency: "USD".into(),
         },
         created_at: None,
+        refunded_money: None,
+        refund_ids: None,
     };
     let (success, money) =
         SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
@@ -130,6 +132,8 @@ fn square_payment_result_approved() {
             currency: "USD".into(),
         },
         created_at: None,
+        refunded_money: None,
+        refund_ids: None,
     };
     let (success, _) = SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(success);
@@ -145,6 +149,8 @@ fn square_payment_result_failed() {
             currency: "USD".into(),
         },
         created_at: None,
+        refunded_money: None,
+        refund_ids: None,
     };
     let (success, _) = SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
     assert!(!success);
@@ -418,6 +424,99 @@ async fn square_refund_in_another_currency_than_the_charge_is_refused() {
     assert_eq!(result.amount_charged.minor_units, 1000);
 }
 
+#[tokio::test]
+async fn square_full_refund_after_partial_refunds_only_the_remaining_balance() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Gross 5000, already refunded 2000: a full refund (None) must
+    // submit the remaining 3000 (the Stripe twin refunds the remaining
+    // balance), not the gross 5000 the gateway can only reject as
+    // exceeding the refundable remainder. A stated 4000 is likewise
+    // above the remainder even though it is below the gross.
+    let payment_body = r#"{"payment":{"id":"sq_part","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"},"refunded_money":{"amount":2000,"currency":"USD"},"refund_ids":["sq_re_prior"]}}"#;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_part"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(payment_body))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"refund":{"id":"sq_re_rest","status":"COMPLETED","amount_money":{"amount":3000,"currency":"USD"},"payment_id":"sq_part"}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let too_much = Money {
+        minor_units: 4000,
+        currency: "USD".parse().unwrap(),
+    };
+    let err = proc
+        .refund("sq_part", Some(too_much), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.len(), 1, "over-remainder refund must not be submitted");
+
+    let result = proc.refund("sq_part", None, None).await.unwrap();
+    assert!(result.success);
+    assert_eq!(result.amount_charged.minor_units, 3000);
+    let reqs = server.received_requests().await.unwrap();
+    let post = reqs.iter().find(|r| r.method.as_str() == "POST").unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&post.body).unwrap();
+    assert_eq!(body["amount_money"]["amount"], 3000);
+
+    // Fully refunded already, and refund-ids-without-amount: both
+    // refuse before submitting anything.
+    for (label, payment_body, invalid_amount) in [
+        (
+            "fully refunded",
+            r#"{"payment":{"id":"sq_done","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"},"refunded_money":{"amount":5000,"currency":"USD"},"refund_ids":["sq_re_all"]}}"#,
+            true,
+        ),
+        (
+            "refund ids without amount",
+            r#"{"payment":{"id":"sq_done","status":"COMPLETED","amount_money":{"amount":5000,"currency":"USD"},"refund_ids":["sq_re_prior"]}}"#,
+            false,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/payments/sq_done"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(payment_body))
+            .mount(&server)
+            .await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        let err = proc.refund("sq_done", None, None).await.unwrap_err();
+        if invalid_amount {
+            assert!(
+                matches!(err, PaymentError::InvalidAmount(_)),
+                "{label}: got {err:?}"
+            );
+        } else {
+            assert!(
+                matches!(err, PaymentError::InvalidResponse(_)),
+                "{label}: got {err:?}"
+            );
+        }
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            1,
+            "{label}"
+        );
+    }
+}
+
 // ── Refund response cross-check ───────────────────────────────
 // The refund response was trusted on status alone: a body
 // refunding a different amount/currency, naming another payment,
@@ -636,6 +735,8 @@ fn square_non_success_statuses_never_report_success() {
                 currency: "USD".into(),
             },
             created_at: None,
+            refunded_money: None,
+            refund_ids: None,
         };
         let (success, _) =
             SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
