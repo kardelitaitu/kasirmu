@@ -94,6 +94,46 @@ async fn subscription_scoped_explain_reaches_the_authenticated_verdict() {
 }
 
 #[tokio::test]
+async fn subscription_over_quota_doors_reach_the_authenticated_report() {
+    use tauri::Manager as _;
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    kasirmu_core::Store::new(&conn)
+        .seed_default_roles()
+        .unwrap();
+    conn.execute("INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES ('user-quota-owner','quota-owner','hash','Quota Owner','role-owner',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')", []).unwrap();
+    let state = AppState::for_test_with_conn(conn);
+    state.session_store.write().unwrap().insert(
+        "quota-owner".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-quota-owner".into(),
+            "role-owner".into(),
+            "term".into(),
+            "default".into(),
+            "inst".into(),
+            "retail-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let report = get_over_quota_report("quota-owner".into(), app.state())
+        .await
+        .unwrap();
+    let scoped = get_over_quota_report_scoped("quota-owner".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(report.tier_key, scoped.tier_key);
+    assert_eq!(report.tier_name, scoped.tier_name);
+    assert_eq!(report.usages, scoped.usages);
+    assert_eq!(report.markers.len(), scoped.markers.len());
+    assert_eq!(report.markers[0].resource_id, scoped.markers[0].resource_id);
+}
+
+#[tokio::test]
 async fn subscription_scoped_doors_reject_an_unknown_session() {
     use tauri::Manager as _;
     let app = tauri::test::mock_builder()

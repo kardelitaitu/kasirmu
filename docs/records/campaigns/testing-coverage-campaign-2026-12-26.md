@@ -21163,3 +21163,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/qris_listener.rs hel
 Added subscription_scoped_explain_reaches_the_authenticated_verdict to apps/mobile-tauri/src/commands/subscription_tests.rs. It seeds the provisioned baseline, grants an owner session, and exercises the registered explain_feature_availability_scoped door through its settings:read gate.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held 66 lines constant and improved 46/66 (69.70%) to 54/66 (81.82%). Focused suites passed 11 before and 12 after.
+
+## Round 513 — authenticated over-quota subscription doors
+
+Added subscription_over_quota_doors_reach_the_authenticated_report to apps/mobile-tauri/src/commands/subscription_tests.rs. An owner session now calls both registered over-quota doors and compares their stable report fields; timestamp markers are intentionally excluded because each call stamps independently.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held 66 lines constant and improved 54/66 (81.82%) to 62/66 (93.94%). Focused suites passed 12 before and 13 after.
