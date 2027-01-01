@@ -1426,7 +1426,6 @@ async fn auth_command_reads_and_session_lifecycle_cover_the_tablet_shims() {
             0,
         ),
     );
-    drop(state);
 
     assert!(
         verify_pin(app.state(), "tok-auth".into(), "1234".into())

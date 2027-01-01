@@ -210,7 +210,7 @@ async fn unreadable_lan_psk_refuses_dial_and_logs_once() {
         kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "127.0.0.1:9180")
             .expect("store a dialable address");
         let foreign_ciphertext = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        kasirmu_core::Settings::set(&conn, "lan_server.psk", &foreign_ciphertext)
+        kasirmu_core::Settings::set(&conn, "lan_server.psk", foreign_ciphertext)
             .expect("store an unreadable PSK");
     }
     let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("tablet-1".to_string())));

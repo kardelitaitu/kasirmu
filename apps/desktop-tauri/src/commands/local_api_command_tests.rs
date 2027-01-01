@@ -1991,18 +1991,13 @@ async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
 /// the foreign branch either.
 #[tokio::test]
 async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
-    use std::task::{Context, Poll, Wake};
-
-    struct NoopWaker;
-    impl Wake for NoopWaker {
-        fn wake(self: Arc<Self>) {}
-    }
+    use std::task::{Context, Poll};
 
     fn assert_pending<F: std::future::Future>(door: &mut std::pin::Pin<Box<F>>) {
-        let waker = std::task::Waker::from(Arc::new(NoopWaker));
+        let waker = std::task::Waker::noop();
         assert!(
             matches!(
-                door.as_mut().poll(&mut Context::from_waker(&waker)),
+                door.as_mut().poll(&mut Context::from_waker(waker)),
                 Poll::Pending
             ),
             "door did not wait on the op lock"

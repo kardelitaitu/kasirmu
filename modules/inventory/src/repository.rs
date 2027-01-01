@@ -268,13 +268,13 @@ impl<'a> InventoryRepository<'a> {
         // logs. `image_hash` is index 21 (see the note in the
         // struct literal below).
         let image_hash: Option<String> = row.get(21)?;
-        if let Some(hash) = &image_hash {
-            if !kasirmu_core::db::Hash16::is_valid(hash) {
-                return Err(InventoryError::validation(
-                    "image_hash",
-                    "stored image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths",
-                ));
-            }
+        if let Some(hash) = &image_hash
+            && !kasirmu_core::db::Hash16::is_valid(hash)
+        {
+            return Err(InventoryError::validation(
+                "image_hash",
+                "stored image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths",
+            ));
         }
 
         // Stored reference-identity guard: `category_id` and

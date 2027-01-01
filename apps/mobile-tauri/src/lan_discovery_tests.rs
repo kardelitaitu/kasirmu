@@ -453,7 +453,8 @@ fn snapshot_table() -> kasirmu_core::Table {
 /// (absent sale link) stays legitimate.
 #[test]
 fn garbled_snapshot_table_rows_are_refused_per_row() {
-    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_core::Table)>)> = vec![
+    type TablePoison = Box<dyn Fn(&mut kasirmu_core::Table)>;
+    let poisons: Vec<(&str, TablePoison)> = vec![
         ("blank table id", Box::new(|t| t.id = String::new())),
         ("whitespace table id", Box::new(|t| t.id = "   ".into())),
         ("padded table id", Box::new(|t| t.id = " table-1".into())),
@@ -514,7 +515,8 @@ fn garbled_snapshot_table_rows_are_refused_per_row() {
 /// spelling of absent, which core treats as create-only.
 #[test]
 fn snapshot_table_rows_with_unbelievable_stamps_are_refused_per_row() {
-    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_core::Table)>)> = vec![
+    type TablePoison = Box<dyn Fn(&mut kasirmu_core::Table)>;
+    let poisons: Vec<(&str, TablePoison)> = vec![
         (
             "garbled updated_at",
             Box::new(|t| t.updated_at = "zzzzzzzz".into()),
@@ -584,7 +586,8 @@ fn snapshot_table_rows_with_unbelievable_stamps_are_refused_per_row() {
 /// 2% size) stay legitimate.
 #[test]
 fn core_invalid_snapshot_table_rows_are_refused_per_row() {
-    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_core::Table)>)> = vec![
+    type TablePoison = Box<dyn Fn(&mut kasirmu_core::Table)>;
+    let poisons: Vec<(&str, TablePoison)> = vec![
         ("blank name", Box::new(|t| t.name = "   ".into())),
         ("negative capacity", Box::new(|t| t.capacity = -1)),
         ("garbled status", Box::new(|t| t.status = "Occupied".into())),
