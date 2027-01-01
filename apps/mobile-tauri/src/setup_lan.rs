@@ -404,8 +404,7 @@ async fn apply_kds_event<R: tauri::Runtime>(
                         "refusing to announce an implausible replicated KDS ticket"
                     );
                 }
-                crate::kds_ticket::apply_placed(&db, placed);
-                outcome
+                outcome.with_landed(crate::kds_ticket::apply_placed(&db, placed))
             }
             kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
                 // The verdict, not the attempt: a
@@ -568,8 +567,9 @@ async fn apply_discovery_event<R: tauri::Runtime>(
             // snapshot ticket reaches ingest whole,
             // so impossible quantities would land
             // verbatim on the kitchen queue.
-            crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
+            let landed = crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
             DiscoveredQueueOutcome::from_snapshot_tickets(true, &queue.tickets)
+                .with_landed_count(landed)
         };
         if outcome.should_announce() {
             crate::ipc_specta::emit_kds_orders_changed(lan_app_handle);

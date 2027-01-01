@@ -265,14 +265,15 @@ async fn customer_delete_survives_audit_write_failure() {
         .db_manager
         .open_store("store-a")
         .unwrap();
-    let db = store_a.lock().unwrap();
-    seed_customer_in_store(&db, "cust-1", "Alice");
-    db.execute_batch(
-        "CREATE TRIGGER block_customer_audit BEFORE INSERT ON audit_log
-         BEGIN SELECT RAISE(ABORT, 'blocked audit'); END;",
-    )
-    .unwrap();
-    drop(db);
+    {
+        let db = store_a.lock().unwrap();
+        seed_customer_in_store(&db, "cust-1", "Alice");
+        db.execute_batch(
+            "CREATE TRIGGER block_customer_audit BEFORE INSERT ON audit_log
+             BEGIN SELECT RAISE(ABORT, 'blocked audit'); END;",
+        )
+        .unwrap();
+    }
 
     delete_customer_scoped("store-a-token".into(), "cust-1".into(), app.state())
         .await

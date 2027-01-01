@@ -326,7 +326,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -337,7 +337,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         // The store leg records the binding trimmed (foundation's
         // tolerant tenant discipline), so the reply the wizard acts
@@ -481,14 +481,14 @@ mod doors {
             r#"{"tenantId":" t-1 ","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
         )]);
         // SAFETY: env_lock held for the whole case; removed before release.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
         let account = link_device_email_consume("code-1".into(), state.clone())
             .await
             .expect("a valid code returns the account");
         let _ = server.join().expect("server thread");
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         // The store leg records the binding trimmed, so the reply the
         // wizard hands to provisioning must spell the same tenant.
         assert_eq!(account.tenant_id, "t-1");

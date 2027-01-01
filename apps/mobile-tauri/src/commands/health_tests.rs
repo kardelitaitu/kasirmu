@@ -623,7 +623,7 @@ async fn resolve_device_id_does_not_clobber_a_fresher_cached_identity() {
 
     // The fresher writer lands while the resolve is parked.
     *state.terminal_id.lock().await = Some("  fresh-terminal-02  ".to_string());
-    drop(db_guard);
+    drop(db_guard); // skipcq: RS-E1011 -- MutexGuard, not Copy; release so parked resolve proceeds
 
     assert_eq!(
         resolve.await.unwrap(),
