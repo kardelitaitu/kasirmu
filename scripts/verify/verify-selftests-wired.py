@@ -352,6 +352,21 @@ def sibling_declared(rel: Path, base_root=ROOT) -> "str | None":
     return sib
 
 
+def _sibling_mention(sib_rel: str) -> "re.Pattern":
+    """Boundary-matched mention of the sibling's basename.
+
+    Plain substring matching counted a DIFFERENT file as the sibling's
+    caller: a runner invoking only test-x.py.bak (or -old, or the
+    prefix-glued xtest-x.py) reported test-x.py wired while nothing ever
+    ran it -- the same one-character silent rot the CALL_RE flag boundary
+    closes on the embedded side. The name must not be glued to a word
+    character, dot or hyphen on either side; path slashes, whitespace,
+    quotes, shell punctuation and end-of-line remain valid boundaries.
+    """
+    stem = sib_rel.rsplit("/", 1)[-1]
+    return re.compile(r"(?<![\w.-])" + re.escape(stem) + r"(?![\w.-])")
+
+
 def sibling_called(sib_rel: str, text: str) -> bool:
     """Whether a LIVE runner line invokes the sibling.
 
@@ -363,8 +378,9 @@ def sibling_called(sib_rel: str, text: str) -> bool:
     round: the live runners mention the one live sibling on exactly two
     lines, both real invocations).
     """
-    stem = sib_rel.rsplit("/", 1)[-1]
-    return any(stem in ln for ln in strip_full_line_comments(text).split("\n"))
+    mention = _sibling_mention(sib_rel)
+    return any(mention.search(ln)
+               for ln in strip_full_line_comments(text).split("\n"))
 
 def sibling_wired_only_by_print(sib_rel: str, text: str) -> bool:
     """Whether the sibling's every live mention is a PRINT form, not a call.
@@ -378,8 +394,9 @@ def sibling_wired_only_by_print(sib_rel: str, text: str) -> bool:
     direction: a checker whose sibling is only ever echoed must surface, not
     pass silently. No hits reads False -- nothing wired is nothing to guard.
     """
-    stem = sib_rel.rsplit("/", 1)[-1]
-    hits = [ln for ln in strip_full_line_comments(text).split("\n") if stem in ln]
+    mention = _sibling_mention(sib_rel)
+    hits = [ln for ln in strip_full_line_comments(text).split("\n")
+            if mention.search(ln)]
     if not hits:
         return False
     return all(PRINT_FORM.match(ln) for ln in hits)
@@ -660,6 +677,27 @@ def self_test() -> int:
                                       "run: python3 scripts/test-x.py"),
           sibling_wired_only_by_print("scripts/test-x.py", "nothing relevant here")],
          [True, False, False])
+    # A suffixed or prefix-glued name is a DIFFERENT file: substring matching
+    # counted test-x.py.bak / -old / xtest-x.py as invoking test-x.py, so a
+    # runner that only ever ran a backup copy reported the sibling wired.
+    # Shell punctuation, quotes, whitespace and end-of-line still count.
+    want("a suffixed or prefix-glued sibling name is not a caller",
+         [sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py.bak"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py-old"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py2"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/xtest-x.py"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/my-test-x.py"),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py"),
+          sibling_called("scripts/test-x.py", 'run: python3 "scripts/test-x.py"; echo done'),
+          sibling_called("scripts/test-x.py", "run: python3 scripts/test-x.py && echo ok")],
+         [False, False, False, False, False, True, True, True])
+    want("a suffixed sibling run does not mask print-only wiring",
+         [sibling_wired_only_by_print(
+              "scripts/test-x.py",
+              'run: echo "python3 scripts/test-x.py"\nrun: python3 scripts/test-x.py.bak'),
+          sibling_wired_only_by_print("scripts/test-x.py",
+                                      "run: python3 scripts/test-x.py.bak")],
+         [True, False])
     # THE ROT THE EXTENSION CLOSES: with the sibling's runners deleted, the checker
     # must surface as uncalled -- before this round it could not, because it never
     # registered as declaring anything. Synthetic text: no sibling callers at all.
