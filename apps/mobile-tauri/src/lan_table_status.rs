@@ -31,6 +31,22 @@ pub(crate) fn table_status_stamp_may_apply(occurred_at: &str) -> bool {
     foundation::timestamp::parse_stamp(occurred_at).is_some()
 }
 
+/// Whether a received transition may reach the store at all: the
+/// stamp gate above, plus the sale link it carries.
+///
+/// Core stores `active_sale_id` verbatim (it judges only status and
+/// freshness), so a present-but-blank/padded/control link wedged
+/// the row to a sale no terminal holds -- occupied, yet unopenable
+/// -- and announced it. The uplink producer already refuses to
+/// publish that shape (`table_status_uplink`), so no legitimate
+/// frame carries it; an absent link (a free table) stays
+/// legitimate, like the lease arms held-cart gate.
+pub(crate) fn table_status_may_apply(active_sale_id: Option<&str>, occurred_at: &str) -> bool {
+    table_status_stamp_may_apply(occurred_at)
+        && foundation::identity::validate_optional_identity_exact("active_sale_id", active_sale_id)
+            .is_ok()
+}
+
 /// What happened to one received table-status transition.
 pub(crate) enum TableStatusOutcome<T, E> {
     /// The transition was newer than the local row and applied; carries the
