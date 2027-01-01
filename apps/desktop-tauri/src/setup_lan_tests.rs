@@ -2405,6 +2405,47 @@ fn create_sealed_setting_refuses_to_overwrite_a_corrupt_winner() {
 }
 
 #[test]
+fn create_sealed_setting_refuses_inside_a_caller_transaction() {
+    // The mint serialises on BEGIN IMMEDIATE. A caller already inside
+    // a transaction cannot take that lock, and minting inside the
+    // caller's transaction instead would present an identity the
+    // caller can still roll back -- presented but unpersisted, the
+    // failure every other arm here refuses. The documented contract
+    // is refusal without minting, and the caller's transaction must
+    // survive untouched so its own work can still commit.
+    let db = kasirmu_core::migrations::fresh_db();
+    db.execute_batch("BEGIN").unwrap();
+    kasirmu_core::Settings::set(&db, "caller.work", "kept").unwrap();
+    assert!(
+        create_sealed_setting(
+            &db,
+            LOOPBACK_PSK_SETTING,
+            decode_loopback_passphrase,
+            || panic!("refusing under a caller transaction must not mint"),
+        )
+        .is_none(),
+        "a sealed identity must not mint inside a caller transaction"
+    );
+    db.execute_batch("COMMIT").unwrap();
+    assert_eq!(
+        setting(&db, "caller.work").as_deref(),
+        Some("kept"),
+        "the refusal must not roll back the caller's own work"
+    );
+    assert_eq!(setting(&db, LOOPBACK_PSK_SETTING), None);
+    // The refusal leaks no lock or transaction state: the next
+    // first-use call mints and persists normally.
+    let identity = load_or_create_loopback_psk_v2(&db).expect("mint after refusal");
+    assert!(setting(&db, LOOPBACK_PSK_SETTING).is_some());
+    assert_eq!(
+        load_or_create_loopback_psk_v2(&db)
+            .expect("reload after refusal")
+            .salt_hex(),
+        identity.salt_hex()
+    );
+}
+
+#[test]
 fn announced_lease_ttl_matches_the_granted_lease() {
     // The announcement is what the UI counts the conflict warning
     // from, so it must carry the ttl the tracker actually granted,
