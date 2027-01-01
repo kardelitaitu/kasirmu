@@ -1662,3 +1662,73 @@ fn get_refuses_corrupt_typed_rows_seeded_by_another_door() {
     .unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("  Toko  "));
 }
+
+/// Every pure write refusal is decided before `set` opens its
+/// `BEGIN IMMEDIATE`, not just the credential arm pinned above: the
+/// manager-owned, device-identity, and peer-named hazard questions
+/// are pure functions of the key, and the canonical typed/bounds
+/// gate is a pure function of key and value, so a caller already
+/// holding a transaction must get the same Validation refusal it
+/// would get outside one — never the nested-BEGIN storage error,
+/// which would send the caller hunting a transaction bug for what
+/// is really a refused key or value (the tracked funnel pins the
+/// same ordering for its credential and typed arms). Capacity is
+/// deliberately not in this list: it reads the table, so it stays
+/// inside the transaction. Mutation target: moving the BEGIN above
+/// any of these checks turns that arm's answer into a Db error
+/// inside a caller transaction while every outside-transaction test
+/// stays green.
+#[test]
+fn set_write_refusals_precede_begin_inside_caller_transaction() {
+    let mut conn = fresh();
+    let tx = conn.transaction().unwrap();
+    let repo = SettingsRepository::new(&tx);
+
+    for (key, value, field) in [
+        // Manager-owned: fail-open intent behind its manager.
+        ("local_api.enabled", "true", "key"),
+        // Device identity: re-identifies the install.
+        ("sync_terminal_id", "planted-identity", "key"),
+        // Peer-named hazard: where the sync bearer is sent.
+        ("sync_server_url", "https://planted.example", "key"),
+        // Typed gate: a negative ceiling reads as no ceiling.
+        ("credit.max_limit", "-1", "value"),
+        // Typed gate: an unknown rounding mode falls back silently.
+        ("tax.rounding_mode", "HALF_UP", "value"),
+        // Bounds gate: out-of-charset key shape.
+        ("store name!", "Toko", "value"),
+    ] {
+        let err = repo
+            .set(key, value)
+            .expect_err("refused write must refuse inside a caller transaction too");
+        assert!(
+            matches!(err, SettingsError::Validation { field: f, .. } if f == field),
+            "expected {field}-field validation refusal for {key} inside a caller \
+             transaction, got {err:?}"
+        );
+    }
+
+    // The caller's transaction is untouched by the refusals: its own
+    // write still lands and commits.
+    tx.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('caller.note', 'kept', '')",
+        [],
+    )
+    .unwrap();
+    drop(repo);
+    tx.commit().unwrap();
+
+    let repo = SettingsRepository::new(&conn);
+    assert_eq!(
+        repo.get("caller.note").unwrap().as_deref(),
+        Some("kept"),
+        "the caller's own transaction must survive the refusals"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no refused write may land");
+    // And the ordinary door still works once no transaction is open.
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
