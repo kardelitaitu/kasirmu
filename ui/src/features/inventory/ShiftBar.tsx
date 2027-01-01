@@ -156,8 +156,17 @@ export default function ShiftBar({ onShiftChange }: ShiftBarProps) {
   // Handle timer tick
   useEffect(() => {
     if (activeShift) {
+      const start = new Date(activeShift.started_at).getTime();
+      if (!Number.isFinite(start)) {
+        // An unparseable started_at (corrupt row, partial sync) is NaN, and
+        // Math.max(0, NaN) stays NaN -- the clock read "NaN:NaN:NaN" and kept
+        // ticking. Unknown start reads as unknown; no interval to churn.
+        setElapsedText('--:--:--');
+        return () => {
+          if (timerRef.current) clearInterval(timerRef.current);
+        };
+      }
       const updateTimer = () => {
-        const start = new Date(activeShift.started_at).getTime();
         const now = Date.now();
         const diff = Math.max(0, now - start);
         
