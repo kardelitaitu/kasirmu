@@ -238,7 +238,11 @@ pub struct ApiKeyMetadata {
     pub store_id: String,
     /// First [`KEY_PREFIX_LEN`] characters of the plaintext.
     pub key_prefix: String,
-    /// Granted permission keys.
+    /// Granted permission keys. Empty when the stored value is
+    /// corrupt: metadata is operator inventory, not authorization
+    /// (verify re-validates and fails closed), and a corrupt row
+    /// must stay listable and revocable instead of bricking the
+    /// inventory for every store.
     pub permissions: Vec<String>,
     /// Creation timestamp, schema format (`...T...Z`).
     pub created_at: String,
@@ -585,7 +589,7 @@ fn metadata_from_row(row: &rusqlite::Row<'_>) -> Result<ApiKeyMetadata, ApiKeyEr
         name: row.get(1)?,
         store_id: row.get(2)?,
         key_prefix: row.get(3)?,
-        permissions: parse_permissions(&permissions)?,
+        permissions: parse_permissions(&permissions).unwrap_or_default(),
         created_at: row.get(5)?,
         expires_at: row.get(6)?,
         revoked_at: row.get(7)?,

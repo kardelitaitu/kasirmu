@@ -557,3 +557,50 @@ fn revoke_all_audit_count_details_and_audit_write_failures() {
     let err = write_revoke_all_audit(&broken, "user-owner", "store-1", 1).unwrap_err();
     assert!(err.contains(ACTION_KEY_REVOKE_ALL), "{err}");
 }
+
+/// One row with corrupt stored permissions must not brick the
+/// operator inventory: `list_keys` parses every store's rows
+/// before filtering, so a single tampered/pre-guard row hid every
+/// live key in every store, and `get_key` — the read the revoke
+/// door authorizes against the bound store with — errored too, so
+/// the corrupt key itself could not be revoked through the door.
+/// Verification stays fail-closed (pinned in api_keys_tests); the
+/// metadata read is inventory, not authorization, so the corrupt
+/// row lists with no permissions and stays revocable.
+#[test]
+fn corrupt_permissions_row_stays_listable_and_revocable() {
+    let global = kasirmu_core::migrations::fresh_db();
+    let good = create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+    let corrupt = create(&global, "store-1", Some("dashboard"), None, false).unwrap();
+    let other_store = create(&global, "store-2", Some("dashboard"), None, false).unwrap();
+    global
+        .execute(
+            "UPDATE api_keys SET permissions = 'not json' WHERE id = ?1",
+            rusqlite::params![corrupt.key.id],
+        )
+        .unwrap();
+
+    let listed = list_keys(&global, "store-1").unwrap();
+    assert_eq!(listed.len(), 2, "live keys must not be hidden: {listed:?}");
+    let listed_corrupt = listed.iter().find(|k| k.id == corrupt.key.id).unwrap();
+    assert!(
+        listed_corrupt.permissions.is_empty(),
+        "corrupt permissions list as none, never a grant: {listed_corrupt:?}"
+    );
+    let listed_good = listed.iter().find(|k| k.id == good.key.id).unwrap();
+    assert!(!listed_good.permissions.is_empty());
+
+    // Cross-store: store-2's inventory is not bricked either.
+    let listed_other = list_keys(&global, "store-2").unwrap();
+    assert_eq!(listed_other.len(), 1);
+    assert_eq!(listed_other[0].id, other_store.key.id);
+
+    // The authorize-then-revoke read succeeds and names the bound
+    // store, and the revoke itself transitions.
+    let fetched = get_key(&global, &corrupt.key.id).unwrap().unwrap();
+    assert_eq!(fetched.store_id, "store-1");
+    assert!(fetched.permissions.is_empty());
+    assert!(revoke_key(&global, &corrupt.key.id, now()).unwrap());
+    let after = get_key(&global, &corrupt.key.id).unwrap().unwrap();
+    assert!(after.revoked_at.is_some());
+}
