@@ -337,11 +337,37 @@ pub fn sanitize_log_text(input: &str) -> String {
     }
     let mut clean = input.replace("\r\n", "\n");
     redact_bearer_tokens(&mut clean);
+    // The whole quoted key is the needle, so lookalike metadata
+    // (`token_type`, `api_key_id`, `password_hint`) passes through
+    // while every credential spelling a logged JSON payload actually
+    // uses is redacted -- not only pin/password/session_token. The
+    // logging crate's field redactor already treats the api/private
+    // key, passphrase and token spellings as credentials; this list
+    // is its JSON twin, in both snake_case and camelCase because the
+    // case-insensitive search does not fold the underscore away.
     for key in [
         "\"pin\"",
         "\"password\"",
+        "\"passphrase\"",
         "\"session_token\"",
         "\"sessiontoken\"",
+        "\"api_key\"",
+        "\"apikey\"",
+        "\"access_token\"",
+        "\"accesstoken\"",
+        "\"refresh_token\"",
+        "\"refreshtoken\"",
+        "\"client_secret\"",
+        "\"clientsecret\"",
+        "\"private_key\"",
+        "\"privatekey\"",
+        "\"authorization\"",
+        "\"secret\"",
+        "\"token\"",
+        "\"psk\"",
+        "\"otp\"",
+        "\"cookie\"",
+        "\"cvv\"",
     ] {
         redact_json_string_values(&mut clean, key);
     }
