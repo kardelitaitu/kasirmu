@@ -1325,9 +1325,24 @@ pub(crate) fn prepare_db_path(dir: &Path) -> Result<PathBuf, AppError> {
              refusing to place the database under it"
         )));
     }
+    // The canonical database path itself must be a regular file when
+    // anything sits there. A directory answered Ok and deferred the
+    // failure to the database open, a FIFO would wedge that open
+    // outright, and a broken symlink reads as absent to exists(), so
+    // the legacy migration below copied through the link and created
+    // its target outside the hardened data directory. Metadata
+    // follows symlinks, so a link to a regular database stays
+    // legitimate; a missing path is the fresh install.
+    let new_db = dir.join("kasir.db");
+    if std::fs::symlink_metadata(&new_db).is_ok()
+        && !std::fs::metadata(&new_db).is_ok_and(|meta| meta.is_file())
+    {
+        return Err(AppError::Internal(format!(
+            "canonical database path {new_db:?} exists and is not a regular file;              refusing to open or migrate onto it"
+        )));
+    }
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.app").join("oz-pos.db");
-        let new_db = dir.join("kasir.db");
         // A legacy path that is not a regular file must be refused
         // BEFORE the copy, not discovered after it: migrate_legacy_db
         // copies through a symlink and only then finds secure-delete
