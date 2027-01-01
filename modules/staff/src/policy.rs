@@ -597,7 +597,8 @@ fn staff_scope_refusal() -> StaffPolicyError {
 }
 
 /// Whether the caller administers staff org-wide: their effective role is the
-/// builtin Owner or Admin preset.
+/// builtin Owner or Admin preset AND their assignment does not narrow them
+/// (org-wide row, or the legacy absent row).
 ///
 /// Derived from the presets rather than invented: Owner holds `*`, and Admin's
 /// own description is "Global scope — everything except ownership transfer,
@@ -622,7 +623,26 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, StaffP
     // A trashed role grants nothing at the authorize root, so it
     // confers no org-global reach either: the id alone is not the
     // grant, the live role is.
-    Ok(store.get_live_role(&role_id)?.is_some())
+    if store.get_live_role(&role_id)?.is_none() {
+        return Ok(false);
+    }
+    // The preset id alone is not the reach either: an Owner/Admin
+    // whose assignment row scopes them to a branch list, or binds
+    // them to one location/entity on the resource axis, was
+    // narrowed on purpose by whoever wrote that row — the write
+    // doors accept such a spec for any target role — and the
+    // exemption handed the narrowing straight back (unrestricted
+    // roster, PIN resets and global grants outside the assigned
+    // scope). `Assignment::is_org_wide` is the exemption bar; the
+    // absent legacy row keeps the preset's org-global reading, and
+    // a narrower row becomes the caller's restricted reach in
+    // `caller_staff_reach` instead of refusing outright.
+    match store.assignment_for_scope_verdict(user_id) {
+        Ok(None) => Ok(true),
+        Ok(Some(assignment)) => Ok(assignment.is_org_wide()),
+        Err(CoreError::PermissionDenied(_)) => Ok(false),
+        Err(other) => Err(other.into()),
+    }
 }
 
 /// The caller's staff reach: `Some(assignment)` restricts reads and writes
@@ -688,7 +708,8 @@ pub fn staff_within_reach(
 /// `branches_all`, or author a scope wider than their own.
 ///
 /// Arms, in order:
-/// - **org-global caller** (Owner/Admin, `is_org_global_caller`) → allowed;
+/// - **org-global caller** (Owner/Admin on an org-wide or absent
+///   assignment, `is_org_global_caller`) → allowed;
 ///   this is the path every existing legit flow takes.
 /// - **caller with no assignment row** → REFUSED (deny-by-default, H3
 ///   residual closed 2026-12-26). The backfill migration

@@ -1836,3 +1836,68 @@ fn assignment_spec_normalizes_dimension_id_lists() {
     assert_eq!(spec.branches, vec!["b1".to_string(), "b2".to_string()]);
     assert_eq!(spec.workspaces, vec!["retail-pos".to_string()]);
 }
+
+#[test]
+fn scoped_preset_assignment_does_not_confer_org_global_reach() {
+    // The org-global exemption read the effective role id alone: an
+    // Owner/Admin whose assignment row scopes them to one branch (or,
+    // in global mode, to one location on the resource axis) still got
+    // unrestricted staff reach — every roster row readable, any
+    // account's PIN resettable, global scope grantable — defeating
+    // the assignment the write doors accepted for that account. The
+    // exemption bar is an org-wide assignment (`Assignment::is_org_wide`)
+    // or the legacy absent row; a narrower row is the reach.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin',   'admin',   'hash', 'Admin',   'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-admin-2', 'admin2',  'hash', 'Admin2',  'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-inside',  'inside',  'hash', 'Inside',  'role-lite',  1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-outside', 'outside', 'hash', 'Outside', 'role-lite',  1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-owner',   'role-owner', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-admin',   'role-admin', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-admin-2', 'role-admin', 'global', 'all',  'all',  'location',     'loc-1'),
+            ('user-inside',  'role-lite',  'scoped', 'list', 'list', 'organization', NULL),
+            ('user-outside', 'role-lite',  'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-owner', 'b1'), ('user-admin', 'b1'),
+            ('user-inside', 'b1'), ('user-outside', 'b2');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-owner', 'retail-pos'), ('user-admin', 'retail-pos'),
+            ('user-inside', 'retail-pos'), ('user-outside', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    for caller in ["user-owner", "user-admin", "user-admin-2"] {
+        let reach = caller_staff_reach(&store, caller).unwrap();
+        assert!(
+            reach.is_some(),
+            "{caller}: a narrower-than-org assignment must be the reach, not unrestricted"
+        );
+        let denied = enforce_staff_scope_policy(&store, caller, Some("user-outside"), None);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{caller}: outside target must refuse, got {denied:?}"
+        );
+    }
+    // Inside the scoped reach the same callers still work.
+    for caller in ["user-owner", "user-admin"] {
+        enforce_staff_scope_policy(&store, caller, Some("user-inside"), None)
+            .unwrap_or_else(|e| panic!("{caller}: inside target must pass, got {e:?}"));
+    }
+
+    // Positive control: an org-wide assignment keeps the exemption.
+    conn.execute(
+        "UPDATE assignments SET scope_mode = 'global', branch_scope = 'all',
+             workspace_scope = 'all', scope_type = 'organization', scope_id = NULL
+         WHERE user_id = 'user-admin'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
+    enforce_staff_scope_policy(&store, "user-admin", Some("user-outside"), None)
+        .expect("org-wide admin reaches every branch");
+}
