@@ -140,17 +140,28 @@ impl<'a> CrmRepository<'a> {
                     CrmError::validation(err.field, format!("customer {}", err.message))
                 })?;
                 // The name is the identity the balances below attach to,
-                // so a stored blank name must not project as an unnamed
-                // customer: the create door refuses the same value by
-                // field name. A padded spelling canonicalises trimmed,
-                // exactly as create stores it, rather than reading as a
-                // second identity beside the trimmed one.
+                // so a stored blank or overlong name must not project as
+                // a customer no door can plant or re-save: the create
+                // door refuses the same values by field name. A padded
+                // spelling canonicalises trimmed, exactly as create
+                // stores it, rather than reading as a second identity
+                // beside the trimmed one, and the cap counts the
+                // trimmed characters create counts.
                 let stored_name: String = row.get(1)?;
                 let name = stored_name.trim();
                 if name.is_empty() {
                     return Err(CrmError::validation(
                         "name",
                         format!("customer {customer_id} carries a blank stored name"),
+                    ));
+                }
+                if name.chars().count() > 255 {
+                    return Err(CrmError::validation(
+                        "name",
+                        format!(
+                            "customer {customer_id} carries a stored name of {} characters; a customer name must not exceed 255 characters",
+                            name.chars().count()
+                        ),
                     ));
                 }
                 let name = name.to_owned();

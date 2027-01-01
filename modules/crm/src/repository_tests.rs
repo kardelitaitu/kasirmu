@@ -1221,3 +1221,44 @@ fn stored_noncanonical_customer_id_refuses_and_create_refuses_control_id() {
         .unwrap();
     assert_eq!(count, 0, "no control-bearing id may plant a row");
 }
+
+/// The create door caps the trimmed name at 255 characters, so the read
+/// door must not project a stored overlong name verbatim: such a row is
+/// legacy/mirrored material no door here can plant, and the core update
+/// door refuses the same value, so projecting it presents an identity
+/// carrying loyalty points and lifetime spend that can never be re-saved
+/// as shown. Refuse by field name, the classification the create door
+/// gives the same value. The cap counts trimmed characters, not bytes
+/// or padding: a padded 255-character multibyte name projects trimmed,
+/// exactly as create would have stored it.
+#[test]
+fn get_customer_refuses_stored_overlong_name_and_counts_trimmed_chars() {
+    let conn = fresh();
+    let over_cap = "a".repeat(256);
+    let at_cap_padded = format!("  {}  ", "é".repeat(255));
+    for (id, name) in [
+        ("cust-name-over-stored", over_cap.as_str()),
+        ("cust-name-at-cap-stored", at_cap_padded.as_str()),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, ?2, 40, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id, name],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    let err = repo.get_customer("cust-name-over-stored").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name for stored overlong name, got {err:?}"
+    );
+    let at_cap = repo
+        .get_customer("cust-name-at-cap-stored")
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_cap.name.chars().count(), 255);
+    assert_eq!(at_cap.loyalty_points, 40);
+    assert_eq!(at_cap.total_spent_minor, 12345);
+}
