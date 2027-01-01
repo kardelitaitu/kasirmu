@@ -453,19 +453,30 @@ fn reporting_cargo_dependencies_stay_shell_only() {
     // links on that platform while this test stays green. Any new
     // section -- features, a lib/bin target, a build script -- must
     // be a deliberate edit to this pin, not a silent widening.
+    // Each declaration's spec is pinned exactly for the same reason:
+    // the name alone does not say what links, so
+    // `foundation = { package = "kasirmu-core", path = ... }` (or a
+    // bare path/version/features override of any of the four) keeps
+    // a shell-only name while linking a domain crate under it, and
+    // survived the name-only pin (mutation-proven with a path
+    // override). Workspace inheritance is the only allowed spec, so
+    // versions and features stay the workspace's decision.
     let mut section = "";
     let mut sections: Vec<&str> = Vec::new();
-    let mut production: Vec<&str> = Vec::new();
-    let mut dev: Vec<&str> = Vec::new();
+    let mut production: Vec<(&str, &str)> = Vec::new();
+    let mut dev: Vec<(&str, &str)> = Vec::new();
     for line in include_str!("../Cargo.toml").lines() {
         let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if line.starts_with('[') {
             section = line;
             sections.push(line);
-        } else if let Some((name, _)) = line.split_once('=') {
+        } else if let Some((name, spec)) = line.split_once('=') {
             match section {
-                "[dependencies]" => production.push(name.trim()),
-                "[dev-dependencies]" => dev.push(name.trim()),
+                "[dependencies]" => production.push((name.trim(), spec.trim())),
+                "[dev-dependencies]" => dev.push((name.trim(), spec.trim())),
                 _ => {}
             }
         }
@@ -479,8 +490,20 @@ fn reporting_cargo_dependencies_stay_shell_only() {
             "[dev-dependencies]"
         ]
     );
-    assert_eq!(production, ["foundation", "tracing"]);
-    assert_eq!(dev, ["platform-kernel", "serde_json"]);
+    assert_eq!(
+        production,
+        [
+            ("foundation", "{ workspace = true }"),
+            ("tracing", "{ workspace = true }")
+        ]
+    );
+    assert_eq!(
+        dev,
+        [
+            ("platform-kernel", "{ workspace = true }"),
+            ("serde_json", "{ workspace = true }")
+        ]
+    );
 }
 
 #[test]
