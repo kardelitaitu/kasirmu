@@ -882,39 +882,62 @@ pub(crate) fn parse_ledger_journal_item(action: &str, payload: &str) -> Option<R
     Some(serde_json::from_str(payload).map_err(|e| format!("ledger journal payload rejected: {e}")))
 }
 
-/// Validate and materialize a ledger journal atomically in SQLite.
-pub(crate) fn materialize_ledger_journal_sqlite(conn: &Connection, tenant_id: &str, journal: &LedgerJournalPayload) -> Result<(), rusqlite::Error> {
+fn validate_ledger_journal(journal: &LedgerJournalPayload) -> Result<String, String> {
     if journal.id.trim().is_empty() || journal.source_type.trim().is_empty() || journal.source_id.trim().is_empty() || journal.lines.len() < 2 {
-        return Err(rusqlite::Error::InvalidParameterName("invalid ledger journal".into()));
+        return Err("invalid ledger journal identity or line count".into());
     }
     let currency = journal.currency.trim().to_ascii_uppercase();
-    let existing: Option<(String, String)> = conn.query_row("SELECT source_type, source_id FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2", params![journal.id, tenant_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    if let Some((source_type, source_id)) = existing {
-        if source_type == journal.source_type && source_id == journal.source_id { return Ok(()); }
+    if currency.is_empty() { return Err("ledger journal currency is required".into()); }
+    let mut debit = 0_i64;
+    let mut credit = 0_i64;
+    for line in &journal.lines {
+        if line.id.trim().is_empty() || line.account_id.trim().is_empty() || line.amount_minor <= 0 || (line.direction != "debit" && line.direction != "credit") || line.currency.trim().to_ascii_uppercase() != currency {
+            return Err("invalid ledger line".into());
+        }
+        let total = if line.direction == "debit" { &mut debit } else { &mut credit };
+        *total = total.checked_add(line.amount_minor).ok_or_else(|| "ledger total overflow".to_string())?;
+    }
+    if debit != credit { return Err(format!("unbalanced ledger journal: {debit} != {credit}")); }
+    Ok(currency)
+}
+
+/// Validate and materialize a ledger journal atomically in SQLite.
+pub(crate) fn materialize_ledger_journal_sqlite(conn: &Connection, tenant_id: &str, journal: &LedgerJournalPayload) -> Result<(), rusqlite::Error> {
+    let currency = validate_ledger_journal(journal).map_err(rusqlite::Error::InvalidParameterName)?;
+    let existing: Option<(String, String, String, String)> = conn.query_row("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2", params![journal.id, tenant_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+    if let Some((source_type, source_id, description, existing_currency)) = existing {
+        if source_type == journal.source_type && source_id == journal.source_id && description == journal.description && existing_currency == currency { return Ok(()); }
         return Err(rusqlite::Error::InvalidParameterName("ledger journal payload mismatch".into()));
     }
-    conn.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
-    let mut debit = 0_i64; let mut credit = 0_i64;
     for line in &journal.lines {
-        if line.amount_minor <= 0 || (line.direction != "debit" && line.direction != "credit") || line.currency.trim().to_ascii_uppercase() != currency { return Err(rusqlite::Error::InvalidParameterName("invalid ledger line".into())); }
-        conn.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line.id, journal.id, line.account_id, line.direction, line.amount_minor, currency])?;
-        if line.direction == "debit" { debit = debit.checked_add(line.amount_minor).ok_or_else(|| rusqlite::Error::InvalidParameterName("ledger total overflow".into()))?; } else { credit = credit.checked_add(line.amount_minor).ok_or_else(|| rusqlite::Error::InvalidParameterName("ledger total overflow".into()))?; }
+        let account_ok: Option<i64> = conn.query_row("SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1", params![line.account_id, tenant_id, currency], |r| r.get(0)).optional()?;
+        if account_ok.is_none() { return Err(rusqlite::Error::InvalidParameterName("ledger account missing or mismatched".into())); }
     }
-    if debit != credit { return Err(rusqlite::Error::InvalidParameterName("unbalanced ledger journal".into())); }
+    conn.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
+    for line in &journal.lines {
+        conn.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line.id, journal.id, line.account_id, line.direction, line.amount_minor, currency])?;
+    }
     Ok(())
 }
 
 /// Materialize a ledger journal inside a PostgreSQL push transaction.
-pub(crate) async fn materialize_ledger_journal_pg(
-    tx: &deadpool_postgres::Transaction<'_>,
-    tenant_id: &str,
-    journal: &LedgerJournalPayload,
-) -> Result<(), tokio_postgres::Error> {
-    let currency = journal.currency.trim().to_ascii_uppercase();
-    tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING", &[&journal.id, &tenant_id, &journal.source_type, &journal.source_id, &journal.description, &currency]).await?;
-    for line in &journal.lines {
-        tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING", &[&line.id, &journal.id, &line.account_id, &line.direction, &line.amount_minor, &currency]).await?;
+pub(crate) async fn materialize_ledger_journal_pg(tx: &deadpool_postgres::Transaction<'_>, tenant_id: &str, journal: &LedgerJournalPayload) -> Result<(), tokio_postgres::Error> {
+    let currency = match validate_ledger_journal(journal) {
+        Ok(currency) => currency,
+        Err(_) => return tx.execute("SELECT CAST($1 AS integer)", &[&"invalid ledger journal"]).await.map(|_| ()),
+    };
+    let existing = tx.query_opt("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = $1 AND tenant_id = $2", &[&journal.id, &tenant_id]).await?;
+    if let Some(row) = existing {
+        let matches = row.get::<_, String>(0) == journal.source_type && row.get::<_, String>(1) == journal.source_id && row.get::<_, String>(2) == journal.description && row.get::<_, String>(3) == currency;
+        if !matches { return tx.execute("SELECT CAST($1 AS integer)", &[&"ledger journal payload mismatch"]).await.map(|_| ()); }
+        return Ok(());
     }
+    for line in &journal.lines {
+        let row = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = 1", &[&line.account_id, &tenant_id, &currency]).await?;
+        if row.is_none() { return tx.execute("SELECT CAST($1 AS integer)", &[&"ledger account missing or mismatched"]).await.map(|_| ()); }
+    }
+    tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES ($1,$2,$3,$4,$5,$6)", &[&journal.id, &tenant_id, &journal.source_type, &journal.source_id, &journal.description, &currency]).await?;
+    for line in &journal.lines { tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES ($1,$2,$3,$4,$5,$6)", &[&line.id, &journal.id, &line.account_id, &line.direction, &line.amount_minor, &currency]).await?; }
     Ok(())
 }
 
