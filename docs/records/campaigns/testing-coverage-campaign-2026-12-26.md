@@ -20990,3 +20990,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/scale.rs` rose fr
 Added `owner_views_daily_staff_analytics` to `apps/mobile-tauri/src/commands/analytics_tests.rs`. The test mounts the tablet AppState, authenticates an owner session, calls `get_staff_analytics_daily_scoped`, and verifies the daily row and sale count from the seeded staff sales.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/analytics.rs` rose from **12/33 = 36.36%** to **31/33 = 93.94%**, with identical denominators and nineteen newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/analytics466-before.json` and `/Volumes/External/kasirmu-tmp/analytics466-after.json`.
+
+### Round 468 — tablet ledger session refusal doors
+
+Added the new sibling suite `apps/mobile-tauri/src/commands/ledger_tests.rs` and mounted it from `ledger.rs`. The test drives four registered read doors with an unknown session token and proves each returns InvalidSession before store access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/ledger.rs` rose from **0/169 = 0.00%** to **40/169 = 23.67%**, with identical denominators and forty newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/ledger467-before.json` and `/Volumes/External/kasirmu-tmp/ledger467-after.json`.

@@ -213,3 +213,7 @@ pub async fn reopen_ledger_period_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod tests;
