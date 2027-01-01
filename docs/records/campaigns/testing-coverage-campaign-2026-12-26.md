@@ -21124,3 +21124,10 @@ Focused test: 1 passed. A valid same-filter llvm-cov pair kept the 192-line deno
 Extended staff_read_wrappers_reject_an_unknown_session_before_store_access in apps/mobile-tauri/src/commands/staff_tests.rs with get_staff_profile_scoped. The ghost token is rejected before profile lookup.
 
 Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/staff.rs rose from 164/192 (85.42%) to 175/192 (91.15%), identical denominator, +11 lines. Reports: /Volumes/External/kasirmu-tmp/staff498-before.json and staff498-after.json.
+
+
+## Round 500 — tablet branding getter
+
+Added unscoped_brand_settings_reads_the_global_database to apps/mobile-tauri/src/commands/branding_tests.rs. The test calls get_brand_settings on a fresh migrated state and pins the empty colour, absent logo, and empty store name defaults.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/branding.rs rose from 78/95 (82.11%) to 85/95 (89.47%), identical denominator, +7 lines. Reports: /Volumes/External/kasirmu-tmp/branding500-before.json and branding500-after.json.

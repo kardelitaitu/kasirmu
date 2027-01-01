@@ -45,6 +45,19 @@ fn branding_state() -> (AppState, tempfile::TempDir) {
 /// tablet copy was already correct; this pins it so the two shells cannot
 /// silently diverge again.
 #[tokio::test]
+async fn unscoped_brand_settings_reads_the_global_database() {
+    let (state, _dir) = branding_state();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let settings = get_brand_settings(app.state()).await.unwrap();
+    assert!(settings.primary_colour.is_empty());
+    assert!(settings.logo_path.is_none());
+    assert!(settings.store_name.is_empty());
+}
+
+#[tokio::test]
 async fn scoped_brand_logo_round_trips_through_the_store_db() {
     let (state, _dir) = branding_state();
     let app = tauri::test::mock_builder()
