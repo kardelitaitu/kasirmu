@@ -1135,6 +1135,10 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
         .unwrap(),
         "cash"
     );
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('b','tenant-b','1000','Cash','asset','IDR')", []).unwrap();
+    let mut mapping_collision = mixed_method.clone();
+    mapping_collision.account_id = "b".into();
+    assert!(materialize_ledger_mapping_sqlite(&conn, "tenant-b", &mapping_collision).is_err());
     let invalid_mapping = LedgerMappingPayload {
         id: "m".into(),
         currency: "IDR".into(),
@@ -1183,6 +1187,14 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
             .unwrap()
             .is_err()
     );
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261233_ledger_periods.sql"
+    ))
+    .unwrap();
+    materialize_ledger_period_sqlite(&conn, "tenant-a", &anonymous_close).unwrap();
+    let mut period_collision = anonymous_close.clone();
+    period_collision.ends_on = "2027-02-28".into();
+    assert!(materialize_ledger_period_sqlite(&conn, "tenant-b", &period_collision).is_err());
 }
 
 #[test]
