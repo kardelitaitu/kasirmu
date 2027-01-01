@@ -2146,3 +2146,61 @@ fn trusted_key_registry_debug_never_prints_key_material() {
         );
     }
 }
+
+// An empty HMAC key is a publicly known key: anyone can sign with
+// b"" and the signature verifies. If a config loader ever registers
+// empty material (unset secret read as empty bytes, a rotation that
+// overwrites a good key with nothing), the trust boundary must fail
+// closed instead of authenticating forged revisions. Refusal is
+// UntrustedKeyId, the same verdict as a key that was never
+// registered: empty material is not a key.
+#[test]
+fn empty_trusted_key_material_never_verifies() {
+    let forged = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        b"",
+    );
+
+    // Registered empty from the start.
+    let registry = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, Vec::new());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    match verify_remote_topology_revision(&forged, &config) {
+        Err(TopologyReplicationError::UntrustedKeyId(key_id)) => {
+            assert_eq!(key_id, TEST_KEY_ID)
+        }
+        other => panic!("empty trusted key must refuse as untrusted, got {other:?}"),
+    }
+
+    // A rotation overwriting a good key with empty material must not
+    // leave the empty key trusted either.
+    let mut registry = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    registry.add_key(TEST_KEY_ID, Vec::new());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    match verify_remote_topology_revision(&forged, &config) {
+        Err(TopologyReplicationError::UntrustedKeyId(key_id)) => {
+            assert_eq!(key_id, TEST_KEY_ID)
+        }
+        other => panic!("rotated-to-empty trusted key must refuse as untrusted, got {other:?}"),
+    }
+
+    // Positive control: the same fixture signed with the real key
+    // under the real registry still verifies, so the refusals above
+    // are about the empty material, not a broken fixture.
+    let genuine = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(
+        verify_remote_topology_revision(&genuine, &test_config("branch-main", "tenant-1")).is_ok()
+    );
+}
