@@ -32,6 +32,12 @@ use rusqlite::OptionalExtension;
 use crate::ctx::{BridgeCtx, lock_store_db};
 use crate::error::BridgeError;
 
+/// Receipt-format submission wire types live with the record types
+/// they submit, in `foundation::receipt_format`; re-exported so shell
+/// and test call sites naming `kasirmu_bridge::receipt_format::...`
+/// are unchanged.
+pub use foundation::receipt_format::{ReceiptContentArgs, ReceiptLayoutArgs};
+
 /// Read the effective receipt format for the session's terminal (or the
 /// store default when no terminal is bound): statutory content from the
 /// linked legal entity as-is, layout merged terminal → workspace →
@@ -128,31 +134,6 @@ pub async fn set_receipt_layout_scoped(
     Ok(store.effective_receipt_format(None, Some(workspace_id))?)
 }
 
-/// One layout submission from the card (all fields optional — the card
-/// edits the whole record).
-#[derive(Debug, serde::Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ReceiptLayoutArgs {
-    /// Paper width in mm (20–120).
-    pub paper_width_mm: Option<i64>,
-    /// Margins in mm (≥ 0).
-    pub margin_top_mm: Option<i64>,
-    /// Bottom margin in mm (≥ 0).
-    pub margin_bottom_mm: Option<i64>,
-    /// Left margin in mm (≥ 0).
-    pub margin_left_mm: Option<i64>,
-    /// Right margin in mm (≥ 0).
-    pub margin_right_mm: Option<i64>,
-    /// Whether the store logo prints.
-    pub show_logo: Option<bool>,
-    /// How many copies to print (≥ 0).
-    pub print_copies: Option<i64>,
-    /// Whether the table number line prints.
-    pub show_table_number: Option<bool>,
-    /// Optional presentational footer note (≤ 500 chars).
-    pub footer_note: Option<String>,
-}
-
 /// The id of the store's primary location (the ADR #47 resource id the
 /// entity-layer write is gated on; the entity is reached through that
 /// location row, mirroring how `effective_receipt_format` reads it).
@@ -216,31 +197,6 @@ pub async fn set_receipt_content_scoped(
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     store.set_receipt_content_for_entity(&entity_id, &core_content, &now)?;
     Ok(store.effective_receipt_format(None, None)?)
-}
-
-/// One statutory-content submission from the card (whole-record write;
-/// `required_fields` is validated against the closed element enum in core).
-#[derive(Debug, serde::Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct ReceiptContentArgs {
-    /// Market-mandated element codes (closed enum).
-    pub required_fields: Vec<String>,
-    /// Footer text (empty = none).
-    pub footer_text: String,
-    /// Whether the tax line prints.
-    pub show_tax: bool,
-    /// Whether amounts carry the currency symbol prefix.
-    pub show_currency: bool,
-    /// `dot` | `comma` | `none`.
-    pub decimal_separator: String,
-    #[serde(default)]
-    /// Market-specific tax identifier label (e.g. `NPWP`, `GST Reg No`, `Tax ID`).
-    pub tax_id_label: Option<String>,
-    #[serde(default)]
-    /// Statutory tax regime descriptor (e.g. `PB1`, `PPN`, `LOCAL/SG`).
-    pub tax_regime: Option<String>,
-    // No `statutoryRounding` submission field (Phase 0 7B); a legacy
-    // client still sending it is accepted and the key is dropped.
 }
 
 #[cfg(test)]
