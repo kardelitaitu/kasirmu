@@ -1643,4 +1643,50 @@ class QrisNotificationParserTest {
         }
     }
 
+    // The outgoing-direction window must span the date, time and
+    // reference number bank texts put between the verb and the
+    // destination: at the old 80-character bound this long form
+    // evaded the refusal, matched only the pembayaran/berhasil
+    // payment keywords, and read money the owner paid a merchant
+    // as money arriving -- auto-confirming a pending sale of that
+    // amount. The settled long form naming the owner account as
+    // destination, and a destination in the next sentence, still
+    // parse: widening the window only widens refusal within the
+    // clause, never acceptance.
+    @Test
+    fun outgoingDestinationBeyondShortWindowStillRefuses() {
+        for (text in listOf(
+            "Pembayaran QRIS sebesar Rp 50.000 pada 01/01/2027 " +
+                "pukul 13.00 dengan nomor referensi 123456789012 " +
+                "ke TOKO MAJU berhasil",
+            "Transfer Rp 1.500.000 pada 01 Januari 2027 pukul " +
+                "13:00:45 WIB dari rekening 1234567890 dengan " +
+                "nomor referensi FT27001123456789 ke BUDI " +
+                "SANTOSO berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 diterima dari BUDI pada " +
+                "01/01/2027 pukul 13.00 dengan nomor referensi " +
+                "123456789012, dana masuk ke rekening anda",
+            "Pembayaran QRIS Rp 50.000 diterima dari BUDI. " +
+                "Dana diteruskan ke BUDI untuk belanja."
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, settled!!.amountMinor)
+        }
+    }
+
 }
