@@ -127,6 +127,26 @@ describe('matchesTableBill', () => {
     expect(matchesTableBill({ label: 'Table 2 - Budi' }, 'Table 2')).toBe(true);
   });
 
+  it('does not claim a space-suffixed table bill for the shorter table name', () => {
+    // VIP and VIP 1 (likewise Booth and Booth B1) are distinct custom
+    // tables, and every producer separates a customer/reservation suffix
+    // with a parenthesis, a spaced dash, a middle dot, or a bracket tag --
+    // never a bare digit-bearing token. A bare digit-bearing token after
+    // the matched name is therefore part of a LONGER table identifier, so
+    // the shorter name must not claim that bill: getTableBill's first
+    // match drives Print Bill / move / merge / seat-reservation, which
+    // would act on the wrong table's money.
+    expect(matchesTableBill({ label: 'Table VIP 1 (Ana)' }, 'VIP')).toBe(false);
+    expect(matchesTableBill({ label: 'VIP 1 \u00b7 Res: Ana (19:30) [2p]' }, 'VIP')).toBe(false);
+    expect(matchesTableBill({ label: 'Table Booth B1 (Ana)' }, 'Booth')).toBe(false);
+    // The longer table itself, and every producer separator, still match.
+    expect(matchesTableBill({ label: 'Table VIP 1 (Ana)' }, 'VIP 1')).toBe(true);
+    expect(matchesTableBill({ label: 'Table VIP (Ana)' }, 'VIP')).toBe(true);
+    expect(matchesTableBill({ label: 'Table 2 - Budi' }, 'Table 2')).toBe(true);
+    expect(matchesTableBill({ label: 'Table 2 \u00b7 Res: Budi (19:30) [4p]' }, 'Table 2')).toBe(true);
+    expect(matchesTableBill({ label: 'Bill #101', customer_name: 'Table 2 [+T5]' }, 'Table 2')).toBe(true);
+  });
+
   it('matches customer_name if tab label is custom but customer is table-tagged', () => {
     expect(matchesTableBill({ label: 'Bill #101', customer_name: 'Table 2' }, 'Table 2')).toBe(true);
   });
