@@ -1949,7 +1949,6 @@ async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
 /// the foreign branch either.
 #[tokio::test]
 async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
-    use std::future::Future as _;
     use std::task::{Context, Poll, Wake};
 
     struct NoopWaker;

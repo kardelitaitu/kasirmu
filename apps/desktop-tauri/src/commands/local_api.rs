@@ -220,6 +220,7 @@ async fn build_status(state: &AppState) -> Result<LocalApiStatus, AppError> {
 /// Enable or disable the server. Logic body of the scoped command;
 /// `image_dir` injected for testability. Holds the lifecycle op lock for
 /// the whole check-then-act sequence (review HIGH-2).
+#[cfg(test)]
 async fn run_set_enabled(
     state: &AppState,
     image_dir: PathBuf,
@@ -283,6 +284,7 @@ async fn run_set_enabled_locked(
 
 /// Port change. Logic body of the scoped command; `port` is re-validated
 /// here so the helper is safe to call from tests directly.
+#[cfg(test)]
 async fn run_set_port(
     state: &AppState,
     image_dir: PathBuf,
@@ -390,6 +392,7 @@ async fn restart_lan_after_served_change(
 }
 
 /// Secret rotation. Logic body of the scoped command.
+#[cfg(test)]
 async fn run_rotate_secret(
     state: &AppState,
     image_dir: PathBuf,
@@ -463,6 +466,7 @@ async fn run_rotate_secret_locked(
 /// change). A running LAN listener restarts onto the new store too,
 /// even when loopback is stopped or already serves it (LAN may have
 /// diverged); LAN already serving the target is left untouched.
+#[cfg(test)]
 async fn run_set_store(
     state: &AppState,
     image_dir: PathBuf,
