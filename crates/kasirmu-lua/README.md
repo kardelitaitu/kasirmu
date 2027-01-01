@@ -28,7 +28,7 @@ crate (seven of them: `discount_bulk.lua`, `tax_overrides.lua`,
 nested `example-discount/` form.
 
 `LuaRuntime::load_dir(dir)` takes the directory as an argument and sorts by file name before loading each
-`.lua` file — it does not default to a path, so the caller names the directory. In production the caller
+`.lua` file (extension match is case-insensitive — `.LUA`/`.Lua` load too, never silently skipped behind a successful load) — it does not default to a path, so the caller names the directory. In production the caller
 is `kasirmu-plugin`'s `PluginManager`, which loads a plugin's scripts through its manifest rather than
 from a fixed tree.
 
@@ -80,7 +80,7 @@ end
   tables or external registrations during a failed load is not rolled back. A successful
   script may shadow a removed name with its own value (`io = 1`); that grants no
   capability — the sandbox contract is exact at construction and after any failed load,
-  not after a successful one. Rollback is linear in the existing top-level key count (hash-set membership), so a failed reload over an env with tens of thousands of globals cannot freeze past every VM budget.
+  not after a successful one. Rollback is linear in the existing top-level key count (hash-set membership), so a failed reload over an env with tens of thousands of globals cannot freeze past every VM budget. Shadowing the global `error` (in the failing script, its plugin env, or an earlier successful load) cannot mask a failed load or defeat rollback, and load errors name the plugin's own line numbers. `load_str_in_env` refuses an env whose metatable does not chain `__index` to the sandboxed globals, defining nothing. Pinned by `failed_load_cannot_be_masked_by_shadowing_error`, `load_dir_loads_case_variant_lua_extensions`, `load_str_in_env_without_an_index_chain_refuses_and_defines_nothing`.
 
 ## Tests
 
@@ -109,7 +109,7 @@ builtins were reachable from a merchant's script.
 `lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1045`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:190`, applied through
 `lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:278`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1435`, and the signature table still matches the
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1446`, and the signature table still matches the
 `apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:163`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
