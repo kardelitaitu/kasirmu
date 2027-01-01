@@ -1541,3 +1541,77 @@ fn remaining_invisible_only_identities_never_resolve_a_balance() {
     assert_eq!(card.id, "gc-rvis");
     assert_eq!(card.current_balance_minor, 12_300);
 }
+
+// ── Invariant: non-canonical spend-decision text is never laundered ──
+//
+// The BLOB pin above covers currency/tier_id stored in the wrong
+// storage class. The same columns can also hold corrupt TEXT: a gift
+// card whose currency is ' idr ', 'usd' or '' was never established
+// as an IDR/USD card, and an account whose tier_id is ' tier-gold '
+// or '' was never established as holding that tier (the earning
+// multiplier key). This read door must project those values verbatim
+// so the spend/earn doors downstream see the corruption and fail
+// closed on their exact-match checks. A projection that trimmed,
+// case-folded or blank-filtered them would launder a corrupt row
+// into a valid-looking one: minor units priced in a currency (and
+// exponent) the card was never issued in, or points earned at a
+// tier multiplier the account may not hold. Every seed elsewhere in
+// this file uses canonical 'IDR'/'USD'/'tier-gold', so such a
+// normalization mutant survives the whole suite today.
+#[test]
+fn noncanonical_spend_decision_text_projects_verbatim_never_laundered() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-tier-pad", "Padded Tier");
+    seed_customer(&conn, "cust-tier-blank", "Blank Tier");
+    // FK enforcement would refuse the corrupt tier references at
+    // insert; the corruption this pins arrives through paths that
+    // bypass it, as in the BLOB tier pin above.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+         VALUES ('acct-tier-pad', 'cust-tier-pad', 500, 2000, ' tier-gold ')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+         VALUES ('acct-tier-blank', 'cust-tier-blank', 500, 2000, '')",
+        [],
+    )
+    .unwrap();
+    seed_gift_card(&conn, "gc-cur-pad", "GC-CUR-PAD", 90_000, " idr ");
+    seed_gift_card(&conn, "gc-cur-lower", "GC-CUR-LOWER", 80_000, "usd");
+    seed_gift_card(&conn, "gc-cur-blank", "GC-CUR-BLANK", 70_000, "");
+
+    let repo = LoyaltyRepository::new(&conn);
+    let padded = repo
+        .get_account_by_customer("cust-tier-pad")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        padded.tier_id.as_deref(),
+        Some(" tier-gold "),
+        "padded tier_id must project verbatim, not trimmed onto a real tier"
+    );
+    let blank = repo
+        .get_account_by_customer("cust-tier-blank")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        blank.tier_id.as_deref(),
+        Some(""),
+        "blank tier_id must project verbatim, not filtered to no-tier"
+    );
+    for (number, currency, balance) in [
+        ("GC-CUR-PAD", " idr ", 90_000),
+        ("GC-CUR-LOWER", "usd", 80_000),
+        ("GC-CUR-BLANK", "", 70_000),
+    ] {
+        let card = repo.get_gift_card_by_number(number).unwrap().unwrap();
+        assert_eq!(
+            card.currency, currency,
+            "currency for {number} must project verbatim, never normalized"
+        );
+        assert_eq!(card.current_balance_minor, balance);
+    }
+}
