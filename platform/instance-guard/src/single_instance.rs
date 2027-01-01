@@ -77,7 +77,10 @@ pub enum Acquisition {
 /// into a call, so a rename cannot slip through a platform that never
 /// exercises it.
 #[cfg_attr(not(windows), allow(dead_code))]
-const PRIMARY_INSTANCE_MUTEX_NAME: &str = "Local\\mu.kasir.app-primary-instance";
+/// Stable Windows mutex identity shared by every kasir.mu launch.
+///
+/// Changing this string would let a new build run beside already-shipped builds.
+pub const PRIMARY_INSTANCE_MUTEX_NAME: &str = "Local\\mu.kasir.app-primary-instance";
 
 /// Attempts to acquire the single-instance guard.
 ///
