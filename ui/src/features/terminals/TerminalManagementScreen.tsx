@@ -633,8 +633,13 @@ export default function TerminalManagementScreen() {
         await registerTerminalScoped(sessionToken, {
           name,
           deviceId,
-          terminalSecret: form.terminalSecret || null,
-          metadata: form.metadata || null,
+          // Blank is absent for the optional fields too: a whitespace-only
+          // secret/metadata is truthy, so it used to register verbatim -- a
+          // credential no terminal presents as typed, and metadata the edit
+          // path (which trims) would never have written. A real secret keeps
+          // its exact characters; only the all-blank shape becomes null.
+          terminalSecret: form.terminalSecret.trim() ? form.terminalSecret : null,
+          metadata: form.metadata.trim() || null,
         });
       }
 
