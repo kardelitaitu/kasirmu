@@ -1827,3 +1827,93 @@ async fn a_fresh_pairing_refused_at_mint_is_not_re_registered_within_the_run() {
         "no token was minted, so nothing may be provisioned"
     );
 }
+
+#[tokio::test]
+async fn a_garbled_registration_response_never_provisions_via_label_mint() {
+    // A 2xx registration has already rotated the device secret
+    // server-side, even when the credentials it carries are unusable
+    // (blank/padded/control-bearing) or the body does not parse at
+    // all. Core refuses both shapes whole, but that refusal is not a
+    // legacy server rejecting registration: label-minting anyway
+    // persists URL + key + enabled, after which should_auto_provision
+    // is false on every later launch and the rotated pairing is never
+    // re-registered -- permanent half-configured lock-in. The install
+    // must stay unconfigured so a later launch re-pairs.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    for registration_body in [
+        r#"{"terminal_id":"row-1","device_secret":" padded-secret "}"#,
+        r#"{"terminal_id":"row-1"}"#,
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = paths.clone();
+        let task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buffer = vec![0_u8; 16 * 1024];
+                let n = socket.read(&mut buffer).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or_default()
+                    .to_string();
+                seen.lock().unwrap().push(path.clone());
+                let body = match path.as_str() {
+                    "/health" => r#"{"status":"ok"}"#,
+                    "/api/v1/terminals" => registration_body,
+                    _ => r#"{"token":{"token":"jwt-open","expires_at":null,"token_id":"t9"}}"#,
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                if path == "/api/v1/tokens" {
+                    break;
+                }
+            }
+        });
+        let db = Arc::new(Mutex::new(migrations::fresh_db()));
+
+        auto_provision_local_sync_with_url(db.clone(), &url).await;
+        task.abort();
+
+        let seen = paths.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|p| *p == "/api/v1/terminals").count(),
+            1,
+            "one garbled registration per run, no rotation churn: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|p| p == "/api/v1/tokens"),
+            "a garbled registration must not fall through to the label mint: {seen:?}"
+        );
+        let conn = db.try_lock().unwrap();
+        assert_eq!(
+            Settings::get_sync_server_url(&conn).unwrap(),
+            None,
+            "a garbled registration must not provision the install via label mint"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap(),
+            None,
+            "no label-minted key may be persisted over a rotated secret"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&conn).unwrap(),
+            "sync must stay disabled until a pairing actually persists"
+        );
+        assert_eq!(
+            Settings::get_sync_terminal_secret(&conn).unwrap(),
+            None,
+            "the garbled secret must not be persisted"
+        );
+    }
+}

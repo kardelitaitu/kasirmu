@@ -199,9 +199,10 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
                     }
                     CredentialResolution::LabelMintFallback => None,
                     // A pairing the server accepted could not be persisted
-                    // locally. Label-minting anyway would persist the URL
-                    // and mark the install configured, so no later launch
-                    // would ever re-pair; leave it unconfigured instead.
+                    // locally, or its credentials came back unusable.
+                    // Label-minting anyway would persist the URL and mark
+                    // the install configured, so no later launch would
+                    // ever re-pair; leave it unconfigured instead.
                     CredentialResolution::LeaveUnconfigured => return,
                 };
 
@@ -314,6 +315,22 @@ fn mint_was_refused(status: &str) -> bool {
     status.starts_with("Server returned 401") || status.starts_with("Server returned 403")
 }
 
+/// Whether a failed registration was nevertheless ACCEPTED by the
+/// server: a 2xx whose credentials were unusable (blank or
+/// whitespace/control-bearing) or whose body did not parse. Core
+/// refuses both shapes whole, but the registration already rotated
+/// the device secret server-side, so this is not a legacy server
+/// rejecting registration -- label-minting over it would persist
+/// URL/key/enabled and no later launch would ever re-pair. The
+/// status text is the only channel registration reports on; exact
+/// and prefix matches mirror the two statuses core mints for these
+/// shapes, so a legacy rejection ("Server returned 500: ...") and a
+/// transport failure keep the label-mint fallback.
+fn registration_was_accepted_but_unusable(status: &str) -> bool {
+    status == "Server returned unusable registration credentials"
+        || status.starts_with("Failed to parse registration response")
+}
+
 /// Terminal credentials the bootstrap can mint with, and whether they
 /// came from the stored pairing. Provenance decides the repair: only
 /// a refused STORED secret is re-paired, never one registered in the
@@ -358,7 +375,8 @@ enum CredentialResolution {
 /// stored or freshly registered). `LabelMintFallback` when the server
 /// rejected registration — the caller falls back to admin-key/open
 /// minting so legacy dev servers keep working. `LeaveUnconfigured`
-/// when the server accepted a pairing this device could not persist:
+/// when the server accepted a pairing this device could not persist,
+/// or accepted the registration but returned unusable credentials:
 /// provisioning via label mint would mark the install configured and
 /// no later launch would re-pair, so the bootstrap must stop with the
 /// install still unconfigured and retryable. `force_repair` skips
@@ -499,6 +517,18 @@ async fn resolve_terminal_credentials(
     )
     .await;
     if !registration.ok {
+        if registration_was_accepted_but_unusable(&registration.status) {
+            // The server accepted the registration (rotating the
+            // secret) but handed back credentials this device cannot
+            // use. Label-minting would mark the install configured
+            // over that rotated secret, so leave it unconfigured and
+            // retryable on a later launch instead.
+            tracing::warn!(
+                status = %registration.status,
+                "sync bootstrap: registration accepted but credentials unusable; leaving sync unconfigured"
+            );
+            return CredentialResolution::LeaveUnconfigured;
+        }
         tracing::debug!(
             status = %registration.status,
             "terminal registration failed — falling back to label minting"
