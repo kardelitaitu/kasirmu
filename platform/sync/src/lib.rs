@@ -489,8 +489,11 @@ pub fn build_batches_with_margin(
 /// stall in longer form: a server cycling A -> B -> A never
 /// repeats the cursor it was just sent, yet the third page hands
 /// back a position behind the one it was fetched from. The
-/// paginated lanes catch that with [`cursor_revisited`] inside
-/// one cycle; the HTTP daemon pulls one page per tick, so this
+/// paginated lanes catch the exact cycle with
+/// [`cursor_revisited`] inside one cycle and route the
+/// regressing-but-unseen shape (a fresh earlier cursor per page,
+/// which no revisit ever names) through this same comparison;
+/// the HTTP daemon pulls one page per tick, so this
 /// stateless comparison is what surfaces the cycle across ticks
 /// (and across restarts, with no persisted cursor history to
 /// reset on an operator rewind — a rewound `sent` is simply the
@@ -1609,6 +1612,12 @@ impl SyncEngine {
                     pull_result.next_cursor.as_deref(),
                 )?;
             }
+            // Position check against the cursor this page was
+            // fetched from, captured before it is overwritten
+            // below: a regressing-but-unseen next cursor is a
+            // stall no revisit can name (HTTP daemon parity).
+            let non_advancing_cursor =
+                cursor_stalled(cursor.as_deref(), pull_result.next_cursor.as_deref());
             pull_since = new_since;
             cursor = pull_result.next_cursor;
             if !has_more {
@@ -1617,14 +1626,15 @@ impl SyncEngine {
             // Forward progress: a server that hands back a cursor
             // this cycle already stood on — the one it was just
             // given, or an earlier one in a longer A -> B -> A
-            // cycle — would re-serve applied pages on every
+            // cycle — or any cursor at or behind the one it was
+            // just given, would re-serve applied pages on every
             // iteration. Stop instead of looping for ever, and
             // surface the stall (HTTP/PG daemon parity): the page
             // applied and the anchor is persisted, but reporting a
             // clean cycle would hide that every later cycle
             // re-pulls these pages while rows beyond them never
             // arrive.
-            if cursor_revisited(&mut seen_cursors, cursor.as_deref()) {
+            if cursor_revisited(&mut seen_cursors, cursor.as_deref()) || non_advancing_cursor {
                 tracing::error!(
                     cursor = ?cursor,
                     "sync engine: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"

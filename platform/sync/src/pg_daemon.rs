@@ -675,6 +675,13 @@ impl PgSyncDaemon {
                             }
                             break;
                         }
+                        // Position check against the cursor this
+                        // page was fetched from: a
+                        // regressing-but-unseen next cursor is a
+                        // stall no revisit can name (engine/HTTP
+                        // parity, see `crate::cursor_stalled`).
+                        let non_advancing_cursor =
+                            crate::cursor_stalled(pull_cursor.as_deref(), next_cursor.as_deref());
                         let db_clone = db.clone();
                         let items = pull_resp.items;
                         // SYNC-APPLY-IGNORES-ITEM-TENANT-01: the tenant this page was
@@ -795,13 +802,15 @@ impl PgSyncDaemon {
                                 // Same forward-progress guard as the engine:
                                 // a cursor this tick already stood on —
                                 // the one just sent, or an earlier one in
-                                // a longer A -> B -> A cycle — would
-                                // re-fetch applied pages for ever in one
-                                // tick.
+                                // a longer A -> B -> A cycle — or any
+                                // cursor at or behind the one just sent,
+                                // would re-fetch applied pages for ever
+                                // in one tick.
                                 if crate::cursor_revisited(
                                     &mut seen_cursors,
                                     pull_cursor.as_deref(),
-                                ) {
+                                ) || non_advancing_cursor
+                                {
                                     tracing::error!(
                                         cursor = ?pull_cursor,
                                         "pg sync daemon: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"
