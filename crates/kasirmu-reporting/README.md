@@ -19,7 +19,7 @@ Implemented — three report engines live in `src/`:
   sale slice (fully discounted/free) does not headline over receivable
   collections in another currency, a negative-total slice does, and only
   when no slice qualifies does the largest collection currency (or, with
-  no collections, the largest slice) headline; stored currency codes are trimmed and uppercased before headline selection, per-currency totals, and void/collection filtering, and the hourly body folds to one row per (hour, currency) with checked sums — spelling variants of one currency never read as a mixed-currency day
+  no collections, the largest slice) headline; stored currency codes are trimmed and uppercased before headline selection, per-currency totals, and void/collection filtering, and the hourly body folds to one row per (hour, currency) with checked sums — spelling variants of one currency never read as a mixed-currency day; a blank/garbage stored currency code on any money door — sales, voids, collections, or the hourly body — refuses the whole report `Validation` on `currency` (`EOD report row carries invalid stored currency code …`) before any fold keys on it, rather than denominating money in no currency, headlining the sheet, flipping `mixed_currency`, or filtering a collection off the receivable block. Pinned by `eod_refuses_stored_garbage_sale_currency`, `eod_refuses_stored_garbage_void_currency`, and `eod_refuses_stored_garbage_collection_currency`
 - `history.rs` — sales-history list/detail DTOs and sale mapping (same move)
 
 `ReportingError` is defined in `error.rs`.
