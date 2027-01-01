@@ -1492,37 +1492,37 @@ fn swap_unrelated_entry_collision_preserves_previous_directory() {
 
 #[cfg(unix)]
 #[test]
-fn swap_unreadable_previous_directory_is_preserved_not_deleted() {
-    // A previous directory with no read permission (owner-write is
-    // restored for the carry-over, read is not widened) cannot be
-    // enumerated: the new bundle is installed and the previous
-    // directory is preserved and named instead of deleted blind.
+fn swap_unreadable_previous_directory_refuses_before_install() {
+    // A previous directory with no read permission cannot be listed
+    // by the install-time re-judge, so a case variant inside it
+    // cannot be ruled out: the swap refuses before installing,
+    // the previous bundle stays in place untouched, and staging is
+    // cleaned up instead of the directory being deleted blind.
     let scratch = kasirmu_test_support::ScratchDir::new("export-swap-unreadable");
     let root = scratch.path().join("bundle");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("keep.txt"), b"keep").unwrap();
+    std::fs::write(root.join("metadata.json"), b"sentinel-metadata").unwrap();
     set_mode(&root, 0o000);
     let staging = scratch.path().join("staging");
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("metadata.json"), b"new").unwrap();
     let result = swap_staged_bundle(&staging, &root, scratch.path(), "bundle");
-    let err = result.expect_err("an unreadable previous directory must refuse carry-over");
+    set_mode(&root, 0o755);
+    let err = result.expect_err("an unreadable previous directory must refuse the swap");
     let message = internal_message(err);
     assert!(
-        message.contains("failed to read previous directory"),
+        message.contains("failed to read export directory"),
         "message: {message}"
     );
-    assert!(message.contains("preserved at"), "message: {message}");
-    assert_eq!(std::fs::read(root.join("metadata.json")).unwrap(), b"new");
-    let aside_names: Vec<String> = sorted_entry_names(scratch.path())
-        .into_iter()
-        .filter(|name| name != "bundle")
-        .collect();
-    assert_eq!(aside_names.len(), 1, "aside preserved: {aside_names:?}");
-    let aside = scratch.path().join(&aside_names[0]);
-    set_mode(&aside, 0o755);
-    assert_eq!(std::fs::read(aside.join("keep.txt")).unwrap(), b"keep");
-    std::fs::remove_dir_all(&aside).unwrap();
+    assert_eq!(
+        std::fs::read(root.join("metadata.json")).unwrap(),
+        b"sentinel-metadata",
+        "the new bundle must not be installed past the refusal"
+    );
+    assert_eq!(std::fs::read(root.join("keep.txt")).unwrap(), b"keep");
+    assert!(!staging.exists(), "staging must be cleaned up");
+    assert_eq!(sorted_entry_names(scratch.path()), vec!["bundle"]);
 }
 
 #[cfg(unix)]
@@ -1559,60 +1559,71 @@ fn swap_carry_over_failure_preserves_previous_directory() {
     std::fs::remove_dir_all(&aside).unwrap();
 }
 
-#[cfg(unix)]
 #[test]
-fn swap_previous_bundle_removal_failure_preserves_aside() {
-    // Deleting the previous bundle fails (a read-only directory
-    // squatting on a section name holds a file): the new bundle is
-    // installed and the previous directory is preserved and named
-    // rather than the failure being swallowed.
-    let scratch = kasirmu_test_support::ScratchDir::new("export-swap-remove-fail");
+fn swap_refuses_case_variant_that_appeared_after_preflight() {
+    // A case variant of a bundle file name that appeared while the
+    // bundle staged is re-judged at install time: the swap refuses
+    // before moving anything aside, so the variant (the same entry
+    // as the bundle file on a case-insensitive filesystem) and the
+    // rest of the previous directory survive in place and staging
+    // is cleaned up.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-swap-variant");
     let root = scratch.path().join("bundle");
-    let squat = root.join("daily_revenue.csv");
-    std::fs::create_dir_all(&squat).unwrap();
-    std::fs::write(squat.join("inner.txt"), b"inner").unwrap();
-    set_mode(&squat, 0o555);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Metadata.json"), b"sentinel-variant").unwrap();
+    std::fs::write(root.join("keep.txt"), b"keep").unwrap();
     let staging = scratch.path().join("staging");
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("metadata.json"), b"new").unwrap();
     let err = swap_staged_bundle(&staging, &root, scratch.path(), "bundle")
-        .expect_err("a refused previous-bundle removal must refuse");
+        .expect_err("a case variant at install time must refuse the swap");
     let message = internal_message(err);
-    assert!(
-        message.contains("failed to remove previous bundle"),
-        "message: {message}"
-    );
-    assert!(message.contains("preserved at"), "message: {message}");
-    assert_eq!(std::fs::read(root.join("metadata.json")).unwrap(), b"new");
-    let aside_names: Vec<String> = sorted_entry_names(scratch.path())
-        .into_iter()
-        .filter(|name| name != "bundle")
-        .collect();
-    assert_eq!(aside_names.len(), 1, "aside preserved: {aside_names:?}");
-    let aside = scratch.path().join(&aside_names[0]);
-    set_mode(&aside.join("daily_revenue.csv"), 0o755);
+    assert!(message.contains("Metadata.json"), "message: {message}");
+    assert!(message.contains("collides with"), "message: {message}");
     assert_eq!(
-        std::fs::read(aside.join("daily_revenue.csv").join("inner.txt")).unwrap(),
-        b"inner"
+        std::fs::read(root.join("Metadata.json")).unwrap(),
+        b"sentinel-variant"
     );
-    std::fs::remove_dir_all(&aside).unwrap();
+    assert_eq!(std::fs::read(root.join("keep.txt")).unwrap(), b"keep");
+    assert!(!staging.exists(), "staging must be cleaned up");
+    assert_eq!(sorted_entry_names(scratch.path()), vec!["bundle"]);
+    assert_eq!(sorted_entry_names(&root), vec!["Metadata.json", "keep.txt"]);
 }
 
+#[cfg(unix)]
 #[test]
-fn swap_destination_turned_into_file_is_removed_not_followed() {
-    // The destination changed under the export into a regular file:
-    // the swap installs the staged bundle and removes the file
-    // itself, leaving no aside behind.
-    let scratch = kasirmu_test_support::ScratchDir::new("export-swap-file-dest");
+fn swap_destination_turned_into_symlink_is_refused_not_followed() {
+    // The destination changed under the export into a symlink: the
+    // install-time re-judge refuses rather than renaming the link
+    // aside, deleting it, or installing through it. The link and
+    // its target survive and staging is cleaned up.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-swap-symlink-dest");
+    let real = scratch.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("keep.txt"), b"keep").unwrap();
     let root = scratch.path().join("bundle");
-    std::fs::write(&root, b"sentinel-file").unwrap();
+    std::os::unix::fs::symlink(&real, &root).unwrap();
     let staging = scratch.path().join("staging");
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("metadata.json"), b"new").unwrap();
-    swap_staged_bundle(&staging, &root, scratch.path(), "bundle").unwrap();
-    assert!(root.is_dir());
-    assert_eq!(std::fs::read(root.join("metadata.json")).unwrap(), b"new");
-    assert_eq!(sorted_entry_names(scratch.path()), vec!["bundle"]);
+    let err = swap_staged_bundle(&staging, &root, scratch.path(), "bundle")
+        .expect_err("a destination that became a symlink must refuse the swap");
+    let message = internal_message(err);
+    assert!(message.contains("became a symlink"), "message: {message}");
+    assert!(
+        std::fs::symlink_metadata(&root)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the destination symlink must survive"
+    );
+    assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"keep");
+    assert!(
+        !real.join("metadata.json").exists(),
+        "nothing may be installed through the link"
+    );
+    assert!(!staging.exists(), "staging must be cleaned up");
+    assert_eq!(sorted_entry_names(scratch.path()), vec!["bundle", "real"]);
 }
 
 #[test]
@@ -1652,37 +1663,53 @@ fn install_in_place_refuses_unwritable_root() {
 }
 
 #[test]
-fn install_in_place_section_rename_failure_leaves_no_marker() {
-    // A directory squatting on a section name refuses that section's
-    // install rename; the previous completeness marker was already
-    // removed, so no marker sits beside the partial install, and
-    // the staging directory is cleaned up.
+fn install_in_place_squatting_section_leaves_previous_bundle_intact() {
+    // A directory squatting on a later section name is caught by
+    // the install-time re-judge, before the previous marker is
+    // removed or any earlier section is renamed over: the whole
+    // previous bundle survives and staging is cleaned up.
     let scratch = kasirmu_test_support::ScratchDir::new("export-inplace-rename-fail");
     let root = scratch.path().join("bundle");
-    let squat = root.join("daily_revenue.csv");
+    let squat = root.join("weekly_revenue.csv");
     std::fs::create_dir_all(&squat).unwrap();
     std::fs::write(squat.join("inner.txt"), b"inner").unwrap();
     std::fs::write(root.join("metadata.json"), b"sentinel-metadata").unwrap();
+    std::fs::write(root.join("daily_revenue.csv"), b"sentinel-daily").unwrap();
     let err = install_bundle_in_place(&full_bundle(), &root, root.to_str().unwrap())
         .expect_err("a squatting section directory must refuse the install");
     let message = internal_message(err);
     assert!(
-        message.contains("failed to install daily_revenue.csv"),
+        message.contains("export path weekly_revenue.csv"),
         "message: {message}"
     );
     assert!(
-        !root.join("metadata.json").exists(),
-        "no completeness marker beside a partial install"
+        message.contains("refusing to replace it"),
+        "message: {message}"
+    );
+    assert_eq!(
+        std::fs::read(root.join("metadata.json")).unwrap(),
+        b"sentinel-metadata",
+        "the previous completeness marker must survive a refused install"
+    );
+    assert_eq!(
+        std::fs::read(root.join("daily_revenue.csv")).unwrap(),
+        b"sentinel-daily",
+        "no earlier section may be installed past the refusal"
     );
     assert_eq!(std::fs::read(squat.join("inner.txt")).unwrap(), b"inner");
-    assert_eq!(sorted_entry_names(&root), vec!["daily_revenue.csv"]);
+    assert_eq!(
+        sorted_entry_names(&root),
+        vec!["daily_revenue.csv", "metadata.json", "weekly_revenue.csv"]
+    );
 }
 
 #[test]
-fn install_in_place_stale_section_removal_failure_leaves_no_marker() {
-    // Removing a stale section that is now a directory refuses the
-    // install rather than leaving the stale name to be read as part
-    // of the fresh bundle; the marker is not installed.
+fn install_in_place_stale_squatting_section_refuses_and_keeps_marker() {
+    // A stale section that is now a directory is caught by the
+    // install-time re-judge even when the new bundle leaves that
+    // section empty: the install refuses before the previous
+    // marker is removed or the stale name is touched, so the
+    // previous bundle stays intact and staging is cleaned up.
     let scratch = kasirmu_test_support::ScratchDir::new("export-inplace-stale-fail");
     let root = scratch.path().join("bundle");
     let squat = root.join("daily_revenue.csv");
@@ -1690,15 +1717,26 @@ fn install_in_place_stale_section_removal_failure_leaves_no_marker() {
     std::fs::write(squat.join("inner.txt"), b"inner").unwrap();
     std::fs::write(root.join("metadata.json"), b"sentinel-metadata").unwrap();
     let err = install_bundle_in_place(&empty_bundle(), &root, root.to_str().unwrap())
-        .expect_err("an unremovable stale section must refuse the install");
+        .expect_err("a squatting stale section must refuse the install");
     let message = internal_message(err);
     assert!(
-        message.contains("failed to remove stale daily_revenue.csv"),
+        message.contains("export path daily_revenue.csv"),
         "message: {message}"
     );
-    assert!(!root.join("metadata.json").exists());
+    assert!(
+        message.contains("refusing to replace it"),
+        "message: {message}"
+    );
+    assert_eq!(
+        std::fs::read(root.join("metadata.json")).unwrap(),
+        b"sentinel-metadata",
+        "the previous completeness marker must survive a refused install"
+    );
     assert_eq!(std::fs::read(squat.join("inner.txt")).unwrap(), b"inner");
-    assert_eq!(sorted_entry_names(&root), vec!["daily_revenue.csv"]);
+    assert_eq!(
+        sorted_entry_names(&root),
+        vec!["daily_revenue.csv", "metadata.json"]
+    );
 }
 
 #[test]
