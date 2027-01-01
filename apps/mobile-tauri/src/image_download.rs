@@ -542,44 +542,49 @@ fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
 }
 
 /// Judge the two phase-1 store reads: the inputs a cycle may run
-/// on, or `None` to sit this cycle out.
+/// on, or `None` to sit this cycle out entirely.
 ///
-/// A failed read is not an absent one. Flattening the config read
-/// with `.ok().flatten()` made a broken settings store
-/// byte-identical to sync disabled/unconfigured, and
-/// `unwrap_or_default()` on the referenced-images read made a
-/// broken `product_images` read an empty catalog -- either way
-/// every cycle silently downloaded nothing, forever, with no log
-/// line naming the failure (every other failure in this module
-/// warns). Failures warn and abort the cycle for a retry; only a
-/// genuinely absent config is the quiet no-op, and an empty
-/// catalog that was actually read stays empty. Generic over the
-/// error types so the decision is testable without breaking a
-/// real store, the `resolve_image_download_cache_dir` split.
+/// The two reads gate different work. Housekeeping (LRU seeding
+/// and budget eviction) is local and needs only the referenced
+/// set, so it may run whenever that read succeeded -- protecting
+/// referenced hashes. Downloads additionally need a config, so
+/// an absent config (sync disabled/unconfigured) or a failed
+/// config read yields `None` config: housekeeping still runs,
+/// downloads sit out. Only a failed referenced-images read
+/// aborts everything: without the referenced set, eviction
+/// cannot tell a still-referenced image from an orphan, and
+/// reading the failure as an empty catalog (the old
+/// `unwrap_or_default()`) would evict on that false proof.
+/// Failures warn (every other failure in this module warns);
+/// an empty catalog that was actually read stays empty.
+/// Generic over the error types so the decision is testable
+/// without breaking a real store, the
+/// `resolve_image_download_cache_dir` split.
 fn cycle_inputs<E1: std::fmt::Display, E2: std::fmt::Display>(
     config: Result<Option<SyncConfig>, E1>,
     referenced: Result<Vec<(String, i32)>, E2>,
-) -> Option<(SyncConfig, Vec<(String, i32)>)> {
-    let config = match config {
-        Ok(config) => config?,
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "image download: sync config read failed, retrying next cycle"
-            );
-            return None;
-        }
-    };
-    match referenced {
-        Ok(referenced) => Some((config, referenced)),
+) -> Option<(Option<SyncConfig>, Vec<(String, i32)>)> {
+    let referenced = match referenced {
+        Ok(referenced) => referenced,
         Err(e) => {
             tracing::warn!(
                 error = %e,
                 "image download: referenced-images read failed, retrying next cycle"
             );
+            return None;
+        }
+    };
+    let config = match config {
+        Ok(config) => config,
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                "image download: sync config read failed, downloads retry next cycle"
+            );
             None
         }
-    }
+    };
+    Some((config, referenced))
 }
 
 impl ImageDownloadManager {
@@ -610,11 +615,9 @@ impl ImageDownloadManager {
         db: &tokio::sync::Mutex<rusqlite::Connection>,
         cache_dir: &std::path::Path,
     ) {
-        let Some(_client) = self.client.clone() else {
-            tracing::warn!("image download: no timed HTTP client; skipping cycle (fail-closed)");
-            return;
-        };
-        // Phase 1: brief lock.
+        // Phase 1: brief lock. No client gate here: housekeeping
+        // below is local and must run even when downloads cannot
+        // (no timed client, sync disabled, unreadable config).
         let inputs = {
             let guard = db.lock().await;
             let store = kasirmu_core::Store::new(&guard);
@@ -640,19 +643,37 @@ impl ImageDownloadManager {
 
         // Seed the LRU from disk on first cycle, before the download
         // gates below: seeding and its budget eviction are local
-        // housekeeping that need neither a usable server config nor
-        // a non-empty catalog. Gating them behind either left an
-        // over-budget cache (and crash-leftover temps) on disk
-        // forever on a tablet whose images were all removed or whose
-        // stored config no longer validates. Only a seed scan that
-        // actually ran marks seeded: a failed scan is retried next
-        // cycle instead of leaving pre-existing cache files outside
-        // the LRU (uncounted, never evicted) for the process's life.
+        // housekeeping that need neither a timed client, a present
+        // or usable server config, nor a non-empty catalog. Gating
+        // them behind any of those left an over-budget cache (and
+        // crash-leftover temps) on disk forever on a tablet whose
+        // images were all removed, whose stored config no longer
+        // validates, or that never enables sync. Only a seed scan
+        // that actually ran marks seeded: a failed scan is retried
+        // next cycle instead of leaving pre-existing cache files
+        // outside the LRU (uncounted, never evicted) for the
+        // process's life.
         if !self.seeded {
             self.seeded = self.seed_lru(cache_dir, &referenced_valid);
         }
 
-        let Some((base_url, token)) = validated_download_config(&config) else {
+        // Download gates. When any is closed the cycle is
+        // housekeeping-only: still enforce the budget against
+        // tracked entries (a retained failed eviction must retry,
+        // not wait for sync to be enabled), protecting referenced
+        // hashes -- with downloads gated off, a referenced image
+        // deleted here cannot be re-fetched, and no present scan
+        // refreshed its recency.
+        let download_config = if self.client.is_none() {
+            tracing::warn!(
+                "image download: no timed HTTP client; downloads disabled (fail-closed)"
+            );
+            None
+        } else {
+            config.as_ref().and_then(validated_download_config)
+        };
+        let Some((base_url, token)) = download_config else {
+            self.evict_over_budget_except(cache_dir, &referenced_valid);
             return;
         };
         // No empty-catalog early return: with nothing referenced the
@@ -1073,6 +1094,21 @@ impl ImageDownloadManager {
         }
         // Evict anything already over budget, sparing referenced
         // hashes (see the fn doc).
+        self.evict_over_budget_except(cache_dir, protected);
+        true
+    }
+
+    /// Evict tracked entries until within budget, sparing
+    /// `protected` hashes. A victim whose delete fails (other
+    /// than proven absent) stays tracked at its LRU rank so a
+    /// later cycle retries it instead of its bytes leaving the
+    /// budget accounting while the file stays on disk.
+    fn evict_over_budget_except(
+        &mut self,
+        cache_dir: &std::path::Path,
+        protected: &std::collections::HashSet<&str>,
+    ) {
+        let img_dir = cache_dir.join("images");
         let mut failed_evictions = Vec::new();
         for (hash, size) in self.lru.evict_except(protected) {
             match std::fs::remove_file(img_dir.join(format!("{hash}.webp"))) {
@@ -1083,14 +1119,13 @@ impl ImageDownloadManager {
                     tracing::warn!(
                         hash = %hash,
                         error = %e,
-                        "image download: seed eviction delete failed, keeping the entry tracked"
+                        "image download: eviction delete failed, keeping the entry tracked"
                     );
                     failed_evictions.push((hash, size));
                 }
             }
         }
         self.lru.restore_failed_evictions(failed_evictions);
-        true
     }
 }
 

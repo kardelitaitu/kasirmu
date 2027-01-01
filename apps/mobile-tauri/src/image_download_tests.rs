@@ -1702,32 +1702,45 @@ fn cycle_inputs_distinguish_a_failed_read_from_an_unconfigured_tablet() {
     // `None` (byte-identical to sync disabled/unconfigured) and a
     // failed referenced-images read became an empty catalog, so a
     // broken store silently stalled every download cycle forever
-    // with nothing in the log naming the failure. A failed read
-    // aborts the cycle as a failure; only a genuinely absent config
-    // is the quiet no-op, and an empty-but-read catalog stays a
-    // readable empty set.
+    // with nothing in the log naming the failure. The reads gate
+    // different work now: housekeeping needs only the referenced
+    // set, downloads additionally need a config. A failed
+    // referenced read aborts everything (eviction cannot protect
+    // what it cannot read); an absent or unreadable config still
+    // yields housekeeping inputs with downloads gated off; an
+    // empty-but-read catalog stays a readable empty set.
     let config = || SyncConfig {
         server_url: "https://example.invalid".to_string(),
         api_key: Some("sk-test".to_string()),
     };
     let referenced = vec![("aaaaaaaaaaaaaaaa".to_string(), 1)];
 
+    let (got_config, got_referenced) =
+        cycle_inputs::<&str, &str>(Err("settings unreadable"), Ok(referenced.clone()))
+            .expect("a failed config read still yields housekeeping inputs");
     assert!(
-        cycle_inputs::<&str, &str>(Err("settings unreadable"), Ok(referenced.clone())).is_none(),
-        "a failed config read must abort the cycle, not read as unconfigured"
+        got_config.is_none(),
+        "a failed config read gates downloads off, not the whole cycle"
     );
+    assert_eq!(got_referenced, referenced);
     assert!(
         cycle_inputs::<&str, &str>(Ok(Some(config())), Err("product_images unreadable")).is_none(),
         "a failed referenced-images read must abort, not read as an empty catalog"
     );
+    let (got_config, got_referenced) = cycle_inputs::<&str, &str>(Ok(None), Ok(referenced.clone()))
+        .expect("sync disabled still yields housekeeping inputs");
     assert!(
-        cycle_inputs::<&str, &str>(Ok(None), Ok(referenced.clone())).is_none(),
-        "sync disabled/unconfigured stays the quiet no-op"
+        got_config.is_none(),
+        "sync disabled/unconfigured gates downloads off only"
     );
+    assert_eq!(got_referenced, referenced);
     let (got_config, got_referenced) =
         cycle_inputs::<&str, &str>(Ok(Some(config())), Ok(referenced.clone()))
             .expect("readable inputs run the cycle");
-    assert_eq!(got_config.server_url, "https://example.invalid");
+    assert_eq!(
+        got_config.expect("config present").server_url,
+        "https://example.invalid"
+    );
     assert_eq!(got_referenced, referenced);
     let (_, empty) = cycle_inputs::<&str, &str>(Ok(Some(config())), Ok(Vec::new()))
         .expect("an empty catalog that was actually read is not a failure");
@@ -1934,6 +1947,80 @@ async fn run_cycle_evicts_over_budget_cache_when_no_images_are_referenced() {
     assert!(
         mgr.lru.total_bytes() <= mgr.lru.budget_bytes(),
         "tracked bytes {} must be within the {}-byte budget after the cycle",
+        mgr.lru.total_bytes(),
+        mgr.lru.budget_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_housekeeping_runs_when_sync_disabled() {
+    // Seeding/eviction are local housekeeping, but `cycle_inputs`
+    // returned `None` for an absent config (sync disabled /
+    // unconfigured) and `run_cycle` returned before seeding: a
+    // tablet that never enables sync kept an over-budget cache
+    // (and crash-leftover temps) forever, and a later cycle never
+    // retried a tracked over-budget entry either. Housekeeping
+    // must run whenever the referenced set was actually read --
+    // protecting referenced hashes, since with downloads gated
+    // off a referenced image deleted here cannot be re-fetched --
+    // while downloads stay off.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let referenced = tmp.join("images").join("aaaaaaaaaaaaaaaa.webp");
+    let unreferenced = tmp.join("images").join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&referenced, vec![0u8; 80]).unwrap();
+    std::fs::write(&unreferenced, vec![0u8; 80]).unwrap();
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&referenced, base);
+    set_mtime(&unreferenced, base + std::time::Duration::from_secs(60));
+    {
+        // Fresh DB: sync disabled/unconfigured. Only a catalog
+        // assignment referencing the older cached file.
+        let guard = db.lock().await;
+        let store = kasirmu_core::Store::new(&guard);
+        let product_id = uuid::Uuid::new_v4().to_string();
+        seed_product(&guard, &product_id);
+        store
+            .set_product_image(&product_id, 1, "aaaaaaaaaaaaaaaa")
+            .unwrap();
+    }
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(100);
+    assert!(!mgr.seeded, "fixture: seeding must run this cycle");
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(mgr.seeded, "sync disabled must not skip LRU seeding");
+    assert!(
+        referenced.exists(),
+        "a referenced image must survive housekeeping eviction"
+    );
+    assert!(
+        !unreferenced.exists(),
+        "the unreferenced over-budget file must be evicted"
+    );
+    assert_eq!(mgr.lru.len(), 1, "only the referenced file stays tracked");
+
+    // A later cycle, still sync-disabled, with a tracked entry
+    // pushing the cache over budget again (e.g. an earlier
+    // eviction delete failed and was retained for retry): the
+    // housekeeping eviction must retry, not only seed once.
+    let later = tmp.join("images").join("cccccccccccccccc.webp");
+    std::fs::write(&later, vec![0u8; 80]).unwrap();
+    mgr.lru.touch("cccccccccccccccc", 80);
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(referenced.exists(), "referenced image still protected");
+    assert!(
+        !later.exists(),
+        "later-cycle housekeeping must evict the over-budget entry"
+    );
+    assert!(
+        mgr.lru.total_bytes() <= mgr.lru.budget_bytes(),
+        "tracked bytes {} must be within the {}-byte budget",
         mgr.lru.total_bytes(),
         mgr.lru.budget_bytes()
     );
