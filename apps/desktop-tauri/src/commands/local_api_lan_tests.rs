@@ -1795,3 +1795,96 @@ async fn stopped_lan_enable_refuses_when_primary_moves_after_gate() {
         "a refused enable must not persist the enabled intent: {status:?}"
     );
 }
+
+/// An enabled-but-stopped LAN rotation is gated on the store its
+/// restart will serve (the primary, when no selection is
+/// persisted), but the restart re-resolves that store when it
+/// acts: a primary reassignment landing between gate and restart
+/// (the locations door takes no lifecycle op lock) must not let a
+/// branch-scoped editor rotate the certificate and expose the
+/// foreign branch that became primary after their gate judged
+/// their own — the stopped-enable twin, on the rotation door.
+/// The image-dir closure runs in exactly that gate-to-act gap,
+/// so it flips the primary there.
+#[tokio::test]
+async fn enabled_but_stopped_rotation_refuses_when_primary_moves_after_gate() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping rotate primary-move arm");
+        return;
+    };
+    let (app, scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "").unwrap();
+    }
+    update_config_door(
+        &state,
+        "branch-token",
+        true,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap();
+    {
+        let _op = state.local_api_op.lock().await;
+        stop_lan(&state, false).await;
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so rotating the enabled-but-stopped LAN is legitimate and
+    // the restart serves store-1.
+    let images = scratch.path().join("images");
+    let dir = {
+        let images = images.clone();
+        move || -> Result<PathBuf, AppError> { Ok(images) }
+    };
+    let status = rotate_identity_door_with_image_dir(&state, "branch-token", dir)
+        .await
+        .unwrap();
+    assert!(status.running, "{status:?}");
+    assert_eq!(status.store_id, "store-1");
+    let fingerprint = status.fingerprint.clone();
+    {
+        let _op = state.local_api_op.lock().await;
+        stop_lan(&state, false).await;
+    }
+
+    // Same rotation, but the primary moves to store-b after the
+    // gate judged store-1: the door must refuse whole, leaving
+    // LAN stopped and the certificate unrotated.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(images)
+    };
+    let result = rotate_identity_door_with_image_dir(&state, "branch-token", flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "rotation gated on store-1 exposed the new primary store-b: {result:?}"
+    );
+    assert!(
+        state.local_api_lan.lock().await.is_none(),
+        "a refused rotation must not leave a LAN listener running"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(
+        status.enabled && !status.running,
+        "a refused rotation keeps the enabled intent, stopped: {status:?}"
+    );
+    assert_eq!(
+        status.fingerprint, fingerprint,
+        "a refused rotation must not rotate the certificate"
+    );
+}
