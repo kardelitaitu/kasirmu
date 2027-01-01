@@ -21032,3 +21032,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/branding.rs` rose
 Added `customer_field_adapter_validates_name_email_and_phone` to `apps/mobile-tauri/src/commands/customers_tests.rs`. The test executes the shell adapter directly, proving invalid email and phone values are rejected and a valid name/email/phone triple passes.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/customers.rs` rose from **197/218 = 90.37%** to **201/218 = 92.20%**, with identical denominators and four newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/cust474-before.json` and `/Volumes/External/kasirmu-tmp/cust474-after.json`.
+
+### Round 477 — tablet regional market profile command
+
+Added get_active_market_profile_scoped_returns_the_seeded_default_profile to apps/mobile-tauri/src/commands/regional_tests.rs. The test drives the previously untested scoped command against the provisioned default location and verifies the returned location, USD currency, UTC timezone, and legal entity.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/regional.rs rose from 23/37 = 62.16% to 34/37 = 91.89%, with identical denominators and eleven newly covered lines. Reports: /Volumes/External/kasirmu-tmp/regional477-before.json and /Volumes/External/kasirmu-tmp/regional477-after.json.
