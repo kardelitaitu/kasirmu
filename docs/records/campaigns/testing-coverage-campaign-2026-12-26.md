@@ -21337,3 +21337,9 @@ Open objectives: continue improving test coverage.
 Added `cached_image_verifies_propagates_a_symlink_loop_error` to `apps/mobile-tauri/src/image_download_tests.rs`. A self-referential symlink makes metadata return an I/O error other than NotFound; the cache verifier propagates that error.
 
 Clean pair `/Volumes/External/kasirmu-tmp/pair119-img`: 54 tests before, 55 after; `image_download.rs` 465/516 -> 466/516, identical denominator. Reports: `before.json`, `after.json`.
+
+## Round 120 — updater refuses a vanished verified APK (2027-01-02, mobile)
+
+Extended `launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest` in `apps/mobile-tauri/src/commands/updater_tests.rs` to remove the recorded APK before hashing. The launch path now has direct coverage for the `sha256_file` failure mapping and confirms the refusal tells the caller to download again.
+
+Clean archive pair `/Volumes/External/kasirmu-tmp/pair120-updater`: 112 updater tests passed on both sides, identical 817-line denominator; `updater.rs` moved from 524/817 (64.137%) to 526/817 (64.382%), +2 counted lines. Reports: `before.json`, `after.json`.
