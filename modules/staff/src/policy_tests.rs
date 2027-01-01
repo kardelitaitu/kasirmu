@@ -2843,3 +2843,90 @@ fn scope_policy_legal_entity_reach_inherits_downward_only() {
         "parent entity above a location caller",
     );
 }
+
+#[test]
+fn exact_keys_do_not_compose_upward_to_a_domain_wildcard() {
+    // The wildcard composition pin above proves the downward
+    // direction (a `sales:*` holder may author and be assigned
+    // under the exact keys it covers). The upward direction is the
+    // escalation: a caller holding only exact sales keys must not
+    // author, assign, or touch the holder of a `sales:*` role,
+    // because the wildcard also carries every sales key the caller
+    // was never given (refund, and any future sales key) — judging
+    // the requested/target grant by its domain prefix instead of
+    // through `has_permission` would wave exactly that through.
+    // The wildcard holder itself keeps the symmetric rights: it
+    // may author the wildcard it holds and assign that role
+    // without `staff:manage_roles`, but `sales:*` is still not
+    // the global `*`.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-sales-exact', 'SalesExact', 'Exact keys', '[\"sales:view\",\"sales:void\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-sales-wild', 'SalesWild', 'Domain', '[\"sales:*\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-exact', 'exact', 'hash', 'Exact', 'role-sales-exact', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-wild', 'wild', 'hash', 'Wild', 'role-sales-wild', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let exact = Role::new("role-sales-exact", "SalesExact")
+        .with_permissions_json(r#"["sales:view","sales:void"]"#);
+    let wild = Role::new("role-sales-wild", "SalesWild").with_permissions_json(r#"["sales:*"]"#);
+
+    // Subset arm: exact keys are not a superset of the wildcard,
+    // in either spelling of the question.
+    assert!(
+        !role_grants_subset_of_caller(&store, Some(&exact), "role-sales-wild").unwrap(),
+        "exact sales keys must not cover a sales:* role"
+    );
+    assert!(role_grants_subset_of_caller(&store, Some(&exact), "role-sales-exact").unwrap());
+    assert!(role_grants_subset_of_caller(&store, Some(&wild), "role-sales-wild").unwrap());
+
+    // Authoring ceiling: the exact holder authors its own keys,
+    // never the wildcard above them; the wildcard holder authors
+    // the wildcard it holds, never the global one.
+    enforce_role_authoring_grants(
+        &store,
+        "user-exact",
+        &["sales:view".to_string(), "sales:void".to_string()],
+    )
+    .expect("exact holder authors its exact keys");
+    let err = enforce_role_authoring_grants(&store, "user-exact", &["sales:*".to_string()])
+        .expect_err("exact keys must not author the domain wildcard");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == &format!("{ROLE_GRANT_REFUSAL}; missing 'sales:*'")),
+        "got {err:?}"
+    );
+    enforce_role_authoring_grants(&store, "user-wild", &["sales:*".to_string()])
+        .expect("wildcard holder authors the wildcard it holds");
+    let err = enforce_role_authoring_grants(&store, "user-wild", &["*".to_string()])
+        .expect_err("a domain wildcard is not the global wildcard");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+
+    // Assignment door, composed: handing the wildcard role out —
+    // or resetting its holder's PIN by editing that account —
+    // needs `staff:manage_roles` the exact holder lacks, while
+    // assigning within exact grants and the wildcard holder
+    // assigning its own role stay ordinary work.
+    for (target, role, what) in [
+        (None, "role-sales-wild", "exact holder assigning sales:*"),
+        (
+            Some("user-wild"),
+            "role-empty",
+            "exact holder editing the sales:* holder",
+        ),
+    ] {
+        let err = enforce_role_assignment_policy(&store, "user-exact", target, role, true)
+            .expect_err(what);
+        assert!(
+            matches!(err, StaffPolicyError::PermissionDenied(_)),
+            "{what}: got {err:?}"
+        );
+    }
+    enforce_role_assignment_policy(&store, "user-exact", None, "role-sales-exact", true)
+        .expect("exact holder assigns within its exact grants");
+    enforce_role_assignment_policy(&store, "user-wild", None, "role-sales-wild", true)
+        .expect("wildcard holder assigns the role it holds");
+}
