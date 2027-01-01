@@ -258,7 +258,15 @@ impl<'a> SalesRepository<'a> {
     /// tax and any further fixed/promotion reduction only widen)
     /// must cover at least that percentage of the subtotal -- a
     /// sale claiming half off while charging the full subtotal
-    /// stores a discount the customer never received.
+    /// stores a discount the customer never received. A line total
+    /// must likewise divide by its quantity: the producer stores
+    /// an effective (possibly overridden) unit price times `qty`,
+    /// and downstream reward pricing and refund proration recover
+    /// that unit price as `line_total / qty`, so an indivisible
+    /// total truncates the derived price and strands a minor unit
+    /// no field accounts for. Equality with `unit_price * qty` is
+    /// NOT required -- `unit_price` keeps the catalog price under
+    /// an override while the total carries the charged one.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
             kasirmu_core::CoreError::Validation { field, message } => {
@@ -317,6 +325,16 @@ impl<'a> SalesRepository<'a> {
                 return Err(SalesError::validation(
                     "qty",
                     format!("sale line quantity must be positive, got {}", line.qty),
+                ));
+            }
+            if line.line_total.minor_units % line.qty != 0 {
+                return Err(SalesError::validation(
+                    "line_total",
+                    format!(
+                        "line {} total {} does not divide by its quantity {}: \
+                         no per-unit price in minor units produces it",
+                        line.id, line.line_total.minor_units, line.qty
+                    ),
                 ));
             }
             if line.sale_id != sale.id {
