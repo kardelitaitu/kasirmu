@@ -294,7 +294,17 @@ pub fn cached_origin() -> Option<ResolvedServerOrigin> {
 }
 
 /// Pin an origin as the attested winner. The first writer wins for the process.
+///
+/// Only a compiled origin under its own tier may pin: the attested
+/// tier is populated by a successful attestation of a ladder rung,
+/// and `resolved_origin` feeds the credential path, so accepting
+/// any caller-supplied url/source pair here would let a stray
+/// first writer redirect licence and sync credentials to a host
+/// that never attested. A refused pair does not consume the slot.
 pub fn cache_origin(origin: ResolvedServerOrigin) -> bool {
+    if source_for(&origin.url) != Some(origin.source) {
+        return false;
+    }
     ATTESTED_ORIGIN.set(origin).is_ok()
 }
 
