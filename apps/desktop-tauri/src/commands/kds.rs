@@ -148,24 +148,56 @@ fn kds_status_event(
 /// carried identity is blank/garbled. The line rows peers ingest
 /// verbatim get the same normalisation, and a line naming another
 /// ticket after normalisation refuses the frame whole, as peer
-/// ingest does.
+/// ingest does. So does every other shape peer ingest refuses
+/// whole -- no lines (a failed line read reached here as an empty
+/// vec), impossible quantities, one line id or position carried
+/// twice, a negative position, a non-positive display number, or
+/// an unbelievable line stamp -- because publishing such a frame
+/// reported success here while the ticket never landed there.
+/// Believable line stamps publish in the canonical spelling peer
+/// ingest stores, like the trimmed identities above.
 fn kds_placed_event(
     order: &KdsOrder,
     stations: Vec<String>,
     mut items: Vec<kasirmu_core::KdsLineItem>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
+    if items.is_empty() || order.display_number.is_some_and(|n| n < 1) {
+        return None;
+    }
     let kds_order_id = carried_identity(&order.id)?;
     let sale_id = carried_identity(&order.sale_id)?;
     let store_id = carried_optional_identity(&order.store_id)?;
     let stations = carried_stations(stations)?;
+    let mut line_ids = HashSet::with_capacity(items.len());
+    let mut line_positions = HashSet::with_capacity(items.len());
+    let mut quantity_sum = 0i64;
     for item in &mut items {
         item.id = carried_identity(&item.id)?;
         item.kds_order_id = carried_identity(&item.kds_order_id)?;
         item.sku = carried_identity(&item.sku)?;
-        if item.kds_order_id != kds_order_id {
+        if item.kds_order_id != kds_order_id
+            || item.qty < 1
+            || item.line_position < 0
+            || !line_ids.insert(item.id.clone())
+            || !line_positions.insert(item.line_position)
+        {
             return None;
         }
+        quantity_sum = quantity_sum.checked_add(item.qty)?;
+        item.created_at = foundation::timestamp::bounded_stamp(&item.created_at).ok()?;
+        for stamp in [
+            &mut item.started_at,
+            &mut item.ready_at,
+            &mut item.served_at,
+        ] {
+            if let Some(value) = stamp.as_deref().filter(|v| !v.trim().is_empty()) {
+                *stamp = Some(foundation::timestamp::bounded_stamp(value).ok()?);
+            }
+        }
+    }
+    if quantity_sum < 1 {
+        return None;
     }
     Some(KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
         kds_order_id,
@@ -438,7 +470,7 @@ pub async fn create_kds_order_from_sale_scoped(
                 Some(event) => publish_kds_sync(&state, event).await,
                 None => tracing::warn!(
                     kds_order_id = %order.id,
-                    "kds.sync order_placed skipped: blank or garbled carried identity"
+                    "kds.sync order_placed skipped: blank or garbled carried identity or implausible ticket shape"
                 ),
             }
         }
