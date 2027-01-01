@@ -110,7 +110,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet KDS announces nothing for tickets ingest refuses whole**: placed-event plausibility now also judges the carried identities (optional store, station targets, line id/sku, line's parent ticket), so a garbled one no longer announces a board change that never landed; absent store and broadcast stations stay legitimate, and ingest still runs either way.
 
-- **Tablet discovery announces nothing for a queue snapshot ingest refuses whole**: a discovered KDS snapshot whose every ticket would be refused (garbled carried identities, a duplicated ticket or shared line id, impossible quantities) no longer announces a board change that never landed; one ticket that could land still announces, and ingest runs either way.
+- **Tablet discovery announces nothing for a queue snapshot ingest refuses whole**: a discovered KDS snapshot whose every ticket would be refused (garbled carried identities, a duplicated ticket or shared line id, impossible quantities, unbelievable header or line stamps) no longer announces a board change that never landed; one ticket that could land still announces, and ingest runs either way.
 
 - **Tablet KDS uplink frames normalise carried identities**: ready/recall and line-bump frames publish padded ticket, sale, and line ids trimmed, and publish nothing when any carried identity is blank or control-carrying, instead of emitting a frame no peer could match.
 
@@ -219,6 +219,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **Desktop refuses KDS recalls with unbelievable stamps**: a replicated recall whose `occurred_at` is unparseable, before the 2000-01-01 stamp floor, or more than 24 hours ahead of the desktop clock is refused whole with a warning instead of defeating the stale-recall guard and un-serving a finished ticket; a believable stamp is compared in canonical UTC spelling. The tablet recall arm is not yet bounded.
 
 - **Desktop KDS snapshot refuses unbelievable header stamps**: the snapshot writers keep the previous snapshot rather than publish a ticket whose `received_at` (or present progress stamp) is garbled, pre-floor, or more than 24 hours ahead; a blank optional stamp stays the legacy spelling of absent. The gate does not judge line stamps.
+
+- **Tablet discovery refuses KDS tickets with unbelievable header stamps**: a discovered ticket whose `received_at` (or present progress stamp) is unparseable, pre-floor, or more than 24 hours ahead is refused whole while the rest of the snapshot still ingests, and a snapshot refused entire for unbelievable stamps announces nothing; believable stamps land in canonical UTC spelling and a blank optional stamp lands absent.
+
+- **Tablet refuses KDS tickets with unbelievable line stamps**: placed and discovered tickets whose line `created_at`, or present progress stamp, is unparseable, pre-floor, or more than 24 hours ahead are refused whole instead of wedging the line against every later legitimate stamp in the progress merge; believable line stamps are stored in canonical UTC spelling and a blank optional stamp lands absent.
 
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
