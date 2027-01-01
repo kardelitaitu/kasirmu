@@ -21307,3 +21307,11 @@ A clean git-archive same-filter pair for `setup_lan::tests` passed 18 tests befo
 Added `unreadable_lan_psk_refuses_dial_and_logs_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. A shaped but undecryptable stored PSK now proves the setup reader refuses the dial rather than downgrading to cleartext, and records the refusal once across repeated reads.
 
 A clean git-archive same-filter pair for `setup_lan::tests` passed 19 tests before and 20 after. `setup_lan.rs` moved from 165/375 (44.00%) to 166/375 (44.27%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair114-lanpsk/before.json` and `/Volumes/External/kasirmu-tmp/pair114-lanpsk/after.json`.
+
+## Round 115 — LAN identity lock refusal (2027-01-02, mobile)
+
+Added apps/mobile-tauri/src/lan_identity_tests.rs (1 case): first_use_refuses_when_the_connection_already_holds_a_transaction begins a SQLite transaction before first-use identity creation and proves the loader fails closed with no secret, a one-time unavailable log, and the lock failure reason. This exercises the create_noise_static BEGIN IMMEDIATE refusal arm.
+
+Focused run: 1 passed. Clean same-filter pair (lan_identity::tests) had 15 -> 16 tests and closed lan_identity.rs from 50/55 (90.91%) to 51/55 (92.73%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair115-lan-identity/before.json and /Volumes/External/kasirmu-tmp/pair115-lan-identity/after.json.
+
+Open objectives: continue improving test coverage.
