@@ -1159,3 +1159,48 @@ fn get_product_refuses_noncanonical_stored_reference_ids() {
     assert_eq!(p.category_id, None);
     assert_eq!(p.default_supplier_id, None);
 }
+
+/// Control-bearing stored name: the name is printed verbatim on
+/// receipts and the POS grid, so an ESC byte in it is a printer
+/// command (ESC p kicks the cash drawer) and a newline forges an
+/// extra receipt line. Every producer door trims the name and no
+/// legitimate catalog name carries a control character, but
+/// `products.name` is unconstrained TEXT, so a restored/imported
+/// row can. Refuse by field name without echoing the value; a
+/// non-ASCII name with interior plain space stays legitimate.
+#[test]
+fn get_product_refuses_a_control_bearing_stored_name() {
+    let conn = fresh();
+    seed_product(&conn, "p-ctl-name", "CTL-NAME-1", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in ["Wid\u{1b}get", "Wid\nget", "Wid\u{7}get", "Wid\tget"] {
+        conn.execute(
+            "UPDATE products SET name = ?1 WHERE id = 'p-ctl-name'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-ctl-name")
+            .expect_err("a control-bearing stored name must refuse, not read back");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "name"),
+            "name={bad:?}: refusal must name name, got: {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains('\u{1b}'),
+            "the refusal must not echo the stored value, got: {err:?}"
+        );
+    }
+
+    conn.execute(
+        "UPDATE products SET name = ?1 WHERE id = 'p-ctl-name'",
+        rusqlite::params!["Caff\u{00E9} Latte"],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ctl-name")
+        .unwrap()
+        .expect("a non-ASCII name with interior space must still read back");
+    assert_eq!(p.name, "Caff\u{00E9} Latte");
+}

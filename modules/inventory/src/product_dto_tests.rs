@@ -1301,3 +1301,44 @@ fn product_dto_refuses_noncanonical_reference_ids() {
         .expect("absent reference ids must still map");
     assert_eq!(dto.default_supplier_id, None);
 }
+
+/// DTO twin of the repository control-bearing-name guard: the
+/// wire name is what the grid renders and the receipt prints, so
+/// an ESC/newline in it must refuse on both mapping paths rather
+/// than reach the till as a printer command or forged receipt
+/// line. A non-ASCII name with interior plain space stays
+/// legitimate.
+#[test]
+fn map_dto_refuses_a_control_bearing_product_name() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["Wid\u{1b}get", "Wid\nget", "Wid\u{7}get", "Wid\tget"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.name = bad.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a control-bearing name must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "name={bad:?}: refusal must name name, got: {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains('\u{1b}'),
+            "the refusal must not echo the stored value, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a control-bearing name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "batch name={bad:?}: refusal must name name, got: {err:?}"
+        );
+    }
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "Caff\u{00E9} Latte".to_string();
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a non-ASCII name with interior space must still map");
+    assert_eq!(dto.name, "Caff\u{00E9} Latte");
+}
