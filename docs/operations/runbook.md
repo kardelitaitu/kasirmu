@@ -1886,7 +1886,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:178-209`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
+     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:210`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
    - "candidate and destination are the same file …" — the request names the live database itself as its own candidate. It passes validation (it is a valid database), so the promotion step refuses it rather than snapshotting the live database, deleting its WAL sidecars, and renaming a copy of itself over itself. The request stays in place and is not archived as done; delete it or re-prepare against a real backup generation.
