@@ -1094,6 +1094,10 @@ fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
             .unwrap(),
         1
     );
+    let mut line_collision = journal.clone();
+    line_collision.id = "j-tenant-b".into();
+    line_collision.source_id = "s-line-tenant-b".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-b", &line_collision).is_err());
 }
 
 #[test]

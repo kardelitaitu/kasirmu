@@ -1016,6 +1016,12 @@ pub(crate) fn materialize_ledger_journal_sqlite(
     }
     conn.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
     for line in &journal.lines {
+        let line_owner: Option<String> = conn.query_row("SELECT j.tenant_id FROM ledger_lines l JOIN ledger_journals j ON j.id = l.journal_id WHERE l.id = ?1", params![line.id], |r| r.get(0)).optional()?;
+        if line_owner.is_some_and(|existing| existing != tenant_id) {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "ledger line ID belongs to another tenant".into(),
+            ));
+        }
         conn.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line.id, journal.id, line.account_id, line.direction, line.amount_minor, currency])?;
     }
     Ok(())
@@ -1391,6 +1397,16 @@ pub(crate) async fn materialize_ledger_journal_pg(
     }
     tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES ($1,$2,$3,$4,$5,$6)", &[&journal.id, &tenant_id, &journal.source_type, &journal.source_id, &journal.description, &currency]).await?;
     for line in &journal.lines {
+        let line_owner = tx.query_opt("SELECT j.tenant_id FROM ledger_lines l JOIN ledger_journals j ON j.id = l.journal_id WHERE l.id = $1", &[&line.id]).await?;
+        if line_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
+            return tx
+                .execute(
+                    "SELECT CAST($1 AS integer)",
+                    &[&"ledger line ID belongs to another tenant"],
+                )
+                .await
+                .map(|_| ());
+        }
         tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES ($1,$2,$3,$4,$5,$6)", &[&line.id, &journal.id, &line.account_id, &line.direction, &line.amount_minor, &currency]).await?;
     }
     Ok(())
