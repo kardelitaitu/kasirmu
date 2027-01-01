@@ -113,7 +113,7 @@ fn get_product_reads_image_hash_from_its_own_column_not_the_popularity_score() {
     let conn = fresh();
     conn.execute(
         "INSERT INTO products (id, sku, name, price_minor, currency, product_type, version, is_active, created_at, updated_at, popularity_score, image_hash)
-         VALUES ('p-img', 'IMG-SKU', 'Imaged', 100, 'USD', 'retail', 1, 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 42.5, 'deadbeef')
+         VALUES ('p-img', 'IMG-SKU', 'Imaged', 100, 'USD', 'retail', 1, 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 42.5, 'deadbeefdeadbeef')
          ",
         [],
     )
@@ -122,7 +122,7 @@ fn get_product_reads_image_hash_from_its_own_column_not_the_popularity_score() {
     let p = repo.get_product("p-img").unwrap().unwrap();
     assert_eq!(
         p.image_hash.as_deref(),
-        Some("deadbeef"),
+        Some("deadbeefdeadbeef"),
         "image_hash must come from the image_hash column, not from popularity_score"
     );
 }
@@ -512,7 +512,7 @@ fn get_product_maps_every_column_to_its_own_field() {
          VALUES ('p-full', 'FULL-1', 'Full Row', 1500, 'IDR', 'cat-9', '1234567890128',
              '2025-01-02T03:04:05.000Z', '2025-02-03T04:05:06.000Z', '2025-03-04T05:06:07.000Z',
              1, 'restaurant', 7, 750, 'BrandX', 'A-01', 'Some notes', 'pcs', 1, 'sup-9',
-             42.5, 'deadbeef')",
+             42.5, 'deadbeefdeadbeef')",
     )
     .unwrap();
     let repo = InventoryRepository::new(&conn);
@@ -540,7 +540,7 @@ fn get_product_maps_every_column_to_its_own_field() {
     assert_eq!(p.unit.as_deref(), Some("pcs"));
     assert!(p.is_active);
     assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
-    assert_eq!(p.image_hash.as_deref(), Some("deadbeef"));
+    assert_eq!(p.image_hash.as_deref(), Some("deadbeefdeadbeef"));
 }
 
 /// Stored `track_serial` outside {0, 1} (the 20261229 CHECK refuses
@@ -1016,4 +1016,70 @@ fn get_product_refuses_an_overlong_stored_sku() {
         .unwrap()
         .expect("a 50-char SKU must still read back");
     assert_eq!(p.sku.as_str().chars().count(), 50);
+}
+
+/// Stored `image_hash` outside the Hash16 grammar must refuse at
+/// this door too: the DTO door already refuses slot hashes
+/// outside the 16-lowercase-hex grammar because consumers
+/// interpolate the hash into `{hash}.webp` filesystem paths and
+/// image URLs, and the only writer parses every hash through
+/// `Hash16` before mirroring it into `products.image_hash`.
+/// This repository door forwarded the raw column, so a
+/// restored/imported row carrying a traversal-shaped,
+/// uppercase, truncated, or blank hash handed the caller a
+/// product whose image path escapes the image cache. Refuse by
+/// field name without echoing the stored value; a valid hash
+/// and an absent (NULL) hash stay legitimate.
+#[test]
+fn get_product_refuses_a_stored_image_hash_outside_the_hash16_grammar() {
+    let conn = fresh();
+    seed_product(&conn, "p-hash", "SKU-HASH", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in [
+        "../../secret",
+        "0123456789ABCDEF",
+        "deadbeef",
+        "0123456789abcdef0",
+        "",
+    ] {
+        conn.execute(
+            "UPDATE products SET image_hash = ?1 WHERE id = 'p-hash'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-hash")
+            .expect_err("a stored image_hash outside the Hash16 grammar must refuse");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "image_hash"),
+            "the refusal must be a typed Validation naming image_hash, got: {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains("secret"),
+            "the refusal must not echo the stored hash, got: {err:?}"
+        );
+    }
+
+    conn.execute(
+        "UPDATE products SET image_hash = '0123456789abcdef' WHERE id = 'p-hash'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-hash")
+        .unwrap()
+        .expect("a valid Hash16 image_hash must still read back");
+    assert_eq!(p.image_hash.as_deref(), Some("0123456789abcdef"));
+
+    conn.execute(
+        "UPDATE products SET image_hash = NULL WHERE id = 'p-hash'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-hash")
+        .unwrap()
+        .expect("an absent image_hash must still read back");
+    assert_eq!(p.image_hash, None);
 }
