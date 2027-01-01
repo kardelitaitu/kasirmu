@@ -1840,6 +1840,93 @@ fn a_refused_migration_names_both_paths() {
 }
 
 #[test]
+fn prepare_db_path_refuses_a_data_path_that_is_a_file() {
+    // A regular file where the data directory belongs can never hold
+    // kasir.db. Answering Ok here defers the failure to the database
+    // open (and harden_dir chmods the stray file on the way past);
+    // the preparation seam must refuse it by name instead.
+    let base = prepare_scratch("file-dir");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::write(&dir, b"not a directory").expect("plant a file as the data dir");
+
+    let error = prepare_db_path(&dir).expect_err("a file is not a data directory");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("mu.kasir.app"),
+        "the refusal must name the path: {message}"
+    );
+    assert_eq!(
+        std::fs::read(&dir).expect("the stray file survives"),
+        b"not a directory",
+        "refusing must not modify the file that blocked the directory"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_legacy_database_is_refused_before_any_copy() {
+    // migrate_legacy_db copies THROUGH a symlink and only then discovers
+    // secure_delete_file refuses the link: boot fails even though the
+    // canonical copy already landed, and the plaintext target survives
+    // outside the hardened directory. Refuse the link up front, before
+    // anything is copied, so the operator reconciles one clear error
+    // instead of a half-migrated install that boots on the second try.
+    let base = prepare_scratch("legacy-symlink");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    let elsewhere = base.path().join("elsewhere.db");
+    std::fs::write(&elsewhere, b"planted contents").expect("write link target");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    std::os::unix::fs::symlink(&elsewhere, legacy_dir.join("oz-pos.db"))
+        .expect("plant the legacy symlink");
+
+    let error = prepare_db_path(&dir).expect_err("a symlinked legacy db is refused");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("oz-pos.db"),
+        "the refusal must name the legacy path: {message}"
+    );
+    assert!(
+        !dir.join("kasir.db").exists(),
+        "refusing must not leave a copied canonical database behind"
+    );
+    assert_eq!(
+        std::fs::read(&elsewhere).expect("the link target survives"),
+        b"planted contents"
+    );
+}
+
+#[test]
+fn an_existing_canonical_database_wins_and_the_legacy_copy_is_kept() {
+    // Both files present is the recovery shape: the canonical database
+    // is the live one and the legacy file may be the only copy of a
+    // different install. Preparation must touch neither.
+    let base = prepare_scratch("both-present");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    std::fs::write(dir.join("kasir.db"), b"live contents").expect("write canonical db");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy contents").expect("write legacy db");
+
+    let resolved = prepare_db_path(&dir).expect("prepare with both databases present");
+
+    assert_eq!(resolved, dir.join("kasir.db"));
+    assert_eq!(
+        std::fs::read(&resolved).expect("canonical db survives"),
+        b"live contents",
+        "the live database must never be overwritten by the legacy copy"
+    );
+    assert_eq!(
+        std::fs::read(&legacy).expect("legacy db survives"),
+        b"legacy contents",
+        "the legacy copy is kept, not secure-deleted, when canonical exists"
+    );
+}
+
+#[test]
 fn runtime_settings_debug_never_prints_redis_credentials() {
     let runtime = RuntimeSettings {
         redis_url: "redis://user:do-not-print@cache.example:6379/0".into(),

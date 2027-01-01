@@ -1227,9 +1227,40 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
 /// repaired by the same pass. A failed migration is reported with both paths --
 /// an operator needs to know which file was refused and where it was going.
 pub(crate) fn prepare_db_path(dir: &Path) -> Result<PathBuf, AppError> {
+    // A non-directory where the data directory belongs (a stray file, a
+    // broken symlink) can never hold kasir.db. Refuse it here, by name:
+    // answering Ok would defer the failure to the database open, after
+    // harden_dir had already chmodded the stray file. A symlink TO a
+    // directory is fine -- metadata follows it -- and a missing
+    // directory is fine: the open creates it.
+    if std::fs::symlink_metadata(dir).is_ok()
+        && !std::fs::metadata(dir).is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(AppError::Internal(format!(
+            "app data path {dir:?} exists and is not a directory; \
+             refusing to place the database under it"
+        )));
+    }
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.app").join("oz-pos.db");
         let new_db = dir.join("kasir.db");
+        // A legacy path that is not a regular file must be refused
+        // BEFORE the copy, not discovered after it: migrate_legacy_db
+        // copies through a symlink and only then finds secure-delete
+        // refusing the link, so boot failed with the canonical copy
+        // already landed (and a FIFO would block the copy outright).
+        // Only when the canonical database is absent -- when it exists
+        // the legacy file is untouched whatever it is.
+        if !new_db.exists()
+            && let Ok(meta) = std::fs::symlink_metadata(&old_db)
+            && !meta.is_file()
+        {
+            return Err(AppError::Internal(format!(
+                "migrating db from {old_db:?} to {new_db:?}: legacy database \
+                 is not a regular file; refusing to copy through a link or \
+                 special file"
+            )));
+        }
         platform_core::file_hardening::migrate_legacy_db(&old_db, &new_db).map_err(|e| {
             AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
         })?;
