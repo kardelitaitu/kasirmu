@@ -360,27 +360,27 @@ class QrisNotificationBusTest {
         val unsub = QrisNotificationBus.subscribe { deliveries++ }
         try {
             QrisNotificationBus.post(
-                event(raw, timestamp = now, senderName = "BUDI SANTOSO")
+                event(raw, timestamp = now, senderName = SENDER_NAME)
             )
             QrisNotificationBus.post(
                 event(
                     raw.replace("masuk", "ma\u200Esuk"),
                     timestamp = now,
-                    senderName = "BUDI SANTOSO"
+                    senderName = SENDER_NAME
                 )
             )
             QrisNotificationBus.post(
                 event(
                     raw.replace("dari FMTFULL", "dari\u200FFMTFULL"),
                     timestamp = now,
-                    senderName = "BUDI SANTOSO"
+                    senderName = SENDER_NAME
                 )
             )
             QrisNotificationBus.post(
                 event(
                     raw.replace("Rp", "Rp\u061C"),
                     timestamp = now,
-                    senderName = "BUDI SANTOSO"
+                    senderName = SENDER_NAME
                 )
             )
             QrisNotificationBus.post(
