@@ -1836,4 +1836,64 @@ class QrisNotificationParserTest {
             "QRIS masuk (Rp 50.000) dari BUDI pukul 13:00"))
     }
 
+    @Test
+    fun subjectlessCompletedOutgoingFormsNeverParseAsPayment() {
+        // The subject pattern anchors anda/kamu (or you) before the
+        // payer verb, but e-wallet and bank titles routinely drop
+        // the subject: "Berhasil membayar Rp 50.000 via QRIS",
+        // "Pembayaran QRIS berhasil dilakukan sebesar Rp 50.000"
+        // and "Successfully paid ..." name no destination for the
+        // direction pattern either, so money the owner just paid
+        // out matched only the qris/berhasil payment keywords and
+        // read as money arriving -- auto-confirming a pending
+        // sale of that amount. "Sukses" as the auxiliary
+        // ("Anda sukses membayar ...") evaded the subject pattern
+        // the same way. Refusing is fail-safe: a settled text in
+        // one of these shapes falls back to manual confirmation,
+        // while the received forms below still parse.
+        for ((pkg, text) in listOf(
+            "id.dana" to "Berhasil membayar Rp 50.000 via QRIS",
+            "id.dana" to
+                "Berhasil melakukan pembayaran QRIS sebesar Rp 50.000",
+            "ovo.id" to
+                "Berhasil mengirim Rp 50.000, transaksi berhasil",
+            "id.dana" to "Berhasil transfer Rp 50.000",
+            "com.bca" to
+                "Sukses membayar Rp 50.000 via QRIS, pembayaran berhasil",
+            "com.bca" to
+                "Anda sukses membayar Rp 50.000, transaksi berhasil",
+            "id.dana" to
+                "Pembayaran QRIS berhasil dilakukan sebesar Rp 50.000",
+            "com.bca" to
+                "Pembayaran telah dilakukan sebesar Rp 50.000, " +
+                "transaksi berhasil",
+            "id.dana" to
+                "Successfully paid Rp 50.000 via QRIS, payment received",
+            "id.dana" to
+                "Payment successfully made: Rp 50.000 via QRIS"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "Dana berhasil masuk Rp 50.000 dari BUDI",
+            "Transfer masuk Rp 50.000 dari BUDI, transaksi berhasil",
+            "Transaksi QRIS sebesar Rp 50.000 berhasil"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, settled!!.amountMinor)
+        }
+    }
+
 }

@@ -479,6 +479,43 @@ object QrisNotificationParser {
             """|\b(?:pembayaran|transfer|pengiriman)mu\b"""
     )
 
+    // Completed outgoing payment with the subject dropped, the
+    // title style e-wallet and bank apps use for the owner's own
+    // spending: "Berhasil membayar Rp 50.000 via QRIS", "Berhasil
+    // melakukan pembayaran QRIS sebesar ...", "Pembayaran QRIS
+    // berhasil dilakukan sebesar ..." and "Successfully paid ..."
+    // carry no anda/kamu/you subject for OUTGOING_SUBJECT_REGEX
+    // and name no ke/to destination for
+    // OUTGOING_DIRECTION_REGEX, so they matched only the
+    // qris/berhasil payment keywords and read as money arriving
+    // -- auto-confirming a pending sale against money that just
+    // left. "Sukses" as the auxiliary ("Anda sukses membayar
+    // ...") evaded the subject pattern the same way, its
+    // auxiliary chain spelling telah/sudah/baru/berhasil only.
+    // The received forms do not match: "berhasil diterima",
+    // "berhasil masuk" and a trailing "transaksi berhasil" carry
+    // no payer verb after the auxiliary, and "berhasil transfer
+    // masuk" is exempted like the subject pattern's transfer.
+    // A settled text in one of these shapes (a sender-subject
+    // "BUDI berhasil membayar ..., dana masuk") refuses and
+    // falls back to manual confirmation, never the reverse.
+    // Porting this pattern to the Rust twin is owed, as with
+    // the direction window and auxiliary bound above; never
+    // relax this side to match a weaker twin.
+    private val OUTGOING_COMPLETED_REGEX = Regex(
+        """\b(?:berhasil|sukses)\s+""" +
+            """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
+            """membayar(?:kan)?|bayar|mengirim(?:kan)?|""" +
+            """kirim(?:kan)?|mentransfer|""" +
+            """transfer(?!\s+masuk))\b""" +
+            """|\b(?:pembayaran|transfer|pengiriman)(?:\s+qris)?\s+""" +
+            """(?:berhasil\s+|telah\s+|sudah\s+)?dilakukan\b""" +
+            """|\bsuccessfully\s+(?:paid|sent|transferred|""" +
+            """completed\s+(?:a\s+)?(?:payment|transfer))\b""" +
+            """|\b(?:payment|transfer)\s+successfully\s+""" +
+            """(?:made|completed)\b"""
+    )
+
     /**
      * Returns null if the package is not an exact known bank/e-wallet
      * package (payment keywords alone are never sufficient: any app can
@@ -520,6 +557,9 @@ object QrisNotificationParser {
             return null
         }
         if (refusalTexts.any { OUTGOING_SUBJECT_REGEX.containsMatchIn(it) }) {
+            return null
+        }
+        if (refusalTexts.any { OUTGOING_COMPLETED_REGEX.containsMatchIn(it) }) {
             return null
         }
 
