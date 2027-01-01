@@ -230,6 +230,20 @@ describe('readHeldCartPriceSettings', () => {
     expect(readHeldCartPriceSettings(cart({ includedTaxMinor: 18000 })).includedTaxMinor).toBe(18000);
   });
 
+  it('reads a tax stamp that is not a whole minor-unit amount as no stamp', () => {
+    // Writers stamp only a positive integer (`includedTaxMinor > 0` at every
+    // park site), so a negative or fractional stamp is a malformed or
+    // other-writer record, not a tax that was charged. Passing it through
+    // breaks both readers: the merge sums it into the combined tab's stamp
+    // (a fractional minor unit no total can reconcile to), and the printed
+    // bill adds it to the derived total while omitting the tax row for a
+    // non-positive stamp, so the printed rows no longer sum to the total.
+    // Reading it as absent matches the wrong-type rule below: never invent
+    // or rescale money from a record shape no writer produces.
+    expect(readHeldCartPriceSettings(cart({ includedTaxMinor: -18000 })).includedTaxMinor).toBe(0);
+    expect(readHeldCartPriceSettings(cart({ includedTaxMinor: 18000.5 })).includedTaxMinor).toBe(0);
+  });
+
   it('ignores a value of the wrong type instead of coercing it', () => {
     // A string '10' is not a percent this code can use; coercing it would make a
     // malformed record look like a 10 % discount and silently change a bill.

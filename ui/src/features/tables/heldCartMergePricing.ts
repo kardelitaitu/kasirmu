@@ -58,12 +58,21 @@ export function readHeldCartPriceSettings(cartData: string): HeldCartPriceSettin
     const v = parsed[key];
     return typeof v === 'number' && Number.isFinite(v) ? v : 0;
   };
+  // The tax stamp is an amount in minor units, not a rate: every writer
+  // stamps only a positive integer, so a negative or fractional value is a
+  // malformed/other-writer record. Read it as no stamp rather than passing
+  // it to the merge sum (fractional minor units) or the printed bill
+  // (added to the derived total, omitted as a row) -- and never round it,
+  // which would invent money no writer charged. Rates above stay as
+  // stored: the resume setters clamp/round them, mergePriceConflict
+  // compares them as charged.
+  const taxStamp = num('includedTaxMinor');
   return {
     discountPercent: num('discountPercent'),
     tipPercent: num('tipPercent'),
     serviceChargeEnabled: parsed['serviceChargeEnabled'] === true,
     serviceChargePercent: num('serviceChargePercent'),
-    includedTaxMinor: num('includedTaxMinor'),
+    includedTaxMinor: Number.isInteger(taxStamp) && taxStamp > 0 ? taxStamp : 0,
   };
 }
 
