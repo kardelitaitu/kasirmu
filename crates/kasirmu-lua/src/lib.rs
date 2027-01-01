@@ -1286,10 +1286,18 @@ impl LuaRuntime {
     pub fn load_str(&self, code: &str) -> Result<(), LuaError> {
         let _guard = self.load_guard();
         let globals = self.lua.globals();
-        let sandbox_code = wrap_sandbox(code);
+        // The code loads as the chunk itself, never wrapped in a
+        // Lua-level `pcall(function() ... end)` that re-raises via
+        // a bare `error(err)` lookup: that lookup resolves in the
+        // plugin's own environment after its code ran, so
+        // `error = function() end` turned the re-raise into a
+        // no-op -- the failed load reported success and its
+        // partial definitions stayed live, defeating the rollback
+        // below. Loading directly also keeps error line numbers
+        // pointing at the plugin's own lines.
         run_atomic(&globals, || {
             self.lua
-                .load(&sandbox_code)
+                .load(code)
                 .set_name(PLUGIN_CHUNK_NAME)
                 .exec()
                 .map_err(script_error)
@@ -1328,16 +1336,40 @@ impl LuaRuntime {
     /// [`load_str`]: LuaRuntime::load_str
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
         let _guard = self.load_guard();
-        env.set("_G", env.clone()).map_err(script_error)?;
-        if let Some(env_mt) = env.metatable() {
+        // The env contract is a metatable chaining `__index` to
+        // the sandboxed globals. A bare env cannot resolve any
+        // library or global, so refuse fail-closed here rather
+        // than letting a hook that happens to touch no global
+        // load live and fail only when first called. (This
+        // refusal used to fall out of the load wrapper's own
+        // `pcall` lookup failing in a bare env; the wrapper is
+        // gone, so the check is explicit.)
+        let Some(env_mt) = env.metatable() else {
+            return Err(LuaError::Script(
+                "plugin environment has no metatable chaining __index to the sandboxed globals"
+                    .to_string(),
+            ));
+        };
+        if matches!(
             env_mt
-                .set("__metatable", "protected")
-                .map_err(script_error)?;
+                .raw_get::<mlua::Value>("__index")
+                .map_err(script_error)?,
+            mlua::Value::Nil
+        ) {
+            return Err(LuaError::Script(
+                "plugin environment metatable does not chain __index to the sandboxed globals"
+                    .to_string(),
+            ));
         }
-        let sandbox_code = wrap_sandbox(code);
+        env.set("_G", env.clone()).map_err(script_error)?;
+        env_mt
+            .set("__metatable", "protected")
+            .map_err(script_error)?;
+        // Direct chunk load, as in `load_str`: a Lua-level
+        // wrapper's re-raise lookup would resolve in this env.
         run_atomic(env, || {
             self.lua
-                .load(&sandbox_code)
+                .load(code)
                 .set_name(PLUGIN_CHUNK_NAME)
                 .set_environment(env.clone())
                 .exec()
@@ -1943,20 +1975,6 @@ fn run_atomic<F: FnOnce() -> Result<(), LuaError>>(
             Err(e)
         }
     }
-}
-
-/// Wrap user code inside a sandboxed chunk.
-fn wrap_sandbox(code: &str) -> String {
-    format!(
-        r#"
-local ok, err = pcall(function()
-{code}
-end)
-if not ok then
-    error(err)
-end
-"#,
-    )
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
