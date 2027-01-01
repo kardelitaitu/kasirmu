@@ -2192,3 +2192,75 @@ fn stop_all_after_a_partial_load_stops_only_the_loaded_modules() {
         "a module load never reached is not stopped"
     );
 }
+
+/// A restart whose reload succeeds but whose `on_start` fails has still
+/// completed the load half of the cycle: the module is Loaded, not
+/// Stopped. Leaving it Stopped makes the retry re-run `on_load`,
+/// double-registering the handlers the first reload registered —
+/// the same corruption `load_all` idempotency guards against, and
+/// unlike `start_all`, whose failed start leaves the module Loaded.
+#[test]
+fn failed_restart_start_leaves_module_loaded_so_retry_does_not_reload() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug)]
+    struct FlakyStartModule {
+        loads: Arc<AtomicI32>,
+        fail_start: Arc<AtomicBool>,
+    }
+    impl Module for FlakyStartModule {
+        fn id(&self) -> &'static str {
+            "flaky"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_start(&mut self) -> ModuleResult {
+            if self.fail_start.load(Ordering::SeqCst) {
+                return Err(anyhow::anyhow!("start failed"));
+            }
+            Ok(())
+        }
+    }
+
+    let loads = Arc::new(AtomicI32::new(0));
+    let fail_start = Arc::new(AtomicBool::new(false));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(FlakyStartModule {
+            loads: Arc::clone(&loads),
+            fail_start: Arc::clone(&fail_start),
+        }))
+        .unwrap();
+    kernel.start_all().unwrap();
+    kernel.stop_module("flaky").unwrap();
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    fail_start.store(true, Ordering::SeqCst);
+    match kernel.start_module("flaky").unwrap_err() {
+        KernelError::LifecycleError {
+            module, operation, ..
+        } => {
+            assert_eq!(module, "flaky");
+            assert_eq!(operation, "start");
+        }
+        other => panic!("expected LifecycleError, got {other:?}"),
+    }
+    assert_eq!(
+        kernel.module_status("flaky"),
+        Some(ModuleStatus::Loaded),
+        "the restart reload completed, so the module is Loaded"
+    );
+    assert_eq!(loads.load(Ordering::SeqCst), 2, "restart reloaded once");
+
+    fail_start.store(false, Ordering::SeqCst);
+    kernel.start_module("flaky").unwrap();
+    assert_eq!(kernel.module_status("flaky"), Some(ModuleStatus::Started));
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        2,
+        "retrying the failed start must not re-run on_load"
+    );
+}

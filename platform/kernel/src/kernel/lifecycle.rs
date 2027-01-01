@@ -811,6 +811,13 @@ impl Kernel {
             })?;
             let ctx = KernelContext::new(id, &self.capabilities);
             module.on_context(&ctx);
+            // The reload half of the restart has completed, so the
+            // module is Loaded before on_start runs — exactly where
+            // load_all leaves it. If on_start then fails, the status
+            // must stay Loaded: leaving it Stopped would make a
+            // retry re-run on_load and double-register the handlers
+            // this reload just registered.
+            self.statuses.insert(id, ModuleStatus::Loaded);
         }
 
         debug!(module = id, "starting single module");
