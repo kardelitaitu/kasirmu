@@ -413,9 +413,23 @@ pub fn shortfall_line_unit_price(
 /// # Errors
 ///
 /// Returns [`PosHelperError::Core`] when a catalog read fails, and
-/// [`PosHelperError::Invalid`] when the stored price is over the
-/// money ceiling.
+/// [`PosHelperError::Invalid`] when the SKU is blank or
+/// control-bearing or the stored price is over the money ceiling.
 pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, PosHelperError> {
+    // Resolve the identity the cart line will carry, not the raw
+    // wire spelling: the shortfall reconstruction passes the
+    // caller's SKU string here to decide the override privilege,
+    // then builds the line through `Sku::new`, which trims. Looking
+    // the padded spelling up verbatim missed the catalog, read as
+    // free-text exempt from that privilege, and still sold the
+    // catalog item under its canonical SKU at the caller's price.
+    // A blank or control-bearing SKU names no line (`Sku::new`
+    // panics on it), so it refuses here instead of reading as
+    // free-text.
+    let sku = Sku::try_new(sku).ok_or_else(|| {
+        PosHelperError::Invalid("sku must not be empty or contain control characters".into())
+    })?;
+    let sku = sku.as_str();
     let price = if let Some(variant) = store.get_product_variant(sku)? {
         if let Some(price) = variant.price {
             Some(price)
