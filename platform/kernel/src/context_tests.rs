@@ -49,7 +49,7 @@ fn context_on_an_unregistered_module_has_nothing() {
     let reg = registry();
     let ctx = KernelContext::new("ghost", &reg);
     assert!(!ctx.has("read:sales"));
-    assert!(ctx.granted().is_empty());
+    assert_eq!(ctx.granted(), [] as [std::string::String; 0]);
 }
 
 #[test]

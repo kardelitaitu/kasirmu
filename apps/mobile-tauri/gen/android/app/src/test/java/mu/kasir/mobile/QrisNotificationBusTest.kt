@@ -16,6 +16,8 @@ import org.junit.Test
  * of one event are derived from the same base string so the marker
  * (and therefore the identity) is shared exactly where intended.
  */
+private const val SENDER_NAME = "BUDI SANTOSO"
+
 class QrisNotificationBusTest {
 
     private fun event(
@@ -91,7 +93,7 @@ class QrisNotificationBusTest {
         val unsub = QrisNotificationBus.subscribe { deliveries++ }
         try {
             QrisNotificationBus.post(
-                event(raw, timestamp = now, senderName = "BUDI SANTOSO"))
+                event(raw, timestamp = now, senderName = SENDER_NAME))
             QrisNotificationBus.post(
                 event(
                     raw.replace(" ", "\u0085"),
@@ -304,13 +306,13 @@ class QrisNotificationBusTest {
         val unsub = QrisNotificationBus.subscribe { deliveries++ }
         try {
             QrisNotificationBus.post(
-                event(raw, timestamp = now, senderName = "BUDI SANTOSO")
+                event(raw, timestamp = now, senderName = SENDER_NAME)
             )
             QrisNotificationBus.post(
                 event(
                     raw.replace("masuk", "ma\u200Bsuk"),
                     timestamp = now,
-                    senderName = "BUDI SANTOSO"
+                    senderName = SENDER_NAME
                 )
             )
             QrisNotificationBus.post(

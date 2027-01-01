@@ -11,37 +11,15 @@
 //! idempotent-retry check, so a retried journal stays idempotent while a new
 //! posting into a closed window is refused.
 
-use chrono::NaiveDate;
+use foundation::ledger_periods::normalize_period_range;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ledger_store::LedgerStoreError;
 
-/// One accounting period window for a tenant and currency.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LedgerPeriod {
-    /// Stable identifier derived from tenant, currency, and start date.
-    pub id: String,
-    /// Owning tenant.
-    pub tenant_id: String,
-    /// Period currency.
-    pub currency: String,
-    /// First day included, `YYYY-MM-DD`.
-    pub starts_on: String,
-    /// Last day included, `YYYY-MM-DD`.
-    pub ends_on: String,
-    /// UTC instant the period was closed, if it is closed.
-    pub closed_at: Option<String>,
-    /// Operator who closed it, when recorded.
-    pub closed_by: Option<String>,
-}
-
-fn period_id(tenant_id: &str, currency: &str, starts_on: &str) -> String {
-    format!("period:{tenant_id}:{currency}:{starts_on}")
-}
-
-fn parse_day(value: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok()
-}
+/// One accounting period window — pure type in `foundation` since
+/// 2027-01-01 (core-ceiling extraction); re-exported so
+/// `kasirmu_core::ledger_periods::LedgerPeriod` is unchanged.
+pub use foundation::ledger_periods::LedgerPeriod;
 
 /// Close (or re-close) a period window for one tenant and currency.
 ///
@@ -55,21 +33,13 @@ pub fn close_period(
     ends_on: &str,
     closed_by: Option<&str>,
 ) -> Result<LedgerPeriod, LedgerStoreError> {
-    let (Some(start), Some(end)) = (parse_day(starts_on), parse_day(ends_on)) else {
+    let Some(range) = normalize_period_range(tenant_id, currency, starts_on, ends_on) else {
         return Err(LedgerStoreError::InvalidPeriodRange {
             starts_on: starts_on.to_string(),
             ends_on: ends_on.to_string(),
         });
     };
-    if start > end {
-        return Err(LedgerStoreError::InvalidPeriodRange {
-            starts_on: starts_on.to_string(),
-            ends_on: ends_on.to_string(),
-        });
-    }
-    let start_text = start.format("%Y-%m-%d").to_string();
-    let end_text = end.format("%Y-%m-%d").to_string();
-    let id = period_id(tenant_id, currency, &start_text);
+    let (id, start_text, end_text) = (range.id, range.starts_on, range.ends_on);
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO ledger_periods (id, tenant_id, currency, starts_on, ends_on, closed_at, closed_by)

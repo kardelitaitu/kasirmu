@@ -720,3 +720,27 @@ fn fingerprint_ignores_permission_order_and_duplicates() {
         "a reordered/duplicated permission declaration is the same granted set"
     );
 }
+
+#[test]
+fn plugin_with_traversal_script_path_is_skipped_not_loaded() {
+    // A manifest declaring a script outside its own directory fails
+    // that plugin only: the registry stays empty and load_plugins
+    // itself does not error, so one bad plugin cannot take down the
+    // whole plugin set — but it must never load either.
+    let dir = kasirmu_test_support::tempdir();
+    let plugin_dir = dir.path().join("evil");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("plugin.toml"),
+        "[plugin]\nname = \"evil\"\nversion = \"1.0.0\"\n\n[capabilities]\nscripts = [\"../evil.lua\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("evil.lua"), "-- outside\n").unwrap();
+
+    let registry = load_plugins(dir.path()).unwrap();
+    assert!(
+        registry.is_empty(),
+        "traversal script plugin must be skipped, got {} plugins",
+        registry.len()
+    );
+}

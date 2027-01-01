@@ -341,3 +341,19 @@ fn invisible_only_identity_is_blank_but_visible_plus_format_is_not() {
         assert!(!is_blank_identity(real), "{real:?} must not be blank");
     }
 }
+
+#[test]
+fn blank_verbatim_reads_absent_and_padded_round_trips() {
+    // A blank stored secret is no secret; a padded real secret is
+    // exact material and must not be re-spelled by trimming.
+    assert_eq!(present_verbatim(None), None);
+    assert_eq!(present_verbatim(Some(String::new())), None);
+    assert_eq!(present_verbatim(Some(" \t\n".to_string())), None);
+    assert_eq!(
+        present_verbatim(Some(" s3cret ".to_string())),
+        Some(" s3cret ".to_string())
+    );
+    assert_eq!(present_verbatim_ref(None), None);
+    assert_eq!(present_verbatim_ref(Some("   ")), None);
+    assert_eq!(present_verbatim_ref(Some(" s3cret ")), Some(" s3cret "));
+}

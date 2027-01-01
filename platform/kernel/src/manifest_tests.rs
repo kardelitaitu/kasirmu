@@ -27,7 +27,7 @@ fn parse_valid_manifest() {
     assert_eq!(manifest.dependencies, vec!["inventory"]);
     assert_eq!(manifest.permissions, vec!["sales:void"]);
     assert_eq!(manifest.description, "Core sales module");
-    assert!(manifest.database_namespace.is_empty());
+    assert_eq!(manifest.database_namespace, "");
 }
 
 #[test]
@@ -40,11 +40,11 @@ fn parse_minimal_manifest() {
 
     let manifest = ModuleManifest::from_json(json).unwrap();
     assert_eq!(manifest.id, "inventory");
-    assert!(manifest.author.is_empty());
-    assert!(manifest.database_namespace.is_empty());
-    assert!(manifest.dependencies.is_empty());
-    assert!(manifest.permissions.is_empty());
-    assert!(manifest.description.is_empty());
+    assert_eq!(manifest.author, "");
+    assert_eq!(manifest.database_namespace, "");
+    assert_eq!(manifest.dependencies, [] as [std::string::String; 0]);
+    assert_eq!(manifest.permissions, [] as [std::string::String; 0]);
+    assert_eq!(manifest.description, "");
 }
 
 #[test]
@@ -181,10 +181,10 @@ fn validate_version_too_many_parts() {
 fn serde_roundtrip_with_defaults() {
     let json = r#"{"id":"x","name":"X","version":"1.0.0"}"#;
     let manifest = ModuleManifest::from_json(json).unwrap();
-    assert!(manifest.author.is_empty());
-    assert!(manifest.database_namespace.is_empty());
-    assert!(manifest.dependencies.is_empty());
-    assert!(manifest.permissions.is_empty());
+    assert_eq!(manifest.author, "");
+    assert_eq!(manifest.database_namespace, "");
+    assert_eq!(manifest.dependencies, [] as [std::string::String; 0]);
+    assert_eq!(manifest.permissions, [] as [std::string::String; 0]);
 }
 
 #[test]

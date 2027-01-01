@@ -335,10 +335,10 @@ fn get_product_refuses_unreadable_stored_values_instead_of_defaulting() {
     // the BLOB supplier id at write time, which is not the read
     // path under test.
     // CHECK constraints are part of the same story: `track_serial`
-    // carries `CHECK (track_serial IN (0, 1))`, so a forged text value
-    // would be refused at WRITE time unless the constraint is bypassed
-    // for the duration of the forgery. FK and CHECK both off, then the
-    // read path is what is under test.
+    // carries the Boolean B `CHECK (track_serial IN (0, 1))`, so a
+    // forged text value would be refused at WRITE time unless the
+    // constraint is bypassed for the duration of the forgery. FK
+    // and CHECK both off, then the read path is what is under test.
     conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
         .unwrap();
     let repo = InventoryRepository::new(&conn);
@@ -694,16 +694,16 @@ fn get_product_refuses_a_non_positive_stored_version() {
 }
 
 /// A stored negative `price_minor` must refuse, not read back as a
-/// negative shelf price. The column carries `CHECK (price_minor
-/// >= 0)`, but so do the boolean flags this mapper already guards
-/// (`track_serial` / `is_active` `IN (0, 1)`), and a restored or
-/// imported database whose `products` table was rebuilt without
-/// the CHECK can still carry the row. Every twin already refuses
-/// this shape: the DTO mapper in this crate refuses a negative
-/// price by field name, and this mapper refuses a negative
-/// `cost_minor` the same way. Forwarding it hands the caller a
-/// sellable product priced below zero. Zero (free item) stays
-/// legitimate.
+/// negative shelf price. The column carries
+/// `CHECK (price_minor >= 0)`, but so do the boolean flags this
+/// mapper already guards (`track_serial` / `is_active`
+/// `IN (0, 1)`), and a restored or imported database whose
+/// `products` table was rebuilt without the CHECK can still
+/// carry the row. Every twin already refuses this shape: the
+/// DTO mapper in this crate refuses a negative price by field
+/// name, and this mapper refuses a negative `cost_minor` the
+/// same way. Forwarding it hands the caller a sellable product
+/// priced below zero. Zero (free item) stays legitimate.
 #[test]
 fn get_product_refuses_a_negative_stored_price() {
     let conn = fresh();

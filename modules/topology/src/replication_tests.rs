@@ -176,7 +176,7 @@ fn single_revision_applies_atomically_to_sqlite() {
         .unwrap();
     assert_eq!(row_rev, 1);
     assert_eq!(key_id, TEST_KEY_ID);
-    assert!(!sig.is_empty());
+    assert_ne!(sig, "");
 }
 
 // ── T5: Replay & Out-of-Order Idempotency ──────────────────────────────
@@ -1481,7 +1481,8 @@ fn same_revision_mutated_unsigned_attribution_is_refused_not_skipped_as_duplicat
 
     // Each persisted-but-unsigned field, mutated alone, signature
     // untouched (it still verifies: none of these are signed).
-    let mutations: Vec<(&str, Box<dyn Fn(&mut RemoteTopologyRevision)>)> = vec![
+    type Mutation = Box<dyn Fn(&mut RemoteTopologyRevision)>;
+    let mutations: Vec<(&str, Mutation)> = vec![
         ("actor", Box::new(|r| r.actor = "mallory".to_string())),
         (
             "published_by",

@@ -320,7 +320,7 @@ fn resolve_location_chain_for_sku_no_stock_anywhere_returns_empty() {
     )
     .unwrap();
     let chain = resolve_location_chain_for_sku(&conn, "ws-1", "EMPTY", 10).unwrap();
-    assert!(chain.is_empty());
+    assert_eq!(chain, []);
 }
 
 #[test]

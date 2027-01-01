@@ -18,7 +18,7 @@ func TestActivate_WhitespaceOnlyMachineIDRefused(t *testing.T) {
 	defer app.Cleanup()
 
 	seedTenant(t, app, "activblankmach1", "activblankkey01", "active")
-	seedLicenseKey(t, app, "OZ-BLANK-MACH01", "free", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-BLANK-MACH01", "free", "unused", futureTestExpiryRFC3339())
 
 	rec := servePost(t, se, "/api/v1/license/activate", "Bearer activblankkey01", nil,
 		"{\"key\":\"OZ-BLANK-MACH01\",\"email\":\"activblankmach1@example.com\",\"machine_id\":\"   \"}")
@@ -52,7 +52,7 @@ func TestActivate_PaddedMachineIDRegistersTrimmedSeat(t *testing.T) {
 	defer app.Cleanup()
 
 	seedTenant(t, app, "activpadmach001", "activpadkey0001", "active")
-	seedLicenseKey(t, app, "OZ-PAD-MACH0001", "free", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-PAD-MACH0001", "free", "unused", futureTestExpiryRFC3339())
 
 	rec := servePost(t, se, "/api/v1/license/activate", "Bearer activpadkey0001", nil,
 		"{\"key\":\"OZ-PAD-MACH0001\",\"email\":\"activpadmach001@example.com\",\"machine_id\":\"  aaaaaaaaaaaaaaa  \"}")

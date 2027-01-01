@@ -112,6 +112,6 @@ impl Module for OtherModule {
 // constructing the unit struct directly would delete what it pins.
 #[allow(clippy::default_constructed_unit_structs)]
 fn default_module_is_the_inventory_module() {
-    let module = InventoryModule::default();
+    let module: InventoryModule = Default::default();
     assert_eq!(module.id(), "inventory");
 }

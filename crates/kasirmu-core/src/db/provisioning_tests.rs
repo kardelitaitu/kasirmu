@@ -843,7 +843,7 @@ fn a_linked_provision_leaves_no_bootstrap_subscription_row() {
 /// allows, because `get_license_status` reports `Valid`/`free` with no payload
 /// and so satisfies `bootAllowed` without any activation. A release build
 /// routes through `LicenseActivationScreen` first, and activation writes tenant
-/// `default` via `INSERT OR REPLACE` (`license.rs:177`), so the row exists by
+/// `default` via `INSERT OR REPLACE` (`crates/kasirmu-core/src/license_cache.rs:148`), so the row exists by
 /// the time provisioning runs.
 ///
 /// Recorded because nothing pinned it: the only linked-side test was the

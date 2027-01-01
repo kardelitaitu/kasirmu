@@ -36,7 +36,7 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
-/// any of them onto the wire (see [`product_dto`]), a list
+/// any of them onto the wire (see [`product_dto`]), and a list
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
 /// product carrying one tax rate assigned twice rather than
@@ -82,16 +82,16 @@ pub fn map_products_to_dtos(
                 ),
             });
         }
-        if let Some(barcode) = &pwd.product.barcode {
-            if !seen_barcodes.insert(barcode.as_str()) {
-                return Err(CoreError::Validation {
-                    field: "barcode",
-                    message: format!(
-                        "multiple products share barcode {}; refusing to forward an ambiguous catalog",
-                        barcode.as_str()
-                    ),
-                });
-            }
+        if let Some(barcode) = &pwd.product.barcode
+            && !seen_barcodes.insert(barcode.as_str())
+        {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message: format!(
+                    "multiple products share barcode {}; refusing to forward an ambiguous catalog",
+                    barcode.as_str()
+                ),
+            });
         }
     }
     let skus: Vec<String> = products

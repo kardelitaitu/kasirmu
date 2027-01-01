@@ -142,7 +142,7 @@ pub const PG_SYNC_REQUIRE_TLS: &str = "pg_sync.require_tls";
 /// Credential-bearing even though it is spelled as an endpoint: the
 /// URL-embedded form `redis://:PASSWORD@host:6379` is what operators
 /// actually save (and what `config_validator` already redacts before
-/// logging — see `crates/kasirmu-core/src/config_validator.rs`, COR-3), so the
+/// logging — see `foundation/src/config_validator.rs`, COR-3), so the
 /// whole value is a password in every respect. It is therefore on
 /// [`SECRET_KEY_DENY_LIST`]: never readable through the raw `get_setting`
 /// IPC, never replicated to a peer, never packaged. The daemon keeps

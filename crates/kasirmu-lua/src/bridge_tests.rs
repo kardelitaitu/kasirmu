@@ -946,7 +946,7 @@ fn fire_snapshot_single_huge_callback_error_is_truncated() {
 fn mutation_pin_clone_depth_cap_is_exact_for_values_and_keys() {
     let lua = make_lua();
     let wrapped = |wraps: usize| -> Value {
-        lua.load(&format!(
+        lua.load(format!(
             "local t = {{ leaf = 1 }} for _ = 1, {wraps} do t = {{ child = t }} end return t"
         ))
         .eval::<Value>()
@@ -1089,7 +1089,7 @@ fn mutation_pin_dispatch_runs_in_registration_order() {
     let mut bridge = LuaEventBridge::new();
     for tag in ["a", "b", "c"] {
         let func = lua
-            .load(&format!("return function() order = order .. '{tag}' end"))
+            .load(format!("return function() order = order .. '{tag}' end"))
             .eval::<Function>()
             .unwrap();
         bridge.register(&lua, "evt".into(), func).unwrap();
@@ -1100,7 +1100,7 @@ fn mutation_pin_dispatch_runs_in_registration_order() {
     let mut bridge = LuaEventBridge::new();
     for tag in ["first-err", "second-err"] {
         let func = lua
-            .load(&format!("return function() error('{tag}') end"))
+            .load(format!("return function() error('{tag}') end"))
             .eval::<Function>()
             .unwrap();
         bridge.register(&lua, "evt".into(), func).unwrap();

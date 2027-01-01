@@ -1184,7 +1184,7 @@ fn creating_a_location_enqueues_location_created_and_backfills_the_primary() {
     let (store, primary_id) = setup(&store_db);
     // The seeded primary was written directly (provisioning/migration seat),
     // so the queue starts empty — the existing-install shape.
-    assert!(pending_location_rows(&store_db).is_empty());
+    assert_eq!(pending_location_rows(&store_db), []);
 
     store
         .create_location_profile(&sync_profile("branch-2", "Branch 2"))
@@ -1457,7 +1457,7 @@ fn upsert_never_demotes_the_local_primary_and_ignores_stale_updates() {
         store.get_location_profile(&id).unwrap().unwrap().name,
         "Renamed Remotely"
     );
-    assert!(pending_location_rows(&store_db).is_empty());
+    assert_eq!(pending_location_rows(&store_db), []);
 }
 
 #[test]
@@ -1569,6 +1569,41 @@ fn non_boolean_is_primary_refuses_instead_of_projecting_primary() {
         assert!(
             matches!(err, CoreError::Db(_)) && err.to_string().contains("is_primary"),
             "delete must refuse stored {corrupt} by name, got {err:?}"
+        );
+        // Pull-side delete must not treat the corrupt row as an
+        // ordinary non-primary branch and delete it.
+        let tx = store_db.unchecked_transaction().unwrap();
+        let err = store
+            .delete_location_profile_in_tx(&tx, "corrupt")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "pull delete must refuse stored {corrupt}, got {err:?}"
+        );
+        tx.rollback().unwrap();
+        // Promoting the corrupt row must not launder it into a real
+        // primary by overwriting the flag with 1, and the seeded
+        // primary must survive the refusal.
+        let err = store.set_primary_location("corrupt").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "set-primary must refuse stored {corrupt}, got {err:?}"
+        );
+        assert_eq!(
+            store.get_primary_location().unwrap().unwrap().id,
+            primary_id
         );
         // Sync upsert must not launder the corrupt flag into a real
         // primary (with no other primary, `existing != 0` wrote 1).

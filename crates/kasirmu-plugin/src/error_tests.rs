@@ -35,7 +35,7 @@ fn permission_denied_display() {
 #[test]
 fn debug_output() {
     let err = PluginError::NotFound("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

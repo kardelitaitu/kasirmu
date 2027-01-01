@@ -35,6 +35,13 @@ vi.mock('@/features/purchasing/PurchaseOrderForm', () => ({
 import PurchaseOrdersScreen from '@/features/purchasing/PurchaseOrdersScreen';
 import { listPurchaseOrdersScoped, updatePoStatusScoped, receivePurchaseOrderScoped } from '@/api/purchasing';
 
+/** Explicit guard replacing non-null assertions (JS-0339): a missing
+ * fixture element fails with its label instead of a bare TypeError. */
+function must<T>(value: T | null | undefined, label: string): T {
+  if (value === null || value === undefined) throw new Error(`expected ${label} to exist`);
+  return value;
+}
+
 const mockListPOs = listPurchaseOrdersScoped as ReturnType<typeof vi.fn>;
 const mockUpdateStatus = updatePoStatusScoped as ReturnType<typeof vi.fn>;
 const mockReceivePO = receivePurchaseOrderScoped as ReturnType<typeof vi.fn>;
@@ -145,15 +152,15 @@ describe('PurchaseOrdersScreen', () => {
 
     const draftBadge = document.querySelector('.po-status--draft');
     expect(draftBadge).toBeInTheDocument();
-    expect(draftBadge!.textContent).toBe('Draft');
+    expect(must(draftBadge, 'draftBadge').textContent).toBe('Draft');
 
     const pendingBadge = document.querySelector('.po-status--pending');
     expect(pendingBadge).toBeInTheDocument();
-    expect(pendingBadge!.textContent).toBe('Pending');
+    expect(must(pendingBadge, 'pendingBadge').textContent).toBe('Pending');
 
     const approvedBadge = document.querySelector('.po-status--approved');
     expect(approvedBadge).toBeInTheDocument();
-    expect(approvedBadge!.textContent).toBe('Approved');
+    expect(must(approvedBadge, 'approvedBadge').textContent).toBe('Approved');
   });
 
   // ── Status filters ───────────────────────────────────────────
@@ -232,7 +239,7 @@ describe('PurchaseOrdersScreen', () => {
   });
 
   it('shows Approve and Cancel buttons for pending orders', async () => {
-    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockListPOs.mockResolvedValue([must(sampleOrders[1], 'sampleOrders[1]')]);
     renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
 
     await waitFor(() => {
@@ -358,7 +365,7 @@ describe('PurchaseOrdersScreen', () => {
   // a refused status write only surfaced as a toast.
   it('approves a pending order and re-reads the list', async () => {
     const user = userEvent.setup();
-    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockListPOs.mockResolvedValue([must(sampleOrders[1], 'sampleOrders[1]')]);
     mockUpdateStatus.mockResolvedValue({});
     renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
 
@@ -391,7 +398,7 @@ describe('PurchaseOrdersScreen', () => {
 
   it('reports a refused status change without pretending the order moved', async () => {
     const user = userEvent.setup();
-    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockListPOs.mockResolvedValue([must(sampleOrders[1], 'sampleOrders[1]')]);
     mockUpdateStatus.mockRejectedValue(new Error('po status transition refused'));
     renderWithFluentSync(<ToastProvider><PurchaseOrdersScreen /></ToastProvider>, purchasingFtl, sharedFtl);
 
@@ -412,7 +419,7 @@ describe('PurchaseOrdersScreen', () => {
     // without a synchronous guard both contradictory writes are sent and the
     // final status is whichever the backend happens to apply last.
     let release!: (value: Record<string, never>) => void;
-    mockListPOs.mockResolvedValue([sampleOrders[1]!]);
+    mockListPOs.mockResolvedValue([must(sampleOrders[1], 'sampleOrders[1]')]);
     mockUpdateStatus.mockImplementationOnce(
       () => new Promise<Record<string, never>>((resolve) => { release = resolve; }),
     );

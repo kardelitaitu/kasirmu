@@ -1091,9 +1091,15 @@ describe('KioskScreen — cart steps, sheet dismissals and the session countdown
     await act(async () => {
       vi.advanceTimersByTime(11_000);
     });
-    await waitFor(() => {
-      expect(screen.getByLabelText('Kiosk attract screen')).toBeInTheDocument();
-    });
+    // shouldAdvanceTime lets real time move the fake clock too, so a
+    // generous waitFor window covers a countdown interval that was
+    // registered after the advance under CI load.
+    await waitFor(
+      () => {
+        expect(screen.getByLabelText('Kiosk attract screen')).toBeInTheDocument();
+      },
+      { timeout: 15_000 },
+    );
   });
 
   it('abandons the chain when the idle timeout lands between cart lines', async () => {

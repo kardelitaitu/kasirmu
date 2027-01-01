@@ -156,7 +156,7 @@ async fn register_terminal_refuses_to_rebind_another_tenants_terminal() {
     };
     assert_eq!(tenant.as_deref(), Some("acme"));
     assert_eq!(label, "Acme counter");
-    assert!(!acme_secret.is_empty());
+    assert_ne!(acme_secret, "");
 
     // The SAME tenant may still re-register, rotating its own secret.
     let rotate = RegisterTerminalRequest {

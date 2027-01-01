@@ -73,7 +73,7 @@ fn transcode_png_to_webp_under_caps() {
         "webp too large: {}",
         webp.len()
     );
-    assert!(!webp.is_empty());
+    assert_ne!(webp, [] as [u8; 0]);
 }
 
 #[test]
@@ -1895,9 +1895,10 @@ fn slice29a_encode_webp_adaptive_encoder_refusal_and_cap() {
     // encoder, never a panic, if a future type slips past.
     let gray =
         image::DynamicImage::ImageLuma8(image::GrayImage::from_pixel(64, 64, image::Luma([128])));
-    let err = encode_webp_adaptive(&gray).expect_err("the encoder refuses luma");
+    let err =
+        kasirmu_media::webp::encode_webp_adaptive(&gray).expect_err("the encoder refuses luma");
     assert!(
-        matches!(&err, BridgeError::Invalid(m) if m.contains("creating webp encoder")),
+        matches!(&err, kasirmu_media::MediaError::InvalidImage(m) if m.contains("creating webp encoder")),
         "{err:?}"
     );
     // A plain RGB image encodes under the cap.
@@ -1906,7 +1907,7 @@ fn slice29a_encode_webp_adaptive_encoder_refusal_and_cap() {
         64,
         image::Rgb([200, 50, 50]),
     ));
-    let webp = encode_webp_adaptive(&rgb).expect("rgb encodes");
+    let webp = kasirmu_media::webp::encode_webp_adaptive(&rgb).expect("rgb encodes");
     assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
     assert!(webp.len() <= SIZE_HARD_REJECT);
 }
@@ -2156,23 +2157,24 @@ impl std::io::Seek for S32bFaultyReader {
 fn slice32b_read_image_dimensions_format_and_dimension_faults() {
     // Control: a real header yields its declared dimensions.
     assert_eq!(
-        read_image_dimensions(&mut std::io::Cursor::new(tiny_png_bytes())).unwrap(),
+        kasirmu_media::webp::read_image_dimensions(&mut std::io::Cursor::new(tiny_png_bytes()))
+            .unwrap(),
         (64, 64)
     );
     // A faulting reader refuses at the format guess, as Invalid
     // naming that stage — never a panic, never a guessed size.
-    let err = read_image_dimensions(&mut S32bFaultyReader)
+    let err = kasirmu_media::webp::read_image_dimensions(&mut S32bFaultyReader)
         .expect_err("a faulting reader must refuse at the format guess");
     assert!(
-        matches!(&err, BridgeError::Invalid(m) if m.contains("reading image format")),
+        matches!(&err, kasirmu_media::MediaError::InvalidImage(m) if m.contains("reading image format")),
         "{err:?}"
     );
     // Bytes with no recognisable header refuse at the dimension
     // read, the next stage, with its own phrasing.
-    let err = read_image_dimensions(&mut std::io::Cursor::new(vec![0u8; 512]))
+    let err = kasirmu_media::webp::read_image_dimensions(&mut std::io::Cursor::new(vec![0u8; 512]))
         .expect_err("garbage bytes must refuse at the dimension read");
     assert!(
-        matches!(&err, BridgeError::Invalid(m) if m.contains("reading image dimensions")),
+        matches!(&err, kasirmu_media::MediaError::InvalidImage(m) if m.contains("reading image dimensions")),
         "{err:?}"
     );
 }

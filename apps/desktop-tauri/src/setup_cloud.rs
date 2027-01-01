@@ -10,9 +10,13 @@ use crate::commands;
 use crate::state::AppState;
 use tauri::Manager;
 
-pub(crate) fn configure<R: tauri::Runtime>(
-    app: &mut tauri::App<R>,
-) -> Result<(), Box<dyn std::error::Error>> {
+/// Infallible by construction: every phase degrades with a
+/// warning rather than failing the boot -- so this returns `()`
+/// instead of a `Result` that is always `Ok`, like the other
+/// `setup_*` phases.
+/// Generic over the runtime so tests can drive the real body
+/// on a mock app.
+pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     // ── Auto-provision cloud sync (debug builds only) ────────
     // A fresh dev DB ships with an empty `sync_server_url` and sync
     // disabled, so the background daemon silently no-ops until the
@@ -115,8 +119,6 @@ pub(crate) fn configure<R: tauri::Runtime>(
         let state = pg_app_handle.state::<AppState>();
         state.pg_sync_daemon.start_with_sink(pg_db, pg_sink).await;
     });
-
-    Ok(())
 }
 
 /// Persist the sync server URL from the boot attestation cascade.

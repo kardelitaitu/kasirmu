@@ -341,7 +341,8 @@ fn get_bundle_by_nonexistent_sku_returns_none() {
 // ```
 //
 // No field, no SKU, and no statement that the product is the missing thing —
-// while the bridge forwards `i.sku` unvalidated (`bundles.rs:170`) and the
+// while the bridge forwards `i.sku` unvalidated
+// (`crates/kasirmu-bridge/src/bundles.rs:220-230`) and the
 // editor renders it as an `<input>` (the bundle-management screen) whose
 // save failure shows the generic `bundles-error-save` message, because a DB
 // error is not the client-side `BundleValidationError` the catch distinguishes.
@@ -741,7 +742,7 @@ fn a_duplicate_bundle_sku_is_a_conflict_not_a_missing_product() {
     }
 }
 
-/// Stored non-boolean `active` (no CHECK) must refuse, not project a
+/// Stored non-boolean `active` must refuse, not project a
 /// bundle at its bundle price as active/sellable.
 #[test]
 fn non_boolean_stored_active_refused_on_bundle_reads() {
@@ -752,8 +753,16 @@ fn non_boolean_stored_active_refused_on_bundle_reads() {
         .create_bundle(&bundle, &[make_item(&bundle.id, "ITEM-A", 1)])
         .unwrap();
     for bad in [2, -1] {
+        // Boolean B CHECK now refuses planting a corrupt row; bypass it
+        // to prove the exact gate still refuses a tampered/restored one.
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
         store_db
             .execute("UPDATE product_bundles SET active = ?1", [bad])
+            .unwrap();
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
         for err in [
             store.list_bundles().unwrap_err(),

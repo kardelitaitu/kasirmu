@@ -1,11 +1,13 @@
 //! Tests for the sealed ingest policy and the funnelled settings accessors.
 //!
 //! These prove the CONTRACT, not any lane's behaviour. Two of the three
-//! funnelled accessors do have production callers now — `set_with_policy` from
-//! sync ingest (`platform/sync/src/queue.rs:531` and `:702`, RemoteSync) and
-//! from the bridge restore door (`crates/kasirmu-bridge/src/data.rs:1089`,
-//! PortablePackage), and `load_exportable` from the bridge export door
-//! (`data.rs:455`) — while `set_batch_with_policy` still has none, because the
+//! funnelled accessors do have production callers now — the stamped variant
+//! `set_with_policy_and_stamp` from sync ingest
+//! (`platform/sync/src/queue.rs:1261` and
+//! `platform/sync/src/queue/legacy_apply.rs:331`, RemoteSync),
+//! `set_with_policy` from the bridge restore door
+//! (`crates/kasirmu-bridge/src/data.rs:1371`, PortablePackage), and
+//! `load_exportable` from the bridge export door (`data.rs:513`) — while `set_batch_with_policy` still has none, because the
 //! CLI `.kasirpkg` lane asks the policy directly and has no platform-core
 //! dependency edge. Each of those lanes pins its own behaviour in its own
 //! suite, so the questions here are only (a) does a refusal refuse, (b) is it
@@ -1049,7 +1051,7 @@ fn peer_named_hazard_families_are_refused_by_remote_sync() {
 /// * Rename a CONSTANT (`keys::LAN_SERVER_PSK` → `"lan.psk"`) and the literals
 ///   stop matching what the manager actually writes, so the predicate answers
 ///   `false` for a live manager key. Both untrusted ingest lanes then ADMIT it,
-///   and `managed_key_owner` (`crates/kasirmu-bridge/src/settings.rs:99`) answers
+///   and `managed_key_owner` (`crates/kasirmu-bridge/src/settings.rs:111`) answers
 ///   `None` for it too — the write carries neither a refusal nor a label. A
 ///   WIDENED admission, and a silent one: the failure mode this subsystem has
 ///   been treating as unforgivable all night.
@@ -1069,7 +1071,7 @@ fn peer_named_hazard_families_are_refused_by_remote_sync() {
 /// `LAN_SERVER_PSK`, `LAN_SERVER_BIND`. It names no others —
 /// `local_api.enabled`, `local_api.port` and `local_api.store_id` are spelled
 /// only in `crates/kasirmu-local-api/src/lib.rs`, because platform-core must not
-/// depend on that crate (`keys.rs:215-218`: `LOCAL_API_SECRET` is its declared
+/// depend on that crate (`keys.rs:229-232`: `LOCAL_API_SECRET` is its declared
 /// mirror). Those four are pinned from the side that CAN see both halves, in
 /// that crate's own suite; no dependency edge was added to make this file
 /// reach them.

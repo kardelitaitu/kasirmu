@@ -9,9 +9,7 @@
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::ledger::{EntryDirection, Journal};
-use crate::ledger_store::{
-    load_journal, post_journal_in_tx, LedgerStoreError, PostStatus,
-};
+use crate::ledger_store::{LedgerStoreError, PostStatus, load_journal, post_journal_in_tx};
 
 /// One journal line resolved against the chart of accounts for display.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,7 +141,10 @@ pub fn reverse_journal(
             "Reversal of {} {}: {reason}",
             original.source_type, original.source_id
         ),
-        None => format!("Reversal of {} {}", original.source_type, original.source_id),
+        None => format!(
+            "Reversal of {} {}",
+            original.source_type, original.source_id
+        ),
     };
     let reversal = original.reversal(
         format!("reversal:{}", original.id),

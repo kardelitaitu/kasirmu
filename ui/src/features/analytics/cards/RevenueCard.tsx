@@ -19,12 +19,14 @@ import { useGetString } from './shared/useGetString';
 import { useMoney } from './shared/useMoney';
 import { joinPerCurrency } from '@/utils/moneyByCurrency';
 
-export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
-  const { l10n } = useLocalization();
-  const { fmt, fmtIn, short } = useMoney();
-  const getString = useGetString();
-  const { data, prev, error } = useCardDataCompare<Bucket[]>('revenue', q, compare ?? false);
-  const prevData = prev ?? NO_BUCKETS;
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function deriveRevenue(
+  data: Bucket[] | null | undefined,
+  prevData: Bucket[],
+  compare: boolean | undefined,
+  fmt: (minor: number) => string,
+  fmtIn: (minor: number, code: string) => string,
+) {
   // REP-06: buckets carry their own currency. Summing them into one `total` and
   // formatting it in the workspace code printed IDR 100 000 + USD 50 as one
   // figure true in neither, so the KPI is now one label per currency.
@@ -66,6 +68,16 @@ export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery
       : data
         ? seriesDelta(primary)
         : null;
+  return { totalLabel, primaryTotal, peak, low, delta };
+}
+
+export function RevenueCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
+  const { l10n } = useLocalization();
+  const { fmt, fmtIn, short } = useMoney();
+  const getString = useGetString();
+  const { data, prev, error } = useCardDataCompare<Bucket[]>('revenue', q, compare ?? false);
+  const prevData = prev ?? NO_BUCKETS;
+  const { totalLabel, primaryTotal, peak, low, delta } = deriveRevenue(data, prevData, compare, fmt, fmtIn);
   if (error) return <CardError error={error} />;
   if (!data) return <CardLoading />;
   return (

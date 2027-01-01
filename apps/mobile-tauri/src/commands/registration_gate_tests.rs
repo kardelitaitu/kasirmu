@@ -317,19 +317,49 @@ mod debt;
 /// (useTerminalHardware loads unconfirmed defaults without a session;
 /// every consumer sits behind login). Its ledger row shed with it and
 /// the census carries no unjustified residual.
-/// The 428 -> 436 step, 2026-12-31 (ledger campaign + the scoped license
-/// read): eight net names arrived since the 428 reading, and both runs of the
-/// mobile coverage pair saw them as a red HEAD — the floor is the only leg
-/// able to notice an already-gated door. The additions are the eight ledger
-/// doors `ledger::seed_ledger_chart_scoped`, `ledger::list_ledger_accounts_scoped`,
-/// `ledger::list_ledger_mappings_scoped`, `ledger::upsert_ledger_mapping_scoped`,
-/// `ledger::set_ledger_mapping_active_scoped`, `ledger::get_ledger_trial_balance_scoped`,
+/// The 428 -> 436 step, 2026-12-31 (ledger campaign / general-ledger IPC,
+/// `37c04998f`, plus the scoped license read): eight net names arrived since
+/// the 428 reading, and both runs of the mobile coverage pair saw them as a
+/// red HEAD — the floor is the only leg able to notice an already-gated
+/// door. The additions are the eight ledger doors the desktop floor absorbed,
+/// registered on the tablet too — `ledger::list_ledger_accounts_scoped`,
+/// `ledger::list_ledger_mappings_scoped`,
+/// `ledger::get_ledger_trial_balance_scoped`,
 /// `ledger::get_ledger_income_statement_scoped` and
-/// `ledger::get_ledger_balance_sheet_scoped`, plus the rename of
+/// `ledger::get_ledger_balance_sheet_scoped` on SETTINGS_READ, and
+/// `ledger::seed_ledger_chart_scoped`,
+/// `ledger::upsert_ledger_mapping_scoped` and
+/// `ledger::set_ledger_mapping_active_scoped` on SETTINGS_EDIT, all gated in
+/// `kasirmu_bridge::ledger` behind generated shims — plus the rename of
 /// `license::check_license_status` to the session-scoped
 /// `license::check_license_status_scoped` (nine added, one retired, net
-/// eight). Raising this records what landed; it does not approve it.
-const REGISTERED_FLOOR: usize = 436;
+/// eight). They move no debt row; the generated ledger was regenerated in
+/// the same pass (REGISTERED_TOTAL 428 -> 436, debt rows unchanged) because
+/// this floor must equal the ledger total. Raising this records what landed;
+/// it does not approve it.
+/// The 436 -> 439 step, 2026-12-31 (journal inspection/reversal doors,
+/// `ae5de1a1c`, carried in by the PR #191 main merge): the same three
+/// already-gated ledger doors the desktop floor absorbed --
+/// `ledger::list_ledger_journals_scoped` and
+/// `ledger::get_ledger_journal_scoped` on SETTINGS_READ, and
+/// `ledger::reverse_ledger_journal_scoped` on SETTINGS_EDIT, all gated in
+/// `kasirmu_bridge::ledger` behind generated shims -- were registered on
+/// the tablet too, without raising this floor on the branch. They move no
+/// debt row; the generated ledger was regenerated in the same pass
+/// (REGISTERED_TOTAL 436 -> 439, debt rows unchanged) because this floor
+/// must equal the ledger total. Raising this records what landed; it does
+/// not approve it.
+/// The 439 -> 442 step, 2027-01-01 (accounting-period doors): three
+/// already-gated ledger doors were registered on the tablet --
+/// ledger::list_ledger_periods_scoped on SETTINGS_READ, and
+/// ledger::close_ledger_period_scoped and
+/// ledger::reopen_ledger_period_scoped on SETTINGS_EDIT, all gated in
+/// kasirmu_bridge::ledger behind generated shims. They move no debt row;
+/// the generated ledger total was raised in the same pass
+/// (REGISTERED_TOTAL 439 -> 442, debt rows unchanged) because this floor
+/// must equal the ledger total. Raising this records what landed; it does
+/// not approve it.
+const REGISTERED_FLOOR: usize = 442;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
@@ -613,7 +643,7 @@ fn resolves_session(text: &str) -> bool {
 
 /// Spellings that mean "this body checked a permission".
 ///
-/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:540`, where the
+/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:657`, where the
 /// `GUARD_MARKERS` list carrying the bespoke half of this vocabulary begins; this shell's
 /// copy had only the first four, and that was not cosmetic. `inventory_counts.rs` and
 /// `stock_transfers.rs` route all twenty of their scoped commands through a domain helper
@@ -645,8 +675,6 @@ const GUARD_MARKERS: &[&str] = &[
     "authorize_tax_scope",
     "authorize_stored_tax_scope",
     "require_queue_read_permission",
-    // Gates table reads on tables:read; added when the tables lane
-    // introduced it, so every command calling it stops counting as debt.
     "require_table_read",
 ];
 

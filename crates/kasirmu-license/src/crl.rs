@@ -202,12 +202,10 @@ impl std::fmt::Debug for CrlResponse {
 /// # Returns
 /// `Ok(())` if the signature is valid, or `Err(LicenseError::InvalidSubscriptionSignature)`.
 pub fn verify_license_signature(payload: &str, signature_base64: &str) -> Result<(), LicenseError> {
-    // BOOTSTRAP_FREE is a sentinel for single-store deployments without a license server. It is seeded by
-    // the INITIAL SCHEMA, not by a later migration: crates/kasirmu-core/migrations/20260813_init.sql:1514, whose
-    // generated PostgreSQL twin repeats it at 20260813_init.pg.sql:2101 — edit the .sql and re-run
-    // python3 scripts/db/generate-pg-migration.py; never hand-edit the .pg.sql. (The "(from migration 061)"
-    // note above the seed, and the older copy of this comment, cite a pre-squash number: no file numbered 061
-    // exists in crates/kasirmu-core/migrations.)
+    // BOOTSTRAP_FREE is a sentinel for single-store deployments without a license server. The initial
+    // schema no longer seeds it: the removal is recorded at
+    // crates/kasirmu-core/migrations/20260813_init.sql:1512, and a provisioned terminal gets a real
+    // signed subscription instead. The marker survives for rows that already carry it.
     //
     // This short-circuit is the DEBUG one, and it accepts the sentinel for any payload. The profile that
     // matters is release, and release no longer reaches this function carrying a sentinel: the policy now

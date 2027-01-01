@@ -61,8 +61,8 @@ func TestLicenseSummary_ActivatedKey(t *testing.T) {
 
 	const tenantID = "licsactenant001"
 	seedTenant(t, app, tenantID, "licsactenant001", "active")
-	seededExpiry := futureSeedExpiryString()
-	seedLicenseKey(t, app, "OZ-SUMMARY-ACT-01", "pro", "activated", seededExpiry)
+	expiry := futureTestExpiryRFC3339()
+	seedLicenseKey(t, app, "OZ-SUMMARY-ACT-01", "pro", "activated", expiry)
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-SUMMARY-ACT-01'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)
@@ -87,8 +87,8 @@ func TestLicenseSummary_ActivatedKey(t *testing.T) {
 		t.Errorf("status = %v, want activated", m["status"])
 	}
 	// expiresAt must be RFC3339 UTC (contract), not the raw storage form.
-	if m["expiresAt"] != seededExpiry {
-		t.Errorf("expiresAt = %v, want seeded RFC3339 %s", m["expiresAt"], seededExpiry)
+	if m["expiresAt"] != expiry {
+		t.Errorf("expiresAt = %v, want RFC3339 %s", m["expiresAt"], expiry)
 	}
 }
 
@@ -140,7 +140,7 @@ func TestLicenseSummary_SubscriptionLinkedKey(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("failed to set paddle_sub_id: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-SUMMARY-LINK-01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SUMMARY-LINK-01", "pro", "unused", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-SUMMARY-LINK-01'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)

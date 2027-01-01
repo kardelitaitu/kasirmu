@@ -3,7 +3,7 @@
 //! window enforced at the door.
 
 use super::*;
-use crate::testing::TestBridge;
+use crate::testing::{TestBridge, seeded_row_reaches_a_paid_tier};
 
 fn key_hex(byte: u8) -> String {
     hex::encode([byte; 32])
@@ -195,7 +195,7 @@ async fn reject_drops_the_entry_and_unknown_keys_refuse() {
     let remaining = reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(8) })
         .await
         .unwrap();
-    assert!(remaining.is_empty());
+    assert_eq!(remaining, []);
     assert!(
         reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(8) })
             .await
@@ -253,8 +253,26 @@ async fn approve_and_reject_write_catalogued_security_events() {
     reject_lan_peer_scoped(&tb.ctx(), &token, LanPeerKeyArgs { key: key_hex(12) })
         .await
         .unwrap();
+    // The decisions themselves persist in both profiles: both entries
+    // leave the pending list and only the approved key is pinned.
+    let pending_raw = read_setting(&tb, PENDING_PEERS_SETTING).await.unwrap();
+    assert!(parse_pending_peers(Some(&pending_raw)).unwrap().is_empty());
+    let pinned_raw = read_setting(&tb, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
+        .await
+        .unwrap();
+    assert!(pinned_raw.contains(&key_hex(11)), "approved key is pinned");
+    assert!(!pinned_raw.contains(&key_hex(12)), "rejected key is not");
+
     let ctx = tb.ctx();
     let conn = ctx.db.lock().await;
+    // Pin the row the fork is about: the seeded Free row must exist, or
+    // an empty audit table could be read as a profile difference when
+    // the seed is simply missing.
+    let seeded = kasirmu_core::subscription::TenantSubscription::load(&conn, "default")
+        .expect("the tenant_subscription read must succeed")
+        .expect("the seeded default row must exist");
+    assert_eq!(seeded.tier.tier_key(), "free");
+
     let mut stmt = conn
         .prepare(
             "SELECT action, target_type, target_id, outcome FROM audit_log \
@@ -268,36 +286,50 @@ async fn approve_and_reject_write_catalogued_security_events() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(
-        rows,
-        vec![
-            (
-                "lan.peer.approved".to_string(),
-                "lan_peer".to_string(),
-                key_hex(11),
-                "success".to_string()
-            ),
-            (
-                "lan.peer.rejected".to_string(),
-                "lan_peer".to_string(),
-                key_hex(12),
-                "success".to_string()
-            ),
-        ]
-    );
-    // The rows are readable through the security-events allow-list.
+    // Whether the events land forks on the profile, for the reason the
+    // auth sibling pins (`staff_login_on_free_records_only_because_a_
+    // debug_build_promotes_it`): a confirmed Free row carries no audit
+    // retention, so the recorder skips it; only a debug build promotes
+    // the row (`apply_debug_upgrade` is `cfg!(debug_assertions)`-gated)
+    // and the events reach the table. Asserting the debug count in
+    // release turned the release-profile CI job red; the release arm
+    // pins the entitlement skip instead of weakening the gate.
     let store = kasirmu_core::db::Store::new(&conn);
     let (listed, _total, _more) = store
         .list_security_events(None, None, None, None, 10)
         .unwrap();
-    assert!(
-        listed
-            .iter()
-            .filter(|e| e.action.starts_with("lan.peer."))
-            .count()
-            == 2,
-        "lan.peer rows must be in SECURITY_ACTIONS"
-    );
+    let listed_lan = listed
+        .iter()
+        .filter(|e| e.action.starts_with("lan.peer."))
+        .count();
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "lan.peer.approved".to_string(),
+                    "lan_peer".to_string(),
+                    key_hex(11),
+                    "success".to_string()
+                ),
+                (
+                    "lan.peer.rejected".to_string(),
+                    "lan_peer".to_string(),
+                    key_hex(12),
+                    "success".to_string()
+                ),
+            ]
+        );
+        // The rows are readable through the security-events allow-list.
+        assert_eq!(listed_lan, 2, "lan.peer rows must be in SECURITY_ACTIONS");
+    } else {
+        assert!(
+            rows.is_empty(),
+            "a confirmed Free row carries no audit retention, so the \
+             recorder skips both events in release: {rows:?}"
+        );
+        assert_eq!(listed_lan, 0);
+    }
 }
 
 // ── slice28 lane D: uncovered door arms ─────────────────────────────
@@ -548,10 +580,18 @@ async fn s28d_reject_expired_entry_succeeds_and_prunes_other_expired() {
     let stored =
         parse_pending_peers(read_setting(&tb, PENDING_PEERS_SETTING).await.as_deref()).unwrap();
     assert_eq!(stored.len(), 1);
-    assert_eq!(
-        s28d_audit_targets(&tb).await,
-        vec![("lan.peer.rejected".to_string(), key_hex(38))]
-    );
+    // Audit rows fork on the profile (see the approve/reject audit test
+    // above): a confirmed Free row carries no audit retention, so the
+    // recorder skips the event in release and only the debug promotion
+    // lets it land.
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            s28d_audit_targets(&tb).await,
+            vec![("lan.peer.rejected".to_string(), key_hex(38))]
+        );
+    } else {
+        assert!(s28d_audit_targets(&tb).await.is_empty());
+    }
 }
 
 /// The doors accept a padded uppercase key (enrolment normalises
@@ -585,14 +625,21 @@ async fn s28d_padded_uppercase_keys_record_canonical_audit_target() {
     .await
     .unwrap();
 
-    assert_eq!(
-        s28d_audit_targets(&tb).await,
-        vec![
-            ("lan.peer.approved".to_string(), key_hex(41)),
-            ("lan.peer.rejected".to_string(), key_hex(42)),
-        ],
-        "audit targets must be the canonical keys, matching the pin list"
-    );
+    if seeded_row_reaches_a_paid_tier() {
+        assert_eq!(
+            s28d_audit_targets(&tb).await,
+            vec![
+                ("lan.peer.approved".to_string(), key_hex(41)),
+                ("lan.peer.rejected".to_string(), key_hex(42)),
+            ],
+            "audit targets must be the canonical keys, matching the pin list"
+        );
+    } else {
+        // Release: the Free row's missing audit retention skips both
+        // events (profile fork documented above); the pin list itself
+        // was still canonicalised by the doors.
+        assert!(s28d_audit_targets(&tb).await.is_empty());
+    }
 }
 
 /// When the settings write itself fails, no door claims success, no

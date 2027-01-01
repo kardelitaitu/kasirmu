@@ -5,7 +5,7 @@
 //! equity, and revenue increase on credits. Running balances use checked
 //! arithmetic and the query returns rows in posting order.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ledger::EntryDirection;
 use crate::ledger_store::LedgerStoreError;

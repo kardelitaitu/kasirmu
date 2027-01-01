@@ -22,7 +22,7 @@
 //! that client follows no redirects — a 302 is a delivery failure, so a
 //! public host cannot bounce a request onto an internal one.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -555,7 +555,7 @@ pub struct AcceptedItem<'a> {
 /// endpoint lookup into the push fast/fallback paths; not worth
 /// the coupling until delivery proves loss-sensitive. Within the
 /// fan-out each (item, endpoint) enqueue is independent: one
-/// failure does not starve the rest (see fanout_inner).
+/// failure does not starve the rest (see `fanout_inner`).
 ///
 /// Returns the number of outbox entries enqueued.
 pub async fn fanout(

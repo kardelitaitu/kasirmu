@@ -58,11 +58,9 @@ fn list_legal_entities_is_tenant_scoped() {
     let default_entities = store.list_legal_entities("default").unwrap();
     assert_eq!(default_entities.len(), 1);
     assert_eq!(default_entities[0].name, "Default Legal Entity");
-    assert!(
-        store
-            .list_legal_entities("tenant-without-rows")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_legal_entities("tenant-without-rows").unwrap(),
+        []
     );
 }
 

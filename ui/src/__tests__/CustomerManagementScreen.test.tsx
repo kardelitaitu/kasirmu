@@ -103,21 +103,36 @@ describe('CustomerManagementScreen', () => {
 
   it('shows a load error with a working retry (CUST-11)', async () => {
     const user = userEvent.setup();
-    // Mount fires the immediate `load()` (rejects -> error card). The retry
-    // click is the next load() call and must be the one that resolves, so the
-    // mock rejects once then resolves persistently — this genuinely exercises
-    // the retry handler (the 250ms debounced re-load resolving later is
-    // harmless).
-    mockListCustomers
-      .mockRejectedValueOnce(new Error('network down'))
-      .mockResolvedValue(sampleCustomers);
+    // Mount fires TWO loads: the immediate `load()` effect and the 250ms
+    // debounced `runSearch('')` -> `load()`. Rejecting only once (the old
+    // shape) let the debounced load auto-recover and erase the error card
+    // before the assertion below could observe it whenever the runner was
+    // slow enough that the first waitFor poll landed after 250ms -- a
+    // load-dependent flake (seen in the Pacific/Kiritimati invariance run;
+    // the zone was incidental, the timing was not). Keep the backend down
+    // until the retry click instead: the error card is then stable, and
+    // waiting for the debounced load to have fired before flipping the
+    // flag means only the Retry handler can produce the recovery.
+    let backendDown = true;
+    mockListCustomers.mockImplementation(() =>
+      backendDown
+        ? Promise.reject(new Error('network down'))
+        : Promise.resolve(sampleCustomers),
+    );
     renderWithProvidersSync(<CustomerManagementScreen />, customersFtl, sharedFtl);
 
     await waitFor(() => {
       expect(screen.getByText('Failed to load customers')).toBeInTheDocument();
     });
+    // Both mount loads have fired (and rejected) -- no pending auto-recovery
+    // is left that could mask a broken Retry handler.
+    await waitFor(() => {
+      expect(mockListCustomers.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.getByText('Failed to load customers')).toBeInTheDocument();
     expect(screen.queryByText('Alice')).not.toBeInTheDocument();
 
+    backendDown = false;
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     await waitFor(() => {
       expect(screen.getByText('Alice')).toBeInTheDocument();

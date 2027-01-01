@@ -154,7 +154,7 @@ fn report_can_filter_by_terminal() {
         version: 1,
     };
     s.create_sale(&sale).unwrap();
-    assert!(!s.list_sales().unwrap().is_empty());
+    assert_ne!(s.list_sales().unwrap(), []);
 }
 
 // ── §7.3 #11: Report aggregates across terminals ────────────

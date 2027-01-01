@@ -47,6 +47,40 @@ func futureSeedExpiryString() string {
 	return futureSeedExpiry().Format(time.RFC3339)
 }
 
+// futureTestExpiry returns an expiry one year from now, truncated to
+// the second so RFC3339 round-trips are exact. Fixtures that mean
+// "active / not yet expired" must use this instead of a hardcoded
+// calendar date: the old 2027-01-01 fixtures all flipped to expired
+// at New Year 2027 and pause/renew handlers started refusing them.
+func futureTestExpiry() time.Time {
+	return time.Now().UTC().AddDate(1, 0, 0).Truncate(time.Second)
+}
+
+func futureTestExpiryRFC3339() string {
+	return futureTestExpiry().Format(time.RFC3339)
+}
+
+// futureTestDate is futureTestExpiry in the date-only form the admin
+// renew/grant endpoints accept for expires_at.
+func futureTestDate() string {
+	return futureTestExpiry().Format("2006-01-02")
+}
+
+// beyondCapTestDate returns a date-only expiry beyond the admin
+// renew/grant 10-year horizon cap, for refusal fixtures. Relative for
+// the same reason as futureTestExpiry: a hard-coded far-future year
+// eventually stops being beyond the cap.
+func beyondCapTestDate() string {
+	return time.Now().UTC().AddDate(11, 0, 0).Format("2006-01-02")
+}
+
+// pastTestStartRFC3339 returns a subscription start one month ago, so
+// seeded terms keep a bounded length instead of stretching from a
+// hard-coded start date as the calendar moves.
+func pastTestStartRFC3339() string {
+	return time.Now().UTC().AddDate(0, -1, 0).Truncate(time.Second).Format(time.RFC3339)
+}
+
 // seedDashboardTenant creates a tenant + active subscription + machine and
 // issues a session token for the tenant.
 func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenantID string, token string) {
@@ -74,8 +108,8 @@ func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenant
 	sub.Set("status", "active")
 	sub.Set("max_stores", 3)
 	sub.Set("max_pos_instances", 5)
-	sub.Set("starts_at", "2026-01-01T00:00:00Z")
-	sub.Set("expires_at", futureSeedExpiryString())
+	sub.Set("starts_at", pastTestStartRFC3339())
+	sub.Set("expires_at", futureTestExpiryRFC3339())
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")
 	if err := app.Save(sub); err != nil {
@@ -447,7 +481,7 @@ func TestMeContract_FullShape(t *testing.T) {
 
 	tenantID, token := seedDashboardTenant(t, app, "contract-me@test.com")
 	// Seed an activated license key so licenseSummary returns a non-nil block.
-	seedLicenseKey(t, app, "OZ-CONTRACT-KEY-001", "pro", "activated", futureSeedExpiryString())
+	seedLicenseKey(t, app, "OZ-CONTRACT-KEY-001", "pro", "activated", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-CONTRACT-KEY-001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded license key not found: %v", err)
@@ -515,8 +549,8 @@ func TestMeContract_FullShape(t *testing.T) {
 	}
 
 	// Property: every date field the frontend parses must be RFC3339 UTC —
-	// the JS fmtDate/daysUntil helpers assume `2027-01-01T00:00:00Z` shape.
-	// A date-only string ("2027-01-01") or non-UTC zone would break them.
+	// the JS fmtDate/daysUntil helpers assume an RFC3339 UTC shape.
+	// A date-only string or non-UTC zone would break them.
 	dateFields := []struct {
 		name  string
 		value string

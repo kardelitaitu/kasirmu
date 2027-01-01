@@ -201,8 +201,14 @@ fn barcode_over_255_bytes_is_refused_whole_not_truncated() {
     // length byte cannot carry more, so oversize refuses whole — no
     // command at all, like empty data (HAL-2).
     let large_data = vec![b'A'; 300];
-    assert!(barcode(BarcodeType::Code128, &large_data).is_empty());
-    assert!(barcode(BarcodeType::Code128, &vec![b'A'; 256]).is_empty());
+    assert_eq!(barcode(BarcodeType::Code128, &large_data), [] as [u8; 0]);
+    assert_eq!(
+        barcode(BarcodeType::Code128, &vec![b'A'; 256]),
+        [] as [u8; 0]
+    );
+    // 254 data bytes already overflow once the 2-byte {B selector is
+    // prepended (256-byte encoded payload), so they refuse too.
+    assert!(barcode(BarcodeType::Code128, &vec![b'A'; 254]).is_empty());
     // Exactly at the length-byte ceiling still prints whole: 253 data
     // bytes plus the 2-byte {B selector fill the 255-byte payload.
     let cmd = barcode(BarcodeType::Code128, &vec![b'A'; 253]);
@@ -263,8 +269,8 @@ fn hal2_empty_barcode_and_qr_emit_no_command() {
     // emitted model/size/store/print commands, and an empty barcode a
     // GS k with n=0. There is nothing to encode, so the honest output is
     // no command at all rather than asking the printer to render nothing.
-    assert!(barcode(BarcodeType::Code128, b"").is_empty());
-    assert!(qr_code(b"", 4).is_empty());
+    assert_eq!(barcode(BarcodeType::Code128, b""), [] as [u8; 0]);
+    assert_eq!(qr_code(b"", 4), [] as [u8; 0]);
 }
 
 // ── HAL-1 regression: column widths are character cells, not bytes ────

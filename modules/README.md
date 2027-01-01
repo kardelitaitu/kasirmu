@@ -105,12 +105,16 @@ cargo test -p platform-startup --lib every_module_manifest_is_registered
 
 ## Stubs and the promotion path
 
-Four modules — `purchasing`, `promotions`, `giftcards`, `reporting` — are
+Two modules — `promotions`, `reporting` — are
 **stubs**: they own their id, manifest, dependency edges, and error type, but no
 domain logic. Their hooks only log. (`kitchen` left this list on 2026-12-30 when the
 KDS service layer moved there from `kasirmu-bridge`; its hooks still only log — no
 event subscription or SLA timer yet — but the crate now owns domain logic below the
-bridge's session/permission doors.) (`reporting` joined them on 2026-10-03 under
+bridge's session/permission doors. `purchasing` and `giftcards` left on
+2026-12-31 the same way, when their command DTOs and pure `&Connection` bodies
+moved there from `kasirmu-bridge`; their hooks still only log and their tables
+stay in `kasirmu-core`, but the crates now own the command surface below the
+bridge doors.) (`reporting` joined them on 2026-10-03 under
 Phase 3 P3.1, when its read-only domain surface was retired with zero non-test
 callers and `HAS_DOMAIN_SURFACE` was pinned to `false` —
 `modules/reporting/src/lib.rs`.)
@@ -150,7 +154,10 @@ Promoting a stub, in order:
   currency, at any layer, including intermediate calculations.
 - **Errors** use `thiserror` with `Db` / `NotFound` / `Validation` variants and a
   `validation(field, message)` constructor. `kitchen` additionally surfaces typed
-  `Core`, `Internal` and `OrderNotFound` arms since its 2026-12-30 promotion. Application-level propagation uses
+  `Core`, `Internal` and `OrderNotFound` arms since its 2026-12-30 promotion, and
+  `purchasing` surfaces typed `Core` and `Invalid` arms since its 2026-12-31
+  promotion (the bridge rebuilds its error from the preserved discriminator);
+  `giftcards` keeps the plain `Db` / `NotFound` / `Validation` shape. Application-level propagation uses
   `anyhow`.
 - **Docs** — every public item gets a `///`; every production file opens with a
   5–15 line `//!` module doc. `missing_docs = "warn"` is inherited from
@@ -174,9 +181,9 @@ Promoting a stub, in order:
 | `sales` | Active | `inventory` |
 | `reporting` | Stub | `inventory`, `sales` |
 | `loyalty` | Active | `crm` |
-| `purchasing` | Stub | `inventory` |
+| `purchasing` | Active (command bodies; hooks log-only) | `inventory` |
 | `promotions` | Stub | `sales` |
-| `giftcards` | Stub | `sales` |
+| `giftcards` | Active (command bodies; hooks log-only) | `sales` |
 | `kitchen` | Active (KDS service layer; hooks log-only) | `sales`, `terminal` |
 | `topology` | Active | `settings` |
 

@@ -287,23 +287,23 @@ pub async fn adjust_stock_scoped(
 /// deferred because it is NOT additive there:
 ///
 /// * `Store::list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError>`
-///   (`crates/kasirmu-core/src/db/products_crud.rs:47`) has no bound parameters,
+///   (`crates/kasirmu-core/src/db/products_crud.rs:41`) has no bound parameters,
 ///   and it has ~40 call sites across `apps/`, `crates/`, `platform/` and
 ///   `cli/` (plus core's own integration tests) — every one of which would need
-///   `None, None` threading. A new sibling `list_products_paged(limit, offset)`
-///   would be additive and safe; changing this signature is not.
+///   `None, None` threading. The sibling `list_products_bounded(limit, offset)`
+///   exists (`crates/kasirmu-core/src/db/products_crud.rs:54`); not adopted here yet.
 /// * The precedent for the sibling already exists in core and should be
 ///   mirrored, not invented: `Store::list_sales_for_customer` does a real
-///   `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:432`) and
+///   `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:461`) and
 ///   `Store::search_customers` clamps its page to `[1, 100]`
-///   (`crates/kasirmu-core/src/db/customers.rs:118-125`).
+///   (`crates/kasirmu-core/src/db/customers.rs:165`).
 ///
 /// Why the deferral is survivable for now: the catalog is entitlement-capped
 /// upstream — `SubscriptionTier::max_products()` returns `Some(10_000)` for
-/// Premium (`crates/kasirmu-core/src/subscription.rs:211`), and `None` for
-/// Enterprise (`:212`), i.e. **unlimited**. So 10k is the realistic ceiling on
+/// Premium (`foundation/src/subscription_tier.rs:155`), and `None` for
+/// Enterprise (`:156`), i.e. **unlimited**. So 10k is the realistic ceiling on
 /// Premium and this deferral is honest there; on Enterprise the read is
-/// genuinely unbounded and the sibling method above is the fix that matters.
+/// genuinely unbounded and adopting the sibling above is the fix that matters.
 #[command]
 #[specta::specta]
 pub async fn list_products_scoped(

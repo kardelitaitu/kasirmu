@@ -114,7 +114,7 @@ async function probe(gen: number): Promise<void> {
   // Version first, and a failed read is a fallback rather than a reason to
   // skip the update check — the two are independent facts, so one throwing
   // must not erase the other's answer.
-  let currentVersion = '0.0.0';
+  let currentVersion: string;
   try {
     currentVersion = await getVersion();
   } catch {

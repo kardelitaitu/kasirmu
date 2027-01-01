@@ -355,7 +355,7 @@ fn mask_token_never_emits_a_value_it_could_be_recovered_from() {
     for (token, shows_tail) in [
         ("018f3b2c-7de7-7a91-9c4d-2f1b8a6e5d44", true),
         ("018f3b2c7de77a919c4d2f1b8a6e5d44", true),
-        ("sk_live_9f2b1c0d4e5a6b7c8d9e", true),
+        ("sk_live_test_fixture_not_a_secret", true),
         ("0123456789", false),
         ("abcd1234ef01", false),
         ("a", false),

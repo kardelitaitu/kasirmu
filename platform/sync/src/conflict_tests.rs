@@ -223,7 +223,7 @@ fn lww_empty_payload() {
     local.payload = String::new();
     remote.payload = String::new();
     let resolved = resolve_lww(&local, &remote);
-    assert!(resolved.winner.payload.is_empty());
+    assert_eq!(resolved.winner.payload, "");
 }
 
 // ── Version LWW tests ─────────────────────────────────────────
@@ -436,7 +436,7 @@ fn stock_crdt_winner_has_new_id() {
 
     assert_ne!(resolved.winner.id, local.id);
     assert_ne!(resolved.winner.id, remote.id);
-    assert!(!resolved.winner.id.is_empty());
+    assert_ne!(resolved.winner.id, "");
 }
 
 #[test]

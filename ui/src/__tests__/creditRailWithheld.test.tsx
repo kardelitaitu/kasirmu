@@ -175,7 +175,9 @@ describe('a switched-off credit rail withdraws the credit tender', () => {
     // the radio: await the checked cash radio (as the cash/card case below does)
     // instead of asserting it in the same tick the qris radio vanishes.
     await waitFor(() => expect(screen.queryByRole('radio', { name: /qris/i })).toBeNull());
-    await waitFor(() => expect((screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect(
+      (screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked,
+    ).toBe(true));
   });
 
   it('moves cash to card when the cash rail closes, then back to cash when card closes', async () => {

@@ -27,12 +27,6 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (attempt-id separator rule beside trim/blank)"
     },
     {
-      "path": "crates/kasirmu-bridge/src/purchasing.rs",
-      "fn": "status_for_update",
-      "params": "requested,existing",
-      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank requested status keeps the existing one)"
-    },
-    {
       "path": "crates/kasirmu-cli/src/seed_demo.rs",
       "fn": "store_db_directory",
       "params": "db_path",
@@ -43,12 +37,6 @@
       "fn": "normalise_barcode",
       "params": "barcode",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode is a scanned code, trimmed to absent when blank)"
-    },
-    {
-      "path": "crates/kasirmu-core/src/purchase_order.rs",
-      "fn": "new",
-      "params": "po_number,supplier_id",
-      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (po_number)"
     },
     {
       "path": "crates/kasirmu-core/src/sync_auth.rs",

@@ -94,7 +94,7 @@ async fn send_test_report_refuses_blank_later_recipient_by_position_without_pii(
 fn low15_parse_recipients_validation() {
     // Empty input parses to an empty list (the caller substitutes the
     // from-address before this point; parsing itself must not invent one).
-    assert!(parse_recipients(&[]).unwrap().is_empty());
+    assert_eq!(parse_recipients(&[]).unwrap(), []);
 
     // Trimming, display-name mailboxes, order, and duplicates preserved.
     let mailboxes = parse_recipients(&[
@@ -143,7 +143,7 @@ async fn low15_report_schedule_round_trip_and_gates() {
     let default = get_report_schedule(&ctx).await.unwrap();
     assert!(!default.enabled);
     assert_eq!(default.cadence, "daily");
-    assert!(default.recipients.is_empty());
+    assert_eq!(default.recipients, [] as [std::string::String; 0]);
 
     let config = kasirmu_core::export::ReportScheduleConfig {
         enabled: true,
