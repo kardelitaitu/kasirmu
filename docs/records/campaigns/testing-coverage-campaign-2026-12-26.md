@@ -21092,3 +21092,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from
 Extended ledger_write_and_statement_doors_reject_an_unknown_session in apps/mobile-tauri/src/commands/ledger_tests.rs to cover reverse-journal, close-period, and reopen-period wrappers with a ghost token.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose from 122/169 = 72.19% to 155/169 = 91.72%, with identical denominators and 33 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/ledger489-before.json and /Volumes/External/kasirmu-tmp/ledger489-after.json.
+
+### Round 491 — tablet tax category setter gate
+
+Extended tax_scoped_read_wrappers_reject_an_unknown_session in apps/mobile-tauri/src/commands/tax_tests.rs to cover the category tax-rate setter with a ghost token.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 99/118 = 83.90% to 110/118 = 93.22%, with identical denominators and eleven newly covered lines. Reports: /Volumes/External/kasirmu-tmp/tax491-before.json and /Volumes/External/kasirmu-tmp/tax491-after.json.

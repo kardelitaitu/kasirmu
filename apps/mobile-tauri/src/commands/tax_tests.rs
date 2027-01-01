@@ -20,6 +20,18 @@ async fn tax_scoped_read_wrappers_reject_an_unknown_session() {
         Err(crate::error::AppError::InvalidSession)
     ));
     assert!(matches!(
+        set_category_tax_rates_scoped(
+            "ghost".into(),
+            SetCategoryTaxRatesArgs {
+                category_id: "category".into(),
+                tax_rate_ids: vec![]
+            },
+            state.clone()
+        )
+        .await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+    assert!(matches!(
         list_tax_rate_rounding_modes_scoped("ghost".into(), vec!["rate".into()], state).await,
         Err(crate::error::AppError::InvalidSession)
     ));
