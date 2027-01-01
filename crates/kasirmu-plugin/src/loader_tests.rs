@@ -797,3 +797,58 @@ fn total_script_bytes_over_cap_refuses_at_cap_loads() {
     let registry = load_plugins_capped(dir.path(), MAX_PLUGINS, 20).unwrap();
     assert_eq!(registry.len(), 2, "exactly at the byte cap stays legal");
 }
+
+/// A script declared twice must not execute twice. The manager runs
+/// every resolved script in order, and re-running a chunk creates a
+/// *distinct* closure, so an `oz.on` handler registered by the second
+/// run is not the bridge's identical-function duplicate: one event
+/// fires it twice and a handler that queues a discount queues it
+/// twice. Duplicate declarations are an author error, refused like
+/// duplicate plugin ids / archive entries -- and, like other unsafe
+/// script resolutions, only that plugin is skipped.
+#[test]
+fn duplicate_script_declaration_refuses_only_that_plugin() {
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(
+        dir.path(),
+        "dup",
+        &["main.lua", "main.lua"],
+        &[("main.lua", "-- runs twice today")],
+    );
+    write_plugin(
+        dir.path(),
+        "good",
+        &["main.lua"],
+        &[("main.lua", "-- runs once")],
+    );
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1, "the duplicated plugin must be refused");
+    assert_eq!(registry.plugins[0].manifest.plugin.name, "good");
+    assert_eq!(registry.plugins[0].scripts.len(), 1);
+}
+
+/// The alias spelling of the same defect: declaring a script and an
+/// in-directory symlink to it resolves both declarations to one
+/// canonical file, which would likewise execute twice. Identity is
+/// the canonical path, not the declared spelling.
+#[cfg(unix)]
+#[test]
+fn script_declared_via_symlink_alias_refuses_the_plugin() {
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(
+        dir.path(),
+        "aliased",
+        &["main.lua", "alias.lua"],
+        &[("main.lua", "-- one file, two declarations")],
+    );
+    std::os::unix::fs::symlink(
+        dir.path().join("aliased/main.lua"),
+        dir.path().join("aliased/alias.lua"),
+    )
+    .unwrap();
+    let registry = load_plugins(dir.path()).unwrap();
+    assert!(
+        registry.is_empty(),
+        "a script declared under two names resolving to one file must be refused"
+    );
+}
