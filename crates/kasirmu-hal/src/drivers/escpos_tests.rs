@@ -100,11 +100,46 @@ fn barcode_code128_starts_with_gs_h() {
     assert_eq!(cmd[..3], [0x1D, 0x68, 0xA0], "missing GS h height");
     // Should contain GS H 02 (HRI below)
     assert!(cmd.windows(3).any(|w| w == [0x1D, 0x48, 0x02]));
-    // Should contain GS k 49 n data (print barcode)
-    assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 7]));
+    // Should contain GS k 73 n data (print barcode); n counts the
+    // {B code-set selector prepended to the 7 data bytes.
+    assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 9]));
     // Data should be present
     let data_start = cmd.windows(7).position(|w| w == b"REC-001");
     assert!(data_start.is_some(), "missing barcode data");
+}
+
+#[test]
+fn barcode_code128_payload_carries_code_set_b_selector_and_escapes_braces() {
+    // GS k CODE128 (m=73) requires the data to open with a code-set
+    // selector {A/{B/{C: without one the printer stops command
+    // processing and treats the payload as normal text, so the
+    // receipt barcode never prints as a barcode at all. A literal
+    // "{" in the data must be doubled, or "{A" in a receipt number
+    // silently switches code set mid-symbol and encodes different
+    // content than the caller asked for.
+    let cmd = barcode(BarcodeType::Code128, b"#REC-001");
+    assert!(
+        cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 10]),
+        "length byte must count the 2 selector bytes: {cmd:02X?}"
+    );
+    assert!(cmd.ends_with(b"{B#REC-001"), "{cmd:02X?}");
+
+    let cmd = barcode(BarcodeType::Code128, b"A{B}C");
+    assert!(cmd.ends_with(b"{BA{{B}C"), "braces doubled: {cmd:02X?}");
+    assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 8]));
+
+    // The 255-byte length ceiling applies to the ENCODED payload:
+    // 253 plain bytes + selector exactly fill it, 254 refuse whole.
+    let cmd = barcode(BarcodeType::Code128, &vec![b'A'; 253]);
+    assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 255]));
+    assert!(barcode(BarcodeType::Code128, &vec![b'A'; 254]).is_empty());
+    // Brace escaping counts too: 252 bytes with one brace encode to
+    // 255 (ok), 253 bytes with one brace encode to 256 (refused).
+    let mut data = vec![b'A'; 251];
+    data.push(b'{');
+    assert!(!barcode(BarcodeType::Code128, &data).is_empty());
+    data.push(b'A');
+    assert!(barcode(BarcodeType::Code128, &data).is_empty());
 }
 
 #[test]
@@ -137,11 +172,12 @@ fn barcode_every_symbology_uses_function_b_framing() {
     ];
     for (kind, selector, data) in cases {
         let cmd = barcode(kind, data);
-        let header = [0x1D, 0x6B, selector, data.len() as u8];
+        // CODE128 additionally carries its 2-byte {B selector.
+        let payload_len = data.len() + usize::from(kind == BarcodeType::Code128) * 2;
+        let header = [0x1D, 0x6B, selector, payload_len as u8];
         assert!(
             cmd.windows(4).any(|w| w == header),
-            "{kind:?} must emit GS k {selector} {}: {cmd:02X?}",
-            data.len()
+            "{kind:?} must emit GS k {selector} {payload_len}: {cmd:02X?}"
         );
         assert!(
             cmd.ends_with(data),
@@ -167,8 +203,9 @@ fn barcode_over_255_bytes_is_refused_whole_not_truncated() {
     let large_data = vec![b'A'; 300];
     assert!(barcode(BarcodeType::Code128, &large_data).is_empty());
     assert!(barcode(BarcodeType::Code128, &vec![b'A'; 256]).is_empty());
-    // Exactly at the length-byte ceiling still prints whole.
-    let cmd = barcode(BarcodeType::Code128, &vec![b'A'; 255]);
+    // Exactly at the length-byte ceiling still prints whole: 253 data
+    // bytes plus the 2-byte {B selector fill the 255-byte payload.
+    let cmd = barcode(BarcodeType::Code128, &vec![b'A'; 253]);
     assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 73, 255]));
     assert_eq!(cmd.len(), 10 + 255);
 }
