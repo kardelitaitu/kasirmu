@@ -290,6 +290,26 @@ fn wire_unit_price(
     })
 }
 
+/// Refuse a unit price above the money ceiling (MONEY-BOUNDS).
+///
+/// The sign guards at the price doors below are only half the bound
+/// every product write door and settlement door enforces
+/// (`validate_sale_charges` caps `unit_price`/`line_total` at
+/// `MAX_MINOR_UNITS`): an over-ceiling price sign-checks clean, then
+/// poisons the persisted cart, previews a basket checkout must
+/// refuse, or reads back as catalog truth a caller price can match
+/// without the override privilege. The ceiling itself stays
+/// legitimate, as at those doors.
+fn refuse_over_ceiling_unit_price(unit_price_minor: i64) -> Result<(), PosHelperError> {
+    if unit_price_minor > foundation::money::MAX_MINOR_UNITS {
+        return Err(PosHelperError::Invalid(format!(
+            "unit price {unit_price_minor} exceeds the maximum of {} minor units",
+            foundation::money::MAX_MINOR_UNITS
+        )));
+    }
+    Ok(())
+}
+
 /// Resolve the unit price for an `add_line` request (FRONTEND-03), from
 /// the primitive fields of the bridge's `AddLineArgs` DTO.
 ///
@@ -327,22 +347,34 @@ pub fn shortfall_line_unit_price(
 ///
 /// # Errors
 ///
-/// Returns [`PosHelperError::Core`] when a catalog read fails.
+/// Returns [`PosHelperError::Core`] when a catalog read fails, and
+/// [`PosHelperError::Invalid`] when the stored price is over the
+/// money ceiling.
 pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, PosHelperError> {
-    if let Some(variant) = store.get_product_variant(sku)? {
+    let price = if let Some(variant) = store.get_product_variant(sku)? {
         if let Some(price) = variant.price {
-            return Ok(Some(price));
+            Some(price)
+        } else {
+            // An unpriced variant sells at the parent price
+            // (a NULL variant price means "use parent price").
+            // Looking the variant SKU up as a product found nothing, so the
+            // line read as free-text and any price passed without the
+            // override privilege.
+            store
+                .get_product(&variant.parent_sku)?
+                .map(|product| product.product.price)
         }
-        // An unpriced variant sells at the parent price
-        // (a NULL variant price means "use parent price").
-        // Looking the variant SKU up as a product found nothing, so the
-        // line read as free-text and any price passed without the
-        // override privilege.
-        return Ok(store
-            .get_product(&variant.parent_sku)?
-            .map(|product| product.product.price));
+    } else {
+        store.get_product(sku)?.map(|product| product.product.price)
+    };
+    // A stored price above the money ceiling (restored/imported row;
+    // the column CHECK is only `price_minor >= 0`) must not read back
+    // as the sellable truth a caller price can match without the
+    // override privilege, only for settlement to refuse it.
+    if let Some(price) = price {
+        refuse_over_ceiling_unit_price(price.minor_units)?;
     }
-    Ok(store.get_product(sku)?.map(|product| product.product.price))
+    Ok(price)
 }
 
 /// Load an active cart or refuse naming it. Shared by every cart door
@@ -366,7 +398,8 @@ pub fn load_cart_or_refuse(store: &Store<'_>, cart_id: &CartId) -> Result<Cart, 
 ///
 /// # Errors
 ///
-/// Returns [`PosHelperError::Invalid`] for a negative price, a missing
+/// Returns [`PosHelperError::Invalid`] for a negative or
+/// over-ceiling price, a missing
 /// cart or line, or a refused override, and [`PosHelperError::Core`]
 /// when a store read or write fails.
 pub fn run_override_line_price_unchecked(
@@ -384,6 +417,7 @@ pub fn run_override_line_price_unchecked(
             "new price must be >= 0, got {new_price_minor}"
         )));
     }
+    refuse_over_ceiling_unit_price(new_price_minor)?;
     let store = Store::new(db);
     let mut cart = load_cart_or_refuse(&store, cart_id)?;
 
@@ -490,7 +524,8 @@ pub struct PreviewCartLine {
 /// # Errors
 ///
 /// Returns [`PosHelperError::Invalid`] for an empty line set, a blank
-/// or control-bearing SKU, a negative unit price, a non-positive
+/// or control-bearing SKU, a negative or over-ceiling unit price,
+/// a non-positive
 /// quantity, an unparseable currency, or a line the cart refuses.
 pub fn build_preview_cart(
     lines: &[PreviewCartLine],
@@ -525,6 +560,7 @@ pub fn build_preview_cart(
                 l.unit_price_minor
             )));
         }
+        refuse_over_ceiling_unit_price(l.unit_price_minor)?;
         // F08 (round 109): qty is the caller's, and `CartLine::new` asserts it.
         if l.qty <= 0 {
             return Err(PosHelperError::Invalid(format!(

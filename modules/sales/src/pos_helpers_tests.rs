@@ -864,3 +864,100 @@ fn preview_cart_refuses_control_character_sku_instead_of_panicking() {
     let cart = build_preview_cart(&[line(" SKU-1 ")], 0).unwrap();
     assert_eq!(cart.lines()[0].sku.as_str(), "SKU-1");
 }
+
+/// Money-ceiling twin of the negative-price refusals: every product
+/// write door and the settlement doors refuse a unit price above
+/// `MAX_MINOR_UNITS` (MONEY-BOUNDS), but the sales price doors here
+/// sign-checked only. An over-ceiling override persisted into the
+/// active cart, a preview priced a basket checkout must refuse, and
+/// a stored over-ceiling catalog price read back as the sellable
+/// truth a caller price could match without the override privilege.
+/// Each seat must refuse as Invalid; the ceiling itself stays
+/// legitimate at every seat.
+#[test]
+fn price_doors_refuse_over_ceiling_unit_price() {
+    let ceiling = foundation::money::MAX_MINOR_UNITS;
+    let over = ceiling + 1;
+
+    // Override seat: refused, and the persisted cart is unmoved.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("SKU-1"),
+        2,
+        Money {
+            minor_units: 500,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    let (cart_id, line_id) = (cart.id(), cart.lines()[0].id);
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+    let err = run_override_line_price_unchecked(&conn, &cart_id, &line_id, over).unwrap_err();
+    assert!(
+        matches!(err, PosHelperError::Invalid(_)),
+        "over-ceiling override refuses as Invalid: {err:?}"
+    );
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.total().map(|m| m.minor_units),
+        Some(1_000),
+        "a refused override must not poison the persisted cart"
+    );
+    run_override_line_price_unchecked(&conn, &cart_id, &line_id, ceiling).unwrap();
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.lines()[0].overridden_price.map(|m| m.minor_units),
+        Some(ceiling),
+        "the ceiling boundary override stays legitimate"
+    );
+
+    // Preview seat: a basket checkout must refuse is not previewed.
+    let line = |minor: i64| PreviewCartLine {
+        sku: "SKU-1".into(),
+        qty: 1,
+        unit_price_minor: minor,
+        unit_price_currency: "USD".into(),
+    };
+    assert!(
+        matches!(
+            build_preview_cart(&[line(over)], 0),
+            Err(PosHelperError::Invalid(_))
+        ),
+        "over-ceiling preview price refuses as Invalid"
+    );
+    let cart = build_preview_cart(&[line(ceiling)], 0).unwrap();
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(ceiling));
+
+    // Catalog seat: stored over-ceiling prices (plain, priced
+    // variant, and parent fallback) refuse instead of reading back
+    // as the sellable truth; the boundary price still resolves.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(&format!(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('p1', 'OVER', 'Over', {over}, 'USD', 'retail'),
+                    ('p2', 'PARENT3', 'Parent', {over}, 'USD', 'retail'),
+                    ('p3', 'MAXI', 'Max', {ceiling}, 'USD', 'retail');
+         INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+             VALUES ('v1', 'PARENT3', 'Plain', 'PLAIN3', NULL, NULL),
+                    ('v2', 'PARENT3', 'Big', 'BIG3', {over}, 'USD');"
+    ))
+    .unwrap();
+    let store = Store::new(&conn);
+    for sku in ["OVER", "PLAIN3", "BIG3"] {
+        assert!(
+            matches!(
+                catalog_unit_price(&store, sku),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "stored over-ceiling catalog price for {sku} refuses as Invalid"
+        );
+    }
+    assert_eq!(
+        catalog_unit_price(&store, "MAXI")
+            .unwrap()
+            .map(|m| m.minor_units),
+        Some(ceiling),
+        "the ceiling boundary catalog price still resolves"
+    );
+}
