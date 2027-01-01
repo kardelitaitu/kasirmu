@@ -37,7 +37,7 @@ ticket tables and the pure 3-phase router stay in `kasirmu-core`.
 - `orders.rs` — ticket list/queue/get/lines and status/item/line writes,
   including the Expo recall decision and sale fan-out gating
 - `devices.rs` — KDS device registration, listing, status, deactivation, ack
-- `routing.rs` — device resolution for an order and routing-rule sets
+- `routing.rs` — device resolution for an order and routing-rule sets; `resolve_targets` returns device ids sorted, so resolving the same order twice yields the identical list (pinned by `resolve_targets_order_is_deterministic_sorted`)
 
 Callers must gate: nothing here resolves a session or checks a permission.
 

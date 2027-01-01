@@ -74,7 +74,7 @@ canonicalised value it returns, so a planted `currency.default`, negative
 `credit.max_limit`, unknown `tax.rounding_mode`, or out-of-bounds
 key/value refuses here exactly as there; the synthetic terminal id names
 this door for the validation question only and stamps no delta. Pinned by
-`set_asks_the_canonical_typed_and_bounds_gate`. The row carries the
+`set_asks_the_canonical_typed_and_bounds_gate`. The read door asks the same gate for the ten typed keys: a corrupt seeded row (negative `credit.max_limit`, garbage `currency.default`, unknown `tax.rounding_mode`) refuses `Validation` on `value` instead of presenting a value no write door would have admitted, and a valid non-canonical spelling reads canonicalised; an absent typed key stays `None` and ordinary keys read verbatim. Pinned by `get_refuses_corrupt_typed_rows_seeded_by_another_door`. The row carries the
 canonical local-write origin stamp (write instant + trimmed
 `sync_terminal_id`, exactly as `Settings::set`), so an older remote write
 cannot overwrite it and an overwrite never keeps the previous writer's

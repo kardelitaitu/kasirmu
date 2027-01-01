@@ -81,18 +81,21 @@ Navigate to **Admin → Reports** for:
 - **Custom Report**: Build your own reports by selecting columns and date ranges. Money columns carry a selectable Currency column beside them — include it whenever the store trades in more than one currency. A start date after the end date is refused with an error rather than showing an empty report. Inventory, staff and tax-rate reports have no date range — supplying one is refused rather than ignored
 - **Inventory Report**: Stock levels, low stock alerts, stock value
 
-### General ledger (opt-in)
+### General ledger
 
 First-run provisioning seeds the standard 16-account chart of accounts,
 all nine non-tender posting mappings, and six active tender mappings (cash,
-card, qris, bank_transfer, credit, open_bill) automatically; existing installs
-are not backfilled.
-**Settings → General Ledger** re-seeds the same chart on demand
-and wires the remaining posting mappings (revenue, returns, one tender mapping per
-payment method, payout expense, payout cash, receivable control,
-payable control, COGS, inventory and tax payable). Seeding is idempotent and never overwrites an existing
-account. Posting stays off — checkout behaves exactly as before — until an
-**active revenue mapping** exists. From then on, every completed sale writes
+card, qris, bank_transfer, credit, open_bill) automatically, all active — so a newly provisioned store posts from
+its first transaction and the ledger is not opt-in for new installs;
+existing installs are not backfilled and stay unposted until an
+**active revenue mapping** exists.
+**Settings → General Ledger** re-seeds the chart on demand; seeding is
+idempotent and never overwrites an existing account, and mappings are
+saved or toggled one at a time on the same screen. Provisioning seeds
+under the provisioned tenant id (or `default`), while the Settings
+screen reads the `default` tenant, so a store provisioned under another
+tenant id will not see its seeded mappings there. Every completed sale
+then writes
 a balanced journal (debit each tender account, credit revenue for the gross
 total — or total minus recorded tax, with the tax credited to tax payable,
 when the tax mapping is active). Cost of goods posts only when **both**
@@ -100,8 +103,9 @@ the COGS and inventory mappings are active (debit COGS, credit inventory);
 with neither, no cost lines post, but with exactly one active the sale is
 refused and rolled back, so enable or disable that pair together. A sale paid by a
 method with no active tender mapping is refused and stays pending until the
-mapping is added — configure every tender method you accept before enabling
-the revenue mapping. Cash payouts post a balanced journal (debit payout
+mapping is added — configure every tender method you accept before the first sale on a
+newly provisioned store, or before enabling the revenue mapping on an
+existing install. Cash payouts post a balanced journal (debit payout
 expense, credit payout cash) only when **both** payout mappings are active;
 with only one, payouts proceed unposted. Collecting a receivable or paying
 a payable posts (debit tender / credit receivable control; debit payable

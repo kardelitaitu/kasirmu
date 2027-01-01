@@ -282,7 +282,7 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 - **`currency_info`** [D+T] — Currency info. Session-free pure lookup: the code parse is shape-only (three ASCII letters, upper-normalized — a well-formed unknown code is accepted, a malformed one refuses `Invalid`); exponents are table values (IDR 0, USD 2).
 - **`get_default_currency`** [D+T] — Get default currency. A legacy padded/lowercase stored code reads back canonicalised (trimmed, uppercased); a malformed stored value is returned verbatim.
 - **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7. Requires `settings:read`; an unset store default reads `None` (the unscoped `get_default_currency` reads the global database instead). A legacy padded/lowercase stored code reads back canonicalised; a malformed stored value is returned verbatim.
-- **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7. Requires `sales:process` or `settings:read` on both shells (every preset holds at least one). Stored currency rows that cannot be real currencies — a non-canonical code, a non-TEXT name/symbol, or a `minor_exponent` outside the INTEGER `0..=3` ISO-4217 range — read as absent; the valid currencies beside them still list.
+- **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7. Requires `sales:process` or `settings:read` on both shells (every preset holds at least one). Stored currency rows that cannot be real currencies — a non-canonical code, a non-TEXT name/symbol, or a `minor_exponent` not stored as the INTEGER exponent canonical for its code (0 for IDR/JPY/KRW/VND/CLP/ISK/HUF, 3 for KWD/OMR/BHD/JOD/TND, 2 otherwise) — read as absent; the valid currencies beside them still list.
 - **`set_default_currency_scoped`** [D+T] — Set the default currency in the store resolved from a session token. ADR #7. Requires `settings:edit`; the shape-only code validation runs before the permission gate and refuses `Invalid`; the code is stored canonicalised (trimmed, uppercased), and the repository refuses a non-three-letter code with `Validation` on `code` as a backstop, previous value untouched.
 
 ### `commands::customers` (7)
@@ -336,8 +336,8 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 - **`create_exchange_rate_scoped`** [D+T] — Create an exchange rate in the store resolved from a session token. ADR #7. Codes are trimmed/uppercased; a pair that is the same currency after normalization (e.g. `USD`→`usd`) is refused at the repository with `Validation` on `to_currency`, behind the bridge's verbatim compare. The effective date is stored canonical zero-padded; impossible dates refuse `Validation` on `effective_date`. A duplicate `(pair, effective_date)` refuses `Validation` on `effective_date` (never a raw Db/internal error), original rate untouched; use upsert to replace deliberately. A rate denominated in a stored currency row the currency list deems unusable refuses `Validation`.
 - **`delete_exchange_rate_scoped`** [D+T] — Delete an exchange rate in the store resolved from a session token. ADR #7.
 - **`get_latest_exchange_rate_scoped`** [D+T] — Return the latest exchange rate for a pair effective on/before the given date (forward fallback), store resolved from a session token. Pair lookups normalize codes the same way, so any accepted spelling reads its own row back. A non-padded as-of date is canonicalized the same way; an impossible one refuses. A stored unusable rate — non-positive, same-currency pair, or non-canonical (non-zero-padded / month- or day-out-of-range) effective date — is treated as absent on this and the list/latest reads, falling back to the newest usable rate.
-- **`list_exchange_rates_scoped`** [D+T] — List exchange rates in the store resolved from a session token. ADR #7. Stored unusable rates (non-positive, same-currency, non-canonical-date) read as absent.
-- **`list_latest_exchange_rates_scoped`** [D+T] — The current rate for every pair (CUR-11), store resolved from a session token. Stored unusable rates (non-positive, same-currency, non-canonical-date) read as absent.
+- **`list_exchange_rates_scoped`** [D+T] — List exchange rates in the store resolved from a session token. ADR #7. Stored unusable rates (non-positive, same-currency, non-canonical-date, or denominated in a currency row that reads absent, including a non-canonical exponent) read as absent.
+- **`list_latest_exchange_rates_scoped`** [D+T] — The current rate for every pair (CUR-11), store resolved from a session token. Stored unusable rates (non-positive, same-currency, non-canonical-date, or denominated in a currency row that reads absent, including a non-canonical exponent) read as absent.
 
 ### `commands::features` (4)
 
@@ -492,7 +492,7 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 
 ### `commands::kds_routing` (3)
 
-- **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order. Requires `kds:view`; an order with no target devices answers an empty list, an unknown ticket refuses `Invalid` ("KDS order not found").
+- **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order. Requires `kds:view`; an order with no target devices answers an empty list, an unknown ticket refuses `Invalid` ("KDS order not found"). Device ids are returned sorted.
 - **`get_kds_routing_rules_scoped`** [D+T] — List the KDS routing rules of the session's restaurant, highest priority first (lower number wins). Requires `kds:view`.
 - **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant. Requires `kds:update`; the submitted list is the new truth, so an empty list clears the scope.
 
@@ -882,7 +882,7 @@ compiled cold-boot market profile.
 ### `commands::staff` (16)
 
 - **`bootstrap_owner`** [D+T] — Create the first owner user in a fresh installation.
-- **`create_role_scoped`** [D+T] — Create a custom role: a named key-set row in the same vocabulary enforcement already speaks (ADR #47 ruling 4).
+- **`create_role_scoped`** [D+T] — Create a custom role: a named key-set row in the same vocabulary enforcement already speaks (ADR #47 ruling 4). The authoring ceiling refuses grants the caller does not hold; only a caller whose effective role is the builtin Owner **and** whose stored grants still carry `*` is exempt — an Owner row with unreadable or narrowed grants is judged by what it holds.
 - **`create_staff_scoped`** [D+T] — Create a staff member. Caller identity is resolved from the session token. Assigning a role whose stored grants cannot be parsed is Owner-only (a `*` holder): unreadable grants are unprovable, never the empty set, so `staff:manage_roles` alone refuses with "only an Owner may assign a role whose grants cannot be read".
 - **`delete_role_scoped`** [D+T] — Delete an authored role. Refused for preset ids and for any role still referenced. The second guard.
 - **`get_staff_profile_scoped`** [D+T] — Load a staff member's full profile as the session user sees it (ADR #35
@@ -890,7 +890,7 @@ compiled cold-boot market profile.
 - **`list_role_holders_scoped`** [D+T] — List the accounts that hold one role, org-wide. No store filter, deliberately: `users`, `assignments` and `roles` are.
 - **`list_roles_scoped`** [D+T] — List roles. Caller identity is resolved from the session token.
 - **`list_staff_scoped`** [D+T] — List staff members. Caller identity is resolved from the session token.
-- **`update_role_scoped`** [D+T] — Re-name, re-describe, or re-grant an authored role. Editing re-points every holder, so the grant set is validated against the.
+- **`update_role_scoped`** [D+T] — Re-name, re-describe, or re-grant an authored role. Editing re-points every holder, so the grant set is validated against the caller's held grants under the same authoring ceiling as create (the Owner exemption requires the `*` grant still stored).
 - **`update_staff_scoped`** [D+T] — Update a staff member. Caller identity is resolved from the session token. Reactivating an inactive member (stored `is_active` exactly 0) walks the same in-transaction staff quota gate as creating one — the census counts `is_active = 1`, non-trashed, owner-excluded rows, so deactivate → create → reactivate cannot exceed the tier cap. A stored `is_active` outside {0, 1} is refused `Validation` on `is_active` by the pre-update projection read and the row is left untouched; it is never read as already-active, so it cannot slip past the quota census. The unreadable-grants rule applies on edit too: a grant-limited caller may not reset the PIN of an account holding a role whose stored grants cannot be parsed, and handing such a role to another account is Owner-only; editing its existing holder in place or demoting them to a readable role stays allowed with `staff:manage_roles`.
 
 - **`delete_staff_scoped`** [D+T] — Move a staff member to the trash (the soft delete, 90-day retention window).

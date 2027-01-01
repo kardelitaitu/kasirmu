@@ -118,7 +118,7 @@
    "path": "docs/architecture/module-namespace-governance.md",
    "class": "claims",
    "title": "Module Namespace Governance (Phase 1 — now strict)",
-   "lines": 251,
+   "lines": 250,
    "headings": [
     "Module Namespace Governance (Phase 1 — now strict)",
     "1. Why this document exists",
@@ -132,7 +132,7 @@
     "5. What Phase 4 changes",
     "References"
    ],
-   "keywords": "adr against baseline baselined carries census check core edge every facade fails file gate grant json kasirmu kernel loyalitas loyalty manifest marker modules opname plan platform read records reporting scripts src stock stok tables test verify",
+   "keywords": "adr against baseline baselined cards carries census check core edge every facade fails gate grant json kasirmu kernel loyalitas loyalty manifest marker modules opname plan platform read records reporting scripts src stock stok tables test verify",
    "audited": "2026-10-11"
   },
   {
@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 180,
+   "lines": 184,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2833,14 +2833,14 @@
     "Roles",
     "Shift Management",
     "Reporting",
-    "General ledger (opt-in)",
+    "General ledger",
     "Backup & Restore",
     "Backup",
     "Restore",
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping method open opname pajak payable payout pengguna pos post refused report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping open opname owner pajak payout pengguna penjualan pos post refused report sale screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {

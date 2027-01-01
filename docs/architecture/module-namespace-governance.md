@@ -185,12 +185,11 @@ module code. Each is either allowlisted (deliberate, with a reason) or baselined
 
 | Site | Reads | Owner module | Verdict |
 |---|---|---|---|
-| `modules/loyalty/src/repository.rs:92-93` | `gift_cards` | giftcards | **Baselined debt + grant marker.** `get_gift_card_by_number` reads a table owned by the `giftcards` module; loyalty now declares `deps: ["crm", "giftcards"]`. Carries the T3 marker. Not surfaced by the plan; found by this inventory. |
+| `modules/loyalty/src/repository.rs:140-141` | `gift_cards` | giftcards | **Baselined debt + grant marker.** `get_gift_card_by_number` reads a table owned by the `giftcards` module; loyalty now declares `deps: ["crm", "giftcards"]`. Carries the T3 marker. Not surfaced by the plan; found by this inventory. |
 | `modules/inventory/src/handlers.rs` (72, 89, 127, 155, 161, 180, 187, 195) | `products`, `product_recipes`, `inventory`, `stock_summary` | inventory | **Not a violation** — all four tables are inventory's own. The file's cross-file concern (it is a dead test-only handler) is the census's, not this rule's. |
 
 **Genuine cross-vertical edges: 1** (loyalty→gift_cards). Re-verified 11-10-26 against `verify-namespace-governance.py --strict`, which reports
-exactly one frozen edge at `modules/loyalty/src/repository.rs:92-93` (the file grew; the marker sits
-at `:92` and the `read(GIFTCARDS)` call at `:93`). The §3 table above was re-derived against
+exactly one frozen edge at `modules/loyalty/src/repository.rs:140-141` (re-derived 2027-01-01: the marker sits at `:140` and the `read(GIFTCARDS)` call at `:141`). The §3 table above was re-derived against
 `modules/ownership.json` the same pass and one row was stale: `sales` also owns `payments`,
 which the firewall page records as assigned by P5.4 — so the map was **14 modules and 31 tables**
 (11-10-26 figure), not 30. Re-derived 2026-12-30: the map is now 15 modules and 32 tables (topology owns `topology_revisions`), and `verify-namespace-governance.py --check-ownership` prints the 32 figure and is green. It is baselined **and** carries a T3 grant
