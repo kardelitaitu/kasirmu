@@ -2052,3 +2052,67 @@ fn replay_door_honours_exact_amount_when_sale_closed_and_fully_tendered() {
         "fresh redemption of the full amount is admitted"
     );
 }
+
+#[test]
+fn top_up_doors_admit_corrupt_negative_balance_the_redemption_door_refuses() {
+    // Hazard pin, twin asymmetry on corrupt stored balance: the
+    // redemption door refuses a negative-balance card (balance <
+    // amount for any positive amount), but neither top-up door reads
+    // the balance at all -- the amount door bounds only the amount,
+    // the card door checks status/expiry/currency. Core's top-up
+    // UPDATE then computes MAX(current_balance_minor, 0) + amount, so
+    // a card at -5_000 topped up by 100 lands at 100: the negative
+    // 5_000 is silently forgiven and the ledger delta (+100) no
+    // longer explains the balance jump (+5_100). Stored value is
+    // created from a corrupt/synced row with no refusal anywhere.
+    // The durable fix belongs in the top-up card door (refuse a
+    // negative stored balance, like the redemption twin effectively
+    // does) or in core's clamp; when it lands, the Ok assertions
+    // below must flip deliberately.
+    for status in ["active", "frozen"] {
+        let corrupt = gift_card(-5_000, status, None);
+        assert!(
+            models::validate_top_up_amount(100).is_ok(),
+            "amount door admits a small positive top-up ({status})"
+        );
+        assert!(
+            models::validate_card_for_top_up(&corrupt, Some("IDR")).is_ok(),
+            "top-up card door admits negative balance ({status})"
+        );
+    }
+
+    // Twin contrast: the same corrupt card cannot spend even one
+    // minor unit, so the asymmetry is the top-up doors, not a
+    // blanket acceptance of negative balances.
+    let corrupt_active = gift_card(-5_000, "active", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &corrupt_active,
+            1,
+            Some("IDR")
+        )),
+        "current_balance_minor",
+        "redemption door refuses the corrupt negative balance"
+    );
+
+    // The top-up doors are not blanket Ok: a non-positive amount
+    // and a terminal status still refuse, so the admission above
+    // is specifically the unread balance.
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(0)),
+        "amount_minor"
+    );
+    let corrupt_redeemed = gift_card(-5_000, "redeemed", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_top_up(
+            &corrupt_redeemed,
+            Some("IDR")
+        )),
+        "status"
+    );
+
+    // Control: a zero-balance active card tops up cleanly, so the
+    // hazard is the negative stored value, not top-up itself.
+    let empty = gift_card(0, "active", None);
+    assert!(models::validate_card_for_top_up(&empty, Some("IDR")).is_ok());
+}
