@@ -362,3 +362,49 @@ async fn failing_kitchen_printer_falls_back_to_default() {
         "same device under both ids is attempted once, not retried as its own fallback"
     );
 }
+
+#[tokio::test]
+async fn legacy_auto_print_dedupes_duplicated_order_in_batch() {
+    // Twin parity with the routed path, where build_kds_chit_jobs
+    // dedupes a duplicated order so its chits print once: the legacy
+    // batch printed every copy, so a caller list that carries the
+    // same ticket twice (merged fan-out/retry results) fired two
+    // identical chits and the kitchen could cook the order twice.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    let printed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, _target: Option<&str>| {
+        printed.lock().unwrap().push(order.id.clone());
+    };
+    try_auto_print_kds_chits(
+        &[order("order-1"), order("order-1"), order("order-2")],
+        &registry,
+        Some(&callback),
+    )
+    .await;
+    assert_eq!(
+        kitchen.printed_raw.lock().unwrap().len(),
+        2,
+        "duplicated ticket prints once, distinct ticket still prints"
+    );
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec!["order-1".to_string(), "order-2".to_string()],
+        "one printed callback per ticket, in batch order"
+    );
+
+    // A stale terminal copy earlier in the batch must not suppress
+    // the active copy of the same ticket that follows it.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    let mut served = order("order-3");
+    served.status = "served".into();
+    try_auto_print_kds_chits(&[served, order("order-3")], &registry, None).await;
+    assert_eq!(
+        kitchen.printed_raw.lock().unwrap().len(),
+        1,
+        "active copy prints despite stale terminal copy ahead of it"
+    );
+}

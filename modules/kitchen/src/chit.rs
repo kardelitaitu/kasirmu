@@ -197,16 +197,20 @@ pub async fn print_kds_chit_jobs(
 /// Best-effort: logs failures but does not return errors.
 /// Called automatically after KDS order creation; terminal
 /// (served/cancelled) tickets are skipped — see [`is_active_ticket`].
+/// A ticket carried twice in one batch prints once, matching the
+/// routed path job dedupe: two identical chits invite the kitchen
+/// to cook the same order twice. Terminal copies do not claim the
+/// ticket, so a stale served copy cannot suppress an active one.
 pub async fn try_auto_print_kds_chits(
     orders: &[KdsOrder],
     registry: &kasirmu_hal::DriverRegistry,
     on_printed: Option<&ChitPrintedCallback<'_>>,
 ) {
-    if orders.is_empty() {
-        return;
-    }
+    let mut seen = std::collections::HashSet::with_capacity(orders.len());
     for order in orders.iter().filter(|order| is_active_ticket(order)) {
-        print_kds_chit_for_order(order, registry, on_printed).await;
+        if seen.insert(order.id.as_str()) {
+            print_kds_chit_for_order(order, registry, on_printed).await;
+        }
     }
 }
 
