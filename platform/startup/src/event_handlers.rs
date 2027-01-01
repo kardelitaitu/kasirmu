@@ -585,10 +585,16 @@ impl EventHandler<SettingsUpdated> for SettingsUpdatedHandler {
                 "changed_keys": changed_keys,
                 "terminal_id": terminal_id,
             });
-            let emit_guard = SETTINGS_EMIT_FN
+            // Clone the callback while holding the mutex, then release the
+            // lock before invoking application code. The callback may replace
+            // or clear the global bridge; calling it under this mutex would
+            // deadlock on that legitimate reconfiguration path.
+            let emit = SETTINGS_EMIT_FN
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(emit) = emit_guard.as_ref() {
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .cloned();
+            if let Some(emit) = emit {
                 emit("settings_updated", payload);
             } else {
                 tracing::debug!(
@@ -611,7 +617,7 @@ impl EventHandler<SettingsUpdated> for SettingsUpdatedHandler {
 /// between test cases — `OnceLock` can only be set once per process lifetime.
 #[allow(clippy::type_complexity)]
 static SETTINGS_EMIT_FN: std::sync::Mutex<
-    Option<Box<dyn Fn(&str, serde_json::Value) + Send + Sync>>,
+    Option<std::sync::Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>>,
 > = std::sync::Mutex::new(None);
 
 /// Register the emit callback used by [`SettingsUpdatedHandler`].
@@ -623,7 +629,7 @@ pub fn set_settings_emit_fn(f: Box<dyn Fn(&str, serde_json::Value) + Send + Sync
     let mut guard = SETTINGS_EMIT_FN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *guard = Some(f);
+    *guard = Some(std::sync::Arc::from(f));
 }
 
 /// Clear the emit callback (used in tests to reset state between cases).

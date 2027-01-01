@@ -705,8 +705,39 @@ async fn settings_updated_handler_empty_changed_keys() {
     clear_settings_emit_fn();
 }
 
-/// Handler should tolerate special characters in terminal_id
-/// (Unicode, quotes, backslashes) without panicking.
+/// A callback may replace the bridge without deadlocking the dispatcher.
+#[tokio::test]
+#[serial_test::serial]
+async fn settings_updated_handler_reentrant_callback_does_not_deadlock() {
+    clear_settings_emit_fn();
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let called_in_callback = called.clone();
+    set_settings_emit_fn(Box::new(move |_, _| {
+        called_in_callback.store(true, std::sync::atomic::Ordering::Release);
+        set_settings_emit_fn(Box::new(|_, _| {}));
+    }));
+
+    let bus = EventBus::new();
+    bus.subscribe::<SettingsUpdated>("settings.updated", Box::new(SettingsUpdatedHandler::new()));
+    bus.publish(&SettingsUpdated {
+        changed_keys: vec!["reentrant".into()],
+        terminal_id: "term-reentrant".into(),
+    })
+    .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            tokio::task::yield_now().await;
+            if called.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("reentrant callback must not deadlock");
+    clear_settings_emit_fn();
+}
+
 #[tokio::test]
 #[serial_test::serial]
 async fn settings_updated_handler_special_terminal_id() {
