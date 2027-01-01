@@ -83,9 +83,10 @@ Navigate to **Admin → Reports** for:
 
 ### General ledger (opt-in)
 
-First-run provisioning seeds the standard 16-account chart of accounts
-and six active tender mappings (cash, card, qris, bank_transfer, credit,
-open_bill) automatically; existing installs are not backfilled.
+First-run provisioning seeds the standard 16-account chart of accounts,
+all nine non-tender posting mappings, and six active tender mappings (cash,
+card, qris, bank_transfer, credit, open_bill) automatically; existing installs
+are not backfilled.
 **Settings → General Ledger** re-seeds the same chart on demand
 and wires the remaining posting mappings (revenue, returns, one tender mapping per
 payment method, payout expense, payout cash, receivable control,
