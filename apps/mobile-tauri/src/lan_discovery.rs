@@ -201,8 +201,25 @@ impl<E> DiscoveredTablesOutcome<E> {
 /// status transition, freezing the floor plan on that frame's
 /// status and sale link. Blank stamps stay the legacy spelling of
 /// absent, which core treats as create-only.
+///
+/// The fields core does judge are judged here too, for the opposite
+/// reason: core validates name, capacity, geometry, and status for
+/// the whole batch before any write, so one row failing those
+/// checks rejected every clean row beside it -- and the same
+/// poisoned row rides every reconnect snapshot, so the floor plan
+/// never landed at all. Mirroring core's bounds per row refuses
+/// only the bad row; core-accepted boundary values (capacity 0,
+/// geometry at 0/100, the 2% minimum size) stay legitimate.
 pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
-    foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
+    !table.name.trim().is_empty()
+        && table.capacity >= 0
+        && kasirmu_core::TableStatus::from_str(&table.status).is_some()
+        && [table.pos_x, table.pos_y, table.width, table.height]
+            .iter()
+            .all(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        && table.width >= 2.0
+        && table.height >= 2.0
+        && foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
         && foundation::identity::validate_optional_identity_exact(
             "active_sale_id",
             table.active_sale_id.as_deref(),

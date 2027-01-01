@@ -572,3 +572,55 @@ fn snapshot_table_rows_with_unbelievable_stamps_are_refused_per_row() {
         );
     }
 }
+
+/// Core's snapshot apply validates name, capacity, geometry, and
+/// status for the WHOLE batch before any write, so one row failing
+/// those checks rejects every clean row beside it -- and the same
+/// poisoned row rides every reconnect snapshot, so the tablet
+/// floor plan never lands at all. The per-row filter here must
+/// judge those fields too, refusing only the bad row. Boundary
+/// values core accepts (capacity 0, geometry at 0/100, minimum
+/// 2% size) stay legitimate.
+#[test]
+fn core_invalid_snapshot_table_rows_are_refused_per_row() {
+    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_core::Table)>)> = vec![
+        ("blank name", Box::new(|t| t.name = "   ".into())),
+        ("negative capacity", Box::new(|t| t.capacity = -1)),
+        ("garbled status", Box::new(|t| t.status = "Occupied".into())),
+        ("blank status", Box::new(|t| t.status = String::new())),
+        ("pos_x below floor", Box::new(|t| t.pos_x = -0.5)),
+        ("pos_y above ceiling", Box::new(|t| t.pos_y = 100.5)),
+        ("width below minimum", Box::new(|t| t.width = 1.5)),
+        ("height below minimum", Box::new(|t| t.height = 0.0)),
+        ("width above ceiling", Box::new(|t| t.width = 101.0)),
+        ("non-finite pos_x", Box::new(|t| t.pos_x = f64::NAN)),
+        ("infinite height", Box::new(|t| t.height = f64::INFINITY)),
+    ];
+    for (label, poison) in &poisons {
+        let mut garbled = snapshot_table();
+        poison(&mut garbled);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "{label} must be refused before the store, not poison the batch"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "{label}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    let mut boundary = snapshot_table();
+    boundary.capacity = 0;
+    boundary.pos_x = 0.0;
+    boundary.pos_y = 100.0;
+    boundary.width = 2.0;
+    boundary.height = 100.0;
+    assert!(
+        discovered_table_may_apply(&boundary),
+        "core-accepted boundary geometry and capacity stay legitimate"
+    );
+}
