@@ -2295,3 +2295,87 @@ fn authoring_ceiling_owner_exemption_requires_the_full_access_grant() {
     enforce_role_authoring_grants(&store, "user-owner", &["*".to_string()])
         .expect("restored full-access grant restores the exemption");
 }
+
+#[test]
+fn org_global_reach_requires_the_preset_grant_not_just_the_id() {
+    // Kills: the org-global exemption keyed on the preset role ID
+    // plus liveness alone. The exemption exists because the Owner
+    // seed grants `*` and the Admin seed carries
+    // `staff:manage_roles`; a stored preset row whose grants were
+    // narrowed away from those keys (or cannot be read at all)
+    // authorizes nothing like them at the gate, yet its holder
+    // still got unrestricted staff reach — every roster row, any
+    // PIN reset, global scope grantable — on a legacy absent
+    // assignment row. The authoring ceiling already judges the
+    // Owner exemption by `has_permission("*")` (b5b614e37); reach
+    // is the same exemption and takes the same grant-based
+    // verdict, with Admin judged by the key its preset carries.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(caller_staff_reach(&store, "user-owner").unwrap(), None);
+    assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
+
+    // Narrowed-but-readable presets: the Admin keeps the staff
+    // door keys but loses manage-roles; the Owner keeps
+    // manage-roles but loses full access. Neither is exempt.
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"staff:read\",\"staff:update\"]' WHERE id = 'role-admin'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    for user in ["user-admin", "user-owner"] {
+        let denied = caller_staff_reach(&store, user);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{user}: narrowed preset grants must not confer unrestricted reach, got {denied:?}"
+        );
+    }
+
+    // Unreadable grants prove no exemption either: a mixed array
+    // can hide the preset key behind the parse failure.
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\",42]' WHERE id = 'role-admin'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"*\",42]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    for user in ["user-admin", "user-owner"] {
+        let denied = caller_staff_reach(&store, user);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{user}: unreadable preset grants must not confer unrestricted reach, got {denied:?}"
+        );
+    }
+
+    // The exemption is grant-based, not preset-equality: an Admin
+    // row carrying only manage-roles, and an Owner row carrying
+    // only `*`, are exempt again.
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-admin'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"*\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
+    assert_eq!(caller_staff_reach(&store, "user-owner").unwrap(), None);
+}
