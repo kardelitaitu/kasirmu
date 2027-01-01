@@ -366,17 +366,17 @@
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up. Re-banked 2026-12-29 after a foreign edit moved this statement; the SQL and call sites are unchanged.",
       "sql": "INSERT INTO promotion_applications (id, promotion_id, sale_id, discoun"
     },
-    "crates/kasirmu-core/src/db/provisioning.rs:211:.execute": {
+    "crates/kasirmu-core/src/db/provisioning.rs:91:.execute": {
       "fn": "fn provision_terminal",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/setup.rs:346), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer. Re-banked 2027-01-01 after a foreign provisioning edit moved this statement to the current line; SQL and call sites are unchanged.",
       "sql": "INSERT INTO provisioning (terminal_id, tenant_id, location_id, owner_u"
     },
-    "crates/kasirmu-core/src/db/provisioning.rs:267:.execute": {
+    "crates/kasirmu-core/src/db/provisioning.rs:147:.execute": {
       "fn": "fn link_provisioning",
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up. Re-banked 2027-01-01 after a foreign provisioning edit moved this statement to the current line; SQL and call sites are unchanged.",
       "sql": "UPDATE provisioning SET tenant_id = ?1, device_id = ?2, mode = 'linked"
     },
-    "crates/kasirmu-core/src/db/provisioning.rs:286:.execute": {
+    "crates/kasirmu-core/src/db/provisioning.rs:166:.execute": {
       "fn": "fn set_provisioning_home_region",
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up. Re-banked 2027-01-01 after a foreign provisioning edit moved this statement to the current line; SQL and call sites are unchanged.",
       "sql": "UPDATE provisioning SET home_region = ?1 WHERE terminal_id = ?2"

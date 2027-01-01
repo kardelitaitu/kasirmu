@@ -18,7 +18,12 @@ use platform_sync::transport::PushOutcome;
 use rusqlite::{Connection, params};
 
 use super::MULTIROW_CHUNK;
-use super::materialize::{LocationMaterialize, materialize_ledger_account_sqlite, materialize_ledger_journal_sqlite, materialize_ledger_mapping_sqlite, materialize_ledger_period_sqlite, parse_ledger_account_item, parse_ledger_journal_item, parse_ledger_mapping_item, parse_ledger_period_item, parse_location_item};
+use super::materialize::{
+    LocationMaterialize, materialize_ledger_account_sqlite, materialize_ledger_journal_sqlite,
+    materialize_ledger_mapping_sqlite, materialize_ledger_period_sqlite, parse_ledger_account_item,
+    parse_ledger_journal_item, parse_ledger_mapping_item, parse_ledger_period_item,
+    parse_location_item,
+};
 
 /// Exact boolean from a stored SQLite integer, the `pg_bool` twin:
 /// rusqlite's bool conversion is `i != 0`, so a corrupt 2/-1 would
@@ -157,9 +162,18 @@ pub(super) fn dispatch_location_sqlite(
     tenant_id: &str,
     item: &OfflineQueueItem,
 ) -> Result<(), rusqlite::Error> {
-    if let Some(parsed) = parse_ledger_account_item(&item.action, &item.payload) { let p = parsed.map_err(rusqlite::Error::InvalidParameterName)?; return materialize_ledger_account_sqlite(conn, tenant_id, &p); }
-    if let Some(parsed) = parse_ledger_mapping_item(&item.action, &item.payload) { let p = parsed.map_err(rusqlite::Error::InvalidParameterName)?; return materialize_ledger_mapping_sqlite(conn, tenant_id, &p); }
-    if let Some(parsed) = parse_ledger_period_item(&item.action, &item.payload) { let p = parsed.map_err(rusqlite::Error::InvalidParameterName)?; return materialize_ledger_period_sqlite(conn, tenant_id, &p); }
+    if let Some(parsed) = parse_ledger_account_item(&item.action, &item.payload) {
+        let p = parsed.map_err(rusqlite::Error::InvalidParameterName)?;
+        return materialize_ledger_account_sqlite(conn, tenant_id, &p);
+    }
+    if let Some(parsed) = parse_ledger_mapping_item(&item.action, &item.payload) {
+        let p = parsed.map_err(rusqlite::Error::InvalidParameterName)?;
+        return materialize_ledger_mapping_sqlite(conn, tenant_id, &p);
+    }
+    if let Some(parsed) = parse_ledger_period_item(&item.action, &item.payload) {
+        let p = parsed.map_err(rusqlite::Error::InvalidParameterName)?;
+        return materialize_ledger_period_sqlite(conn, tenant_id, &p);
+    }
     if let Some(parsed) = parse_ledger_journal_item(&item.action, &item.payload) {
         let journal = parsed.map_err(|e| rusqlite::Error::InvalidParameterName(e))?;
         return materialize_ledger_journal_sqlite(conn, tenant_id, &journal);
