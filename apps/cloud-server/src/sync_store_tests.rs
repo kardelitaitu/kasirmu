@@ -1578,6 +1578,17 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
     };
     let mut client = pool.get().await.unwrap();
     client.batch_execute(&format!("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash-pg','{tenant}','1000','Cash','asset','IDR'),('revenue-pg','{tenant}','4000','Revenue','revenue','IDR')")).await.unwrap();
+    let store = SyncStore::postgres(pool.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload: serde_json::to_string(&journal).unwrap(),
+        tenant_id: tenant.clone(),
+        ..sample_item("pg-ledger-push")
+    };
+    assert!(matches!(
+        store.push_batch(&[item], &tenant).await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
     let tx = client.transaction().await.unwrap();
     crate::sync_store::materialize::materialize_ledger_journal_pg(&tx, &tenant, &journal)
         .await
