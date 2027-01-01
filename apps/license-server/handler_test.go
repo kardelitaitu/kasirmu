@@ -925,7 +925,7 @@ func TestActivateHandler_AlreadyUsedKey_WrongEmail(t *testing.T) {
 		BeforeTestFunc: func(t testing.TB, app *tests.TestApp, e *core.ServeEvent) {
 			seedLicenseKey(t.(*testing.T), app,
 				"OZ-USED-KEY-00001", "pro", "activated",
-				"2099-12-31 23:59:59.000Z")
+				futureTestExpiryRFC3339())
 		},
 	})
 }
@@ -967,7 +967,7 @@ func TestActivateHandler_RevokedKey(t *testing.T) {
 		BeforeTestFunc: func(t testing.TB, app *tests.TestApp, e *core.ServeEvent) {
 			seedLicenseKey(t.(*testing.T), app,
 				"OZ-REVOKED-KEY01", "pro", "revoked",
-				"2099-12-31 23:59:59.000Z")
+				futureTestExpiryRFC3339())
 		},
 	})
 }
@@ -1312,7 +1312,7 @@ func TestRenewHandler_NoSubscription(t *testing.T) {
 	seedTenant(t, app, "rnwsub000000001", "rnwsubkey000001", "active")
 
 	// Need a seeded unused key too so it passes key validation before checking subscriptions
-	seedLicenseKey(t, app, "rnwsubkey000001-key", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "rnwsubkey000001-key", "pro", "unused", futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{"tenant_id":"rnwsub000000001","key":"rnwsubkey000001-key"}`)
 	req := httptest.NewRequest("POST", "/api/v1/license/renew", body)
@@ -1341,7 +1341,7 @@ func TestRenewHandler_WithSubscription(t *testing.T) {
 	seedSubscription(t, app, "rnwhappy0000001", "pro", "active")
 
 	// Seed valid unused key for renewal
-	seedLicenseKey(t, app, "rnwhappykey0001-key", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "rnwhappykey0001-key", "pro", "unused", futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{"tenant_id":"rnwhappy0000001","key":"rnwhappykey0001-key"}`)
 	req := httptest.NewRequest("POST", "/api/v1/license/renew", body)
@@ -1427,7 +1427,7 @@ func TestRenewHandler_PlusTier(t *testing.T) {
 	seedTenant(t, app, "rnwplus00000001", "rnwpluskey00001", "active")
 	seedSubscription(t, app, "rnwplus00000001", "plus", "active")
 	seedLicenseKeyWithLimits(t, app, "rnwpluskey00001-key", "plus", "unused",
-		"2099-12-31 23:59:59.000Z", 1, 2, `["restaurant-pos", "store-pos", "admin", "inventory"]`)
+		futureTestExpiryRFC3339(), 1, 2, `["restaurant-pos", "store-pos", "admin", "inventory"]`)
 
 	body := strings.NewReader(`{"tenant_id":"rnwplus00000001","key":"rnwpluskey00001-key"}`)
 	req := httptest.NewRequest("POST", "/api/v1/license/renew", body)
@@ -1500,7 +1500,7 @@ func TestRenewHandler_TierChange_UsesNewKeyLimits(t *testing.T) {
 		// New Enterprise key with HIGHER limits.
 		seedLicenseKeyWithLimits(t, app,
 			"OZ-RNW-UPG-ENT01",
-			"enterprise", "unused", "2099-12-31 23:59:59.000Z",
+			"enterprise", "unused", futureTestExpiryRFC3339(),
 			20, 10, `["restaurant-pos","store-pos","kds"]`)
 
 		body := strings.NewReader(`{"tenant_id":"rnwupgradetn001","key":"OZ-RNW-UPG-ENT01"}`)
@@ -1542,7 +1542,7 @@ func TestRenewHandler_TierChange_UsesNewKeyLimits(t *testing.T) {
 		// New Pro key with LOWER limits.
 		seedLicenseKeyWithLimits(t, app,
 			"OZ-RNW-DWN-PRO01",
-			"pro", "unused", "2099-12-31 23:59:59.000Z",
+			"pro", "unused", futureTestExpiryRFC3339(),
 			5, 3, `["restaurant-pos","store-pos"]`)
 
 		body := strings.NewReader(`{"tenant_id":"rnwdowngrade001","key":"OZ-RNW-DWN-PRO01"}`)
@@ -1598,7 +1598,7 @@ func TestRenewHandler_ConcurrentSameKey_OnlyOneWins(t *testing.T) {
 
 	seedTenant(t, app, tenantID, apiKey, "active")
 	seedSubscriptionStatus(t, app, tenantID, "pro", "active", time.Now().AddDate(0, -1, 0))
-	seedLicenseKey(t, app, newKey, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, newKey, "pro", "unused", futureTestExpiryRFC3339())
 
 	mux, err := se.Router.BuildMux()
 	if err != nil {
@@ -1744,7 +1744,7 @@ func TestActivateHandler_Success(t *testing.T) {
 
 	// Seed an unused license key.
 	seedLicenseKey(t, app, "OZ-HAPPY-KEY0001", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-HAPPY-KEY0001",
@@ -1882,7 +1882,7 @@ func TestTrialVerticalSegmentation(t *testing.T) {
 			key := fmt.Sprintf("OZ-TRIAL-%04d", i)
 			// The key record's own tier is the DEFAULT for blank verticals;
 			// a vertical re-segments the minted license regardless of it.
-			seedTrialKey(t, app, key, "plus", "unused", "2099-12-31 23:59:59.000Z")
+			seedTrialKey(t, app, key, "plus", "unused", futureTestExpiryRFC3339())
 
 			// Unique machine per case so the shared app doesn't trip the
 			// hardware-fingerprint trial lock (SPEC-2026-TRIAL-LOCK).
@@ -1983,7 +1983,7 @@ func TestSignedPayload_CarriesTrialState(t *testing.T) {
 		t.Fatalf("BuildMux failed: %v", err)
 	}
 
-	seedTrialKey(t, app, "OZ-TRIALPC-001", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIALPC-001", "plus", "unused", futureTestExpiryRFC3339())
 	body := strings.NewReader(`{
 		"key": "OZ-TRIALPC-001",
 		"email": "trialphasec001@example.com",
@@ -2043,7 +2043,7 @@ func TestSignedPayload_CarriesTrialState(t *testing.T) {
 	}
 	// Blank vertical mints a 14-day Plus trial (§4), so the deadline is
 	// ~14 days out — proving it tracked the segmented trial length rather
-	// than the key's own expiry (seeded at 2099).
+	// than the key's own expiry (seeded a year out).
 	if d := time.Until(endAt); d < 13*24*time.Hour || d > 15*24*time.Hour {
 		t.Errorf("expected trial_ends_at ~14 days out, got %v", d)
 	}
@@ -2062,7 +2062,7 @@ func TestSignedPayload_PaidKeyOmitsTrialFields(t *testing.T) {
 		t.Fatalf("BuildMux failed: %v", err)
 	}
 
-	seedLicenseKey(t, app, "OZ-PAIDPC-001", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-PAIDPC-001", "pro", "unused", futureTestExpiryRFC3339())
 	body := strings.NewReader(`{
 		"key": "OZ-PAIDPC-001",
 		"email": "paidphasec001@example.com",
@@ -2113,7 +2113,7 @@ func TestTrialVerticalSegmentation_PaidKeyIgnored(t *testing.T) {
 	defer app.Cleanup()
 
 	seedLicenseKeyWithLimits(t, app, "OZ-PAID-TRIAL-001", "pro", "unused",
-		"2099-12-31 23:59:59.000Z", 5, 3, `["restaurant-pos","store-pos"]`)
+		futureTestExpiryRFC3339(), 5, 3, `["restaurant-pos","store-pos"]`)
 
 	body := strings.NewReader(`{
 		"key": "OZ-PAID-TRIAL-001",
@@ -2176,7 +2176,7 @@ func TestActivateHandler_ExistingTenantRequiresAPIKey(t *testing.T) {
 
 	// Seed an unused license key.
 	seedLicenseKey(t, app, "OZ-EXIST-KEY001", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	// Activate with the existing tenant's email but NO api_key.
 	// Must be rejected (H1 audit fix).
@@ -2214,7 +2214,7 @@ func TestActivateHandler_ExistingTenantRejectsWrongAPIKey(t *testing.T) {
 
 	seedTenant(t, app, "wrongkeyten0001", "correctkey0000001", "active")
 	seedLicenseKey(t, app, "OZ-WRONGKEY-001", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-WRONGKEY-001",
@@ -2254,7 +2254,7 @@ func TestActivateHandler_ExistingTenantAcceptsValidAPIKey(t *testing.T) {
 
 	seedTenant(t, app, "validkeyten0001", "validkeykey00001", "active")
 	seedLicenseKey(t, app, "OZ-VALIDKEY-001", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-VALIDKEY-001",
@@ -2307,7 +2307,7 @@ func TestActivateHandler_MissingTenantsCollection(t *testing.T) {
 
 	// Seed a valid license key so we pass the key-validation step.
 	seedLicenseKey(t, app, "OZ-MISCFG-KEY01", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-MISCFG-KEY01",
@@ -2339,7 +2339,7 @@ func TestActivateHandler_MissingMachinesCollection(t *testing.T) {
 	defer app.Cleanup()
 
 	seedLicenseKey(t, app, "OZ-MISCFG-KEY02", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-MISCFG-KEY02",
@@ -2381,7 +2381,7 @@ func TestActivateHandler_ReactivationMissingMachinesCollection(t *testing.T) {
 	seedTenant(t, app, "reusemiscfg0001", "reusemiscfgkey01", "active")
 	seedSubscription(t, app, "reusemiscfg0001", "pro", "active")
 	seedActivatedLicenseKey(t, app, "OZ-REAC-MISCFG01", "pro", "activated",
-		"2099-12-31 23:59:59.000Z", "reusemiscfg0001")
+		futureTestExpiryRFC3339(), "reusemiscfg0001")
 
 	body := strings.NewReader(`{
 		"key": "OZ-REAC-MISCFG01",
@@ -2411,7 +2411,7 @@ func TestActivateHandler_MissingSubscriptionsCollection(t *testing.T) {
 	defer app.Cleanup()
 
 	seedLicenseKey(t, app, "OZ-MISCFG-KEY03", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-MISCFG-KEY03",
@@ -2451,7 +2451,7 @@ func TestRenewHandler_MissingSubscriptionsCollection(t *testing.T) {
 	// Seed an active tenant so authentication succeeds.
 	seedTenant(t, app, "rnwmiscfg000001", "rnwmiscfgkey001", "active")
 	// Seed an unused key so key validation succeeds
-	seedLicenseKey(t, app, "rnwmiscfgkey001-key", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "rnwmiscfgkey001-key", "pro", "unused", futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"tenant_id": "rnwmiscfg000001",
@@ -2529,7 +2529,7 @@ func TestActivateHandler_SameTenantKeyReuse(t *testing.T) {
 
 	// Seed a license key already activated by that tenant.
 	seedActivatedLicenseKey(t, app, "OZ-REUSE-KEY0001", "pro", "activated",
-		"2099-12-31 23:59:59.000Z", "reuseten0000001")
+		futureTestExpiryRFC3339(), "reuseten0000001")
 
 	body := strings.NewReader(`{
 		"key": "OZ-REUSE-KEY0001",
@@ -2583,7 +2583,7 @@ func TestActivateHandler_EmailCaseInsensitive(t *testing.T) {
 
 	// Seed an unused license key.
 	seedLicenseKey(t, app, "OZ-CASE-INSEN01", "pro", "unused",
-		"2099-12-31 23:59:59.000Z")
+		futureTestExpiryRFC3339())
 
 	// POST with UPPERCASE email + the existing tenant's api_key.
 	// The handler must:
@@ -3441,7 +3441,7 @@ func TestActivateHandler_MachineAlreadyExists(t *testing.T) {
 	defer app.Cleanup()
 
 	seedTenant(t, app, "reinstallten001", "reinstallkey0001", "active")
-	seedLicenseKey(t, app, "OZ-REINSTALL-01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-REINSTALL-01", "pro", "unused", futureTestExpiryRFC3339())
 
 	body := strings.NewReader(`{
 		"key": "OZ-REINSTALL-01",
@@ -3599,7 +3599,7 @@ func TestRenewHandler_AuthPaths(t *testing.T) {
 			// handler marks the key as activated on successful
 			// renewal (no two subtests can share a key).
 			newKey := fmt.Sprintf("OZ-AUTHPATH-%02d", i)
-			seedLicenseKey(t, app, newKey, "pro", "unused", "2099-12-31 23:59:59.000Z")
+			seedLicenseKey(t, app, newKey, "pro", "unused", futureTestExpiryRFC3339())
 
 			body := fmt.Sprintf(`{"tenant_id":"%s","api_key":"%s","key":"%s"}`,
 				tenantID, tc.bodyAPIKey, newKey)
@@ -3655,7 +3655,7 @@ func TestRenewHandler_RejectsBodyAPIKey(t *testing.T) {
 
 	// ── Case 1: body-only api_key is REJECTED (401 + hint) ──────
 	buf.Reset()
-	seedLicenseKey(t, app, "OZ-DEPRNW-BODY01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-DEPRNW-BODY01", "pro", "unused", futureTestExpiryRFC3339())
 	body := fmt.Sprintf(`{"tenant_id":"%s","api_key":"%s","key":"OZ-DEPRNW-BODY01"}`,
 		tenantID, apiKey)
 	req := httptest.NewRequest("POST", "/api/v1/license/renew", strings.NewReader(body))
@@ -3680,7 +3680,7 @@ func TestRenewHandler_RejectsBodyAPIKey(t *testing.T) {
 
 	// ── Case 2: Bearer header succeeds, no deprecation noise ────
 	buf.Reset()
-	seedLicenseKey(t, app, "OZ-DEPRNW-BEARER1", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-DEPRNW-BEARER1", "pro", "unused", futureTestExpiryRFC3339())
 	body2 := fmt.Sprintf(`{"tenant_id":"%s","key":"OZ-DEPRNW-BEARER1"}`, tenantID)
 	req2 := httptest.NewRequest("POST", "/api/v1/license/renew", strings.NewReader(body2))
 	req2.Header.Set("Content-Type", "application/json")
@@ -3748,7 +3748,7 @@ func TestActivateHandler_AuthPaths(t *testing.T) {
 			// handler marks the key as activated on successful
 			// activation.
 			newKey := fmt.Sprintf("OZ-ACTPATH-%02d", i)
-			seedLicenseKey(t, app, newKey, "pro", "unused", "2099-12-31 23:59:59.000Z")
+			seedLicenseKey(t, app, newKey, "pro", "unused", futureTestExpiryRFC3339())
 
 			body := fmt.Sprintf(`{"key":"%s","email":"%s","machine_id":"actpathmac%05d","api_key":"%s"}`,
 				newKey, email, i, tc.bodyAPIKey)
@@ -3821,8 +3821,8 @@ func TestActivateHandler_Lifecycle(t *testing.T) {
 	defer app.Cleanup()
 
 	// Seed both license keys as unused.
-	seedLicenseKey(t, app, lifecycleKey1, "pro", "unused", "2099-12-31 23:59:59.000Z")
-	seedLicenseKey(t, app, lifecycleKey2, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, lifecycleKey1, "pro", "unused", futureTestExpiryRFC3339())
+	seedLicenseKey(t, app, lifecycleKey2, "pro", "unused", futureTestExpiryRFC3339())
 
 	mux, err := se.Router.BuildMux()
 	if err != nil {
@@ -4154,7 +4154,7 @@ func TestActivateHandler_DifferentTenantReturnsWrongEmailError(t *testing.T) {
 
 	// Seed a key activated by tenant B.
 	seedActivatedLicenseKey(t, app, "OZ-DIFF-TENANT01", "pro", "activated",
-		"2099-12-31 23:59:59.000Z", "tenantb00000001")
+		futureTestExpiryRFC3339(), "tenantb00000001")
 
 	// Send activation with tenant A's email + tenant A's api_key,
 	// but the key belongs to tenant B.
@@ -4195,7 +4195,7 @@ func TestActivateHandler_SuccessClearsKeyFailures(t *testing.T) {
 	defer app.Cleanup()
 
 	const testKey = "OZ-CLR-FAIL-KEY1"
-	seedLicenseKey(t, app, testKey, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, testKey, "pro", "unused", futureTestExpiryRFC3339())
 
 	// Record 2 failed attempts (below maxAttempts=3, so isBlocked
 	// returns false and the handler can proceed with activation).
@@ -4247,7 +4247,7 @@ func TestRenewHandler_SuccessClearsKeyFailures(t *testing.T) {
 	)
 	seedTenant(t, app, tenantID, apiKey, "active")
 	seedSubscriptionStatus(t, app, tenantID, "pro", "active", time.Now().AddDate(0, -1, 0))
-	seedLicenseKey(t, app, newKey, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, newKey, "pro", "unused", futureTestExpiryRFC3339())
 
 	// Record 2 failed attempts (below maxAttempts=3).
 	keyFailTracker.recordFailure(newKey)

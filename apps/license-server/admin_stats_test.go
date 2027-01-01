@@ -577,7 +577,7 @@ func TestTrendMonthKeysUTCBoundary(t *testing.T) {
 			// 2027-01-01 03:00 WIB = 2026-12-31 20:00 UTC: the window
 			// still ends at 2026-12, matching the ledger buckets.
 			"wib new year, utc still december",
-			time.Date(2027, 1, 1, 3, 0, 0, 0, wib),
+			time.Date(2027, 1, 1, 3, 0, 0, 0, wib), // fixed-date: timezone month-boundary input
 			"2026-01,2026-02,2026-03,2026-04,2026-05,2026-06,2026-07,2026-08,2026-09,2026-10,2026-11,2026-12",
 		},
 		{

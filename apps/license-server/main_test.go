@@ -250,7 +250,7 @@ func TestCalculateExpiry_Enterprise(t *testing.T) {
 }
 
 func TestCalculateGraceUntil(t *testing.T) {
-	expiresAt := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	expiresAt := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC) // fixed-date: grace arithmetic input
 	// The published per-tier table (§B / subscription-tiers.md / pricing row):
 	// Free 7, Plus 14, Pro 14, Premium 30, Enterprise 60. Premium and
 	// Enterprise were the tiers the old flat-14 window shortchanged.

@@ -190,7 +190,7 @@ func TestPaddleTierForPriceMalformedEnvAndStatusMap(t *testing.T) {
 
 func TestSendReceiptEmailSMTPRefusals(t *testing.T) {
 	t.Setenv("OZ_SMTP_HOST", "")
-	if err := sendReceiptEmailSMTP("buyer@example.com", "OZ-PRO-AAAA", "pro", "2027-01-01T00:00:00Z"); err == nil {
+	if err := sendReceiptEmailSMTP("buyer@example.com", "OZ-PRO-AAAA", "pro", futureTestExpiryRFC3339()); err == nil {
 		t.Fatal("missing SMTP host must error (caller logs it non-fatally)")
 	}
 	// Configured but unreachable relay: defaults for port/from are
@@ -201,7 +201,7 @@ func TestSendReceiptEmailSMTPRefusals(t *testing.T) {
 	t.Setenv("OZ_SMTP_FROM", "")
 	t.Setenv("OZ_SMTP_USER", "")
 	t.Setenv("OZ_SMTP_PASSWORD", "")
-	if err := sendReceiptEmailSMTP("buyer@example.com", "OZ-PRO-AAAA", "pro", "2027-01-01T00:00:00Z"); err == nil {
+	if err := sendReceiptEmailSMTP("buyer@example.com", "OZ-PRO-AAAA", "pro", futureTestExpiryRFC3339()); err == nil {
 		t.Fatal("unreachable relay must error")
 	}
 }
@@ -596,7 +596,7 @@ func checkPaddleCancelGraceArms(t *testing.T, app *tests.TestApp, se *core.Serve
 }
 
 func TestMustParseTimeAndParseAllowedTypes(t *testing.T) {
-	want := time.Date(2027, 3, 4, 5, 6, 7, 0, time.UTC)
+	want := time.Date(2027, 3, 4, 5, 6, 7, 0, time.UTC) // fixed-date: time-parser round-trip input
 	if got := mustParseTime(want.Format(time.RFC3339)); !got.Equal(want) {
 		t.Errorf("mustParseTime(valid) = %v, want %v", got, want)
 	}

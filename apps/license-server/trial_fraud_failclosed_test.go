@@ -114,7 +114,7 @@ func assertSaltErrorTrialDoor(t *testing.T, app *tests.TestApp, email string) {
 // mints no subscription, and leaves the trial key unused.
 func assertSaltErrorActivateDoor(t *testing.T, app *tests.TestApp) {
 	t.Helper()
-	seedTrialKey(t, app, "OZ-TF-SALTERR-1", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TF-SALTERR-1", "plus", "unused", futureTestExpiryRFC3339())
 	e, rec := sliceMEvent(
 		&sliceMFaultApp{App: app, failQuery: trialFraudCollection, failQueryAt: 1},
 		http.MethodPost, "/api/v1/license/activate", "",

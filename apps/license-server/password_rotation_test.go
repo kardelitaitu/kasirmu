@@ -702,7 +702,7 @@ func TestNextPasswordRotationRun(t *testing.T) {
 		{"2026-12-28T08:00:00Z", "2026-12-29T08:00:00Z"},
 		{"2026-12-28T23:59:59Z", "2026-12-29T08:00:00Z"},
 		{"2026-01-31T09:00:00Z", "2026-02-01T08:00:00Z"},
-		{"2026-12-31T09:00:00Z", "2027-01-01T08:00:00Z"},
+		{"2026-12-31T09:00:00Z", "2027-01-01T08:00:00Z"}, // fixed-date: next-rotation table input/output
 	} {
 		now, _ := time.Parse(time.RFC3339, tc.now)
 		want, _ := time.Parse(time.RFC3339, tc.want)

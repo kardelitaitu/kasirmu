@@ -512,9 +512,9 @@ func TestMonthBucketKeyUTCBoundary(t *testing.T) {
 		want string
 	}{
 		// 2027-01-01 03:00 WIB is still 2026-12-31 20:00 UTC.
-		{"wib new year, utc still december", time.Date(2027, 1, 1, 3, 0, 0, 0, wib), "2026-12"},
+		{"wib new year, utc still december", time.Date(2027, 1, 1, 3, 0, 0, 0, wib), "2026-12"}, // fixed-date: timezone month-boundary input
 		// 2027-01-01 07:00 WIB is exactly UTC midnight.
-		{"wib at utc midnight", time.Date(2027, 1, 1, 7, 0, 0, 0, wib), "2027-01"},
+		{"wib at utc midnight", time.Date(2027, 1, 1, 7, 0, 0, 0, wib), "2027-01"}, // fixed-date: timezone month-boundary input
 		// Behind UTC the local month lags instead: 2026-12-31 20:00
 		// at UTC-5 is already 2027-01-01 01:00 UTC.
 		{"behind utc, utc already january", time.Date(2026, 12, 31, 20, 0, 0, 0, minusFive), "2027-01"},

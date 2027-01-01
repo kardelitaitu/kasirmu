@@ -57,7 +57,7 @@ func TestLicenseRecovery_FullCycle(t *testing.T) {
 		key1  = "OZ-RECOVER-CYCLE1"
 	)
 
-	seedLicenseKey(t, app, key1, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, key1, "pro", "unused", futureTestExpiryRFC3339())
 
 	mux, err := se.Router.BuildMux()
 	if err != nil {
@@ -187,7 +187,7 @@ func TestLicenseRecover_BadKey(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedLicenseKey(t, app, "OZ-RECOVER-KEY01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-RECOVER-KEY01", "pro", "unused", futureTestExpiryRFC3339())
 
 	mux, err := se.Router.BuildMux()
 	if err != nil {
@@ -228,7 +228,7 @@ func TestActivate_RecoveryCodeWrong(t *testing.T) {
 		email = "recoverwrong001@example.com"
 		key1  = "OZ-RECOVER-WRONG1"
 	)
-	seedLicenseKey(t, app, key1, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, key1, "pro", "unused", futureTestExpiryRFC3339())
 
 	mux, err := se.Router.BuildMux()
 	if err != nil {
@@ -277,7 +277,7 @@ func recBody(resp map[string]any) string {
 func seedRecoverTenantKey(t *testing.T, app *tests.TestApp, tenantID, key, status string) string {
 	t.Helper()
 	seedTenant(t, app, tenantID, tenantID+"apikey", "active")
-	seedLicenseKey(t, app, key, "pro", status, "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, key, "pro", status, futureTestExpiryRFC3339())
 	rec, err := app.FindFirstRecordByData("license_keys", "key", key)
 	if err != nil || rec == nil {
 		t.Fatalf("seeded key %q not found: %v", key, err)

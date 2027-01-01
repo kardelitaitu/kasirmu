@@ -391,7 +391,7 @@ func TestFeatureGrantsForTenant_EmptyUnknownAndUnsetAreNil(t *testing.T) {
 	minSub.Set("tenant_id", []string{tenant.Id})
 	minSub.Set("tier_key", "pro")
 	minSub.Set("status", "active")
-	minSub.Set("starts_at", "2026-01-01T00:00:00Z")
+	minSub.Set("starts_at", pastTestStartRFC3339())
 	minSub.Set("expires_at", futureTestExpiryRFC3339())
 	minSub.Set("signed_payload", "{}")
 	minSub.Set("signature", "test")
@@ -824,7 +824,7 @@ func TestRenew_CopiesFeatureGrantsToNewSubscriptionRow(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("save grants on seed sub: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-RNW-GRANT-01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-RNW-GRANT-01", "pro", "unused", futureTestExpiryRFC3339())
 
 	rec := doJSON(mux, http.MethodPost, "/api/v1/license/renew",
 		"Bearer rnwgrantkey0001",
@@ -977,7 +977,7 @@ func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *test
 	seededPayload := sub.GetString("signed_payload")
 
 	for _, tc := range []struct{ name, body, want string }{
-		{"unknown expiry field", `{"grants":{"supports_qris":true},"expires_at":"2027-01-01"}`, "expires_at"},
+		{"unknown expiry field", "{\"grants\":{\"supports_qris\":true},\"expires_at\":\"" + futureTestDate() + "\"}", "expires_at"},
 		{"unknown tenant field", `{"grants":{"supports_qris":true},"tenant_id":"other"}`, "tenant_id"},
 		{"case-variant Grants", `{"Grants":{"supports_qris":true}}`, "Grants"},
 		{"case-variant GRANTS", `{"GRANTS":{"supports_qris":true}}`, "GRANTS"},
