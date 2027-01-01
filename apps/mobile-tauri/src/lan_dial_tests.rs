@@ -222,7 +222,10 @@ fn the_noise_identity_loads_only_on_a_dialling_pass() {
 /// configured (identity minted, uplink handle installed), and LAN
 /// sync is silently dead. Missing/zero/overflow port, a URL pasted
 /// where a host:port belongs, interior whitespace, and bracket
-/// misuse must sit the pass out like an unreadable read.
+/// misuse, and a hostname with an empty DNS label (leading or
+/// doubled dots) must sit the pass out like an unreadable read.
+/// A single trailing dot is a legitimate fully-qualified name and
+/// keeps dialling (pinned in the dialable list below).
 #[test]
 fn a_malformed_server_addr_sits_the_pass_out() {
     for malformed in [
@@ -241,6 +244,10 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "[::1]9180",
         "[not-an-ip]:9180",
         "::1",
+        ".desktop.local:9180",
+        "desktop..local:9180",
+        "desktop.local..:9180",
+        "...:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -259,6 +266,7 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         "192.168.1.50:9180",
         "desktop.local:9180",
         "localhost:9180",
+        "desktop.local.:9180",
         "[::1]:9180",
         "[fd00::5]:9180",
     ] {

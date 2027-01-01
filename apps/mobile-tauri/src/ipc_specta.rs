@@ -508,12 +508,60 @@ pub fn emit_kds_orders_changed<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) 
 
 /// Export generated bindings to `path`, routing calls through
 /// `loggedInvoke`. Fails rather than writing a raw-invoke file.
+///
+/// The generator writes to a scratch sibling, never to `path`
+/// itself: its output is raw-invoke until routed, so exporting
+/// straight to the destination would leave that raw file in place
+/// whenever routing then refused, clobbering the previous bindings
+/// the UI still compiles against. The scratch name keeps the
+/// destination's name plus a non-`.ts` suffix, so even a scratch
+/// file orphaned by a killed export is never picked up as bindings.
 pub fn export_bindings(path: &std::path::Path) -> Result<(), String> {
+    let scratch = scratch_path(path)?;
+    let result = export_via_scratch(path, &scratch);
+    let _ = std::fs::remove_file(&scratch);
+    result
+}
+
+fn export_via_scratch(path: &std::path::Path, scratch: &std::path::Path) -> Result<(), String> {
     builder()
-        .export(specta_typescript::Typescript::default(), path)
+        .export(specta_typescript::Typescript::default(), scratch)
         .map_err(|e| format!("specta export failed: {e}"))?;
-    let generated = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let routed = route_through_logged_invoke(&generated)?;
+    let generated = std::fs::read_to_string(scratch).map_err(|e| e.to_string())?;
+    publish_routed(&generated, path)
+}
+
+/// A scratch sibling of `path` unique to this process and call, so
+/// concurrent exports to the same destination cannot read each
+/// other's half-written generator output. A destination with no
+/// file name names no bindings file and is refused before
+/// anything is written.
+fn scratch_path(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| format!("bindings path has no file name: {}", path.display()))?
+        .to_os_string();
+    name.push(format!(
+        ".specta-scratch-{}-{}",
+        std::process::id(),
+        CALLS.fetch_add(1, Ordering::Relaxed)
+    ));
+    Ok(path.with_file_name(name))
+}
+
+/// Publish generated bindings at `path`, routed through
+/// `loggedInvoke`. A routing refusal must leave whatever file is
+/// already at `path` untouched: the previous bindings are the ones
+/// the UI still compiles against, and a raw-invoke file left in
+/// their place would silently bypass `loggedInvoke` (ERR-06 +
+/// timeout) on the next build even though the export reported
+/// failure.
+fn publish_routed(generated: &str, path: &std::path::Path) -> Result<(), String> {
+    // Route first, write second: the destination is only ever
+    // touched with text that has already passed the guard.
+    let routed = route_through_logged_invoke(generated)?;
     std::fs::write(path, routed).map_err(|e| e.to_string())
 }
 
@@ -599,5 +647,76 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), super::PILOT_COMMANDS.len());
+    }
+
+    #[test]
+    fn a_refused_routing_never_touches_the_existing_bindings_file() {
+        // The export contract is "refusing to write a file that still
+        // references raw Tauri invoke". If the generator shape changes
+        // and routing refuses, the previous bindings at the destination
+        // must survive byte-for-byte: replacing them with the raw
+        // generated file and then reporting failure would leave raw
+        // invoke in the tree for the next build to pick up.
+        let dir = std::env::temp_dir().join(format!(
+            "kasirmu-mobile-specta-refusal-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("bindings.ts");
+        std::fs::write(&path, "previous good bindings\n").expect("seed previous bindings");
+
+        let err =
+            super::publish_routed("export const x = 1;\n", &path).expect_err("routing refuses");
+
+        assert!(err.contains("no Tauri invoke import"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("the previous file is still there"),
+            "previous good bindings\n",
+            "a refused routing must not clobber the existing bindings"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_bindings_writes_routed_bindings_and_leaves_no_scratch() {
+        let dir = std::env::temp_dir().join(format!(
+            "kasirmu-mobile-specta-export-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("bindings.ts");
+        std::fs::write(&path, "previous good bindings\n").expect("seed previous bindings");
+
+        super::export_bindings(&path).expect("export succeeds");
+
+        let written = std::fs::read_to_string(&path).expect("bindings written");
+        assert!(
+            written.contains("loggedInvoke"),
+            "published bindings route through loggedInvoke"
+        );
+        assert!(
+            !written
+                .lines()
+                .any(|l| l.contains("@tauri-apps/api/core") && !l.starts_with("import type ")),
+            "published bindings carry no raw-invoke reference"
+        );
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read temp dir")
+            .map(|e| e.expect("dir entry").file_name())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            [std::ffi::OsString::from("bindings.ts")],
+            "the scratch sibling is removed after a successful export"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_bindings_refuses_a_destination_with_no_file_name() {
+        let err = super::export_bindings(std::path::Path::new(".."))
+            .expect_err("a destination with no file name is refused");
+        assert!(err.contains("no file name"), "{err}");
     }
 }

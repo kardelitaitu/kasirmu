@@ -530,9 +530,23 @@ fn typed_expected(trimmed: &str) -> Option<bool> {
         return None;
     }
     let keys = top_level_keys(trimmed)?;
+    // Only the nested payload this variant actually carries is a
+    // known key: `items` on order_placed, `batch` on the CRDT
+    // broadcast, `table` on status_changed. The other nested names
+    // are unknown fields on this variant, and the struct
+    // deserializers ignore unknown fields, duplicates included —
+    // counting all three for every tag refused lines production
+    // rightly parses typed (Fuzz Nightly crash 9a362a2c: a repeated
+    // escaped `batch` on a kds.order_placed line).
+    let nested: &[&str] = match tag {
+        "kds.order_placed" => &["items"],
+        "crdt.delta_broadcast" => &["batch"],
+        "table.status_changed" => &["table"],
+        _ => &[],
+    };
     let known: Vec<&str> = std::iter::once("type")
         .chain(spec.iter().map(|(name, _)| *name))
-        .chain(["table", "items", "batch"])
+        .chain(nested.iter().copied())
         .collect();
     if repeats_known(&keys, &known) {
         return Some(false);

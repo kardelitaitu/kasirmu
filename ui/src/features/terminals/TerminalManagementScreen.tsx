@@ -156,6 +156,54 @@ function formatDate(iso: string, locale: string, storeTz: string | null): string
   });
 }
 
+interface FeatureOverrideRowProps {
+  featureKey: string;
+  enabled: boolean | undefined;
+  disabled: boolean;
+  label: string;
+  ariaLabel: string;
+  onToggle: (featureKey: string, checked: boolean) => void;
+}
+
+function FeatureOverrideRow({ featureKey, enabled, disabled, label, ariaLabel, onToggle }: FeatureOverrideRowProps) {
+  const isOverridden = enabled !== undefined;
+  const checked = enabled ?? false;
+  const toggleId = `toggle-${featureKey}`;
+
+  return (
+    <label
+      htmlFor={toggleId}
+      className={
+        'terminal-mgmt-toggle-row' +
+        (isOverridden ? ' terminal-mgmt-toggle-row--overridden' : '')
+      }
+    >
+      <span className="terminal-mgmt-toggle-label">
+        <span className="terminal-mgmt-toggle-name">{label}</span>
+        {isOverridden && (
+          <span className="terminal-mgmt-toggle-badge">
+            <Localized id="terminal-overridden">overridden</Localized>
+          </span>
+        )}
+      </span>
+      <span className="terminal-mgmt-toggle-switch">
+        <input
+          type="checkbox"
+          id={toggleId}
+          className="terminal-mgmt-toggle-input"
+          checked={checked}
+          disabled={disabled}
+          onChange={() => onToggle(featureKey, checked)}
+          aria-label={ariaLabel}
+        />
+        <span className="terminal-mgmt-toggle-track">
+          <span className="terminal-mgmt-toggle-thumb" />
+        </span>
+      </span>
+    </label>
+  );
+}
+
 // ── Component ───────────────────────────────────────────────────────
 
 /** Terminal management screen — register, configure, and manage POS terminals, feature overrides, and device bindings for multi-store deployments. */
@@ -404,8 +452,13 @@ async function saveTerminal(
     await registerTerminalScoped(sessionToken, {
       name,
       deviceId,
-      terminalSecret: form.terminalSecret || null,
-      metadata: form.metadata || null,
+      // Blank is absent for the optional fields too: a whitespace-only
+      // secret/metadata is truthy, so it used to register verbatim -- a
+      // credential no terminal presents as typed, and metadata the edit
+      // path (which trims) would never have written. A real secret keeps
+      // its exact characters; only the all-blank shape becomes null.
+      terminalSecret: form.terminalSecret.trim() ? form.terminalSecret : null,
+      metadata: form.metadata.trim() || null,
     });
   }
 }
@@ -1025,60 +1078,19 @@ function FeatureOverridesPanel({ l10n, overridesState }: {
                     )}
                   </div>
                   <div className="terminal-mgmt-feature-group-items">
-                    {group.keys.map((featureKey) => {
-                      const ov = overrideEnabled(featureKey);
-                      const isOverridden = ov !== undefined;
-                      const checked = ov ?? false;
-                      const toggleId = `toggle-${featureKey}`;
-                      return (
-                        <label
-                          key={featureKey}
-                          htmlFor={toggleId}
-                          className={
-                            'terminal-mgmt-toggle-row' +
-                            (isOverridden
-                              ? ' terminal-mgmt-toggle-row--overridden'
-                              : '')
-                          }
-                        >
-                          <span className="terminal-mgmt-toggle-label">
-                            <span className="terminal-mgmt-toggle-name">
-                              {featureLabel(featureKey)}
-                            </span>
-                            {isOverridden && (
-                              <span className="terminal-mgmt-toggle-badge">
-                                <Localized id="terminal-overridden">overridden</Localized>
-                              </span>
-                            )}
-                          </span>
-                          <span className="terminal-mgmt-toggle-switch">
-                            <input
-                              type="checkbox"
-                              id={toggleId}
-                              className="terminal-mgmt-toggle-input"
-                              checked={checked}
-                              disabled={overrideSaving || overridesResetting || overridesLoading}
-                              onChange={() =>
-                                handleToggleOverride(
-                                  featureKey,
-                                  checked,
-                                )
-                              }
-                              aria-label={l10n.getString(
-                                'terminal-override-aria',
-                                {
-                                  feature:
-                                    featureLabel(featureKey),
-                                },
-                              )}
-                            />
-                            <span className="terminal-mgmt-toggle-track">
-                              <span className="terminal-mgmt-toggle-thumb" />
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
+                    {group.keys.map((featureKey) => (
+                      <FeatureOverrideRow
+                        key={featureKey}
+                        featureKey={featureKey}
+                        enabled={overrideEnabled(featureKey)}
+                        disabled={overrideSaving || overridesResetting || overridesLoading}
+                        label={featureLabel(featureKey)}
+                        ariaLabel={l10n.getString('terminal-override-aria', {
+                          feature: featureLabel(featureKey),
+                        })}
+                        onToggle={handleToggleOverride}
+                      />
+                    ))}
                   </div>
                 </div>
               );

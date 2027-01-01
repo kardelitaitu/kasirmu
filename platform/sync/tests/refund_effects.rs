@@ -50,7 +50,7 @@ fn apply(store: &Store<'_>, queue: &SyncQueue, payload: &str) {
         .into_iter()
         .find(|i| i.id == enqueued.id)
         .expect("the enqueued item must be pending");
-    queue.apply_remote(store, &item).unwrap();
+    queue.apply_remote_atomic(store, &item).unwrap();
 }
 
 /// (stock units, loyalty points, lifetime spend in minor)
@@ -146,7 +146,7 @@ fn a_refund_beyond_the_sale_total_cannot_drive_the_counters_negative() {
         .find(|i| i.id == enqueued.id)
         .expect("the enqueued item must be pending");
     let err = queue
-        .apply_remote(&store, &item)
+        .apply_remote_atomic(&store, &item)
         .expect_err("a refund beyond the refundable balance must be refused");
     let text = format!("{err:?}");
     assert!(

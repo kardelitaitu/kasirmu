@@ -1023,7 +1023,7 @@ fn ledger_journal_contract_rejects_invalid_and_accepts_balanced_payload() {
     bad.lines[0].amount_minor = 0;
     assert!(validate_ledger_journal(&bad).is_err());
     let mut duplicate = valid.clone();
-    duplicate.lines[1].id = duplicate.lines[0].id.clone();
+    duplicate.lines[1].id = "l-1".into();
     assert!(validate_ledger_journal(&duplicate).is_err());
 }
 

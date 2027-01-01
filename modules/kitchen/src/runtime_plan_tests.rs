@@ -235,3 +235,40 @@ fn blank_instance_ids_in_plan_are_not_routes() {
         "blank-only plan disables creation instead of firing at nobody"
     );
 }
+
+#[test]
+fn blank_or_padded_store_id_refuses_instead_of_legacy_downgrade() {
+    // A blank/padded store id names no store, so the settings lookup
+    // misses and used to return Ok(None) — the legacy path, which
+    // creates untargeted tickets visible to every instance. That
+    // silently bypasses a topology plan that routes nowhere (or only
+    // to named displays): a malformed store identity must refuse by
+    // field, never fail open into legacy fan-out. A well-formed store
+    // with no plan is still the legitimate legacy None.
+    let conn = conn();
+    kasirmu_core::Settings::set(&conn, "oz-pos/topology-runtime/store-1", r#"{"routes":[]}"#)
+        .unwrap();
+    for store_id in ["", "  ", " store-1", "store-1 "] {
+        let err = resolve_runtime_kds_plan(&conn, store_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "store_id",
+                    ..
+                }
+            ),
+            "store_id {store_id:?} must refuse by field: {err:?}"
+        );
+    }
+    assert_eq!(
+        resolve_runtime_kds_plan(&conn, "store-1").unwrap(),
+        Some(serde_json::json!({"routes": []})),
+        "the real store still resolves its plan"
+    );
+    assert_eq!(
+        resolve_runtime_kds_plan(&conn, "store-absent").unwrap(),
+        None,
+        "a well-formed store without a plan stays legacy"
+    );
+}

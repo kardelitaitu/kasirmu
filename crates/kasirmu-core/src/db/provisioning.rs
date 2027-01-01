@@ -764,6 +764,31 @@ fn bootstrap_provisioning_ledger(
         upsert_ledger_account_mapping_in_tx(tx, &mapping)
             .map_err(|e| CoreError::Internal(format!("ledger tender mapping failed: {e}")))?;
     }
+
+    for (purpose, code, key) in [
+        ("revenue", "4000", LedgerMappingKey::Revenue),
+        ("returns", "4900", LedgerMappingKey::Returns),
+        ("expense", "6000", LedgerMappingKey::PayoutExpense),
+        ("cash", "1000", LedgerMappingKey::PayoutCash),
+        ("receivable", "1100", LedgerMappingKey::ReceivableAccount),
+        ("payable", "2000", LedgerMappingKey::PayableAccount),
+        ("cogs", "5000", LedgerMappingKey::Cogs),
+        ("inventory", "1200", LedgerMappingKey::Inventory),
+        ("tax", "2100", LedgerMappingKey::TaxPayable),
+    ] {
+        let account_id = format!("coa:{ledger_tenant}:{}:{code}", args.currency);
+        let mapping = LedgerAccountMapping {
+            id: format!("map:{ledger_tenant}:{}:{purpose}", args.currency),
+            tenant_id: ledger_tenant.to_string(),
+            currency: args.currency.clone(),
+            key,
+            account_id,
+            active: true,
+        };
+        upsert_ledger_account_mapping_in_tx(tx, &mapping)
+            .map_err(|e| CoreError::Internal(format!("ledger {purpose} mapping failed: {e}")))?;
+    }
+
     Ok(())
 }
 /// Validate everything `provision_device` will write, before it writes it.

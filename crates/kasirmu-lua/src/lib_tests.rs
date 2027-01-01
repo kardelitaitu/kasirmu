@@ -3152,7 +3152,6 @@ fn size_scaled_stdlib_calls_check_the_hook_deadline_before_running() {
         ("string.pack", "local s = string.pack('b', 1)"),
         ("string.packsize", "local n = string.packsize('b')"),
         ("string.unpack", "local b = string.unpack('b', '\\1')"),
-        ("string.dump", "local s = string.dump(function() end)"),
         ("table.insert", "local t = {1} table.insert(t, 1, 0)"),
         ("table.remove", "local t = {1} local v = table.remove(t, 1)"),
         ("table.unpack", "local v = table.unpack({1, 2})"),
@@ -3189,7 +3188,6 @@ fn size_scaled_stdlib_calls_check_the_hook_deadline_before_running() {
          assert(string.packsize('b') == 1) \
          local v, pos = string.unpack('b', 'A') \
          assert(v == 65 and pos == 2) \
-         assert(type(string.dump(function() end)) == 'string') \
          local t = {2, 3} table.insert(t, 1, 1) \
          assert(t[1] == 1 and table.remove(t, 1) == 1) \
          local u1, u2 = table.unpack(t) assert(u1 == 2 and u2 == 3) \
@@ -3842,7 +3840,11 @@ fn sandbox_refuses_metatable_tables_at_table_loop_doors() {
 
 /// Numeric-string coercion is a size-scaled C cost the deadline
 /// doors missed: `tonumber`, `select`, the `math.*` functions,
-/// and `string.char`/`utf8.char` parse a plugin-controlled string
+/// `string.char`/`utf8.char`, and the table fields of `os.time`
+/// (its `year`/`month`/`day`/... fields coerce through the same
+/// C parser, so it is not the scalar-cost door it was documented
+/// as -- one call can parse six plugin-sized digit strings)
+/// parse a plugin-controlled string
 /// argument in C, executing no Lua instructions for the counting
 /// hook to count. Measured past a zero hook budget, a 200-call
 /// loop over a 1 MB digit string ran about 650 ms for `tonumber`
@@ -3871,6 +3873,10 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
         ("math.random", "local n = math.random(1, 6)"),
         ("string.char", "local s = string.char(65)"),
         ("utf8.char", "local s = utf8.char(65)"),
+        (
+            "os.time fields",
+            "local n = os.time({year = '2027', month = '1', day = '1'})",
+        ),
     ] {
         let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
         lua.load_str(&format!(
@@ -3903,6 +3909,9 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
          local r = math.random(1, 6) assert(r >= 1 and r <= 6) \
          assert(string.char(65) == \"A\") \
          assert(utf8.char(65) == \"A\") \
+         assert(type(os.time()) == \"number\") \
+         assert(os.time({year = 2027, month = 1, day = 1, hour = 0}) > 0) \
+         assert(os.time({year = \"2027\", month = \"1\", day = \"1\", hour = \"0\"}) > 0) \
          local ip, fp = math.modf(2.5) assert(ip == 2 and fp == 0.5)",
     );
     assert!(
@@ -5022,6 +5031,42 @@ fn script_errors_name_a_stable_chunk_not_the_host_source_path() {
             "error must not embed the host source path, got: {text}"
         );
     }
+}
+
+/// `string.dump` and `math.randomseed` are the two stdlib doors
+/// the sandbox census kept carrying as residuals. Neither has a
+/// legitimate in-sandbox use: `load` is removed, so dumped
+/// bytecode cannot be loaded back — it can only leave the VM
+/// (through a label, log line, or error string) as a precompiled
+/// chunk for some other loader, constants of reachable host
+/// closures included. And the RNG is VM-global state behind the
+/// shared read-only `math` proxy: measured, `math.randomseed(42)`
+/// in one load makes the following `math.random()` sequence
+/// bit-identical in the next, so one plugin can rig or freeze
+/// every other plugin's randomness (a promo draw, a jitter) —
+/// the PLG-04 shared-state rewrite the read-only proxies exist
+/// to prevent, one level down. A plugin that needs deterministic
+/// randomness can run its own PRNG in Lua, isolated by
+/// construction. Both doors are nil, like the removed globals,
+/// so feature detection (`if string.dump then`) stays honest;
+/// `math.random` itself stays available.
+#[test]
+fn sandbox_removes_string_dump_and_math_randomseed() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.dump == nil, 'string.dump must be removed') \
+         assert(('x').dump == nil, 'method-syntax dump must be removed') \
+         assert(math.randomseed == nil, 'math.randomseed must be removed') \
+         assert(type(math.random) == 'function', 'math.random stays available') \
+         local r = math.random() \
+         assert(r >= 0 and r < 1, 'math.random still draws') \
+         for k in pairs(string) do assert(k ~= 'dump') end \
+         for k in pairs(math) do assert(k ~= 'randomseed') end",
+    );
+    assert!(
+        result.is_ok(),
+        "dump/randomseed must be nil while random stays: {result:?}"
+    );
 }
 
 // ── Non-string rollback keys, poisoned-guard retry, frontier ──────

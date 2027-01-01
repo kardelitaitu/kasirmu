@@ -107,10 +107,16 @@ pub fn runtime_stock_target_instances(plan: &Value, source_instance_id: &str) ->
             else {
                 continue;
             };
-            // A blank target names no warehouse, like an absent or
-            // non-string one: pushing it would route stock deduction
-            // to an empty instance id and shadow later real routes.
-            if !target.trim().is_empty() && !targets.iter().any(|existing| existing == target) {
+            // A blank, padded, interior-whitespace or control-bearing
+            // target names no warehouse, like an absent or non-string
+            // one: instance ids are matched verbatim downstream, where
+            // an unknown id faults the whole checkout, so pushing such
+            // a target shadows later real routes instead of deducting
+            // from them. The kitchen runtime-plan seats apply the same
+            // `classify_identity` gate to their targets.
+            if foundation::identity::classify_identity(target).is_ok()
+                && !targets.iter().any(|existing| existing == target)
+            {
                 targets.push(target.to_owned());
             }
         }

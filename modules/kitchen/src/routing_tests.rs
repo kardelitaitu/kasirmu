@@ -294,3 +294,34 @@ fn resolve_targets_rule_kinds_broadcast_and_wrong_scope() {
         "broadcast device receives everything alongside the zoned device"
     );
 }
+
+#[test]
+fn resolve_targets_order_is_deterministic_sorted() {
+    // The pure router collects targets into a HashSet, so without a
+    // sort in this wrapper the same order resolves to a different
+    // device order on every call — sync payloads churn and any
+    // consumer diffing two resolutions sees phantom changes. The
+    // wrapper contract is a sorted, stable list.
+    let (conn, order_id, grill, _bar) = routed_conn();
+    let store = Store::new(&conn);
+    let mut expected = vec![grill];
+    for i in 0..8 {
+        let id = store
+            .register_kds_device(kasirmu_core::kds::RegisterKdsDeviceInput {
+                name: format!("Expo screen {i}"),
+                restaurant_pos_id: "pos-main".into(),
+                station_ids: Vec::new(),
+            })
+            .unwrap()
+            .id;
+        expected.push(id);
+    }
+    expected.sort();
+    for _ in 0..3 {
+        assert_eq!(
+            resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+            expected,
+            "same order, same devices, same order every call"
+        );
+    }
+}

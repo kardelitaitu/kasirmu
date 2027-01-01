@@ -874,6 +874,40 @@ fn runtime_stock_targets_skip_blank_targets() {
 }
 
 #[test]
+fn runtime_stock_targets_skip_padded_and_control_targets() {
+    // Twin of the kitchen runtime-plan seats, which select a target
+    // only when `classify_identity` accepts it: a padded, interior-
+    // whitespace or control-bearing target names no warehouse
+    // instance (instance ids are matched verbatim downstream, where
+    // an unknown id faults the whole checkout), so keeping one here
+    // shadows the real warehouse route behind it and blocks the
+    // sale instead of deducting from that warehouse. Skipped, not
+    // trimmed -- the blank-target rule, completed.
+    let stock = |target: &str| {
+        serde_json::json!({"source_instance_id": "pos-main", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": target})
+    };
+    let plan = serde_json::json!({"routes": [
+        stock(" wh-padded "),
+        stock("wh two"),
+        stock("wh\u{7}ctrl"),
+        stock("wh-good"),
+        stock(" wh-good"),
+    ]});
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "pos-main"),
+        vec!["wh-good".to_string()],
+        "only the verbatim-matchable warehouse target is selected"
+    );
+    let padded_only = serde_json::json!({"routes": [stock(" wh-padded ")]});
+    assert!(
+        runtime_stock_target_instances(&padded_only, "pos-main").is_empty(),
+        "a padded-only plan is the no-routing path, not a route to a phantom instance"
+    );
+}
+
+#[test]
 fn preview_cart_refuses_control_character_sku_instead_of_panicking() {
     // The blank-SKU guard exists so a caller-supplied SKU never reaches
     // the panicking `Sku::new`; an interior control character is the

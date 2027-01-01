@@ -439,6 +439,39 @@ describe('TerminalManagementScreen register form arms', () => {
     );
   });
 
+  it('sends whitespace-only secret and metadata as null, like empty ones', async () => {
+    // Blank is absent for the two optional fields too: the empty-string arm
+    // above already sends null, but a field the operator tabbed through and
+    // left holding spaces is truthy, so register stored a whitespace secret
+    // (a credential no terminal can present as typed) and whitespace
+    // metadata verbatim -- while the edit path trims metadata, so the same
+    // blank read back differently depending on which door wrote it.
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const name = await waitFor(() => {
+      const el = document.querySelector('#terminal-field-name');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    const device = document.querySelector('#terminal-field-device-id') as HTMLInputElement;
+    const secret = document.querySelector('#terminal-field-secret') as HTMLInputElement;
+    const metadata = document.querySelector('#terminal-field-metadata') as HTMLTextAreaElement;
+    await userEvent.type(name, 'Back Counter');
+    await userEvent.type(device, 'dev-777');
+    await userEvent.type(secret, '   ');
+    await userEvent.type(metadata, '  ');
+    await userEvent.click(screen.getByRole('button', { name: /^register$/i }));
+    await waitFor(() =>
+      expect(api.register).toHaveBeenCalledWith('tok-1', {
+        name: 'Back Counter',
+        deviceId: 'dev-777',
+        terminalSecret: null,
+        metadata: null,
+      }),
+    );
+  });
+
   it('keeps Register disarmed for whitespace-only name or device id', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());

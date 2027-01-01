@@ -404,6 +404,48 @@ fn row(id: &str, connection_type: &str, transport: &str, address: &str) -> EdcTe
 }
 
 #[tokio::test]
+async fn register_bootstrap_merges_profile_and_terminal_reports() {
+    let registry = DriverRegistry::default();
+    let terminals = [row("terminal-1", "wired", "serial", "COM3")];
+    let profile =
+        profile(r#"{"printer_connection":"network","printer_device_path":"10.0.0.5:9100"}"#);
+
+    let report = register_bootstrap(&registry, Some(&profile), &terminals).await;
+
+    assert!(report.ok(), "{report}");
+    assert!(configured(&report.registered).contains(&format!("printer:{MAIN_PRINTER_ID}")));
+    assert!(
+        report
+            .registered
+            .contains(&"terminal:terminal-1".to_string())
+    );
+    assert!(registry.printer(MAIN_PRINTER_ID).await.is_some());
+    assert!(registry.terminal("terminal-1").await.is_some());
+}
+
+#[tokio::test]
+async fn register_bootstrap_registers_terminals_without_a_profile() {
+    let registry = DriverRegistry::default();
+    let terminals = [row("terminal-1", "wired", "serial", "COM3")];
+
+    let report = register_bootstrap(&registry, None, &terminals).await;
+
+    assert!(report.ok(), "{report}");
+    assert!(
+        !report
+            .registered
+            .iter()
+            .any(|id| id.starts_with("printer:"))
+    );
+    assert!(
+        report
+            .registered
+            .contains(&"terminal:terminal-1".to_string())
+    );
+    assert!(registry.terminal(DEFAULT_TERMINAL_ID).await.is_some());
+}
+
+#[tokio::test]
 async fn a_wired_row_is_reachable_under_its_own_id_and_under_default() {
     let registry = DriverRegistry::default();
     let rows = [row("t-1", "wired", "serial", "COM3")];

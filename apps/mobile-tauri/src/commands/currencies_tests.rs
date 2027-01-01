@@ -1,6 +1,17 @@
 use super::*;
 
 #[tokio::test]
+async fn unscoped_default_currency_reads_a_fresh_install() {
+    use tauri::Manager as _;
+    let state = crate::state::AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    assert_eq!(get_default_currency(app.state()).await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn usd_has_exponent_2() {
     let info = currency_info("USD".into()).await.unwrap();
     assert_eq!(info.exponent, 2);

@@ -3,9 +3,10 @@
 //! The implementation lives in `platform_core::database::recovery` since
 //! 2026-12-30 (core-ceiling / db-bucket extraction); this module supplies
 //! the app-specific [`CandidatePolicy`](platform_core::database::recovery::CandidatePolicy)
-//! facts — this build's migration
-//! registry, the triggers its migrations create, and the core tables every
-//! genuine backup carries — and keeps the historical
+//! assembly — this build's migration registry, judged against the trigger
+//! allowlist and required core tables hosted beside the shape matcher in
+//! the platform module (moved there 2027-01-01, core-ceiling extraction;
+//! the facts are unchanged) — and keeps the historical
 //! `kasirmu_core::db::recovery` signatures and [`CoreError`] surface, so
 //! refusal kinds and messages are unchanged. See the platform module for
 //! the full design decisions (older acceptable, newer refused, a failed
@@ -13,7 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use platform_core::database::recovery::CandidatePolicy;
+use platform_core::database::recovery::{
+    ALLOWED_CANDIDATE_TRIGGERS, CandidatePolicy, REQUIRED_CANDIDATE_TABLES,
+};
 use platform_core::error::PlatformError;
 
 use crate::error::CoreError;
@@ -22,27 +25,6 @@ use crate::migrations;
 pub use platform_core::database::recovery::{
     CandidateVerdict, MAX_CANDIDATE_BYTES, PRE_RESTORE_SUFFIX,
 };
-
-/// Triggers this build's migrations create — the only triggers a genuine
-/// backup can carry. Keep in step with
-/// `crates/kasirmu-core/migrations/*.sql` (`CREATE TRIGGER`).
-const ALLOWED_CANDIDATE_TRIGGERS: &[(&str, &str)] = &[
-    ("audit_log_immutable_delete", "audit_log"),
-    ("audit_log_immutable_update", "audit_log"),
-    ("loyalty_tiers_validate_insert", "loyalty_tiers"),
-    ("loyalty_tiers_validate_update", "loyalty_tiers"),
-    ("stock_summary_qty_nonnegative_insert", "stock_summary"),
-    ("stock_summary_qty_nonnegative_update", "stock_summary"),
-    ("trg_assignments_scope_id_pair", "assignments"),
-    ("trg_assignments_scope_id_pair_update", "assignments"),
-];
-
-/// Core tables (and the columns restore/boot rely on) every genuine store
-/// backup carries from the init migration onward.
-const REQUIRED_CANDIDATE_TABLES: &[(&str, &[&str])] = &[
-    ("settings", &["key", "value"]),
-    ("users", &["id", "username", "pin_hash", "role_id"]),
-];
 
 /// The policy this build judges restore candidates against.
 const POLICY: CandidatePolicy<'static> = CandidatePolicy {
@@ -110,7 +92,9 @@ fn map_error(error: PlatformError) -> CoreError {
 /// Opens `path` read-only, runs `PRAGMA integrity_check`, audits the schema
 /// shape, and compares the newest date-shaped `schema_migrations` id it
 /// carries against this build's registry. Never writes, never deletes,
-/// never opens the live database.
+/// never opens the live database; any `-wal`/`-shm` sidecar SQLite creates
+/// for the read-only open of a WAL-mode candidate is removed again, so the
+/// candidate's directory is left as it was found.
 pub fn validate_candidate(path: &Path) -> CandidateReport {
     platform_core::database::recovery::validate_candidate(path, &POLICY).into()
 }

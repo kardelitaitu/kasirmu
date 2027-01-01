@@ -212,26 +212,27 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
             .unwrap()[0],
         PushOutcome::Rejected { .. }
     ));
-    let db = conn.lock().await;
-    assert_eq!(
-        db.query_row(
-            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = 'journal-a'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        2
-    );
-    drop(db); // skipcq: RS-E1011 -- MutexGuard is not Copy; early drop releases the db lock before push_batch
+    {
+        let db = conn.lock().await;
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = 'journal-a'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+    }
 
     // A different journal id cannot claim the same tenant/source identity.
     let mut source_collision = item;

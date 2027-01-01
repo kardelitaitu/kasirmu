@@ -589,6 +589,41 @@ fn wait_for_state(
 }
 // ── MSL-11: no write-only event projections ───────────────────────────
 
+/// Detect SQL references to the removed projection while ignoring unrelated
+/// Rust identifiers such as custom_report_sales_currency_denominates_total.
+fn contains_report_sales_projection_reference(flat: &str) -> bool {
+    [
+        "INSERT INTO report_sales",
+        "INSERT INTO \"report_sales\"",
+        "CREATE TABLE report_sales",
+        "CREATE TABLE IF NOT EXISTS report_sales",
+        "CREATE TABLE \"report_sales\"",
+        "UPDATE report_sales",
+        "UPDATE \"report_sales\"",
+        "DELETE FROM report_sales",
+        "DELETE FROM \"report_sales\"",
+        "FROM report_sales",
+        "FROM \"report_sales\"",
+        "JOIN report_sales",
+        "JOIN \"report_sales\"",
+    ]
+    .iter()
+    .any(|needle| flat.contains(needle))
+}
+
+#[test]
+fn report_sales_guard_matches_sql_table_references_only() {
+    assert!(!contains_report_sales_projection_reference(
+        "fn custom_report_sales_currency_denominates_total()"
+    ));
+    assert!(contains_report_sales_projection_reference(
+        "INSERT INTO report_sales (sale_id) VALUES (?)"
+    ));
+    assert!(contains_report_sales_projection_reference(
+        "SELECT * FROM \"report_sales\""
+    ));
+}
+
 /// A handler that appends to a table nothing reads is pure cost, and it is
 /// the kind of cost that grows forever without anyone noticing: the table
 /// fills, every sale pays for it, and no query ever benefits.
@@ -654,7 +689,7 @@ fn report_sales_projection_stays_removed() {
                 .collect::<Vec<_>>()
                 .join("\n");
             let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
-            if flat.contains("report_sales") {
+            if contains_report_sales_projection_reference(&flat) {
                 hits.push(path.display().to_string());
             }
         }

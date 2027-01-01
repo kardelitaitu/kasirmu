@@ -292,9 +292,11 @@ fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> 
 /// plugin-controlled input size — the constructors
 /// (`string.format`, `string.rep`), the string
 /// transforms and codecs (`upper`/`lower`/`reverse`/`sub`/
-/// `byte`/`pack`/`packsize`/`unpack`/`dump`), the `utf8` scans
-/// (`len`/`codepoint`/`offset`), and `os.date` (expands its
-/// format directive by directive) — with the deadline check
+/// `byte`/`pack`/`packsize`/`unpack`), the `utf8` scans
+/// (`len`/`codepoint`/`offset`), `os.date` (expands its
+/// format directive by directive), and `os.time` (its table
+/// fields coerce through the C number parser) — with the
+/// deadline check
 /// alone, in the real library tables before the read-only
 /// proxies seal them. Each is linear in an input or output the
 /// memory cap bounds (`format` width/precision are capped by
@@ -306,7 +308,7 @@ fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> 
 /// 300 ms for a `rep` loop). Checking at the door bounds the
 /// overshoot to the single call in flight, the same deadline
 /// half the pattern and sort guards carry. Scalar-cost doors
-/// (`os.time`/`clock`/`difftime`, `string.len`) and
+/// (`os.clock`/`difftime`, `string.len`) and
 /// argument-count-bounded doors (`table.pack`) need no check:
 /// the hook counts the Lua loop around them at the same rate
 /// they burn time. Arguments and
@@ -352,13 +354,18 @@ pub(crate) fn install_deadline_guards(
         ("string", "pack"),
         ("string", "packsize"),
         ("string", "unpack"),
-        ("string", "dump"),
         ("string", "char"),
         ("utf8", "len"),
         ("utf8", "codepoint"),
         ("utf8", "offset"),
         ("utf8", "char"),
         ("os", "date"),
+        // `os.time` looks scalar, but its table form coerces
+        // six plugin-controlled fields (`year`/`month`/`day`/
+        // `hour`/`min`/`sec`) through the C number
+        // parser, so one call can parse six plugin-sized
+        // digit strings uncounted -- the `tonumber` shape.
+        ("os", "time"),
     ];
     // Every `math` function coerces string arguments through the
     // same C parser, so the whole library rides the guard.
@@ -380,7 +387,6 @@ pub(crate) fn install_deadline_guards(
             "modf",
             "rad",
             "random",
-            "randomseed",
             "sin",
             "sqrt",
             "tan",

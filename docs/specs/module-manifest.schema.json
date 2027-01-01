@@ -21,7 +21,7 @@
     "version": {
       "type": "string",
       "description": "Semantic version string (X.Y.Z).",
-      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
     },
     "description": {
       "type": "string",

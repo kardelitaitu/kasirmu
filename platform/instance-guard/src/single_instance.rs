@@ -77,7 +77,10 @@ pub enum Acquisition {
 /// into a call, so a rename cannot slip through a platform that never
 /// exercises it.
 #[cfg_attr(not(windows), allow(dead_code))]
-const PRIMARY_INSTANCE_MUTEX_NAME: &str = "Local\\mu.kasir.app-primary-instance";
+/// Stable Windows mutex identity shared by every kasir.mu launch.
+///
+/// Changing this string would let a new build run beside already-shipped builds.
+pub const PRIMARY_INSTANCE_MUTEX_NAME: &str = "Local\\mu.kasir.app-primary-instance";
 
 /// Attempts to acquire the single-instance guard.
 ///
@@ -168,7 +171,15 @@ unsafe extern "system" {
     fn SetForegroundWindow(hWnd: Hwnd) -> Bool;
     fn GetWindowThreadProcessId(hWnd: Hwnd, lpdwProcessId: *mut Dword) -> Dword;
     fn AllowSetForegroundWindow(dwProcessId: Dword) -> Bool;
-    fn SendMessageW(hWnd: Hwnd, Msg: u32, wParam: usize, lParam: *const std::ffi::c_void) -> isize;
+    fn SendMessageTimeoutW(
+        hWnd: Hwnd,
+        Msg: u32,
+        wParam: usize,
+        lParam: *const std::ffi::c_void,
+        fuFlags: u32,
+        uTimeout: u32,
+        lpdwResult: *mut usize,
+    ) -> isize;
 }
 
 /// Encode a Rust string as NUL-terminated UTF-16 for the W-suffixed Win32 entry points.
@@ -179,6 +190,12 @@ fn to_wide(s: &str) -> Vec<u16> {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
+}
+
+/// Convert a handoff deadline to the bounded millisecond value Win32 accepts.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn handoff_timeout_millis(timeout: std::time::Duration) -> u32 {
+    timeout.as_millis().clamp(1, u32::MAX as u128) as u32
 }
 
 /// The Windows acquisition loop: claim the mutex, or find the holder and hand off to it.
@@ -256,7 +273,20 @@ fn acquire_windows(mutex_name: &str, timeout: std::time::Duration) -> Acquisitio
                         cbData: bytes.len() as _,
                         lpData: bytes.as_ptr() as _,
                     };
-                    SendMessageW(target_hwnd, WM_COPYDATA, 0, &cds as *const _ as _);
+                    let remaining = timeout.saturating_sub(start.elapsed());
+                    let mut result = 0usize;
+                    // SAFETY: target_hwnd is a live window handle, cds remains alive for the
+                    // duration of the call, and the timeout prevents a hung receiver from
+                    // blocking this launch indefinitely.
+                    SendMessageTimeoutW(
+                        target_hwnd,
+                        WM_COPYDATA,
+                        0,
+                        &cds as *const _ as _,
+                        0x0002, // SMTO_ABORTIFHUNG
+                        handoff_timeout_millis(remaining),
+                        &mut result,
+                    );
                 }
             }
             return Acquisition::AlreadyRunning;

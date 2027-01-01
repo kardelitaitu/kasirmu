@@ -67,6 +67,33 @@ fn lan_event_parse_identifies_types() {
     }
 }
 
+#[test]
+fn lan_event_parse_duplicate_unknown_nested_name_stays_typed() {
+    // A nested payload name belonging to another variant (`batch`
+    // on a KDS line, `table` on a lock release, `items` on a CRDT
+    // broadcast) is an unknown field on this variant: the struct
+    // deserializers ignore unknown fields, duplicates included, so
+    // the line stays typed. Only a repeated field the variant
+    // actually carries demotes it to RawJson. (The lan_parse fuzz
+    // oracle once counted all three nested names as known for
+    // every tag and crashed on exactly this shape.)
+    for line in [
+        r#"{"type":"kds.order_placed","kds_order_id":"o1","sale_id":"s1","stations":["grill"],"items":[],"batch":[],"batc\u0068":[],"occurred_at":"2026-12-30T00:00:00Z"}"#,
+        r#"{"type":"table.lock_released","table_id":"t1","terminal_id":"term-1","released_at":"2026-12-30T00:00:00Z","table":{},"tab\u006ce":{}}"#,
+        r#"{"type":"crdt.delta_broadcast","origin_terminal_id":"term-1","batch":[],"items":[],"ite\u006ds":[],"occurred_at":"2026-12-30T00:00:00Z"}"#,
+    ] {
+        assert!(
+            !matches!(LanEvent::parse(line), LanEvent::RawJson(_)),
+            "duplicate unknown nested name must stay typed: {line}"
+        );
+    }
+    let duplicate_known = r#"{"type":"kds.order_placed","kds_order_id":"o1","sale_id":"s1","items":[],"items":[],"occurred_at":"2026-12-30T00:00:00Z"}"#;
+    assert!(
+        matches!(LanEvent::parse(duplicate_known), LanEvent::RawJson(_)),
+        "duplicate known nested field must demote to RawJson"
+    );
+}
+
 #[tokio::test]
 async fn lan_client_noise_connects_and_receives_table_event() {
     let port = 19181;

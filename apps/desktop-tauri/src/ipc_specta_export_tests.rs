@@ -82,3 +82,30 @@ fn export_bindings_writes_a_routed_file_and_refuses_a_bad_directory() {
 
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn a_refused_routing_never_touches_the_existing_bindings_file() {
+    // The export's contract is "refusing to write a file that still
+    // references raw Tauri invoke". If the generator's shape changes
+    // and routing refuses, the previous bindings at the destination
+    // must survive byte-for-byte: replacing them with the raw
+    // generated file and then reporting failure would leave raw
+    // invoke in the tree for the next build to pick up.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-specta-refusal-test-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("bindings.ts");
+    std::fs::write(&path, "previous good bindings\n").expect("seed previous bindings");
+
+    let err = publish_routed("export const x = 1;\n", &path).expect_err("routing refuses");
+
+    assert!(err.contains("no Tauri invoke import"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the previous file is still there"),
+        "previous good bindings\n",
+        "a refused routing must not clobber the existing bindings"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

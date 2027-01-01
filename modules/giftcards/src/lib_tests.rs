@@ -1737,3 +1737,161 @@ fn redemption_due_corrupt_negative_components_fail_closed() {
         "negative service charge must not be clamped away"
     );
 }
+
+#[test]
+fn replay_door_honours_exact_amount_when_card_no_longer_spendable() {
+    // Hazard pin, AGENT3-1738-GIFTCARD-REPLAY-AFTER-DRAIN-01: the
+    // replay door and the card door answer different questions. The
+    // replay door honours an exact-amount retry of a debit that
+    // already landed, whatever the card looks like NOW; the card
+    // door refuses a card that can no longer spend. A caller that
+    // composes card-door-before-replay-lookup therefore breaks
+    // idempotency exactly when the first redemption drained the
+    // card (status flips to `redeemed`, balance zero) -- the retry
+    // is refused as "not active" instead of returning the original
+    // transaction, inviting a void or a second tender for a sale
+    // already paid. The sale-closed twin is already honoured
+    // (replay lookup before the open-sale checks, ADR-82 D5); the
+    // card-state twin is not: core's redeem door validates the card
+    // before the replay lookup. The fix belongs in that caller
+    // (replay lookup first, then the card door for fresh debits);
+    // this pin fixes the two pure facts that make the order
+    // load-bearing, so neither door can be "simplified" into the
+    // other.
+    let original_amount = 5_000;
+    let stored_delta = -original_amount;
+
+    // Card states a retry can legitimately meet after the original
+    // debit landed, with the field the card door refuses on.
+    let unspendable = [
+        // Drained by the original redemption itself.
+        (gift_card(0, "redeemed", None), "status"),
+        // Frozen after the sale, balance since spent elsewhere.
+        (gift_card(100, "frozen", None), "status"),
+        // Expired between the debit and the retry.
+        (
+            gift_card(100, "active", Some("2020-01-01T00:00:00Z")),
+            "expiry_date",
+        ),
+        // Still active, but the remaining balance no longer covers
+        // the original amount.
+        (gift_card(4_999, "active", None), "current_balance_minor"),
+    ];
+    for (card, field) in &unspendable {
+        models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+            .expect("exact replay is honoured regardless of current card state");
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(
+                card,
+                original_amount,
+                Some("IDR")
+            )),
+            *field,
+            "card door refuses the now-unspendable card on {field}"
+        );
+        // The replay door is not a blanket Ok: a different amount
+        // still refuses, so honouring the retry cannot be used to
+        // book a tender that never left the card.
+        assert_eq!(
+            refusal_field(models::validate_replay_amount(
+                stored_delta,
+                original_amount + 1,
+                "sale-1",
+                "IDR"
+            )),
+            "amount_minor",
+            "non-exact replay still refuses"
+        );
+    }
+
+    // Control: a still-spendable card passes both doors, so the
+    // refusals above are the card's current state, not the amount.
+    let funded = gift_card(original_amount, "active", None);
+    assert!(models::validate_card_for_redemption(&funded, original_amount, Some("IDR")).is_ok());
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay honoured for a spendable card too");
+}
+
+#[test]
+fn card_door_alone_admits_non_positive_amounts_so_amount_door_must_run_first() {
+    // Hazard pin, amount-sign asymmetry between the redemption doors:
+    // the due door and the replay door each refuse a non-positive
+    // amount internally, but the card door does not -- its balance
+    // check (balance < amount) is vacuously false for zero and
+    // negative amounts, so an active funded card answers Ok for a
+    // redemption of 0, -1, or i64::MIN. A caller that debits on the
+    // card door alone would credit the card by the negative amount:
+    // stored value created from nothing. Checkout composition is
+    // safe today only because the amount door runs first (core
+    // redeem validates the amount before the card), so this pin
+    // fixes both facts -- the card door alone admits, the composed
+    // doors refuse on amount_minor -- and any future caller, or a
+    // simplification that drops the amount door as redundant, breaks
+    // here instead of minting value. The durable fix belongs in the
+    // card door itself (refuse non-positive amounts like its twin
+    // doors); when that lands, the Ok assertions below must flip
+    // deliberately.
+    let active = gift_card(5_000, "active", None);
+    let sale = settlement_row(10_000);
+    for amount in [0, -1, -5_000, i64::MIN] {
+        assert!(
+            models::validate_card_for_redemption(&active, amount, Some("IDR")).is_ok(),
+            "card door alone currently admits amount {amount}"
+        );
+        assert_eq!(
+            refusal_field(models::validate_redeem_amount(amount)),
+            "amount_minor",
+            "amount door refuses {amount}"
+        );
+        assert_eq!(
+            refusal_field(models::validate_redemption_due(
+                amount, &sale, "sale-1", 0, 0, 0, 0
+            )),
+            "amount_minor",
+            "due door self-refuses {amount}"
+        );
+        assert_eq!(
+            refusal_field(attempt_redemption(&active, amount, Some("IDR"), &sale, 0)),
+            "amount_minor",
+            "composed checkout doors refuse {amount} before any debit"
+        );
+    }
+
+    // Sign-flipped replay pair: a stored credit delta of +5_000
+    // negates to exactly a -5_000 replay amount, so without the
+    // amount door inside the replay check the pair would answer Ok
+    // -- honouring a negative redemption against a credit row.
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            5_000, -5_000, "sale-1", "IDR"
+        )),
+        "amount_minor",
+        "replay door self-refuses a negative amount even when negation matches"
+    );
+
+    // Composition order is load-bearing and observable: a frozen
+    // card presented with a negative amount refuses on the amount,
+    // not the status, because the amount door runs first; the card
+    // door alone reports the status for the same pair.
+    let frozen = gift_card(5_000, "frozen", None);
+    assert_eq!(
+        refusal_field(attempt_redemption(&frozen, -1, Some("IDR"), &sale, 0)),
+        "amount_minor",
+        "amount door is reported before card status in composition"
+    );
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &frozen,
+            -1,
+            Some("IDR")
+        )),
+        "status",
+        "card door alone reports status for the same pair"
+    );
+
+    // Control: a positive amount within balance and due passes the
+    // composed doors, so the refusals above are the amount sign,
+    // not the card or the sale.
+    attempt_redemption(&active, 5_000, Some("IDR"), &sale, 0)
+        .expect("positive redemption within balance and due is admitted");
+}

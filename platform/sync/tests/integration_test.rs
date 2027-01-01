@@ -166,11 +166,12 @@ async fn single_sale_enqueued_is_pushed_and_marked_synced() {
     let result = engine.run_sync_cycle(&store).await.unwrap();
 
     // Server received the item.
-    let pushes = server.state.received_pushes.lock().unwrap();
-    assert_eq!(pushes.len(), 1);
-    assert_eq!(pushes[0].action, "complete_sale");
-    assert!(pushes[0].payload.contains("it-sale-1"));
-    drop(pushes); // release lock
+    {
+        let pushes = server.state.received_pushes.lock().unwrap();
+        assert_eq!(pushes.len(), 1);
+        assert_eq!(pushes[0].action, "complete_sale");
+        assert!(pushes[0].payload.contains("it-sale-1"));
+    }
 
     // Local item was marked as synced.
     let all = store.list_all_offline().unwrap();
@@ -203,13 +204,14 @@ async fn push_items_oldest_first() {
     let engine = SyncEngine::new(test_config(server.port));
     let result = engine.run_sync_cycle(&store).await.unwrap();
 
-    let pushes = server.state.received_pushes.lock().unwrap();
-    assert_eq!(pushes.len(), 3);
-    // Verify order: oldest first
-    assert_eq!(pushes[0].action, "sale_1");
-    assert_eq!(pushes[1].action, "sale_2");
-    assert_eq!(pushes[2].action, "sale_3");
-    drop(pushes);
+    {
+        let pushes = server.state.received_pushes.lock().unwrap();
+        assert_eq!(pushes.len(), 3);
+        // Verify order: oldest first
+        assert_eq!(pushes[0].action, "sale_1");
+        assert_eq!(pushes[1].action, "sale_2");
+        assert_eq!(pushes[2].action, "sale_3");
+    }
 
     assert_eq!(result.pushed, 3);
 
@@ -452,8 +454,10 @@ async fn empty_queue_produces_no_push() {
     assert_eq!(result.pushed, 0);
     assert_eq!(result.pulled, 0);
 
-    let pushes = server.state.received_pushes.lock().unwrap();
-    assert!(pushes.is_empty());
+    {
+        let pushes = server.state.received_pushes.lock().unwrap();
+        assert!(pushes.is_empty());
+    }
 
     server.handle.abort();
 }
@@ -480,9 +484,10 @@ async fn multiple_items_are_all_pushed_and_synced() {
     let result = engine.run_sync_cycle(&store).await.unwrap();
 
     // Server received 3 pushes.
-    let pushes = server.state.received_pushes.lock().unwrap();
-    assert_eq!(pushes.len(), 3);
-    drop(pushes);
+    {
+        let pushes = server.state.received_pushes.lock().unwrap();
+        assert_eq!(pushes.len(), 3);
+    }
 
     // All 3 items synced locally.
     let all = store.list_all_offline().unwrap();

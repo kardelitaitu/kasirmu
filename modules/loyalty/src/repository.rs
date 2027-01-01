@@ -25,6 +25,53 @@ const MANIFEST: &str = include_str!("../manifest.json");
 /// the embedded manifest (Phase 4 P4.1).
 const GIFTCARDS: ModuleId = ModuleId("giftcards");
 
+/// Whether an identity presented at a balance door is effectively blank.
+///
+/// `foundation::identity::is_blank_identity` names whitespace, controls
+/// and the common format characters, but not every character that
+/// renders as nothing: braille blank, Hangul fillers, combining
+/// grapheme joiner, Arabic letter mark, Mongolian vowel separator,
+/// invisible operators, deprecated format controls, Khmer inherent
+/// vowels, interlinear annotation anchors, variation selectors and tag
+/// characters are neither whitespace nor controls in Rust, so an
+/// identity built only from them resolved its stored balance. For a
+/// gift card the number is the bearer credential, so an effectively
+/// blank credential must never project a spendable balance, and the
+/// same holds for a customer's points. Stripping those characters and
+/// re-asking the foundation predicate keeps one blank definition; a
+/// visible character alongside them stays a real, byte-exact identity.
+/// When the foundation set is widened to cover these, this supplement
+/// can go.
+fn is_blank_balance_identity(identity: &str) -> bool {
+    fn renders_as_nothing(c: char) -> bool {
+        matches!(
+            c,
+            '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180e}'
+                | '\u{2061}'..='\u{2064}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+    }
+    let stripped: String = identity
+        .chars()
+        .filter(|c| !renders_as_nothing(*c))
+        .collect();
+    is_blank_identity(&stripped)
+}
+
 /// Database access repository for loyalty accounts and gift cards.
 ///
 /// Phase 3 P3.2/P3.3, tightened in Phase 4 P4.1: reaches the database through a
@@ -58,7 +105,7 @@ impl<'a> LoyaltyRepository<'a> {
     ) -> Result<Option<LoyaltyAccount>, LoyaltyError> {
         // A blank identity is no identity: never resolve a stored
         // blank-keyed row to a caller who presented nothing.
-        if is_blank_identity(customer_id) {
+        if is_blank_balance_identity(customer_id) {
             return Ok(None);
         }
         let rows = self.ns.own().query_try(
@@ -87,7 +134,7 @@ impl<'a> LoyaltyRepository<'a> {
     ) -> Result<Option<GiftCard>, LoyaltyError> {
         // The card number is the bearer credential: a blank number must
         // never resolve a stored blank-numbered card's balance.
-        if is_blank_identity(card_number) {
+        if is_blank_balance_identity(card_number) {
             return Ok(None);
         }
         // namespace: cross-vertical read gift_cards granted (loyalty redeems gift cards but giftcards owns the table; Phase 4 replaces this with a store read API)

@@ -22,6 +22,15 @@ next: none — crate stable | perf: N/A
 //!   hooks are per-thread and a coroutine would escape the instruction limit)
 //! - **Restricted globals**: `os` — `date`, `time`, and `clock` are available
 //!   (read-only); `os.execute`, `os.remove`, `os.rename`, `os.exit` are nil
+//! - **Removed library functions**: `string.dump` and
+//!   `math.randomseed` are nil. With `load` removed, dumped
+//!   bytecode cannot be loaded back inside the sandbox — it can
+//!   only leave the VM as a precompiled chunk for some other
+//!   loader. The RNG behind the shared `math` table is VM-global
+//!   state, so one plugin reseeding it rigs or freezes every
+//!   other plugin's `math.random` sequence; a plugin that needs
+//!   deterministic randomness runs its own PRNG in Lua, isolated
+//!   by construction. `math.random` itself stays available.
 //! - **Allowed**: safe `math`, `string`, `table`, `pairs`, `ipairs`,
 //!   `tonumber`, `tostring`, `type`, `pcall`, `xpcall`, `error`
 //! - **Read-only shared libraries**: `string`, `table`, `math`, `utf8`,
@@ -81,9 +90,12 @@ next: none — crate stable | perf: N/A
 //! - **Deadline-checked size-scaled calls**: every stdlib C call
 //!   whose cost scales with a plugin-controlled input size
 //!   (`string.format`/`rep`/`upper`/`lower`/`reverse`/`sub`/
-//!   `byte`/`pack`/`packsize`/`unpack`/`dump`/`char`,
-//!   `utf8.len`/`codepoint`/`offset`/`char`, `os.date`, and the
-//!   numeric-string coercion doors `tonumber`, `select`, and
+//!   `byte`/`pack`/`packsize`/`unpack`/`char`,
+//!   `utf8.len`/`codepoint`/`offset`/`char`, `os.date`/`time`
+//!   (the table form of `os.time` coerces six
+//!   plugin-controlled fields through the C number parser),
+//!   and the numeric-string coercion doors `tonumber`,
+//!   `select`, and
 //!   `math.*`, whose C argument parser scans a plugin-sized
 //!   digit string) is linear in an
 //!   input or output the memory cap bounds, so it needs no work
@@ -1111,6 +1123,22 @@ impl LuaRuntime {
             install_sort_guard(&lua, &state)?;
             install_deadline_guards(&lua, &state)?;
             install_table_guards(&lua, &state)?;
+
+            // Removed library functions (see the module doc):
+            // `string.dump` has no loader to feed inside the
+            // sandbox, and `math.randomseed` reseeds VM-global
+            // RNG state shared by every plugin through the
+            // read-only `math` proxy below. Nil in the real
+            // tables, before the proxies seal them, so method
+            // syntax and `pairs` census see the same absence.
+            for (library, name) in [("string", "dump"), ("math", "randomseed")] {
+                let library_tbl: mlua::Table = globals
+                    .get(library)
+                    .map_err(|e| LuaError::Init(e.to_string()))?;
+                library_tbl
+                    .set(name, mlua::Value::Nil)
+                    .map_err(|e| LuaError::Init(e.to_string()))?;
+            }
 
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves

@@ -321,10 +321,23 @@ pub async fn consume_desktop_link_code(
         "code",
     )
     .await?;
-    response
+    let account: VerifiedAccount = response
         .json()
         .await
-        .map_err(|e| LicenseError::Internal(format!("link email consume response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("link email consume response: {e}")))?;
+    // Success means verified: the producer answers a spent code with
+    // `verified: true` and refuses a bad/expired/spent code with a
+    // non-2xx, so a success status carrying `verified: false` is a
+    // contradictory body, not a linked account. Refuse it here,
+    // before the caller stores the terminal credential it may carry
+    // or reports the link complete. Internal, not a field
+    // validation: the code may already be spent server-side.
+    if !account.verified {
+        return Err(LicenseError::Internal(
+            "link email consume answered without verifying the account".to_string(),
+        ));
+    }
+    Ok(account)
 }
 
 /// Starts a tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).

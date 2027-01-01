@@ -1813,7 +1813,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
 ### 11.5 The pre-restore snapshot and the lock
 
 - **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `platform/core/src/database/recovery.rs:65`,
-  path derived by `pre_restore_snapshot_path` at `platform/core/src/database/recovery.rs:698-700`. Taken after the candidate is staged, **before** the swap, and
+  path derived by `pre_restore_snapshot_path` at `platform/core/src/database/recovery.rs:946-948`. Taken after the candidate is staged, **before** the swap, and
   only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
@@ -1851,11 +1851,11 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `platform/core/src/database/recovery.rs:822-977`; the `kasirmu_core::db::recovery` shim supplies this build's candidate policy). Those are plain filesystem operations with
+  (`restore_from` at `platform/core/src/database/recovery.rs:1070-1225`; the `kasirmu_core::db::recovery` shim supplies this build's candidate policy). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from
-  `<db>.pre-restore.db` and returns an error (`platform/core/src/database/recovery.rs:943-976`, rollback helper `rollback_restore` at `platform/core/src/database/recovery.rs:990-1025`),
+  `<db>.pre-restore.db` and returns an error (the `swapped` match at `platform/core/src/database/recovery.rs:1191-1224`, rollback helper `rollback_restore` at `platform/core/src/database/recovery.rs:1238-1273`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot on the tablet; on desktop it is moved back to the pending path, or, if that path is occupied or the move fails, remains archived at the path the refusal names.

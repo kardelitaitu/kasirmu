@@ -29,9 +29,12 @@ R-1 RESOLVED 2026-10-04 by documentation, the audit's second option:
 //! 135): the product's HPP is frozen when the sale is written, so editing a
 //! product's cost later never restates historical margins. The query prefers
 //! the per-line snapshot and falls back to the product's current cost (and 0)
-//! for legacy rows and lines whose product is missing/deleted. The display
-//! name follows the same rule (REP-05): the `sale_lines.product_name`
-//! snapshot first, then the current product name, then the SKU — so a rename
+//! for legacy rows and lines whose product is missing/deleted — preferring
+//! the sale tenant's own product when another tenant shares the SKU, the
+//! core reports' rule, so a legacy line never books a foreign tenant's cost.
+//! The display name follows the same rule (REP-05): the
+//! `sale_lines.product_name` snapshot first, then the current product
+//! name, then the SKU — so a rename
 //! never rewrites a past margin report.
 
 use rusqlite::params;
@@ -115,9 +118,11 @@ pub fn query_sale_lines_with_margin(
                 sl.currency AS currency,
                 (sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS margin_minor
          FROM sale_lines sl
+         LEFT JOIN sales s ON s.id = sl.sale_id
          LEFT JOIN products p
                 ON p.id = COALESCE(sl.product_id,
-                                   (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
          WHERE sl.sale_id = ?1
          ORDER BY sl.line_position",
     )?;

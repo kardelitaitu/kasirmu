@@ -461,8 +461,19 @@ fn provisioning_a_terminal_end_to_end_leaves_a_working_terminal() {
         .query_row("SELECT COUNT(*) FROM ledger_account_mappings WHERE tenant_id = 'default' AND currency = 'IDR'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(
-        mapping_count, 6,
+        mapping_count, 15,
         "onboarding maps every standard tender rail"
+    );
+    let purpose_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE tenant_id = 'default' AND currency = 'IDR' AND method = ''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        purpose_count, 9,
+        "onboarding seeds non-tender posting mappings"
     );
 
     // The location, and the workspaces that reference it (they are one step).

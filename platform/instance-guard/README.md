@@ -24,6 +24,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 | `Acquisition` | The result. `Acquisition::AlreadyRunning` means exit the process. |
 | `InstanceGuard` | Holds the claim for the process lifetime. |
 | `try_lock_exclusive`, `ExclusiveFileLock`, `FileLockError` | Cross-platform exclusive advisory file lock (`flock` / `LockFileEx`), released when the handle closes or the process dies. |
+| `single_instance::PRIMARY_INSTANCE_MUTEX_NAME` | The stable Windows mutex identity (cross-version contract, below). |
 | `get_disk_space`, `is_storage_low`, `LOW_STORAGE_THRESHOLD_BYTES`, `DiskSpace` | Volume capacity queries. A destination behind a dangling symlink (leaf or intermediate) measures the symlink target's volume — where the write will land — not the link's parent volume; resolution then walks to the nearest existing ancestor. |
 
 ## Invariants
@@ -39,6 +40,12 @@ startup crate that had to allow its own deny would misstate its stance, so the
   `Local\mu.kasir.app-primary-instance` must never be renamed casually: a
   renamed build would run beside an older build instead of standing down.
   It is pinned by test on every platform.
+- **The Windows argument handoff is time-bounded.** The second launch sends
+  `WM_COPYDATA` via `SendMessageTimeoutW` with `SMTO_ABORTIFHUNG` and only the
+  remainder of the 2 s acquisition budget (clamped to at least 1 ms), so a hung
+  primary cannot block the secondary launch indefinitely; the send result is not
+  checked and the secondary still exits as `AlreadyRunning`, so a timed-out
+  handoff loses the forwarded arguments rather than delaying exit.
 
 ## How to test
 

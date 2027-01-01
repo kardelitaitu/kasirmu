@@ -169,7 +169,7 @@ fn discovery_snapshot_replaces_stale_replica_and_seeds_refusals() {
         Some(TableLeaseAnnouncement::Acquired(_))
     ));
     let snapshot = vec![discovered_lease("terminal-a", NOW_MS + 60_000)];
-    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS + 1_000);
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS + 1_000).acquired;
     assert_eq!(announced.len(), 1);
     assert_eq!(announced[0].terminal_id, "terminal-a");
     assert_eq!(
@@ -196,7 +196,7 @@ fn expired_or_conflicting_snapshot_entries_are_not_announced() {
         discovered_lease("terminal-b", NOW_MS + 60_000),
         discovered_lease("terminal-c", NOW_MS + 60_000),
     ];
-    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS);
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS).acquired;
     assert_eq!(announced.len(), 1);
     assert_eq!(announced[0].terminal_id, "terminal-b");
     let leases = tracker.active_leases(NOW_MS);
@@ -229,7 +229,7 @@ fn discovery_snapshot_announces_remaining_ttl_not_the_original_full_ttl() {
     let mut far = discovered_lease("terminal-b", NOW_MS + 900_000);
     far.table_id = "table-lease-2".to_string();
     let snapshot = vec![discovered_lease("terminal-a", NOW_MS + 60_000), far];
-    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS + 1_000);
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS + 1_000).acquired;
     assert_eq!(announced.len(), 2);
     let near = announced
         .iter()
@@ -371,7 +371,7 @@ fn discovery_snapshot_refuses_garbled_stamp_or_held_cart_leases() {
     legitimate.held_cart_id = None;
     let snapshot = vec![garbled_stamp, garbled_cart, legitimate];
     let mut tracker = TableLeaseTracker::new();
-    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS);
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS).acquired;
     assert_eq!(announced.len(), 1, "only the legitimate lease announces");
     assert_eq!(announced[0].table_id, "table-lease-3");
     let leases = tracker.active_leases(NOW_MS);
@@ -423,7 +423,7 @@ fn garbled_terminal_label_drops_to_none_but_lease_still_holds() {
     legitimate.terminal_label = Some("Waiter Tablet 1".to_string());
     let mut snapshot_tracker = TableLeaseTracker::new();
     let announced =
-        reconcile_discovered_leases(&mut snapshot_tracker, &[control, legitimate], NOW_MS);
+        reconcile_discovered_leases(&mut snapshot_tracker, &[control, legitimate], NOW_MS).acquired;
     assert_eq!(announced.len(), 2, "both snapshot leases still hold");
     assert_eq!(announced[0].terminal_label, None, "control label drops");
     assert_eq!(
@@ -621,7 +621,7 @@ fn discovery_snapshot_refuses_future_dated_lease() {
     let mut future = discovered_lease("terminal-a", NOW_MS + 60_000);
     future.acquired_at = "9999-01-01T00:00:00Z".to_string();
     let mut tracker = TableLeaseTracker::new();
-    let announced = reconcile_discovered_leases(&mut tracker, &[future], NOW_MS);
+    let announced = reconcile_discovered_leases(&mut tracker, &[future], NOW_MS).acquired;
     assert!(
         announced.is_empty(),
         "future-stamped snapshot entry announces nothing"
@@ -672,4 +672,46 @@ fn direct_acquire_with_garbled_held_cart_is_refused_whole() {
         apply_table_lease_event(&mut tracker, &absent, NOW_MS),
         Some(TableLeaseAnnouncement::Acquired(_))
     ));
+}
+
+#[test]
+fn discovery_snapshot_announces_release_of_lease_gone_while_disconnected() {
+    // A lease announced before the drop, then released or expired on the
+    // desktop while this tablet was disconnected, is absent from the
+    // reconnect snapshot. Reconcile replaced the replica but announced
+    // only snapshot acquires, so the UI kept the phantom holder (and its
+    // conflict warning) until the announced TTL ran out, up to ten
+    // minutes after the table actually freed. The snapshot is
+    // authoritative: a previously active lease it no longer carries
+    // must announce its release, naming the old holder so the UI
+    // owner check clears exactly that entry. A lease the snapshot
+    // still carries (same table, holder and cart) announces no
+    // release, only its refreshed acquire.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let mut kept = discovered_lease("terminal-b", NOW_MS + 120_000);
+    kept.table_id = "table-lease-2".to_string();
+    kept.held_cart_id = Some("cart-2".to_string());
+    let first = reconcile_discovered_leases(&mut tracker, &[kept.clone()], NOW_MS + 1_000);
+    assert_eq!(first.acquired.len(), 1);
+    assert_eq!(
+        first.released.len(),
+        1,
+        "the vanished lease must announce its release"
+    );
+    assert_eq!(first.released[0].table_id, "table-lease-1");
+    assert_eq!(first.released[0].terminal_id, "terminal-a");
+    assert!(
+        foundation::timestamp::parse_stamp(&first.released[0].released_at).is_some(),
+        "the announced release carries a parseable stamp"
+    );
+    let second = reconcile_discovered_leases(&mut tracker, &[kept], NOW_MS + 2_000);
+    assert_eq!(second.acquired.len(), 1);
+    assert!(
+        second.released.is_empty(),
+        "a lease the snapshot still carries announces no release"
+    );
 }

@@ -114,8 +114,33 @@ impl<'a> SettingsRepository<'a> {
         Ok(())
     }
 
+    /// Ask the canonical typed-value gate the one question both doors
+    /// share, mapping its refusal onto this crate's error without
+    /// echoing the value beyond the gate's own wording.
+    fn canonical_value(key: &str, value: &str) -> Result<String, SettingsError> {
+        kasirmu_core::settings::Settings::validated_value(key, value, "settings-mirror").map_err(
+            |err| match err {
+                CoreError::Validation { field, message } => {
+                    SettingsError::validation(field, message)
+                }
+                // validated_value refuses with Validation today; anything
+                // else still refuses, without echoing the value.
+                _ => SettingsError::validation(
+                    "value",
+                    "settings value refused by canonical validation",
+                ),
+            },
+        )
+    }
+
     /// Retrieve setting value by key. Deny-listed credential keys refuse:
     /// a row seeded by another door must not read back through this one.
+    /// Typed money/tax keys get the same fail-closed read: a corrupt
+    /// seeded row (negative `credit.max_limit`, garbage
+    /// `currency.default`, unknown `tax.rounding_mode`) refuses through
+    /// the canonical typed-value gate instead of presenting a value no
+    /// write door would have admitted, and a valid non-canonical
+    /// spelling reads canonicalised. Ordinary keys read verbatim.
     pub fn get(&self, key: &str) -> Result<Option<String>, SettingsError> {
         Self::validate_key(key)?;
         let rows = self.ns.own().query(
@@ -123,7 +148,12 @@ impl<'a> SettingsRepository<'a> {
             rusqlite::params![key],
             |row| row.get::<_, String>(0),
         )?;
-        Ok(rows.into_iter().next())
+        match rows.into_iter().next() {
+            Some(value) if TYPED_KEYS.contains(&key) => {
+                Ok(Some(Self::canonical_value(key, &value)?))
+            }
+            other => Ok(other),
+        }
     }
 
     /// Insert or update a setting value by key.
@@ -260,19 +290,7 @@ impl<'a> SettingsRepository<'a> {
                 ),
             ));
         }
-        let value =
-            kasirmu_core::settings::Settings::validated_value(key, value, "settings-mirror")
-                .map_err(|err| match err {
-                    CoreError::Validation { field, message } => {
-                        SettingsError::validation(field, message)
-                    }
-                    // validated_value refuses with Validation today; anything
-                    // else still refuses, without echoing the value.
-                    _ => SettingsError::validation(
-                        "value",
-                        "settings value refused by canonical validation",
-                    ),
-                })?;
+        let value = Self::canonical_value(key, value)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The write handle is rebuilt over the transaction because `Namespace`
         // borrows the connection it was built from, and the transaction is that

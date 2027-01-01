@@ -154,23 +154,47 @@ func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 
 // parseMidtransGrossAmountMinor converts a Midtrans gross_amount string
 // (IDR with two decimals, e.g. "199000" or "199000.00") to an int64 in
-// whole rupiah (LSE-7 minor units; IDR pricing never uses sen). Returns 0
-// on parse failure.
+// whole rupiah (LSE-7 minor units; IDR pricing never uses sen). The
+// shape must be canonical -- digits with an optional one- or
+// two-digit sen fraction, the same grammar normalizeMidtransAmount
+// recognises. Anything else (sign, scientific or hex float, Inf/NaN,
+// sub-sen precision, a value beyond int64) returns 0, the refusal
+// sentinel callers already treat as "do not book":: strconv.ParseFloat would happily reinterpret those
+// shapes, and a negative refunds[] entry would offset the
+// API-confirmed clawback total instead of refusing.
 func parseMidtransGrossAmountMinor(gross string) int64 {
 	g := strings.TrimSpace(gross)
 	if g == "" {
 		return 0
 	}
-	if i, err := strconv.ParseInt(g, 10, 64); err == nil {
-		return i
+	intPart, fracPart, hasFrac := strings.Cut(g, ".")
+	if intPart == "" || strings.IndexFunc(intPart, func(r rune) bool { return r < '0' || r > '9' }) >= 0 ||
+		(hasFrac && (len(fracPart) > 2 || fracPart == "" ||
+			strings.IndexFunc(fracPart, func(r rune) bool { return r < '0' || r > '9' }) >= 0)) {
+		log.Printf("midtrans: unparseable gross_amount=%q", gross)
+		return 0
 	}
-	// Decimal form: round half-up to the nearest whole rupiah.
-	v, err := strconv.ParseFloat(g, 64)
+	whole, err := strconv.ParseInt(intPart, 10, 64)
 	if err != nil {
 		log.Printf("midtrans: unparseable gross_amount=%q", gross)
 		return 0
 	}
-	return int64(v + 0.5)
+	// Sen fraction, rounded half-up to the nearest whole rupiah.
+	sen := int64(0)
+	if hasFrac {
+		sen, _ = strconv.ParseInt(fracPart, 10, 64)
+		if len(fracPart) == 1 {
+			sen *= 10
+		}
+	}
+	if sen >= 50 {
+		if whole == int64(^uint64(0)>>1) {
+			log.Printf("midtrans: unparseable gross_amount=%q", gross)
+			return 0
+		}
+		whole++
+	}
+	return whole
 }
 
 // round2 rounds to 2 decimal places for money values.

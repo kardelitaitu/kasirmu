@@ -46,11 +46,18 @@ impl KdsEventOutcome {
     /// Classify a placed event by plausibility, like the table-claim
     /// arm: it must name an order and a sale in the producer identity
     /// shape (matched verbatim downstream, so a blank or padded
-    /// spelling names nothing ingest will accept), carry at least one
-    /// line (`order_from_placed` refuses a lineless ticket whole), and
-    /// carry a parseable placement time. The identities the ticket
-    /// carries are judged the same way: ingest exact-matches the
-    /// optional store, each station target, and each line's id,
+    /// spelling names nothing ingest will accept), and construct
+    /// into a ticket: construction is judged by its owner, not
+    /// re-derived here, because `order_from_placed` refuses whole
+    /// the shapes plausibility alone passed -- no lines, impossible
+    /// quantities, a duplicated line id or position, a line already
+    /// past pending, a non-positive display number, and
+    /// unbelievable header or line stamps (a parseable far-future
+    /// or pre-floor stamp is not believable) -- and apply runs that
+    /// same construction, so a ticket it refuses landed nothing to
+    /// announce. The identities the ticket carries are judged
+    /// the same way: ingest exact-matches the optional store,
+    /// each station target, and each line's id,
     /// parent ticket, and sku, and refuses the whole ticket when one
     /// is blank, padded, or control-bearing, or a line names another
     /// ticket — announcing such a ticket announced a board change
@@ -77,8 +84,7 @@ impl KdsEventOutcome {
         let plausible = foundation::identity::classify_identity(&placed.kds_order_id).is_ok()
             && foundation::identity::classify_identity(&placed.sale_id).is_ok()
             && carried_identities_clean
-            && !placed.items.is_empty()
-            && foundation::timestamp::parse_stamp(&placed.occurred_at).is_some();
+            && crate::kds_ticket::order_from_placed(placed).is_some();
         if plausible {
             KdsEventOutcome::Attempted
         } else {

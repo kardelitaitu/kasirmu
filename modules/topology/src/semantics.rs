@@ -117,7 +117,16 @@ pub fn topology_apply_ledger_json(
         .map_err(Into::into)
 }
 
-/// Read the current revision of a stored topology envelope (`0` when absent).
+/// Read the current revision of a stored topology envelope (`0` when
+/// the setting or the field is absent: the legacy envelope).
+///
+/// A PRESENT `revision` no producer mints (string, negative,
+/// fractional, null, beyond `u64`), or a non-object envelope, is a
+/// corrupt stored payload and refuses as Internal -- the same
+/// verdict as unparseable JSON. Defaulting it to 0 would silently
+/// reset the counter, and the next save would re-mint revision 1
+/// over a live graph, desyncing the envelope from the revision-row
+/// watermark replication trusts.
 pub fn current_topology_revision(
     conn: &Connection,
     setting_key: &str,
@@ -127,7 +136,19 @@ pub fn current_topology_revision(
     };
     let value: Value = serde_json::from_str(&raw)
         .map_err(|e| TopologyError::Internal(format!("invalid topology JSON: {e}")))?;
-    Ok(topology_revision_from_json(&value))
+    let Some(object) = value.as_object() else {
+        return Err(TopologyError::Internal(
+            "stored topology envelope is not a JSON object".into(),
+        ));
+    };
+    match object.get("revision") {
+        None => Ok(0),
+        Some(revision) => revision.as_u64().ok_or_else(|| {
+            TopologyError::Internal(
+                "stored topology envelope revision is not an unsigned integer".into(),
+            )
+        }),
+    }
 }
 
 /// Serialise the versioned graph envelope, defaulting missing wire ports;

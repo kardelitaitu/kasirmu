@@ -31,6 +31,9 @@ use crate::error::KitchenError;
 /// 2. Broadcast fallback — devices with empty station_ids get everything
 /// 3. Catch-all — if any station has no claiming device, broadcast to all
 ///
+/// The returned device ids are sorted, so resolving the same order
+/// twice yields the identical list.
+///
 /// # Errors
 ///
 /// Returns [`KitchenError::OrderNotFound`] when the order does not
@@ -86,14 +89,19 @@ pub fn resolve_targets(
         }
     }
 
-    // Use the pure routing function with the real lookups.
-    let targets = kasirmu_core::kds::resolve_kds_targets_with_rules(
+    // Use the pure routing function with the real lookups. The pure
+    // router collects into a HashSet, so sort here: the same order
+    // must resolve to the same device order on every call, or sync
+    // payloads churn and consumers diffing two resolutions see
+    // phantom changes.
+    let mut targets = kasirmu_core::kds::resolve_kds_targets_with_rules(
         &line_items,
         &active_devices,
         &rules,
         |sku| sku_to_station.get(sku).cloned().flatten(),
         |sku| sku_to_category.get(sku).cloned().flatten(),
     );
+    targets.sort_unstable();
 
     Ok(targets)
 }

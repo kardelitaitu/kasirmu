@@ -2499,3 +2499,211 @@ fn legacy_rates_denominated_in_unusable_or_absent_currencies_are_never_returned(
         .expect("valid rate must still be selected");
     assert_eq!(got.rate_millionths, 920_000);
 }
+
+#[test]
+fn legacy_wrong_exponent_currency_rows_are_never_usable() {
+    // Invariant: a stored currency is usable only at the exponent
+    // every converter derives from its code
+    // (foundation::money::Currency::minor_unit_exponent, mirrored by
+    // the UI's minorUnitExponent): 0 for IDR/JPY/KRW/VND/CLP/ISK/HUF,
+    // 3 for KWD/OMR/BHD/JOD/TND, 2 otherwise. The usable predicate
+    // only checked the exponent was an integer in 0..=3, so a legacy
+    // row storing IDR at 2, KRW at 3, OMR at 2, or GBP at 0 was
+    // listed as usable and could denominate rates -- while every
+    // converter scales those codes at 0, 0, 3, and 2, so any amount
+    // read through the listed exponent is mis-scaled by 10x-1000x.
+    let conn = fresh();
+    conn.execute("DELETE FROM currencies", []).unwrap();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    seed_currency(&conn, "KWD", "414", "Kuwaiti Dinar", 3, "KD");
+    conn.execute_batch(
+        "INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('IDR', '360', 'Indonesian Rupiah', 2, 'Rp');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('KRW', '410', 'South Korean Won', 3, 'W');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('OMR', '512', 'Omani Rial', 2, 'OMR');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('GBP', '826', 'Pound', 0, 'P');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('CHF', '756', 'Swiss Franc', 1, 'Fr');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('AUD', '036', 'Australian Dollar', 3, 'A$');",
+    )
+    .unwrap();
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-01-01")
+        .unwrap();
+    // Legacy rates denominated in wrong-exponent currencies, seeded
+    // directly (FK enforcement is per-connection and off by default).
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-to-idr-exp2', 'USD', 'IDR', 16250000000, 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-from-gbp-exp0', 'GBP', 'USD', 1270000, 'legacy', '2026-02-01');",
+    )
+    .unwrap();
+
+    // The list offers only currencies at their canonical exponent.
+    let currencies = repo.list_currencies().unwrap();
+    let listed: Vec<(&str, u32)> = currencies
+        .iter()
+        .map(|c| (c.code.as_str(), c.minor_exponent))
+        .collect();
+    assert_eq!(
+        listed,
+        [("EUR", 2), ("JPY", 0), ("KWD", 3), ("USD", 2)],
+        "wrong-exponent currencies must read as absent"
+    );
+
+    // Write doors refuse to denominate a rate in one, naming the field.
+    let err = repo
+        .create_exchange_rate("USD", "IDR", 16_250_000_000, "manual", "2026-03-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "to_currency",
+                ..
+            }
+        ),
+        "create into a wrong-exponent currency must refuse naming to_currency, got {err:?}"
+    );
+    let err = repo
+        .upsert_exchange_rate("GBP", "USD", 1_270_000, "manual", "2026-03-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "from_currency",
+                ..
+            }
+        ),
+        "upsert from a wrong-exponent currency must refuse naming from_currency, got {err:?}"
+    );
+
+    // Read doors never return a rate denominated in one.
+    for (from, to) in [("USD", "IDR"), ("GBP", "USD")] {
+        assert!(
+            repo.get_latest_exchange_rate(from, to, "2026-12-15")
+                .unwrap()
+                .is_none(),
+            "rate denominated in a wrong-exponent currency {from}->{to} must read as absent"
+        );
+        assert!(
+            repo.list_exchange_rates_for_pair(from, to)
+                .unwrap()
+                .is_empty(),
+            "pair listing must treat {from}->{to} as absent"
+        );
+    }
+    for rows in [
+        repo.list_exchange_rates().unwrap(),
+        repo.list_latest_exchange_rates().unwrap(),
+    ] {
+        assert_eq!(
+            rows.len(),
+            1,
+            "only the canonically denominated rate may be listed: {rows:?}"
+        );
+        assert_eq!(rows[0].rate_millionths, 920_000);
+    }
+}
+
+#[test]
+fn currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous() {
+    // The getters promise a closed vocabulary ("symbol"/"code",
+    // "prefix"/"suffix", "dot"/"comma",
+    // "comma"/"dot"/"space"/"none"), and downstream parsers match it
+    // exactly: the receipt grouping parser treats anything
+    // unrecognised as no grouping, so a stored garbage thousands
+    // separator silently ungroups large receipt amounts instead of
+    // being refused at the write. Like set_default_currency, the
+    // setters must refuse a value outside the vocabulary naming the
+    // field and leave the previous value untouched; a padded or
+    // upper-case spelling of a real value canonicalises instead of
+    // storing a spelling no exact-match reader recognises.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    repo.set_currency_format("code").unwrap();
+    repo.set_currency_symbol_position("suffix").unwrap();
+    repo.set_currency_decimal_separator("comma").unwrap();
+    repo.set_currency_thousands_separator("dot").unwrap();
+
+    for bad in ["", "  ", "banana", "codes"] {
+        let err = repo.set_currency_format(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_format",
+                    ..
+                }
+            ),
+            "format {bad:?} must refuse naming currency_format, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_format().unwrap(), "code");
+    }
+    for bad in ["", "before", "prefixes"] {
+        let err = repo.set_currency_symbol_position(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_symbol_position",
+                    ..
+                }
+            ),
+            "position {bad:?} must refuse naming the field, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_symbol_position().unwrap(), "suffix");
+    }
+    // "none" is a thousands-separator value, not a decimal one: the
+    // vocabularies differ per setting and must not be shared.
+    for bad in ["", "none", "space", "period"] {
+        let err = repo.set_currency_decimal_separator(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_decimal_separator",
+                    ..
+                }
+            ),
+            "decimal separator {bad:?} must refuse naming the field, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_decimal_separator().unwrap(), "comma");
+    }
+    for bad in ["", "underscore", "dots"] {
+        let err = repo.set_currency_thousands_separator(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_thousands_separator",
+                    ..
+                }
+            ),
+            "thousands separator {bad:?} must refuse naming the field, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_thousands_separator().unwrap(), "dot");
+    }
+
+    // Every documented value still round-trips, and a padded
+    // upper-case spelling stores the canonical form readers match.
+    repo.set_currency_format(" SYMBOL ").unwrap();
+    assert_eq!(repo.get_currency_format().unwrap(), "symbol");
+    repo.set_currency_symbol_position("Prefix").unwrap();
+    assert_eq!(repo.get_currency_symbol_position().unwrap(), "prefix");
+    repo.set_currency_decimal_separator("DOT").unwrap();
+    assert_eq!(repo.get_currency_decimal_separator().unwrap(), "dot");
+    repo.set_currency_thousands_separator(" none ").unwrap();
+    assert_eq!(repo.get_currency_thousands_separator().unwrap(), "none");
+    repo.set_currency_thousands_separator("space").unwrap();
+    assert_eq!(repo.get_currency_thousands_separator().unwrap(), "space");
+}

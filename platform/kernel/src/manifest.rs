@@ -169,9 +169,11 @@ impl ModuleManifest {
         }
         let parts: Vec<&str> = self.version.split('.').collect();
         if parts.len() != 3
-            || parts
-                .iter()
-                .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+            || parts.iter().any(|p| {
+                p.is_empty()
+                    || !p.bytes().all(|b| b.is_ascii_digit())
+                    || (p.len() > 1 && p.starts_with('0'))
+            })
         {
             return Err(self.invalid(format!(
                 "invalid version '{}': expected semver format (X.Y.Z)",

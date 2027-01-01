@@ -46,6 +46,32 @@ async fn consume_desktop_link_code_parses_the_verified_account() {
     assert!(request.contains(r#""code":"654321""#), "{request}");
 }
 
+/// A 200 that reports `verified: false` is not a spent code: the
+/// producer answers success only with `verified: true` and refuses a
+/// bad/expired/spent code with a non-2xx, so a false verdict on a
+/// success status is a contradictory body (server fault or a
+/// hijacked origin replaying a success shape). Returning it as Ok
+/// lets the shell store the terminal credential the body carries
+/// and report the account linked when nothing was verified. The
+/// refusal is Internal, not a field validation: the code may
+/// already be spent server-side, so blaming the typed code would
+/// send the operator to retype a code that can never work again.
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn consume_desktop_link_code_refuses_an_unverified_success() {
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 200 OK",
+        r#"{"tenantId":"t-1","email":"owner@example.com","verified":false,"terminal":{"issued":true,"terminalId":"mach-1","deviceSecret":"ds-1"}}"#
+            .to_string(),
+    );
+    let outcome = consume_desktop_link_code(&origin, "key-abc", "mach-1", "654321").await;
+    server.join().expect("server thread");
+    match outcome {
+        Err(LicenseError::Internal(_)) => {}
+        other => panic!("an unverified success must be refused as internal, got {other:?}"),
+    }
+}
+
 #[cfg(feature = "sync-http")]
 #[tokio::test]
 async fn a_refused_address_or_a_rate_limit_maps_to_a_field_error() {

@@ -1320,3 +1320,156 @@ async fn memo_phase_one_is_idle_when_the_sync_config_cannot_be_read() {
         "an unreadable sync config is a skipped tick"
     );
 }
+
+#[tokio::test]
+async fn memo_phase_one_sweeps_before_it_snapshots_for_the_cloud() {
+    // The snapshot is the cloud's truth and it deletes by omission, so
+    // the three local sweeps must land BEFORE the snapshot is taken:
+    // a memo whose archive aged past the retention window is deleted
+    // locally and must be absent from the push (its absence is what
+    // deletes the cloud copy), and a memo that expired since the last
+    // tick must travel as `archived`, not as the stale `published`
+    // row a snapshot-first ordering would send. A live memo rides
+    // along untouched either way.
+    let rows = [
+        memo_row("memo-gone", "archived", "", PAST),
+        memo_row("memo-expired", "published", PAST, ""),
+        memo_row("memo-live", "published", "", ""),
+    ]
+    .concat();
+    let db = memo_db_with(&rows);
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example").expect("url");
+    }
+
+    let (_config, snapshot) = memo_sweep_phase_one(&db, NOW)
+        .await
+        .expect("a configured install pushes its post-sweep memo state");
+    let status_of = |id: &str| {
+        snapshot
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.status.as_str())
+    };
+    assert_eq!(
+        status_of("memo-gone"),
+        None,
+        "a retention-deleted memo must be omitted so the cloud deletes its copy"
+    );
+    assert_eq!(
+        status_of("memo-expired"),
+        Some("archived"),
+        "an expired memo must be swept before the snapshot, not pushed as published"
+    );
+    assert_eq!(
+        status_of("memo-live"),
+        Some("published"),
+        "a live memo is pushed untouched"
+    );
+
+    let conn = db.lock().await;
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memos WHERE id = 'memo-gone'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(remaining, 0, "the aged archive is deleted locally too");
+}
+
+#[tokio::test]
+async fn trash_purge_tick_reports_erasure_counts_per_trash_half() {
+    // The daemon log is the operator's only record of an erasure, so
+    // the tick must report each half under its own name: two expired
+    // members and one expired role, deliberately unequal so a swapped
+    // (users, roles) tuple cannot pass. Entries still inside the
+    // retention window are controls and must survive untouched, and
+    // a second tick erases nothing (the list doors re-run the sweep).
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        let store = kasirmu_core::db::Store::new(&conn);
+        store.seed_default_roles().expect("seed roles");
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-expired', 'Expired', '', '[]',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('role-in-window', 'In window', '', '[]',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-expired-a', 'expired_a', 'hash', 'Expired A', 'role-staff', 0,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('user-expired-b', 'expired_b', 'hash', 'Expired B', 'role-staff', 0,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('user-in-window', 'in_window', 'hash', 'In Window', 'role-staff', 0,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .expect("seed trash candidates");
+        for id in ["user-expired-a", "user-expired-b", "user-in-window"] {
+            store.soft_delete_user(id).expect("trash the member");
+        }
+        for id in ["role-expired", "role-in-window"] {
+            store.soft_delete_role(id).expect("trash the role");
+        }
+        let old = (chrono::Utc::now()
+            - chrono::Duration::days(kasirmu_core::db::staff::TRASH_RETENTION_DAYS + 1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        conn.execute(
+            "UPDATE users SET deleted_at = ?1 WHERE id LIKE 'user-expired-%'",
+            rusqlite::params![old],
+        )
+        .expect("backdate the expired members");
+        conn.execute(
+            "UPDATE roles SET deleted_at = ?1 WHERE id = 'role-expired'",
+            rusqlite::params![old],
+        )
+        .expect("backdate the expired role");
+    }
+
+    assert_eq!(
+        trash_purge_tick(&db).await.expect("the sweep succeeds"),
+        (2, 1),
+        "two members anonymised and one role deleted, in that order"
+    );
+
+    let conn = db.lock().await;
+    let anonymised: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users
+              WHERE id LIKE 'user-expired-%' AND display_name = 'Deleted staff'
+                AND purged_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count anonymised members");
+    assert_eq!(anonymised, 2, "expired members are anonymised, not kept");
+    let surviving: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM users WHERE id = 'user-in-window'
+                      AND display_name = 'In Window' AND purged_at IS NULL)
+                  + (SELECT COUNT(*) FROM roles WHERE id = 'role-in-window'
+                      AND deleted_at IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count in-window controls");
+    assert_eq!(surviving, 2, "in-window trash entries survive the tick");
+    let expired_role: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM roles WHERE id = 'role-expired'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count the expired role");
+    assert_eq!(expired_role, 0, "the expired role row is really deleted");
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    assert_eq!(
+        trash_purge_tick(&db).await.expect("the re-run succeeds"),
+        (0, 0),
+        "a second tick erases nothing twice"
+    );
+}

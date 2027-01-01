@@ -600,10 +600,20 @@ async fn apply_discovery_event<R: tauri::Runtime>(
         // The snapshot is the desktop tracker's
         // accepted set: reconcile the replica to it
         // (dropping pre-drop leases, keeping each
-        // lease's remaining ttl) and announce only
-        // what the replica accepted.
-        for lease in reconcile_discovered_leases(table_leases, &leases, now_epoch_ms()) {
-            let _ = lan_app_handle.emit("tables:lock-acquired", &lease);
+        // lease's remaining ttl) and announce the
+        // releases and acquires it decided.
+        let reconciliation = reconcile_discovered_leases(table_leases, &leases, now_epoch_ms());
+        // Releases first: a lease gone while
+        // disconnected (or re-claimed under a new
+        // holder/cart) must clear its old UI entry
+        // before any new acquire lands, or the
+        // phantom holder warns until its announced
+        // TTL runs out.
+        for release in &reconciliation.released {
+            let _ = lan_app_handle.emit("tables:lock-released", release);
+        }
+        for lease in &reconciliation.acquired {
+            let _ = lan_app_handle.emit("tables:lock-acquired", lease);
         }
     }
 }

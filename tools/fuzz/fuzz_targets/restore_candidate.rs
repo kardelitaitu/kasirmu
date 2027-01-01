@@ -19,9 +19,17 @@
 //!     `OlderButAcceptable` means it carries none or an older date, and
 //!     `NewerThanThisBuild` means it carries a date at or after this
 //!     build's (the same-date unknown-migration arm included);
-//!   * `into_result` accepts exactly the restorable verdicts; and
+//!   * a header whose page-size, file-format-version, payload-fraction or
+//!     text-encoding fields are outside the SQLite format's legal values is
+//!     exactly `Corrupt` with no candidate schema;
+//!   * the reason names the schema it judged: the candidate's for a dated
+//!     older/newer verdict, this build's for an acceptable one;
+//!   * `into_result` accepts exactly the restorable verdicts, and its
+//!     refusal carries the report's reason verbatim; and
 //!   * the candidate is always hashable for the prepare/boot pin, as a
-//!     deterministic 64-char lowercase hex SHA-256, whatever the verdict.
+//!     deterministic 64-char lowercase hex SHA-256 of the file's bytes
+//!     (same bytes at another path hash alike, one flipped byte does not),
+//!     whatever the verdict.
 //!
 //! This target requires the `kasirmu-core-fuzz` feature:
 //!   `cargo fuzz run --features kasirmu-core-fuzz restore_candidate`
@@ -131,6 +139,36 @@ fuzz_target!(|data: &[u8]| {
         );
     }
 
+    // Header-field oracle: fields the SQLite format fixes to a small legal
+    // set must refuse as Corrupt outside it — a candidate SQLite itself
+    // calls "not a database" (or malformed) is never restorable and never
+    // newer. Text encoding 0 is tolerated by SQLite, so only values past
+    // the defined 1..=3 encodings refuse here.
+    if has_header {
+        let page_size_field = u16::from_be_bytes([data[16], data[17]]);
+        let page_size_legal = page_size_field == 1
+            || (512..=32768).contains(&page_size_field) && page_size_field.is_power_of_two();
+        let encoding = u32::from_be_bytes([data[56], data[57], data[58], data[59]]);
+        let header_legal = page_size_legal
+            && matches!(data[18], 1 | 2)
+            && matches!(data[19], 1 | 2)
+            && data[21] == 64
+            && data[22] == 32
+            && data[23] == 32
+            && encoding <= 3;
+        if !header_legal {
+            assert_eq!(
+                first.verdict,
+                CandidateVerdict::Corrupt,
+                "a candidate with illegal SQLite header fields must be Corrupt"
+            );
+            assert_eq!(
+                first.candidate_schema, None,
+                "an illegal-header candidate reports no schema"
+            );
+        }
+    }
+
     // Verdict/schema agreement.
     let candidate_key = first.candidate_schema.as_deref().and_then(date_key);
     let build_key = first.build_schema.as_deref().and_then(date_key);
@@ -185,12 +223,55 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    // into_result accepts exactly the restorable verdicts.
-    assert_eq!(
-        first.clone().into_result(&path).is_ok(),
-        first.verdict.is_restorable(),
-        "into_result must agree with is_restorable"
-    );
+    // Reason fidelity: the explanation names the schema it judged, so an
+    // operator reading the refusal sees the same candidate the verdict was
+    // computed from — never a stale or fabricated id.
+    match first.verdict {
+        CandidateVerdict::NewerThanThisBuild | CandidateVerdict::OlderButAcceptable => {
+            if let Some(candidate) = &first.candidate_schema {
+                assert!(
+                    first.reason.contains(candidate.as_str()),
+                    "reason {:?} must name candidate schema {candidate:?}",
+                    first.reason
+                );
+            }
+        }
+        CandidateVerdict::Acceptable => {
+            if let Some(build) = &first.build_schema {
+                assert!(
+                    first.reason.contains(build.as_str()),
+                    "reason {:?} must name build schema {build:?}",
+                    first.reason
+                );
+            }
+        }
+        CandidateVerdict::Corrupt => {}
+    }
+
+    // into_result accepts exactly the restorable verdicts, and its refusal
+    // carries the report's reason verbatim.
+    match first.clone().into_result(&path) {
+        Ok(report) => {
+            assert!(
+                first.verdict.is_restorable(),
+                "into_result accepted a refusal"
+            );
+            assert_eq!(report.verdict, first.verdict);
+            assert_eq!(report.reason, first.reason);
+            assert_eq!(report.candidate_schema, first.candidate_schema);
+        }
+        Err(error) => {
+            assert!(
+                !first.verdict.is_restorable(),
+                "into_result refused a restorable candidate"
+            );
+            assert!(
+                error.to_string().contains(&first.reason),
+                "refusal {error} must carry the report reason {:?}",
+                first.reason
+            );
+        }
+    }
 
     // Hash pin: always available for a regular file under the size cap,
     // deterministic, and exactly 64 lowercase hex chars.
@@ -206,6 +287,35 @@ fuzz_target!(|data: &[u8]| {
         hash,
         "candidate hash must be deterministic"
     );
+
+    // Hash fidelity: the pin is over the bytes, not the path or the
+    // verdict — identical bytes elsewhere hash alike, and flipping one
+    // byte changes the pin (the prepare/boot swap defence).
+    let copy_path = std::env::temp_dir().join(format!(
+        "kasirmu-fuzz-restore-copy-{}-{}.db",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    if std::fs::write(&copy_path, data).is_ok() {
+        assert_eq!(
+            candidate_sha256(&copy_path).unwrap(),
+            hash,
+            "identical bytes at another path must hash alike"
+        );
+        if !data.is_empty() {
+            let mut flipped = data.to_vec();
+            let last = flipped.len() - 1;
+            flipped[last] ^= 0xff;
+            if std::fs::write(&copy_path, &flipped).is_ok() {
+                assert_ne!(
+                    candidate_sha256(&copy_path).unwrap(),
+                    hash,
+                    "one flipped byte must change the candidate hash"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&copy_path);
+    }
 
     let _ = std::fs::remove_file(&path);
 });

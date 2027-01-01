@@ -1146,3 +1146,193 @@ fn get_terminal_refuses_duplicate_device_id_rows() {
     let single = repo.get_terminal("t-single").unwrap().unwrap();
     assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
 }
+
+/// A lookup is a read, never a heartbeat: `get_terminal` must not
+/// refresh `last_seen_at`/`updated_at`, rewrite the secret or active
+/// flag, or delete/quarantine a row it refuses. The heartbeat stamp
+/// is how staleness checks tell a live register from a dead one, so
+/// a read door that touched it would keep a decommissioned terminal
+/// looking alive to every caller that merely inspected it — and a
+/// refusal that mutated the offending row would destroy the very
+/// legacy/mirrored material an operator needs to repair. Success,
+/// miss, and both refusal shapes (inexact argument, stored inexact
+/// device identity) all leave every row byte-identical and the
+/// connection's change counter unmoved.
+#[test]
+fn get_terminal_lookup_mutates_nothing() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at)
+         VALUES ('t-live', 'POS-live', 'dev-live', 'live-secret', 1, '2026-01-02T03:04:05Z', '{\"version\":2}', '2025-06-07T08:09:10Z', '2026-03-04T05:06:07Z'),
+                ('t-bad-device', 'POS-bad', '', 'bad-secret', 0, NULL, NULL, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z');",
+    )
+    .unwrap();
+
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        i64,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    );
+    let snapshot = |conn: &Connection| -> Vec<Row> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, device_id, terminal_secret, is_active,
+                        last_seen_at, metadata, created_at, updated_at
+                 FROM terminals ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+
+    let before = snapshot(&conn);
+    let changes_before = conn.total_changes();
+    let repo = TerminalRepository::new(&conn);
+
+    let live = repo.get_terminal("t-live").unwrap().unwrap();
+    assert_eq!(live.last_seen_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+    assert!(repo.get_terminal("t-missing").unwrap().is_none());
+    assert!(matches!(
+        repo.get_terminal(""),
+        Err(TerminalError::Validation { field, .. }) if field == "id"
+    ));
+    assert!(matches!(
+        repo.get_terminal("t-bad-device"),
+        Err(TerminalError::Validation { field, .. }) if field == "device_id"
+    ));
+
+    assert_eq!(
+        snapshot(&conn),
+        before,
+        "a lookup must leave every stored row byte-identical"
+    );
+    assert_eq!(
+        conn.total_changes(),
+        changes_before,
+        "a lookup must issue no INSERT/UPDATE/DELETE on the connection"
+    );
+}
+
+/// The remaining renders-as-nothing spellings are blank identities
+/// too, the twin of the loyalty balance doors: braille blank, Hangul
+/// fillers, combining grapheme joiner, Arabic letter mark, Mongolian
+/// vowel separator, invisible operators, deprecated format controls,
+/// Khmer inherent vowels, interlinear annotation anchors, variation
+/// selectors and tag characters are neither whitespace nor control,
+/// so they survive both the exact-identity seam and the foundation
+/// blank set. A terminal id, stored name, or stored device identity
+/// built only from them presents nothing visible, yet resolving it
+/// hands the shared blank identity — secret and active flag
+/// included — to whoever sends the invisible spelling, and a secret
+/// built only from them is no credential. Any visible character
+/// alongside them stays a real, byte-exact identity.
+#[test]
+fn get_terminal_refuses_remaining_renders_as_nothing_identity() {
+    let conn = fresh();
+    let invisible_ids = [
+        "\u{034f}",
+        "\u{061c}",
+        "\u{115f}",
+        "\u{1160}",
+        "\u{17b4}",
+        "\u{17b5}",
+        "\u{180e}",
+        "\u{2061}",
+        "\u{2064}",
+        "\u{206a}",
+        "\u{206f}",
+        "\u{2800}",
+        "\u{3164}",
+        "\u{fe00}",
+        "\u{fe0f}",
+        "\u{ffa0}",
+        "\u{fff9}",
+        "\u{fffb}",
+        "\u{e0001}",
+        "\u{e0020}",
+        "\u{e007f}",
+        "\u{e0100}",
+        "\u{e01ef}",
+    ];
+    for (index, id) in invisible_ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', 1)",
+            rusqlite::params![id, format!("dev-invisible-{index}")],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES
+             ('t-invisible-name', '\u{2800}', 'dev-name', 'shared-secret', 1),
+             ('t-invisible-device', 'POS', '\u{fe0f}', 'shared-secret', 1),
+             ('t-invisible-secret', 'POS', 'dev-secret', '\u{2800}\u{fe0f}', 1),
+             ('t\u{2800}1', 'POS-visible', 'dev-visible', 'visible-secret', 1),
+             ('t-visible-secret', 'POS', 'dev-visible-secret', 's\u{2800}', 1);",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for id in invisible_ids {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "renders-as-nothing id {id:?}: expected Validation on id, got {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains("shared-secret"),
+            "refusal must not disclose the stored secret, got {err:?}"
+        );
+    }
+    for (id, field) in [
+        ("t-invisible-name", "name"),
+        ("t-invisible-device", "device_id"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected Validation on {field}, got {err:?}"
+        );
+    }
+
+    let no_secret = repo.get_terminal("t-invisible-secret").unwrap().unwrap();
+    assert_eq!(
+        no_secret.terminal_secret, None,
+        "a renders-as-nothing stored secret is no credential, reads absent"
+    );
+    assert!(no_secret.is_active);
+
+    // Any visible character makes it a real identity again, matched
+    // byte-exactly as spelled, and a visible secret carrying an
+    // invisible character is exact credential material.
+    let visible = repo.get_terminal("t\u{2800}1").unwrap().unwrap();
+    assert_eq!(visible.name, "POS-visible");
+    assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
+    assert_eq!(
+        repo.get_terminal("t-visible-secret")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("s\u{2800}")
+    );
+}

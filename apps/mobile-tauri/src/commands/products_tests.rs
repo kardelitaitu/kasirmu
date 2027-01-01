@@ -1209,6 +1209,37 @@ async fn a_stock_adjustment_normalises_the_session_terminal_identity() {
 // ── Command bodies still uncalled by the lifecycle suite ─────────────
 
 #[tokio::test]
+async fn create_product_with_cost_runs_the_edit_cost_gate() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+    let created = create_product_scoped(
+        "owner-token".into(),
+        CreateProductScopedArgs {
+            sku: "COST-GATED".into(),
+            name: "Cost Gated Product".into(),
+            price_minor: 900,
+            currency: "USD".into(),
+            category_id: None,
+            barcode: None,
+            initial_stock: 0,
+            tax_rate_ids: vec![],
+            product_type: "retail".into(),
+            cost_minor: 400,
+            brand: None,
+            rack_location: None,
+            notes: None,
+            unit: None,
+            is_active: true,
+            default_supplier_id: None,
+        },
+        app.state(),
+    )
+    .await
+    .expect("owner may create a product with cost");
+    assert_eq!(created.sku, "COST-GATED");
+}
+
+#[tokio::test]
 async fn create_product_and_recipe_doors_round_trip_through_the_store() {
     use tauri::Manager as _;
     let (app, _dir) = products_owner_app();

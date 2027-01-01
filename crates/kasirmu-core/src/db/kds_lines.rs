@@ -185,7 +185,7 @@ impl Store<'_> {
                 })
                 .collect::<Result<Vec<_>, CoreError>>()?;
 
-            let (items_summary, item_count) = Store::derive_kds_summary(&structured_items);
+            let (items_summary, item_count) = Store::derive_kds_summary(&structured_items)?;
 
             let notes = structured_items
                 .iter()
@@ -503,7 +503,29 @@ impl Store<'_> {
     }
 
     /// Derive the flat `items_summary` and `item_count` from structured line items.
-    pub fn derive_kds_summary(items: &[CreateKdsLineItemInput]) -> (String, i64) {
+    ///
+    /// Quantities are summed into `item_count`, so each must be positive
+    /// (the documented `qty >= 1` contract): a negative entry would offset
+    /// a positive one and launder the ticket count ([10, -5] reading as
+    /// 5), and an overflowing sum must refuse rather than wrap negative
+    /// in release or panic in debug. Refusal is a named Validation, not
+    /// the schema CHECK surfacing as a Db error at insert time.
+    pub fn derive_kds_summary(
+        items: &[CreateKdsLineItemInput],
+    ) -> Result<(String, i64), CoreError> {
+        let mut count: i64 = 0;
+        for item in items {
+            if item.qty <= 0 {
+                return Err(CoreError::Validation {
+                    field: "qty",
+                    message: format!("kds line quantity must be positive, got {}", item.qty),
+                });
+            }
+            count = count.checked_add(item.qty).ok_or(CoreError::Validation {
+                field: "qty",
+                message: "kds line quantity sum overflow".into(),
+            })?;
+        }
         let summary = items
             .iter()
             .map(|i| {
@@ -515,7 +537,6 @@ impl Store<'_> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let count: i64 = items.iter().map(|i| i.qty).sum();
-        (summary, count)
+        Ok((summary, count))
     }
 }

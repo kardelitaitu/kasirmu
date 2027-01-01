@@ -1469,6 +1469,79 @@ fn local_payload_verdict_extreme_grace_days_fail_closed_without_panic() {
     }
 }
 
+/// The signed `grace_until` is the server's own statement of when
+/// offline grace ends (the producer mints it as expiry plus the
+/// tier window), so it must cap the locally recomputed tier
+/// window: a payload signed with a shorter grace than the local
+/// tier table grants — a shortened window, a table the server has
+/// since tightened — must not keep granting paid-tier grace until
+/// expiry + `grace_days`. The cap binds in both directions: a
+/// signed grace longer than the tier window does not extend it,
+/// and a signed grace ending at expiry grants no grace at all.
+/// Judged as an instant, so offset spellings answer alike.
+#[test]
+fn local_payload_verdict_signed_grace_until_caps_tier_window() {
+    let mk = |grace_until: &str| SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: "active".into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: "2026-12-01T00:00:00Z".into(),
+        expires_at: "2027-01-30T00:00:00Z".into(),
+        grace_until: grace_until.into(),
+        issued_at: "2026-12-29T00:00:00Z".into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: Default::default(),
+    };
+    let at = |rfc3339: &str| {
+        chrono::DateTime::parse_from_rfc3339(rfc3339)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    // Signed grace ends 2027-02-02, three days after expiry, while
+    // the tier window would run to 2027-02-13.
+    let short = mk("2027-02-02T00:00:00Z");
+    let (active, verdict, _, _) = local_payload_verdict(&short, at("2027-02-01T23:59:59Z"), 14);
+    assert!(active, "inside the signed grace bound");
+    assert_eq!(verdict, LocalPayloadVerdict::GracePeriod);
+    for now in ["2027-02-02T00:00:00Z", "2027-02-10T00:00:00Z"] {
+        let (active, verdict, message, forgivable) = local_payload_verdict(&short, at(now), 14);
+        assert!(!active, "past signed grace_until at {now} must be inactive");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{now}");
+        assert!(forgivable, "{now}");
+        assert!(
+            message.expect("lapse message").contains("2027-02-02"),
+            "message must name the signed grace deadline at {now}"
+        );
+    }
+    // Offset spelling of the same signed instant caps alike.
+    let offset = mk("2027-02-02T07:00:00+07:00");
+    let (active, verdict, _, _) = local_payload_verdict(&offset, at("2027-02-02T00:00:00Z"), 14);
+    assert!(!active, "offset-spelled signed grace bound must cap");
+    assert_eq!(verdict, LocalPayloadVerdict::Expired);
+    // A signed grace ending at expiry grants no grace at all.
+    let none = mk("2027-01-30T00:00:00Z");
+    let (active, verdict, _, forgivable) =
+        local_payload_verdict(&none, at("2027-01-30T00:00:00Z"), 14);
+    assert!(!active, "signed grace ending at expiry grants nothing");
+    assert_eq!(verdict, LocalPayloadVerdict::Expired);
+    assert!(forgivable);
+    // The other direction: a signed grace longer than the tier
+    // window does not extend past expiry + grace_days.
+    let long = mk("2027-03-01T00:00:00Z");
+    let (active, verdict, _, _) = local_payload_verdict(&long, at("2027-02-12T23:59:59Z"), 14);
+    assert!(active, "inside the tier window");
+    assert_eq!(verdict, LocalPayloadVerdict::GracePeriod);
+    let (active, verdict, _, _) = local_payload_verdict(&long, at("2027-02-13T00:00:00Z"), 14);
+    assert!(!active, "signed grace must not extend the tier window");
+    assert_eq!(verdict, LocalPayloadVerdict::Expired);
+}
+
 /// Quota dual-name precedence (mutation slice 2026-12-30): when a
 /// payload carries BOTH wire names with different values, the
 /// primary `max_locations` wins on both response shapes, and a

@@ -108,6 +108,55 @@ fn s18a_current_revision_absent_is_zero_and_corrupt_is_internal() {
     );
 }
 
+#[test]
+fn current_revision_present_but_not_u64_is_corrupt_not_zero() {
+    // Absent `revision` is the legacy envelope and reads 0 (pinned
+    // above), but a PRESENT revision no producer mints -- string,
+    // negative, fractional, null, or beyond u64 -- is a corrupt
+    // stored envelope. Reading it as 0 silently resets the counter:
+    // the next save re-mints revision 1 over a live graph, desyncing
+    // the envelope from the revision-row watermark replication
+    // trusts. Same refusal as unparseable JSON, for the same reason.
+    let conn = crate::testing::temp_conn();
+    for raw in [
+        r#"{"revision":"7"}"#,
+        r#"{"revision":-1}"#,
+        r#"{"revision":1.5}"#,
+        r#"{"revision":null}"#,
+        r#"{"revision":18446744073709551616}"#,
+        // A non-object envelope is equally unmintable: no producer
+        // writes a bare array/scalar under the topology key.
+        r#"[]"#,
+        r#""7""#,
+    ] {
+        kasirmu_core::Settings::set(&conn, "oz-pos/topology", raw).unwrap();
+        assert!(
+            matches!(
+                current_topology_revision(&conn, "oz-pos/topology"),
+                Err(TopologyError::Internal(_))
+            ),
+            "stored envelope {raw} must surface as corrupt, not reset to revision 0"
+        );
+    }
+
+    // Controls: absent stays legacy-zero, explicit values read back.
+    kasirmu_core::Settings::set(&conn, "oz-pos/topology", r#"{"nodes":[]}"#).unwrap();
+    assert_eq!(
+        current_topology_revision(&conn, "oz-pos/topology").unwrap(),
+        0
+    );
+    kasirmu_core::Settings::set(&conn, "oz-pos/topology", r#"{"revision":0}"#).unwrap();
+    assert_eq!(
+        current_topology_revision(&conn, "oz-pos/topology").unwrap(),
+        0
+    );
+    kasirmu_core::Settings::set(&conn, "oz-pos/topology", r#"{"revision":9}"#).unwrap();
+    assert_eq!(
+        current_topology_revision(&conn, "oz-pos/topology").unwrap(),
+        9
+    );
+}
+
 // ── fingerprint / ledger ────────────────────────────────────────────
 
 #[test]

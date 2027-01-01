@@ -462,9 +462,12 @@ pub(crate) async fn materialize_ledger_account_pg(
 ) -> Result<(), tokio_postgres::Error> {
     let currency = match validate_ledger_account(p) {
         Ok(currency) => currency,
-        Err(message) => {
+        Err(_message) => {
             return tx
-                .execute("SELECT CAST($1::text AS integer)", &[&message])
+                .execute(
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
+                )
                 .await
                 .map(|_| ());
         }
@@ -478,8 +481,8 @@ pub(crate) async fn materialize_ledger_account_pg(
     if owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger account ID belongs to another tenant"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -487,8 +490,8 @@ pub(crate) async fn materialize_ledger_account_pg(
     if p.parent_id.as_deref() == Some(p.id.as_str()) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger account cannot parent itself"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -503,8 +506,8 @@ pub(crate) async fn materialize_ledger_account_pg(
         if parent.is_none() {
             return tx
                 .execute(
-                    "SELECT CAST($1::text AS integer)",
-                    &[&"ledger parent missing or mismatched"],
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
                 )
                 .await
                 .map(|_| ());
@@ -518,8 +521,8 @@ pub(crate) async fn materialize_ledger_account_pg(
         if cycle.is_some() {
             return tx
                 .execute(
-                    "SELECT CAST($1::text AS integer)",
-                    &[&"ledger account hierarchy cycle"],
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
                 )
                 .await
                 .map(|_| ());
@@ -534,8 +537,8 @@ pub(crate) async fn materialize_ledger_account_pg(
     if code_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger account code already belongs to another ID"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -549,9 +552,12 @@ pub(crate) async fn materialize_ledger_mapping_pg(
 ) -> Result<(), tokio_postgres::Error> {
     let currency = match validate_ledger_mapping(p) {
         Ok(currency) => currency,
-        Err(message) => {
+        Err(_message) => {
             return tx
-                .execute("SELECT CAST($1::text AS integer)", &[&message])
+                .execute(
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
+                )
                 .await
                 .map(|_| ());
         }
@@ -565,8 +571,8 @@ pub(crate) async fn materialize_ledger_mapping_pg(
     if mapping_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger mapping ID belongs to another tenant"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -581,8 +587,8 @@ pub(crate) async fn materialize_ledger_mapping_pg(
     if key_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger mapping key already belongs to another ID"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -591,8 +597,8 @@ pub(crate) async fn materialize_ledger_mapping_pg(
     if account.is_none() {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger mapping account missing or mismatched"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -609,8 +615,8 @@ pub(crate) async fn materialize_ledger_period_pg(
         Err(_) => {
             return tx
                 .execute(
-                    "SELECT CAST($1::text AS integer)",
-                    &[&"invalid ledger period"],
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
                 )
                 .await
                 .map(|_| ());
@@ -625,8 +631,8 @@ pub(crate) async fn materialize_ledger_period_pg(
     if period_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger period ID belongs to another tenant"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -640,13 +646,52 @@ pub(crate) async fn materialize_ledger_period_pg(
     if window_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger period window already belongs to another ID"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
     }
     tx.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET ends_on=EXCLUDED.ends_on,closed_at=EXCLUDED.closed_at,closed_by=EXCLUDED.closed_by WHERE ledger_periods.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&currency,&p.starts_on,&p.ends_on,&p.closed_at,&p.closed_by]).await.map(|_| ())
+}
+
+async fn pg_journal_replay_matches(
+    tx: &deadpool_postgres::Transaction<'_>,
+    tenant_id: &str,
+    journal: &LedgerJournalPayload,
+    currency: &str,
+) -> Result<Option<bool>, tokio_postgres::Error> {
+    let Some(row) = tx
+        .query_opt("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = $1 AND tenant_id = $2", &[&journal.id, &tenant_id])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let matches = row.get::<_, String>(0) == journal.source_type
+        && row.get::<_, String>(1) == journal.source_id
+        && row.get::<_, String>(2) == journal.description
+        && row.get::<_, String>(3) == currency;
+    if !matches {
+        return Ok(Some(false));
+    }
+    let existing_lines = tx
+        .query("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = $1 ORDER BY id", &[&journal.id])
+        .await?;
+    let mut expected_lines: Vec<_> = journal.lines.iter().collect();
+    expected_lines.sort_by_key(|line| &line.id);
+    Ok(Some(
+        existing_lines.len() == expected_lines.len()
+            && existing_lines
+                .iter()
+                .zip(expected_lines)
+                .all(|(row, line)| {
+                    row.get::<_, String>(0) == line.id
+                        && row.get::<_, String>(1) == line.account_id
+                        && row.get::<_, String>(2) == line.direction
+                        && row.get::<_, i64>(3) == line.amount_minor
+                        && row.get::<_, String>(4) == currency
+                }),
+    ))
 }
 
 /// Materialize a ledger journal inside a PostgreSQL push transaction.
@@ -660,8 +705,8 @@ pub(crate) async fn materialize_ledger_journal_pg(
         Err(_) => {
             return tx
                 .execute(
-                    "SELECT CAST($1::text AS integer)",
-                    &[&"invalid ledger journal"],
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
                 )
                 .await
                 .map(|_| ());
@@ -676,55 +721,20 @@ pub(crate) async fn materialize_ledger_journal_pg(
     if journal_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger journal ID belongs to another tenant"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
     }
-    let existing = tx.query_opt("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = $1 AND tenant_id = $2", &[&journal.id, &tenant_id]).await?;
-    if let Some(row) = existing {
-        let matches = row.get::<_, String>(0) == journal.source_type
-            && row.get::<_, String>(1) == journal.source_id
-            && row.get::<_, String>(2) == journal.description
-            && row.get::<_, String>(3) == currency;
+    if let Some(matches) = pg_journal_replay_matches(tx, tenant_id, journal, &currency).await? {
         if matches {
-            let existing_lines = tx.query("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = $1 ORDER BY id", &[&journal.id]).await?;
-            // Lines are a set keyed by id (stored side is ORDER BY
-            // id): sort the incoming side before comparing, or an
-            // identical replay in another line order (debit before
-            // credit) reads as a payload mismatch.
-            let mut incoming_lines: Vec<(&String, &String, &String, i64)> = journal
-                .lines
-                .iter()
-                .map(|line| {
-                    (
-                        &line.id,
-                        &line.account_id,
-                        &line.direction,
-                        line.amount_minor,
-                    )
-                })
-                .collect();
-            incoming_lines.sort();
-            let same_lines = existing_lines.len() == incoming_lines.len()
-                && existing_lines.iter().zip(&incoming_lines).all(
-                    |(row, (id, account_id, direction, amount_minor))| {
-                        row.get::<_, String>(0) == **id
-                            && row.get::<_, String>(1) == **account_id
-                            && row.get::<_, String>(2) == **direction
-                            && row.get::<_, i64>(3) == *amount_minor
-                            && row.get::<_, String>(4) == currency
-                    },
-                );
-            if same_lines {
-                return Ok(());
-            }
+            return Ok(());
         }
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger journal payload mismatch"],
+                "SELECT CAST('ledger journal payload mismatch' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -734,8 +744,8 @@ pub(crate) async fn materialize_ledger_journal_pg(
         if row.is_none() {
             return tx
                 .execute(
-                    "SELECT CAST($1::text AS integer)",
-                    &[&"ledger account missing or mismatched"],
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
                 )
                 .await
                 .map(|_| ());
@@ -745,8 +755,8 @@ pub(crate) async fn materialize_ledger_journal_pg(
     if source_owner.is_some_and(|row| row.get::<_, String>(0) != journal.id) {
         return tx
             .execute(
-                "SELECT CAST($1::text AS integer)",
-                &[&"ledger journal source already belongs to another ID"],
+                "SELECT CAST('invalid ledger materializer input' AS integer)",
+                &[],
             )
             .await
             .map(|_| ());
@@ -757,8 +767,8 @@ pub(crate) async fn materialize_ledger_journal_pg(
         if line_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
             return tx
                 .execute(
-                    "SELECT CAST($1::text AS integer)",
-                    &[&"ledger line ID belongs to another tenant"],
+                    "SELECT CAST('invalid ledger materializer input' AS integer)",
+                    &[],
                 )
                 .await
                 .map(|_| ());

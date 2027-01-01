@@ -10,6 +10,7 @@
 //! as the mutation it describes, which is what makes the outbox crash-safe.
 
 use foundation::identity::classify_identity;
+use foundation::sync_wire::write_canonical_json;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::Store;
@@ -66,8 +67,9 @@ pub const OFFLINE_OUTBOX_LEGACY_FALLBACK_SQL: &str = "SELECT EXISTS(SELECT 1 FRO
               WHERE sale_id IS NULL AND status = 'pending' AND action = ?1 AND instr(payload, ?2) > 0)";
 
 /// Validate an enqueue `action` + `payload` pair and return the
-/// payload canonicalised (object keys sorted recursively, array
-/// order preserved — array order is meaning).
+/// payload canonicalised (object keys sorted recursively, numbers
+/// in one spelling per value, array order preserved — array order
+/// is meaning).
 ///
 /// `action` must be a bare name the dispatcher could match verbatim:
 /// non-empty, starting alphanumeric, then alphanumerics, `.`, `_` or
@@ -136,47 +138,6 @@ pub fn validate_offline_tenant_id(tenant_id: &str) -> Result<(), CoreError> {
         field: "tenant_id",
         message: format!("not a usable tenant id: {tenant_id:?}"),
     })
-}
-
-/// Serialise `value` with object keys sorted at every depth, so two
-/// serialisations of the same JSON value produce the same bytes.
-/// Written by hand rather than trusting `serde_json::Map` ordering,
-/// which flips with the `preserve_order` feature another crate in
-/// the workspace may unify in.
-fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
-    use serde_json::Value;
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
-        Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical_json(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
-                out.push(':');
-                write_canonical_json(&map[*key], out);
-            }
-            out.push('}');
-        }
-    }
 }
 
 impl Store<'_> {

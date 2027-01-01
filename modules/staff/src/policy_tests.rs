@@ -2163,3 +2163,135 @@ fn full_access_role_assignment_is_owner_only() {
     enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-owner", true)
         .expect("editing the existing Owner in place mints no new grant");
 }
+
+#[test]
+fn unreadable_role_grants_are_not_a_subset_nor_assignable_by_a_non_owner() {
+    // Kills: a role whose stored grants cannot be parsed reading as
+    // an empty grant set. `permission_keys` collapses malformed JSON
+    // to `[]`, so the subset arm called such a role a subset of
+    // EVERY caller — a grant-limited manager could create an
+    // account on it with a chosen PIN, or reset its holder's PIN,
+    // with no `staff:manage_roles` at all. The role grants nothing
+    // today, but it revives whole when an admin repairs the stored
+    // grants (the trashed-role reasoning), and the delete/restore
+    // doors already refuse unreadable grants as unprovable. The
+    // mixed array below even hides a literal `*` behind the parse
+    // failure, so the full-access arm must judge it unprovable too:
+    // only a caller who already holds `*` may hand it out, while an
+    // in-place edit of its existing holder mints nothing.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-corrupt', 'Corrupt', 'Unreadable grants', '[\"*\",42]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-holder', 'holder', 'hash', 'Holder', 'role-corrupt', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let lite = store.get_role("role-lite").unwrap().unwrap();
+    assert!(
+        !role_grants_subset_of_caller(&store, Some(&lite), "role-corrupt").unwrap(),
+        "unreadable grants are not a subset of a grant-limited caller"
+    );
+    assert!(
+        !role_grants_subset_of_caller(&store, None, "role-corrupt").unwrap(),
+        "unreadable grants are not the empty set"
+    );
+
+    // No manage-roles, no assignment and no PIN reset on its holder.
+    for (target, role) in [(None, "role-corrupt"), (Some("user-holder"), "role-empty")] {
+        let err = enforce_role_assignment_policy(&store, "user-cashier", target, role, true)
+            .expect_err("grant-limited caller must not touch an unreadable-grants role");
+        assert!(
+            matches!(err, StaffPolicyError::PermissionDenied(_)),
+            "target {target:?} role {role}: got {err:?}"
+        );
+    }
+
+    // `staff:manage_roles` alone does not prove the hidden grants
+    // are not full access: an Admin may not hand the role out.
+    let err = enforce_role_assignment_policy(&store, "user-admin", None, "role-corrupt", true)
+        .expect_err("non-Owner must not assign an unreadable-grants role");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "only an Owner may assign a role whose grants cannot be read"),
+        "got {err:?}"
+    );
+
+    // Recovery stays open: the Admin may edit the existing holder in
+    // place or demote it to a readable role, and the Owner may
+    // assign the corrupt role while repairing it.
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-holder"),
+        "role-corrupt",
+        true,
+    )
+    .expect("in-place edit of the existing holder mints no new grant");
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-holder"), "role-lite", true)
+        .expect("demoting the holder to a readable role is the recovery path");
+    enforce_role_assignment_policy(&store, "user-owner", None, "role-corrupt", true)
+        .expect("Owner may assign an unreadable-grants role");
+}
+
+#[test]
+fn authoring_ceiling_owner_exemption_requires_the_full_access_grant() {
+    // Kills: the Owner exemption keyed on the role ID alone. The
+    // exemption exists because the Owner seed grants `*`; a stored
+    // Owner row whose grants cannot be read (or no longer carry
+    // `*`) authorizes nothing at the gate — `permission_keys`
+    // collapses malformed JSON to the empty set — yet the ceiling
+    // still waved through every requested key, including `*`
+    // itself, for its holder. The trashed-Owner arm already treats
+    // the exemption as a role grant; unreadable grants are the
+    // same verdict, and the assignment door's full-access arm
+    // already judges the caller by `has_permission("*")`, not by
+    // id. A narrowed-but-readable Owner row falls back to the
+    // ordinary rule: author what you hold, nothing wider.
+    let conn = seeded();
+    let store = Store::new(&conn);
+    enforce_role_authoring_grants(&store, "user-owner", &["*".to_string()])
+        .expect("seeded Owner holds full access and is exempt");
+
+    for stored in ["[\"*\",42]", "[]"] {
+        conn.execute(
+            "UPDATE roles SET permissions = ?1 WHERE id = 'role-owner'",
+            [stored],
+        )
+        .unwrap();
+        require_permission_for_user(&store, "user-owner", permissions::STAFF_MANAGE_ROLES)
+            .expect_err("stored Owner grants prove no manage-roles key");
+        for key in ["sales:void", "*"] {
+            let err = enforce_role_authoring_grants(&store, "user-owner", &[key.to_string()])
+                .expect_err("Owner id without the full-access grant is not exempt");
+            assert!(
+                matches!(err, StaffPolicyError::PermissionDenied(_)),
+                "stored {stored} key {key}: got {err:?}"
+            );
+        }
+    }
+
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"sales:view\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:view".to_string()])
+        .expect("narrowed Owner row may still author what it holds");
+    let err = enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect_err("narrowed Owner row may not author beyond its grants");
+    assert!(
+        matches!(err, StaffPolicyError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"*\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    enforce_role_authoring_grants(&store, "user-owner", &["*".to_string()])
+        .expect("restored full-access grant restores the exemption");
+}

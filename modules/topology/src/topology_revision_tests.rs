@@ -395,6 +395,88 @@ fn a_keep_budget_beyond_i64_keeps_everything_instead_of_deflating_all() {
 }
 
 #[test]
+fn a_revision_counter_at_the_i64_ceiling_refuses_instead_of_wrapping_negative() {
+    // The envelope counter is a `u64`, but every durable consumer of a
+    // revision number is `i64`: the `topology_revisions` row, the
+    // replication watermark, `base_revision`, and the restore lookup.
+    // Minting past `i64::MAX` cast `as i64` wraps the row negative --
+    // the newest revision then sorts oldest, the watermark never sees
+    // it, and the retention sweep can deflate it first. The counter
+    // must refuse at the ceiling, whole, leaving the live envelope
+    // and history untouched (a restored/corrupt envelope can carry a
+    // far-future counter even though honest Applies cannot reach it).
+    let seed = |conn: &rusqlite::Connection, revision: u64| {
+        kasirmu_core::Settings::set(
+            conn,
+            TOPOLOGY_SETTING_KEY,
+            &serde_json::json!({ "revision": revision, "nodes": [], "wires": [] }).to_string(),
+        )
+        .unwrap();
+    };
+    let context = ctx("ceiling", "user-a");
+
+    // Positive control: the last representable revision still mints
+    // and lands as exactly `i64::MAX`.
+    let conn = fresh_conn();
+    seed(&conn, (i64::MAX - 1) as u64);
+    assert_eq!(
+        save(
+            &conn,
+            vec![store_node("store-1")],
+            Some((i64::MAX - 1) as u64),
+            Some(&context),
+        )
+        .unwrap(),
+        i64::MAX as u64
+    );
+    let stored: i64 = conn
+        .query_row(
+            "SELECT revision FROM topology_revisions WHERE branch_id = ''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, i64::MAX);
+
+    // At and past the ceiling, with or without a revision context,
+    // the save refuses and nothing moves.
+    for ceiling in [i64::MAX as u64, u64::MAX] {
+        for with_ctx in [true, false] {
+            let conn = fresh_conn();
+            seed(&conn, ceiling);
+            let result = save(
+                &conn,
+                vec![store_node("store-1")],
+                Some(ceiling),
+                with_ctx.then_some(&context),
+            );
+            assert!(
+                matches!(result, Err(TopologyError::Invalid(_))),
+                "ceiling={ceiling} with_ctx={with_ctx} must refuse, got {result:?}"
+            );
+            assert_eq!(
+                current_topology_revision(&conn, TOPOLOGY_SETTING_KEY).unwrap(),
+                ceiling,
+                "the live envelope must not advance past the ceiling"
+            );
+            assert_eq!(revision_count(&conn), 0);
+        }
+    }
+
+    // The insert door itself refuses past the ceiling, so a direct
+    // caller cannot land the wrapped negative row either.
+    let conn = fresh_conn();
+    let tx = conn.unchecked_transaction().unwrap();
+    let result = insert_topology_revision(&tx, "", (i64::MAX as u64) + 1, &EMPTY_GRAPH, &context);
+    assert!(
+        matches!(result, Err(TopologyError::Invalid(_))),
+        "direct insert past the ceiling must refuse, got {result:?}"
+    );
+    drop(tx);
+    assert_eq!(revision_count(&conn), 0);
+}
+
+#[test]
 fn pinned_revisions_survive_and_do_not_consume_the_budget() {
     let conn = fresh_conn();
     apply_n_times(&conn, 25);

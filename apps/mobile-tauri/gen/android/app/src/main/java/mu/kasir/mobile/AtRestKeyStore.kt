@@ -88,16 +88,50 @@ object AtRestKeyStore {
 
   /**
    * Split a stored `base64(iv):base64(ciphertext)` blob. Anything
-   * else — no separator, empty iv, empty ciphertext — is a corrupt
-   * entry and refuses loudly; it must never read as absent, or the
-   * caller would generate a fresh install key over existing rows.
+   * else — no separator or an extra one, an empty part, a part
+   * that is not canonical Base64 as [setSecret] writes it — is a
+   * corrupt entry and refuses loudly; it must never read as
+   * absent, or the caller would generate a fresh install key over
+   * existing rows, and it must refuse here rather than fail later
+   * inside Base64/GCM as an unrelated error.
    */
   internal fun splitWrapped(stored: String, name: String): List<String> {
-    val parts = stored.split(":", limit = 2)
-    require(parts.size == 2 && parts.all { it.isNotEmpty() }) {
+    val parts = stored.split(":")
+    require(parts.size == 2 && parts.all { isCanonicalBase64(it) }) {
       "wrapped secret for $name is malformed"
     }
     return parts
+  }
+
+  // Canonical standard-alphabet Base64, the only form
+  // Base64.NO_WRAP writes: length a multiple of four, '=' only as
+  // one or two trailing pads, and the bits padding discards zero,
+  // so exactly one stored string names each blob. The platform
+  // decoder alone is lenient — it skips whitespace and ignores
+  // discarded bits — which would let a whitespace-padded or
+  // re-padded copy of a blob decrypt as if it were the entry the
+  // producer wrote.
+  private fun isCanonicalBase64(part: String): Boolean {
+    if (part.isEmpty() || part.length % 4 != 0) return false
+    val padding = when {
+      part.endsWith("==") -> 2
+      part.endsWith("=") -> 1
+      else -> 0
+    }
+    val body = part.dropLast(padding)
+    if (body.any { sextet(it) < 0 }) return false
+    if (padding == 0) return true
+    val discarded = if (padding == 2) 0x0F else 0x03
+    return sextet(body.last()) and discarded == 0
+  }
+
+  private fun sextet(c: Char): Int = when (c) {
+    in 'A'..'Z' -> c - 'A'
+    in 'a'..'z' -> c - 'a' + 26
+    in '0'..'9' -> c - '0' + 52
+    '+' -> 62
+    '/' -> 63
+    else -> -1
   }
 
   @JvmStatic

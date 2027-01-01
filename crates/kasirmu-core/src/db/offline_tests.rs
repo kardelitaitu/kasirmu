@@ -2509,6 +2509,50 @@ fn enqueue_dedup_matches_rebuilt_payload_semantically() {
 }
 
 #[test]
+fn enqueue_dedup_matches_respelled_numbers() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    // Numeric spelling is serialisation, not identity (twin of the
+    // sync-side merged-stock effect key): a producer or relay that
+    // respells 50 as 50.0 / 1e2 / -0.0 names the same effect, so the
+    // canonical stored bytes must fold integral floats to the integer
+    // they equal or the dedup probe queues the effect twice.
+    let first = s
+        .enqueue_offline_dedup(
+            "complete_sale",
+            r#"{"sale_id":"s-1","total":50,"adjust":-0.0,"nested":{"qty":1e2},"ratio":2.50}"#,
+        )
+        .unwrap()
+        .expect("first enqueue queues");
+    assert_eq!(
+        first.payload,
+        r#"{"adjust":0,"nested":{"qty":100},"ratio":2.5,"sale_id":"s-1","total":50}"#
+    );
+    let second = s
+        .enqueue_offline_dedup(
+            "complete_sale",
+            r#"{"total":50.0,"sale_id":"s-1","ratio":2.5,"nested":{"qty":100.0},"adjust":0}"#,
+        )
+        .unwrap();
+    assert!(second.is_none(), "respelled numbers must dedup");
+    assert_eq!(s.pending_offline_count().unwrap(), 1);
+
+    // Folding must not collide distinct values: a large integer and
+    // the nearest float are different numbers, so both queue.
+    for seq in ["9007199254740993", "9007199254740992.0"] {
+        let queued = s
+            .enqueue_offline_dedup(
+                "complete_sale",
+                &format!(r#"{{"sale_id":"s-2","seq":{seq}}}"#),
+            )
+            .unwrap();
+        assert!(queued.is_some(), "seq {seq} is a distinct effect");
+    }
+    assert_eq!(s.pending_offline_count().unwrap(), 3);
+}
+
+#[test]
 fn enqueue_in_tx_refuses_garbage_and_bad_tenant() {
     let conn = fresh();
     let tx = conn.unchecked_transaction().unwrap();

@@ -18,8 +18,9 @@
 //! floor-plan listener ignores.
 //!
 //! The lease sub-arm needs no decision here: `reconcile_discovered_leases`
-//! already returns only the snapshot leases the replica accepted, and the
-//! daemon announces exactly those.
+//! already returns the snapshot leases the replica accepted plus the
+//! releases for leases it no longer carries, and the daemon announces
+//! exactly those.
 
 /// What happened to one discovered KDS queue snapshot.
 ///

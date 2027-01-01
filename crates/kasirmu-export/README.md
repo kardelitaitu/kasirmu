@@ -46,12 +46,18 @@ custom-report SQL builder, and the `Store` inherent methods.
   unrelated files in the destination survive, and a destination that is a
   file — holds a directory on a bundle file name, or holds a case
   variant of one (`Metadata.json`, including trailing-dot/space
-  spellings Windows conflates) — is refused before anything is
+  spellings Windows conflates and the Unicode case-fold variants
+  `metadata.jſon` (U+017F) and `low_stocK_alerts.csv` (U+212A) —
+  the only non-ASCII characters that fold onto bundle-name letters;
+  other lookalikes, e.g. U+0131, are unrelated files and survive) — is refused before anything is
   touched, on every filesystem, so a bundle directory stays safe to
   copy onto a case-insensitive one; a destination that cannot be
   listed refuses too. Pinned by
-  `bundle_csv_refuses_case_variant_of_bundle_file_name` and
-  `bundle_csv_symlinked_destination_refuses_case_variant`. A symlinked or `.` destination (or a writable
+  `bundle_csv_refuses_case_variant_of_bundle_file_name`,
+  `bundle_csv_symlinked_destination_refuses_case_variant`,
+  `bundle_csv_refuses_unicode_case_fold_variant_of_bundle_file_name`,
+  `bundle_csv_symlinked_destination_refuses_unicode_case_fold_variant`,
+  and `bundle_csv_preserves_non_colliding_unicode_lookalike`. The destination is judged again immediately before installing, not only before staging: one that became a file, gained a squatting section directory or a case variant, or (on the swap path) turned into a symlink while the bundle staged refuses the same way, staging cleaned up and the previous bundle — marker included — left intact. Pinned by `swap_refuses_destination_that_became_a_file_after_preflight`, `swap_refuses_section_directory_that_appeared_after_preflight`, `in_place_install_refuses_case_variant_that_appeared_after_preflight`, and `in_place_install_refuses_section_directory_and_keeps_old_marker`. A symlinked or `.` destination (or a writable
   destination under an unwritable parent) installs file by file instead,
   marker last. A blank or whitespace-only destination refuses `Validation` on `dir` before anything is touched — blank never means the working directory; an explicit `.` still installs in place, and a padded real path is not trimmed. No fsync is performed.
 

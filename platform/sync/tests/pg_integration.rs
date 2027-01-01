@@ -199,9 +199,37 @@ async fn fetch_snapshot_decodes_postgres_types_without_credentials() {
     assert!(!serialized.contains("pin_hash"));
 }
 
-/// Push then pull against real Postgres: accepted items round-trip in
-/// order, a duplicate id is accepted without overwriting, and an item
-/// for another tenant is rejected per-item without failing the batch.
+/// A composite cursor resumes after the first of two rows sharing a timestamp.
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL instance"]
+async fn cursor_tiebreak_resumes_after_same_timestamp_row() {
+    let _lock = test_lock().await;
+    let client = connect().await.expect("connect to PG_SYNC_TEST_URL");
+    reset_schema(&client)
+        .await
+        .expect("create isolated test schema");
+    client
+        .batch_execute(
+            "INSERT INTO offline_queue (id, action, payload, tenant_id, created_at)
+             VALUES ('cursor-a', 'settings.update', '{\"key\":\"a\"}', 'test-tenant', '2026-02-01T00:00:00Z'),
+                    ('cursor-b', 'settings.update', '{\"key\":\"b\"}', 'test-tenant', '2026-02-01T00:00:00Z');",
+        )
+        .await
+        .expect("seed same-timestamp cursor rows");
+
+    let pulled = test_transport()
+        .pull_updates(None, Some("2026-02-01T00:00:00Z|cursor-a"))
+        .await
+        .expect("resume after the first same-timestamp row");
+    assert_eq!(pulled.items.len(), 1);
+    assert_eq!(pulled.items[0].id, "cursor-b");
+
+    client
+        .batch_execute("DELETE FROM offline_queue WHERE id IN ('cursor-a', 'cursor-b');")
+        .await
+        .ok();
+}
+
 #[tokio::test]
 #[ignore = "requires a disposable PostgreSQL instance"]
 async fn push_pull_roundtrip_and_tenant_rejection() {

@@ -483,6 +483,28 @@ pub(crate) fn cursor_stalled(sent: Option<&str>, next: Option<&str>) -> bool {
     next.is_some() && sent == next
 }
 
+/// Whether a paginated pull's `next_cursor` revisits a cursor
+/// already seen in this cycle, recording it in `seen` either way.
+///
+/// The immediate repeat [`cursor_stalled`] catches is only the
+/// shortest cycle: a server answering A -> B -> A never repeats
+/// the cursor it was just sent, yet the loop re-fetches pages it
+/// already applied for ever inside one cycle. A legitimate
+/// cursor is a `(created_at, id)` position that only advances,
+/// so revisiting one is never progress. Callers seed `seen`
+/// with the durable cursor the cycle started from, which makes
+/// the immediate repeat a revisit too. A `None` next cursor ends
+/// the stream and is never a revisit.
+pub(crate) fn cursor_revisited(
+    seen: &mut std::collections::HashSet<String>,
+    next: Option<&str>,
+) -> bool {
+    match next {
+        Some(cursor) => !seen.insert(cursor.to_owned()),
+        None => false,
+    }
+}
+
 fn apply_push_outcomes(
     queue: &SyncQueue,
     store: &Store<'_>,
@@ -860,6 +882,34 @@ pub(crate) fn import_snapshot(
 
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let mut count = 0usize;
+
+    // Release the barcodes of the rows this snapshot rewrites before
+    // any upsert runs. A barcode reassigned between two snapshot
+    // products (a swap, or a move whose donor row is also in the
+    // snapshot) collided with the UNIQUE barcode index on the first
+    // upsert in snapshot order, aborting the whole import -- and
+    // every retry served the same order, so one legitimate
+    // reassignment poisoned the baseline forever. Clearing first,
+    // inside the same transaction, lets the upserts land the new
+    // assignment; a later failure rolls the clear back with the
+    // rest. Scoped to the tenant the upsert below targets (the
+    // column default it inserts under), so another tenant's row
+    // sharing the SKU keeps its barcode. A barcode held by a row
+    // OUTSIDE the snapshot is not touched: that collision still
+    // refuses the import rather than stealing the slot.
+    {
+        let mut clear = tx
+            .prepare(
+                "UPDATE products SET barcode = NULL
+                 WHERE tenant_id = 'default' AND sku = ?1 AND barcode IS NOT NULL",
+            )
+            .map_err(|e| SyncError::Replication(format!("prepare barcode release: {e}")))?;
+        for p in &snapshot.products {
+            clear
+                .execute(rusqlite::params![p.sku])
+                .map_err(|e| SyncError::Replication(format!("release barcode: {e}")))?;
+        }
+    }
 
     // Upsert products by SKU.
     {
@@ -1261,6 +1311,10 @@ impl SyncEngine {
         let mut pull_since = pull_state.since;
         let mut total_pulled = 0usize;
         let mut cursor = pull_state.cursor;
+        // Every cursor this cycle has stood on, seeded with the
+        // durable resume point: a `next_cursor` naming any of them
+        // again is a cycle, not progress (see `cursor_revisited`).
+        let mut seen_cursors: std::collections::HashSet<String> = cursor.iter().cloned().collect();
         let mut pages = 0u32;
 
         loop {
@@ -1518,19 +1572,22 @@ impl SyncEngine {
                     pull_result.next_cursor.as_deref(),
                 )?;
             }
-            let sent_cursor = cursor.clone();
             pull_since = new_since;
             cursor = pull_result.next_cursor;
             if !has_more {
                 break;
             }
-            // Forward progress: a server that hands back the cursor it was
-            // given would re-serve the same page on every iteration. Stop
-            // instead of looping for ever, and surface the stall (HTTP/PG
-            // daemon parity): the page applied and the anchor is persisted,
-            // but reporting a clean cycle would hide that every later cycle
-            // re-pulls this page while rows beyond it never arrive.
-            if cursor_stalled(sent_cursor.as_deref(), cursor.as_deref()) {
+            // Forward progress: a server that hands back a cursor
+            // this cycle already stood on — the one it was just
+            // given, or an earlier one in a longer A -> B -> A
+            // cycle — would re-serve applied pages on every
+            // iteration. Stop instead of looping for ever, and
+            // surface the stall (HTTP/PG daemon parity): the page
+            // applied and the anchor is persisted, but reporting a
+            // clean cycle would hide that every later cycle
+            // re-pulls these pages while rows beyond them never
+            // arrive.
+            if cursor_revisited(&mut seen_cursors, cursor.as_deref()) {
                 tracing::error!(
                     cursor = ?cursor,
                     "sync engine: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"

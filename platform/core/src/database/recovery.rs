@@ -42,12 +42,13 @@
 //! Moved here from `kasirmu-core`'s `db::recovery` on 2026-12-30
 //! (core-ceiling / db-bucket extraction, no behaviour change): restore
 //! validation and the atomic swap are database infrastructure over
-//! plain paths, so they belong in this tier. The app-specific facts
-//! the gate judges against — this build's migration registry, the
-//! triggers its migrations create, and the core tables every genuine
-//! backup carries — arrive through [`CandidatePolicy`], which
-//! kasirmu-core's shim supplies; `kasirmu_core::db::recovery` keeps
-//! the historical signatures and error surface.
+//! plain paths, so they belong in this tier. The migration registry
+//! the gate judges against arrives through [`CandidatePolicy`], which
+//! kasirmu-core's shim assembles; the trigger allowlist and required
+//! core tables the policy names live beside the shape matcher in this
+//! module since 2027-01-01 (same extraction pressure, facts unchanged),
+//! and `kasirmu_core::db::recovery` keeps the historical signatures and
+//! error surface.
 
 use std::path::{Path, PathBuf};
 
@@ -268,11 +269,240 @@ fn trigger_body_is_raise_guard(sql: &str) -> bool {
     })
 }
 
+/// One genuine trigger shape a candidate may carry:
+/// `(trigger, table, timing + event, WHEN expression)`, with `None`
+/// for a guard carrying no `WHEN` clause. The policy pins the whole
+/// firing shape — timing, event (including the `UPDATE OF` column
+/// list) and the exact `WHEN` expression, historical variants
+/// included — not just name/table/body: a guard reusing an
+/// allowlisted name with `WHEN 0`, a swapped event, a column-subset
+/// `UPDATE OF`, an appended `AND 0`, or a case-shifted string literal
+/// in the genuine `WHEN` never fires, so restoring it would silently
+/// disable the guard, and forward migrations create triggers
+/// `IF NOT EXISTS`, so nothing downstream re-arms it.
+pub type AllowedTriggerShape<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+
+// This build's genuine trigger shapes and required core tables, moved
+// here from kasirmu-core's shim on 2027-01-01 (core-ceiling / db-bucket
+// extraction, no behaviour change): the allowlist is data for the shape
+// matcher above, and keeping the two in one module is what stops the
+// table and the matcher drifting apart. The shim still assembles the
+// [`CandidatePolicy`] from its migration registry plus these tables.
+const AUDIT_RETENTION_WHEN: &str = "NOT EXISTS ( SELECT 1 FROM settings \
+    WHERE key = 'audit.retention_sweep_active' )";
+const LOYALTY_WHEN_OLD: &str = "trim(NEW.name) = '' OR NEW.min_points < 0 \
+    OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier <= 0 \
+    OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
+    OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
+const LOYALTY_WHEN_NEW: &str = "trim(NEW.name) = '' OR NEW.min_points < 0 \
+    OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier_millionths <= 0 \
+    OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
+    OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
+const STOCK_WHEN: &str = "NEW.qty < 0 \
+    AND EXISTS (SELECT 1 FROM workspace_inventory_locations w \
+    WHERE w.location_id = NEW.location_id) \
+    AND NOT EXISTS (SELECT 1 FROM workspace_inventory_locations w \
+    WHERE w.location_id = NEW.location_id AND w.allow_negative_stock = 1)";
+const ASSIGNMENT_SCOPE_WHEN: &str = "(NEW.scope_type = 'organization') != (NEW.scope_id IS NULL)";
+/// Triggers this build's migrations create — the only triggers a genuine
+/// backup can carry. Anything else was planted in the candidate file and
+/// would run against the live database after promotion with no operator
+/// action, so it refuses the candidate. Keep in step with
+/// `crates/kasirmu-core/migrations/*.sql` (`CREATE TRIGGER`).
+///
+/// The allowlist pins the whole firing shape — timing, event (including the
+/// `UPDATE OF` column list) and the exact `WHEN` expression, historical
+/// variants included — not just name/table/body. A guard reusing an
+/// allowlisted name with `WHEN 0`, a swapped event, a column-subset
+/// `UPDATE OF`, an appended `AND 0`, or a case-shifted string literal in the
+/// genuine `WHEN` never fires: restoring it would silently disable the
+/// immutability/validation guard, and forward migrations create triggers
+/// `IF NOT EXISTS`, so nothing downstream re-arms it. Exact-shape matching
+/// is the only sound verdict here — whether an arbitrary `WHEN` is
+/// equivalent to the genuine one is not decidable by inspection.
+pub const ALLOWED_CANDIDATE_TRIGGERS: &[AllowedTriggerShape<'static>] = &[
+    (
+        "audit_log_immutable_delete",
+        "audit_log",
+        "BEFORE DELETE",
+        None,
+    ),
+    (
+        "audit_log_immutable_delete",
+        "audit_log",
+        "BEFORE DELETE",
+        Some(AUDIT_RETENTION_WHEN),
+    ),
+    (
+        "audit_log_immutable_update",
+        "audit_log",
+        "BEFORE UPDATE",
+        None,
+    ),
+    (
+        "loyalty_tiers_validate_insert",
+        "loyalty_tiers",
+        "BEFORE INSERT",
+        Some(LOYALTY_WHEN_OLD),
+    ),
+    (
+        "loyalty_tiers_validate_insert",
+        "loyalty_tiers",
+        "BEFORE INSERT",
+        Some(LOYALTY_WHEN_NEW),
+    ),
+    (
+        "loyalty_tiers_validate_update",
+        "loyalty_tiers",
+        "BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier, colour",
+        Some(LOYALTY_WHEN_OLD),
+    ),
+    (
+        "loyalty_tiers_validate_update",
+        "loyalty_tiers",
+        "BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier_millionths, colour",
+        Some(LOYALTY_WHEN_NEW),
+    ),
+    (
+        "stock_summary_qty_nonnegative_insert",
+        "stock_summary",
+        "BEFORE INSERT",
+        Some(STOCK_WHEN),
+    ),
+    (
+        "stock_summary_qty_nonnegative_update",
+        "stock_summary",
+        "BEFORE UPDATE",
+        Some(STOCK_WHEN),
+    ),
+    (
+        "trg_assignments_scope_id_pair",
+        "assignments",
+        "AFTER INSERT",
+        Some(ASSIGNMENT_SCOPE_WHEN),
+    ),
+    (
+        "trg_assignments_scope_id_pair_update",
+        "assignments",
+        "AFTER UPDATE OF scope_type, scope_id",
+        Some(ASSIGNMENT_SCOPE_WHEN),
+    ),
+];
+
+/// Core tables (and the columns restore/boot rely on) every genuine store
+/// backup carries from the init migration onward.
+pub const REQUIRED_CANDIDATE_TABLES: &[(&str, &[&str])] = &[
+    ("settings", &["key", "value"]),
+    ("users", &["id", "username", "pin_hash", "role_id"]),
+];
+
+/// Normalise trigger SQL for shape comparison: collapse whitespace and
+/// uppercase everything EXCEPT single-quoted string literals. Literal case
+/// is load-bearing — `NEW.scope_type = 'ORGANIZATION'` is a neutered guard,
+/// not the genuine one — while keyword/identifier case is not.
+fn normalize_trigger_sql(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    let mut in_literal = false;
+    let mut pending_space = false;
+    while let Some(c) = chars.next() {
+        if in_literal {
+            out.push(c);
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    out.push(chars.next().expect("peeked quote")); // INVARIANT: peek() just returned Some('\''), so next() yields that quote
+                } else {
+                    in_literal = false;
+                }
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        if c == '\'' {
+            in_literal = true;
+            out.push(c);
+        } else {
+            out.extend(c.to_uppercase());
+        }
+    }
+    out
+}
+
+/// Whether `sql` is exactly one of the genuine shapes the policy
+/// allowlists for trigger `name` on `table`: same timing/event/`UPDATE OF` list and the
+/// same `WHEN` expression (or its genuine absence). Anything the parser
+/// cannot read as that shape fails closed.
+fn trigger_shape_is_genuine(
+    allowed: &[AllowedTriggerShape<'_>],
+    name: &str,
+    table: &str,
+    sql: &str,
+) -> bool {
+    let shapes: Vec<&AllowedTriggerShape<'_>> = allowed
+        .iter()
+        .filter(|(n, t, _, _)| *n == name && t.eq_ignore_ascii_case(table))
+        .collect();
+    if shapes.is_empty() {
+        return false;
+    }
+    let normalized = normalize_trigger_sql(sql);
+    let Some(rest) = normalized.strip_prefix("CREATE TRIGGER ") else {
+        return false;
+    };
+    let rest = rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest);
+    let Some((trigger_name, rest)) = rest.split_once(' ') else {
+        return false;
+    };
+    if !trigger_name.eq_ignore_ascii_case(name) {
+        return false;
+    }
+    // Timing + event, up to the table the trigger is on. The genuine event
+    // lists contain no ` ON `, so the first one is the separator.
+    let Some((event, rest)) = rest.split_once(" ON ") else {
+        return false;
+    };
+    let Some((trigger_table, rest)) = rest.split_once(' ') else {
+        return false;
+    };
+    if !trigger_table.eq_ignore_ascii_case(table) {
+        return false;
+    }
+    // Between the table and BEGIN: an optional FOR EACH ROW, then an
+    // optional WHEN expression. A ` BEGIN ` inside a literal or subquery
+    // splits early and the shape simply fails to match — fail closed.
+    let header = match rest.split_once(" BEGIN ") {
+        Some((header, _)) => header,
+        None if rest.starts_with("BEGIN ") => "",
+        None => return false,
+    };
+    let header = header.strip_prefix("FOR EACH ROW").unwrap_or(header).trim();
+    let when = if header.is_empty() {
+        None
+    } else if let Some(expr) = header.strip_prefix("WHEN ") {
+        Some(expr.trim())
+    } else {
+        return false;
+    };
+    shapes.iter().any(|(_, _, shape_event, shape_when)| {
+        event == normalize_trigger_sql(shape_event)
+            && when == shape_when.map(normalize_trigger_sql).as_deref()
+    })
+}
+
 /// The app-specific facts a candidate is judged against.
 ///
-/// kasirmu-core supplies its migration registry, the triggers its
-/// migrations create, and the core tables (with the columns restore/boot
-/// rely on) every genuine backup carries from the init migration onward.
+/// kasirmu-core supplies its migration registry; the triggers its
+/// migrations create ([`ALLOWED_CANDIDATE_TRIGGERS`]) and the core tables
+/// (with the columns restore/boot rely on) every genuine backup carries
+/// from the init migration onward ([`REQUIRED_CANDIDATE_TABLES`]) are
+/// hosted in this module and named by the shim's policy.
 /// `schema_migrations` is deliberately not a required table: its absence
 /// is the documented oldest state, but a file without the core tables is
 /// not a snapshot of any store.
@@ -280,11 +510,12 @@ fn trigger_body_is_raise_guard(sql: &str) -> bool {
 pub struct CandidatePolicy<'a> {
     /// This build's migration registry, in application order.
     pub registry: &'a [Migration],
-    /// `(trigger name, table)` pairs this build's migrations create — the
-    /// only triggers a genuine backup can carry. Anything else was planted
-    /// in the candidate file and would run against the live database after
+    /// Genuine trigger shapes this build's migrations create — the only
+    /// triggers a genuine backup can carry, judged by exact firing shape
+    /// (see [`AllowedTriggerShape`]). Anything else was planted in the
+    /// candidate file and would run against the live database after
     /// promotion with no operator action, so it refuses the candidate.
-    pub allowed_triggers: &'a [(&'a str, &'a str)],
+    pub allowed_triggers: &'a [AllowedTriggerShape<'a>],
     /// `(table, required columns)` pairs every genuine backup carries.
     pub required_tables: &'a [(&'a str, &'a [&'a str])],
 }
@@ -339,11 +570,10 @@ fn audit_candidate_schema(conn: &Connection, policy: &CandidatePolicy<'_>) -> Re
     }
     for (kind, name, table, sql) in objects {
         let allowed = kind == "trigger"
-            && policy
-                .allowed_triggers
-                .iter()
-                .any(|(n, t)| *n == name && t.eq_ignore_ascii_case(&table))
-            && sql.as_deref().is_some_and(trigger_body_is_raise_guard);
+            && sql.as_deref().is_some_and(|sql| {
+                trigger_shape_is_genuine(policy.allowed_triggers, &name, &table, sql)
+                    && trigger_body_is_raise_guard(sql)
+            });
         if !allowed {
             return Err(format!(
                 "candidate carries an unexpected {kind} '{name}' that no migration creates — refusing a planted schema object"
@@ -378,8 +608,26 @@ pub fn verify_file(path: &Path) -> Result<(), PlatformError> {
 /// (zero-byte, or an empty SQLite database) is also `Corrupt`: it is not a
 /// snapshot of any store.
 ///
-/// Never writes, never deletes, never opens the live database.
+/// Never writes, never deletes, never opens the live database. (SQLite
+/// still creates `-wal`/`-shm` sidecars for a read-only open of a WAL-mode
+/// candidate; any sidecar that did not exist before judging is removed
+/// again, so the candidate's directory is left as it was found. A candidate
+/// in a read-only directory can still be refused by that open — judging it
+/// would need an immutable open, which must not ignore a real `-wal`.)
 pub fn validate_candidate(path: &Path, policy: &CandidatePolicy<'_>) -> CandidateReport {
+    let created_sidecars: Vec<PathBuf> = ["-wal", "-shm", "-journal"]
+        .iter()
+        .map(|extension| sidecar_path(path, extension))
+        .filter(|sidecar| !sidecar.exists())
+        .collect();
+    let report = validate_candidate_inner(path, policy);
+    for sidecar in created_sidecars {
+        let _ = std::fs::remove_file(sidecar);
+    }
+    report
+}
+
+fn validate_candidate_inner(path: &Path, policy: &CandidatePolicy<'_>) -> CandidateReport {
     let build = build_schema(policy.registry);
     let report =
         |verdict: CandidateVerdict, reason: String, candidate: Option<String>| CandidateReport {

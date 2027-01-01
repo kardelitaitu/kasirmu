@@ -78,7 +78,7 @@
    "path": "docs/architecture/module-boot-sequence.md",
    "class": "claims",
    "title": "Module Boot Sequence",
-   "lines": 212,
+   "lines": 216,
    "headings": [
     "Module Boot Sequence",
     "1. The sequence at a glance",
@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares deterministic empty event fails governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
+   "keywords": "both calls contracts declare declares deterministic empty event every governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -118,7 +118,7 @@
    "path": "docs/architecture/module-namespace-governance.md",
    "class": "claims",
    "title": "Module Namespace Governance (Phase 1 — now strict)",
-   "lines": 251,
+   "lines": 247,
    "headings": [
     "Module Namespace Governance (Phase 1 — now strict)",
     "1. Why this document exists",
@@ -132,7 +132,7 @@
     "5. What Phase 4 changes",
     "References"
    ],
-   "keywords": "adr against baseline baselined carries census check core edge every facade fails file gate grant json kasirmu kernel loyalitas loyalty manifest marker modules opname plan platform read records reporting scripts src stock stok tables test verify",
+   "keywords": "adr against baseline baselined cards carries census check core edge every facade fails gate grant json kasirmu kernel loyalitas loyalty manifest marker modules opname plan platform read records reporting scripts src stock stok tables test verify",
    "audited": "2026-10-11"
   },
   {
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps broadcast cart claim desktop event frame holder identity kds lease mobile never nothing peer psk refused release setup src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
+   "keywords": "announces apply apps cart claim desktop event frame holder identity kds lease mobile never nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2751,7 +2751,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1697,
+   "lines": 1701,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier certificate changed class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable header host http identity images invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused refuses register reports required retry retur returns revision revoked router row sales scope scripts secret served settings signature signed sinkronisasi sku src start still stok store stored tenant toko topology type unknown until updated v1 v7 validation view writes",
+   "keywords": "above address against amplop answers any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier certificate changed class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable header host http identity images invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused refuses register reports required retry retur revoked router row sales scope scripts secret send served settings signature signed sinkronisasi sku src start still stok store stored tenant toko topology type unknown until updated v1 v7 validation view window writes",
    "audited": "2026-12-09"
   },
   {
@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 179,
+   "lines": 182,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2833,21 +2833,21 @@
     "Roles",
     "Shift Management",
     "Reporting",
-    "General ledger (opt-in)",
+    "General ledger",
     "Backup & Restore",
     "Backup",
     "Restore",
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping open opname pajak payable payout pengguna pin pos post refused report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping open opname pajak payout pengguna penjualan pin pos post refused report sale screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1144,
+   "lines": 1143,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table ticket token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -2965,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 387,
+   "lines": 395,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply bindings budget bytes call cart case cashier dev diskon entry error every fail file function kasirmu key load log lua must name naming never pajak pos read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any apply bindings budget bytes call cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak pos read refused refuses register script signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3451,7 +3451,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log mapping month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sql sqlite src status step stock stok struk tablet targets tauri tests time toko v1 v2 v4 void windows",
+   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log mapping month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sql sqlite src state status step stock stok struk tablet targets tauri tests toko v1 v2 v4 void windows",
    "audited": "2026-10-11"
   },
   {
@@ -3500,7 +3500,7 @@
     "Benefits",
     "Conclusion"
    ],
-   "keywords": "across android apps async behind bindings cashier crates curtain data drivers every feature integration kasirmu layer lua merchant multi performance platform pos postgresql produk redis rust safety sinkronisasi small sqlite store sync system tauri today toko transaction v2",
+   "keywords": "across android apps behind bindings cashier crates curtain data drivers every feature integration kasirmu layer lua merchant multi part performance platform pos postgresql produk redis rust safety sinkronisasi small sqlite store sync system tauri today toko transaction v2",
    "audited": "2026-12-09"
   },
   {
@@ -3609,7 +3609,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client closed code contract count cta custom daily dashboard data default email end enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
+   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client closed code contract custom daily dashboard data default email end enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying payload pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server signed sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -4198,7 +4198,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted addr apply apps back cannot client closed corrupt desktop device handshake identity list logs loopback open pairing pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
+   "keywords": "accepted addr apply apps back cannot client closed desktop device empty handshake identity list logs loopback open pairing pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
    "audited": "2026-12-26"
   },
   {
@@ -4575,15 +4575,16 @@
    "path": "docs/plans/_active/plan-specta-ipc-pilot.md",
    "class": "in-flight",
    "title": "Specta IPC pilot — currency + categories",
-   "lines": 58,
+   "lines": 62,
    "headings": [
     "Specta IPC pilot — currency + categories",
     "Exit criteria (written before implementation)",
     "Status addendum 2026-12-25 (Doc Auditor)",
     "Status addendum 2026-12-25 (Doc Auditor, 12h plan H2)",
-    "Criterion-7 acceptance addendum 2026-12-25 (Doc Auditor)"
+    "Criterion-7 acceptance addendum 2026-12-25 (Doc Auditor)",
+    "Export-refusal addendum 2027-01-01"
    ],
-   "keywords": "api bindings check commands desktop domains drift gates generated invoke kategori needs shell tablet tauri test verify",
+   "keywords": "api bindings commands desktop domains drift generated invoke kategori needs path shell src tablet tauri test verify",
    "token": "plan"
   },
   {
@@ -16441,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21120,
+   "lines": 21190,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16888,7 +16889,18 @@
     "Round 451 — the clean tablet pair and the first mobile floor raise in this campaign (2026-12-31)",
     "Round 452 — the tablet shims the suite never called (2026-12-31)",
     "Round 453 — two more tablet shims that no test called (exchange rates, bundles)",
-    "Round 496 — staff write wrapper gates"
+    "Round 496 — staff write wrapper gates",
+    "Round 498 — staff profile gate",
+    "Round 500 — tablet branding getter",
+    "Round 502 — tablet default currency getter",
+    "Round 503 — tablet scoped currency getter",
+    "Round 504 — scoped currency setter writes the store default",
+    "Round 506 — QRIS listener settings success gate",
+    "Round 512 — authenticated subscription verdict",
+    "Round 513 — authenticated over-quota subscription doors",
+    "Round 515 — sync conflict wrapper gates",
+    "Round 516 — pre-session sync probe",
+    "Round 517 — product cost permission gate"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
@@ -21845,7 +21857,7 @@
     "Parsing",
     "Related"
    ],
-   "keywords": "array capabilities default dependencies empty fields inventory json kernel load lokasi must opname permissions platform sales src stock stok string",
+   "keywords": "array capabilities default dependencies empty fields json kernel load lokasi must name permissions platform sales src string",
    "audited": "2026-12-08"
   },
   {

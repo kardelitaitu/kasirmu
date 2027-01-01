@@ -21117,3 +21117,73 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from
 Added staff_write_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The ghost token exercises create_role_scoped, update_role_scoped, delete_role_scoped, list_role_holders_scoped, delete_staff_scoped, restore_staff_scoped, restore_role_scoped, and list_role_trash_scoped; every wrapper rejects with InvalidSession before store access.
 
 Focused test: 1 passed. A valid same-filter llvm-cov pair kept the 192-line denominator and raised apps/mobile-tauri/src/commands/staff.rs from 75/192 (39.06%) to 164/192 (85.42%), closing 89 lines with no denominator drift. Reports: /Volumes/External/kasirmu-tmp/staff496-before.json and /Volumes/External/kasirmu-tmp/staff496-after.json.
+
+
+## Round 498 — staff profile gate
+
+Extended staff_read_wrappers_reject_an_unknown_session_before_store_access in apps/mobile-tauri/src/commands/staff_tests.rs with get_staff_profile_scoped. The ghost token is rejected before profile lookup.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/staff.rs rose from 164/192 (85.42%) to 175/192 (91.15%), identical denominator, +11 lines. Reports: /Volumes/External/kasirmu-tmp/staff498-before.json and staff498-after.json.
+
+
+## Round 500 — tablet branding getter
+
+Added unscoped_brand_settings_reads_the_global_database to apps/mobile-tauri/src/commands/branding_tests.rs. The test calls get_brand_settings on a fresh migrated state and pins the empty colour, absent logo, and empty store name defaults.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/branding.rs rose from 78/95 (82.11%) to 85/95 (89.47%), identical denominator, +7 lines. Reports: /Volumes/External/kasirmu-tmp/branding500-before.json and branding500-after.json.
+
+
+## Round 502 — tablet default currency getter
+
+Added unscoped_default_currency_reads_a_fresh_install to apps/mobile-tauri/src/commands/currencies_tests.rs. The test calls get_default_currency on a fresh migrated state and pins the absent default.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/currencies.rs rose from 4/53 (7.55%) to 11/53 (20.75%), identical denominator, +7 lines. Reports: /Volumes/External/kasirmu-tmp/currency502-before.json and currency502-after.json.
+
+
+## Round 503 — tablet scoped currency getter
+
+Added get_default_currency_scoped_reads_the_store_default to apps/mobile-tauri/src/commands/currencies_shim_tests.rs. The settings-read session reaches the store-scoped getter and pins the fresh provisioned store default as absent.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/currencies.rs rose from 16/53 (30.19%) to 26/53 (49.06%), identical denominator, +10 lines. Reports: /Volumes/External/kasirmu-tmp/currency503-before.json and currency503-after.json.
+
+## Round 504 — scoped currency setter writes the store default
+
+Added set_default_currency_scoped_writes_the_store_default to apps/mobile-tauri/src/commands/currencies_shim_tests.rs. The fixture now grants the settings session both settings:read and settings:edit; the test writes EUR through the registered setter and reads it back through the scoped getter.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/currencies.rs was identical in denominator: 26/53 (49.06%) before and 37/53 (69.81%) after, closing 11 counted lines. Both focused suites passed (2 before, 3 after).
+
+## Round 506 — QRIS listener settings success gate
+
+Added listener_settings_door_accepts_a_sales_process_session to apps/mobile-tauri/src/commands/qris_listener_tests.rs. The existing suite covered refusal and simulation paths; this proves the registered open-settings door accepts the valid sales:process grant.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/qris_listener.rs held 44 lines constant and improved 36/44 (81.82%) to 37/44 (84.09%). Focused suites passed 3 before and 4 after.
+
+## Round 512 — authenticated subscription verdict
+
+Added subscription_scoped_explain_reaches_the_authenticated_verdict to apps/mobile-tauri/src/commands/subscription_tests.rs. It seeds the provisioned baseline, grants an owner session, and exercises the registered explain_feature_availability_scoped door through its settings:read gate.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held 66 lines constant and improved 46/66 (69.70%) to 54/66 (81.82%). Focused suites passed 11 before and 12 after.
+
+## Round 513 — authenticated over-quota subscription doors
+
+Added subscription_over_quota_doors_reach_the_authenticated_report to apps/mobile-tauri/src/commands/subscription_tests.rs. An owner session now calls both registered over-quota doors and compares their stable report fields; timestamp markers are intentionally excluded because each call stamps independently.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held 66 lines constant and improved 54/66 (81.82%) to 62/66 (93.94%). Focused suites passed 12 before and 13 after.
+
+## Round 515 — sync conflict wrapper gates
+
+Added conflict_wrappers_reject_an_unknown_session_before_network_access to apps/mobile-tauri/src/commands/sync_tests.rs. It drives list_sync_conflicts_scoped and resolve_sync_conflict_scoped with a ghost session and asserts both refuse before the bridge body or network path.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lines constant and improved 93/134 (69.40%) to 115/134 (85.82%). Focused suites passed 34 before and 35 after.
+
+## Round 516 — pre-session sync probe
+
+Added pre_session_sync_connection_returns_the_disabled_probe_result to apps/mobile-tauri/src/commands/sync_tests.rs. It uses a migrated fresh database and exercises the registered pre-session test_sync_connection command, confirming it returns a structured probe result without a configured sync URL.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lines constant and improved 115/134 (85.82%) to 124/134 (92.54%). Focused suites passed 35 before and 36 after.
+
+## Round 517 — product cost permission gate
+
+Added create_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture creates a product with a nonzero cost, exercising the conditional products:edit_cost permission check before the store write.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 537/581 (92.43%) to 538/581 (92.60%). Focused suites passed 45 before and 46 after.

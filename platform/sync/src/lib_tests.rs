@@ -2534,6 +2534,48 @@ async fn engine_stops_pulling_when_the_server_repeats_the_cursor() {
     );
 }
 
+/// The longer form of the stall above: cursors cycle A -> B -> A,
+/// never repeating the one just sent, so an immediate-repeat guard
+/// alone paginates for ever inside one cycle. Revisiting any
+/// cursor already seen this cycle must stop the pull and surface.
+#[tokio::test]
+async fn engine_stops_pulling_when_the_server_cycles_the_cursor() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let server_url = crate::test_helpers::spawn_cycling_cursor_server().await;
+    let db = migrations::fresh_db();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        engine.run_sync_cycle(&store),
+    )
+    .await
+    .expect("the engine must stop on a cycling cursor instead of looping for ever");
+
+    assert!(
+        matches!(result, Err(SyncError::Transport(_))),
+        "pages applied, but the cycle must surface, not report clean: {result:?}"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        51,
+        "the replayed page item applied exactly once"
+    );
+}
+
 #[test]
 fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
     assert!(
@@ -2551,6 +2593,31 @@ fn cursor_stalled_is_true_only_for_a_repeated_non_null_cursor() {
     assert!(
         !crate::cursor_stalled(Some("c1"), None),
         "the server ending the stream is not a stall"
+    );
+}
+
+#[test]
+fn cursor_revisited_records_each_cursor_and_flags_only_repeats() {
+    let mut seen: std::collections::HashSet<String> = ["seed".to_string()].into_iter().collect();
+    assert!(
+        crate::cursor_revisited(&mut seen, Some("seed")),
+        "handing back the resume cursor is a revisit"
+    );
+    assert!(
+        !crate::cursor_revisited(&mut seen, Some("a")),
+        "a fresh cursor is progress"
+    );
+    assert!(
+        !crate::cursor_revisited(&mut seen, Some("b")),
+        "another fresh cursor is progress"
+    );
+    assert!(
+        crate::cursor_revisited(&mut seen, Some("a")),
+        "A -> B -> A revisits, though no step repeated the cursor just sent"
+    );
+    assert!(
+        !crate::cursor_revisited(&mut seen, None),
+        "ending the stream is not a revisit"
     );
 }
 
@@ -3161,6 +3228,62 @@ fn import_snapshot_blank_barcodes_do_not_occupy_the_unique_slot() {
         })
         .unwrap();
     assert_eq!(padded, "8990002", "barcode is stored trimmed");
+}
+
+#[test]
+fn import_snapshot_barcode_swap_between_snapshot_products_lands() {
+    // A barcode reassigned between two products server-side is a
+    // legitimate baseline: each row's new barcode is the other's old
+    // one. Upserting in snapshot order collided with the UNIQUE
+    // barcode index on the first row, aborting the whole import --
+    // and every retry served the same order, so the catalog, tax
+    // rates and users stayed stale forever behind one barcode swap.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut a = product("SWAP-1", "One", 100);
+    a.barcode = Some("8991001".into());
+    let mut b = product("SWAP-2", "Two", 200);
+    b.barcode = Some("8991002".into());
+    import_snapshot(&store, &audit_snapshot(vec![a, b], vec![], vec![])).unwrap();
+
+    // Another tenant's row sharing the SKU is not this snapshot's to
+    // rewrite: its barcode must survive the release below.
+    store
+        .conn()
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, barcode)
+             VALUES ('id-other-tenant', 'SWAP-1', 'Other', 100, 'USD', 'other-tenant', '8999999')",
+            [],
+        )
+        .unwrap();
+
+    let mut a2 = product("SWAP-1", "One", 100);
+    a2.barcode = Some("8991002".into());
+    let mut b2 = product("SWAP-2", "Two", 200);
+    b2.barcode = Some("8991001".into());
+    let imported = import_snapshot(&store, &audit_snapshot(vec![a2, b2], vec![], vec![])).unwrap();
+    assert_eq!(imported, 2);
+    let barcode_of = |sku: &str| -> String {
+        store
+            .conn()
+            .query_row(
+                "SELECT barcode FROM products WHERE tenant_id = 'default' AND sku = ?1",
+                [sku],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(barcode_of("SWAP-1"), "8991002");
+    assert_eq!(barcode_of("SWAP-2"), "8991001");
+    let other_tenant: String = store
+        .conn()
+        .query_row(
+            "SELECT barcode FROM products WHERE tenant_id = 'other-tenant'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other_tenant, "8999999", "other tenant's barcode untouched");
 }
 
 #[test]

@@ -44,7 +44,7 @@ Every module in kasir.mu must have a `manifest.json` file at its root. The manif
 | `author`             | String          | No       | Module author name or organization. Empty by default. |
 | `dependencies`       | Array[String]   | No       | Module IDs that this module depends on. Empty by default. |
 | `permissions`        | Array[String]   | No       | Permission strings required by this module. Empty by default. |
-| `capabilities`       | Array[String]   | No       | Capabilities this module requires, in `namespace:action` shape (e.g. `"read:inventory"`). Empty by default. |
+| `capabilities`       | Array[String]   | No       | Capabilities this module requires, in `namespace:action` shape (e.g. `"read:inventory"`). Empty by default at runtime, but every production `modules/<name>/manifest.json` must declare at least one (test gate `every_manifest_declares_at_least_one_capability`). |
 | `database_namespace` | String          | No       | Optional database namespace prefix (e.g. `"plugin_<id>_"`). Empty by default. |
 
 ### Dependencies
@@ -77,7 +77,7 @@ A module that lists a capability in its manifest is asserting it may use it; the
 declares each manifest entry as **both required and granted**
 (`Kernel::declare_from_manifest`, `platform/kernel/src/kernel/lifecycle.rs`). Boot fails
 with `KernelError::MissingCapability` when a required capability was not granted
-(`Kernel::verify_capabilities`). A module that declares nothing is unaffected.
+(`Kernel::verify_capabilities`). A module that declares nothing is unaffected (runtime legacy path; production manifests are nevertheless required to declare, above).
 
 Example: `["read:inventory", "read:sales", "write:sales"]` (from `modules/sales/manifest.json`).
 
@@ -123,7 +123,7 @@ Example: `["read:inventory", "read:sales", "write:sales"]` (from `modules/sales/
 
 1. `id` must be non-empty and kebab-case (lowercase letters, digits and hyphens, starting with a lowercase letter). `ModuleManifest::validate` enforces the character set at load time; the 64-character length cap is re-checked by `validate` too, so an over-long id refuses at load. "Unique within the workspace" is enforced by `Kernel::register` (duplicate ids are rejected).
 2. `name` must be non-empty and at most 128 characters; `description` is capped at 512 and `author` at 128. `database_namespace`, when non-empty, must match `^[a-z][a-z0-9_]*_$` and be at most 64 characters.
-3. `version` must be digits-only `X.Y.Z` (each part non-negative integers, no pre-release/build suffix).
+3. `version` must be digits-only `X.Y.Z` with no leading zero in any component (`01.0.0` refuses at load; a bare `0` component is legal), and no pre-release/build suffix (`platform/kernel/src/manifest.rs:173`).
 4. `dependencies` entries must be unique, each a kebab-case id, and each must match the `id` of a registered module. `Kernel::load_all` resolves the edges by topological sort and returns `KernelError::MissingDependency` when one is absent (`platform/kernel/src/kernel/lifecycle.rs`).
 5. Circular dependencies are rejected by the topological sort at load time.
 6. `permissions` and `capabilities` entries must each be unique, and permissions follow `^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$` and capabilities `^[a-z][a-z0-9-]*:[a-z][a-z0-9_-]*$` (`ModuleManifest::validate`; `Capability::parse`).

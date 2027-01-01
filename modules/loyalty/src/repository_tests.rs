@@ -1460,3 +1460,84 @@ fn blob_keyed_identity_never_resolves_or_poisons_the_text_twin() {
         "blob-keyed gift card must not resolve to its text spelling"
     );
 }
+
+// ── Invariant: remaining invisible-only identities never resolve ─────
+//
+// The invisible pin above covers the format characters
+// `foundation::identity::is_blank_identity` already names (soft hyphen,
+// zero-width space/joiners, word joiner, BOM, controls). It does not
+// name the other characters that render as nothing: braille blank
+// (U+2800), Hangul fillers (U+115F/U+1160/U+3164/U+FFA0), combining
+// grapheme joiner (U+034F), Arabic letter mark (U+061C), Mongolian
+// vowel separator (U+180E), invisible operators and deprecated format
+// controls (U+2061..=U+2064, U+206A..=U+206F), Khmer inherent vowels
+// (U+17B4/U+17B5), interlinear annotation anchors (U+FFF9..=U+FFFB),
+// variation selectors (U+FE00..=U+FE0F, U+E0100..=U+E01EF) and tag
+// characters (U+E0001, U+E0020..=U+E007F). None is whitespace or a
+// control in Rust, so an identity built only from them passed the
+// guard and resolved its stored balance: for a gift card the number is
+// the bearer credential, so an effectively blank credential must never
+// project a spendable balance, and the same holds for points. A
+// visible character alongside such a character stays a real,
+// byte-exact identity.
+#[test]
+fn remaining_invisible_only_identities_never_resolve_a_balance() {
+    let conn = fresh();
+    let invisibles = [
+        "\u{2800}",
+        "\u{3164}",
+        "\u{115f}\u{1160}",
+        "\u{ffa0}",
+        "\u{034f}",
+        "\u{061c}",
+        "\u{180e}",
+        "\u{2061}",
+        "\u{2064}",
+        "\u{206a}",
+        "\u{206f}",
+        "\u{17b4}",
+        "\u{17b5}",
+        "\u{fff9}",
+        "\u{fffb}",
+        "\u{fe0f}",
+        "\u{e0100}",
+        "\u{e0001}",
+        "\u{e0041}",
+        " \u{2800}\u{3164}\u{fe0f} ",
+        "\u{200b}\u{2800}",
+    ];
+    for (i, blank) in invisibles.iter().enumerate() {
+        seed_customer(&conn, blank, "Invisible Blank");
+        seed_loyalty_account(&conn, &format!("acct-rblank-{i}"), blank, 999, 999);
+        seed_gift_card(&conn, &format!("gc-rblank-{i}"), blank, 90_000, "IDR");
+    }
+    // Visible character plus a braille blank: a real identity that must
+    // still resolve byte-exactly, never stripped onto a twin.
+    seed_customer(&conn, "cust-\u{2800}vis", "Visible");
+    seed_loyalty_account(&conn, "acct-rvis", "cust-\u{2800}vis", 321, 4321);
+    seed_gift_card(&conn, "gc-rvis", "GC-\u{2800}VIS", 12_300, "IDR");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for blank in invisibles {
+        assert!(
+            repo.get_account_by_customer(blank).unwrap().is_none(),
+            "invisible-only probe {blank:?} must not resolve an account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(blank).unwrap().is_none(),
+            "invisible-only probe {blank:?} must not resolve a gift card"
+        );
+    }
+    let acct = repo
+        .get_account_by_customer("cust-\u{2800}vis")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-rvis");
+    assert_eq!(acct.points, 321);
+    let card = repo
+        .get_gift_card_by_number("GC-\u{2800}VIS")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.id, "gc-rvis");
+    assert_eq!(card.current_balance_minor, 12_300);
+}

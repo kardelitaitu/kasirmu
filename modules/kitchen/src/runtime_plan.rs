@@ -56,12 +56,23 @@ pub fn runtime_kds_target_instances(plan: &Value, source_instance_id: &str) -> V
 ///
 /// # Errors
 ///
-/// Returns [`KitchenError::Core`] on DB errors and [`KitchenError::Internal`] when
-/// the stored JSON cannot be parsed.
+/// Returns [`KitchenError::Validation`] when `store_id` is blank or
+/// padded — it names no store, so the lookup would miss and report
+/// the legacy no-plan path, creating untargeted tickets visible to
+/// every instance instead of honouring the store's routing (or its
+/// deliberate routing-disabled plan) — [`KitchenError::Core`] on DB
+/// errors and [`KitchenError::Internal`] when the stored JSON cannot
+/// be parsed.
 pub fn resolve_runtime_kds_plan(
     conn: &rusqlite::Connection,
     store_id: &str,
 ) -> Result<Option<Value>, KitchenError> {
+    foundation::identity::validate_identity("store_id", store_id).map_err(|e| {
+        KitchenError::Validation {
+            field: e.field,
+            message: e.message,
+        }
+    })?;
     let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}");
     let Some(json) = kasirmu_core::Settings::get(conn, &key)? else {
         return Ok(None);

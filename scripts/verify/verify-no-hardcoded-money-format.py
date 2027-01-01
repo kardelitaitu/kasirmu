@@ -121,6 +121,7 @@ SELF-TEST
 from __future__ import annotations
 
 import argparse
+import bisect
 import os
 import re
 import shutil
@@ -382,11 +383,7 @@ def _grade_production(
             offset += len(code) + 1
 
         def line_index(pos: int) -> int:
-            idx = 0
-            for i, start in enumerate(starts):
-                if start <= pos:
-                    idx = i
-            return idx
+            return bisect.bisect_right(starts, pos) - 1
 
         for label, pattern in PATTERNS:
             for match in pattern.finditer(joined):
@@ -466,6 +463,7 @@ def _run_gate(cwd: Path) -> tuple[int, str]:
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
 
+# pylint: disable=too-many-branches  # self-test deliberately enumerates five mutation cases
 def self_test() -> int:
     """Pin the five cases this gate must catch in temp trees, and print the split.
 
@@ -641,10 +639,9 @@ def _shell_ladder_body() -> int:
     """Grade main()'s shell on fixture trees outside this repository."""
     import contextlib as _ctx
     import io as _io
-    import tempfile as _tempfile
 
     def _run(dirs: dict[str, int], plant: str | None = None, argv=None) -> tuple[int, str]:
-        with _tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
+        with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
             fixture_base = Path(td).resolve()
             _build_tree(fixture_base, dirs, plant=plant)
             out, err = _io.StringIO(), _io.StringIO()

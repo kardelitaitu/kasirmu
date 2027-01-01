@@ -121,8 +121,16 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
-	if parsed.TerminalID == "" || parsed.DeviceSecret == "" {
-		return nil, errors.New("sync service answered without a credential")
+	// The credential must name THIS machine: terminal_id is the
+	// machine id we asked for, and device_secret is the sync
+	// credential for whatever terminal it names. A 200 naming a
+	// different (or padded/blank) terminal would hand this device
+	// another terminal's secret, crossing the device boundary the
+	// registration exists to draw; a whitespace-only secret is a
+	// half-credential spelled with padding. Refuse both without
+	// echoing the secret in the error.
+	if parsed.TerminalID != machineID || strings.TrimSpace(parsed.DeviceSecret) == "" {
+		return nil, errors.New("sync service answered without a credential for this terminal")
 	}
 	return &terminalCredential{TerminalID: parsed.TerminalID, DeviceSecret: parsed.DeviceSecret}, nil
 }

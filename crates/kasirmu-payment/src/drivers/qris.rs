@@ -152,6 +152,8 @@ struct QrisChargeResponse {
     status_code: String,
     #[serde(default)]
     status_message: String,
+    #[serde(default)]
+    payment_type: String,
     /// The QR code content (URL or raw string to render). The live Midtrans
     /// QRIS `/v2/charge` response carries it as **`qr_string`** — without the
     /// alias below the field silently deserialized to `None` against the real
@@ -177,6 +179,7 @@ impl std::fmt::Debug for QrisChargeResponse {
             .field("transaction_status", &self.transaction_status)
             .field("status_code", &self.status_code)
             .field("status_message", &self.status_message)
+            .field("payment_type", &self.payment_type)
             .field(
                 "qr_code_url",
                 &self.qr_code_url.as_ref().map(|_| "<redacted>"),
@@ -630,6 +633,29 @@ impl QrisPaymentProcessor {
         }
     }
 
+    /// Refuse a body that names a tender other than QRIS.
+    ///
+    /// `payment_type` was parsed on the status body but never checked,
+    /// so a settled `credit_card` transaction on the same merchant
+    /// account -- order-id reuse across channels, or a card
+    /// transaction id handed to this driver -- booked as a Confirmed
+    /// QRIS capture/receipt/refund, with the card's fees and
+    /// chargeback exposure recorded as QRIS. An absent payment_type
+    /// stays acceptable (older bodies omit it, as with currency); a
+    /// stated non-QRIS one is not this charge. Every door that books
+    /// money from a gateway body runs this: charge verify, the
+    /// status fetch behind receipt/refund/duplicate-resolve, and the
+    /// capture poll.
+    fn require_qris_payment_type(payment_type: &str, order_id: &str) -> Result<(), PaymentError> {
+        if payment_type.is_empty() || payment_type == "qris" {
+            Ok(())
+        } else {
+            Err(PaymentError::InvalidResponse(format!(
+                "payment_type {payment_type:?} is not qris for {order_id}"
+            )))
+        }
+    }
+
     /// Parse a Midtrans API error from the response body.
     fn parse_error(status: u16, body: &str) -> PaymentError {
         if let Ok(err) = serde_json::from_str::<MidtransErrorResponse>(body) {
@@ -722,6 +748,7 @@ impl QrisPaymentProcessor {
                 charge.order_id
             )));
         }
+        Self::require_qris_payment_type(&charge.payment_type, order_id)?;
         let amount_minor = Self::parse_amount(&charge.gross_amount)?;
         if amount_minor != request.amount.minor_units {
             return Err(PaymentError::InvalidResponse(format!(
@@ -766,6 +793,7 @@ impl QrisPaymentProcessor {
         if let Some(err) = Self::body_status_error(&tx) {
             return Err(err);
         }
+        Self::require_qris_payment_type(&tx.payment_type, order_id)?;
         Ok(tx)
     }
 
@@ -867,6 +895,10 @@ impl QrisPaymentProcessor {
                 if let Some(err) = Self::body_status_error(&tx) {
                     return Err(err);
                 }
+                // A non-QRIS body will never become this QR's
+                // settlement by polling longer; refuse now instead
+                // of booking its settlement as QRIS capture.
+                Self::require_qris_payment_type(&tx.payment_type, order_id)?;
                 match tx.transaction_status.as_str() {
                     "settlement" | "capture" => return Ok(tx),
                     // `failure` is terminal too (every twin surface --

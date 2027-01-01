@@ -1123,7 +1123,7 @@ Answer 2xx within 10 s.
 15 m, 1 h, then every 6 h with per-delivery jitter, until the
 event is **7 days old** — the clock runs while the app is closed,
 because nothing sends while the desktop app is closed; the queue
-is durable and drains on boot. `429`/`503` honour `Retry-After`
+is durable and drains on boot. A stored window start that cannot prove age — unparseable, or in the future — is restamped to the sweep instant instead of exempting the delivery from the age cap forever: it keeps a full 7-day window from detection and dead-letters after it if still failing. `429`/`503` honour `Retry-After`
 capped at 1 h. `410 Gone` disables the endpoint immediately
 (audited) — only answer it when the subscription is truly over.
 Dead letters keep a stable-code error and can be manually
@@ -1154,7 +1154,11 @@ documentation/benchmark, reserved, unspecified, `0.0.0.0/8`,
 embed. Userinfo and fragments are refused; query strings are
 allowed but never logged. Loopback destinations on the desktop's
 own listener ports — the configured/running loopback and LAN ports and the
-terminal channel's 9180 — are refused. Enforcement is **per send, every
+terminal channel's 9180 — are refused (`own_listener_port`), judged on the
+resolved answers at send time: a hostname (e.g. a `.local` name) resolving
+to loopback on an own port refuses exactly like a loopback literal, while
+the same name on a non-own port still delivers. Pinned by
+`sender_refuses_hostname_resolving_to_loopback_on_own_listener_port`. Enforcement is **per send, every
 attempt**: resolve fresh (5 s DNS bound; a lookup that exceeds it
 fails as `unresolvable` and retries like any resolution failure),
 classify every answer (mixed answers refuse), pin the vetted

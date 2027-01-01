@@ -37,9 +37,11 @@ ticket tables and the pure 3-phase router stay in `kasirmu-core`.
 - `orders.rs` — ticket list/queue/get/lines and status/item/line writes,
   including the Expo recall decision and sale fan-out gating
 - `devices.rs` — KDS device registration, listing, status, deactivation, ack
-- `routing.rs` — device resolution for an order and routing-rule sets
+- `routing.rs` — device resolution for an order and routing-rule sets; `resolve_targets` returns device ids sorted, so resolving the same order twice yields the identical list (pinned by `resolve_targets_order_is_deterministic_sorted`)
 
 Callers must gate: nothing here resolves a session or checks a permission.
+
+A blank, padded, whitespace- or control-bearing `store_id` passed to `resolve_runtime_kds_plan` refuses `Validation` on `store_id`: it names no store, so the lookup would miss and report the legacy no-plan path, creating untargeted tickets instead of honouring the store's routing (or its deliberate routing-disabled plan). A well-formed store with no plan is still the legitimate legacy `None`. Pinned by `blank_or_padded_store_id_refuses_instead_of_legacy_downgrade`.
 
 A blank, padded, whitespace- or control-bearing KDS target names no display and never fires a ticket. In a runtime plan it is a non-route: `runtime_kds_target_instances` and `runtime_kds_hardware_targets` skip such target/hardware ids exactly like missing or non-string ones, so a blank-only plan routes nowhere and creates no unreachable ticket or unclaimable chit job (pinned by `blank_instance_ids_in_plan_are_not_routes`). At the direct door, `create_from_sale` refuses any such entry in `runtime_targets` as `KitchenError::Validation` on `target_instance_id` before creating anything, leaving the sale unconsumed for a corrected retry (pinned by `blank_target_instance_refuses_and_creates_no_unreachable_ticket`).
 

@@ -18,6 +18,7 @@ next: none | perf: direct report-query reuse, no N+1
 //! stays in core. Credential sealing goes through the leaf
 //! `kasirmu-crypto` crate directly, exactly as core's `crypto` shim did.
 
+mod bundle_preflight;
 /// Cloud warehouse export destinations (BigQuery / Snowflake).
 pub mod cloud_destination;
 mod csv;
@@ -43,6 +44,7 @@ pub use rows::{
 
 use serde::{Deserialize, Serialize};
 
+use bundle_preflight::{BUNDLE_FILE_NAMES, preflight_bundle_destination};
 use csv::write_csv_row;
 #[cfg(test)]
 pub(crate) use csv::{csv_cell, csv_row, write_csv_cell};
@@ -286,23 +288,6 @@ pub const REPORT_SCHEDULE_SETTINGS_KEY: &str = "report_schedule";
 /// Settings key used to persist the cloud export config.
 pub const CLOUD_EXPORT_SETTINGS_KEY: &str = "cloud_export_config";
 
-/// Every file a bundle may contain: the metadata completeness marker
-/// plus one CSV per report section. Names outside this set in the
-/// destination directory are not the bundle's and survive a re-export.
-const BUNDLE_FILE_NAMES: [&str; 11] = [
-    "metadata.json",
-    "daily_revenue.csv",
-    "weekly_revenue.csv",
-    "monthly_revenue.csv",
-    "top_products.csv",
-    "hourly_heatmap.csv",
-    "category_breakdown.csv",
-    "low_stock_alerts.csv",
-    "category_popularity.csv",
-    "category_forecast.csv",
-    "active_stock_alerts.csv",
-];
-
 /// Write analytics data as CSV files and a metadata.json to the given directory.
 ///
 /// Creates one `.csv` file per report type plus a `metadata.json` file.
@@ -315,7 +300,8 @@ const BUNDLE_FILE_NAMES: [&str; 11] = [
 /// bundle at the destination untouched instead of a partial mix of
 /// old and new sections. A destination that is a file, that holds
 /// a directory squatting on a bundle file name, or that holds a
-/// case variant of a bundle file name (`Metadata.json` — the same
+/// case variant of a bundle file name (`Metadata.json`, or a
+/// Unicode case-fold variant like `metadata.jſon` — the same
 /// directory entry as `metadata.json` on a case-insensitive
 /// filesystem, so installing would clobber or strand a file that
 /// is not the bundle's) is refused before anything is touched.
@@ -372,73 +358,11 @@ pub fn write_analytics_bundle_csv(
         None => requested,
     };
 
-    // Preflight, before touching anything: refuse a destination that
-    // is not a directory, and a directory squatting on a bundle file
-    // name (replacing it would delete a tree this export does not own).
-    let mut dest_exists = false;
-    let mut dest_is_symlink = false;
-    match fs::symlink_metadata(root) {
-        Ok(md) if md.file_type().is_symlink() => {
-            dest_exists = true;
-            dest_is_symlink = true;
-        }
-        Ok(md) if md.is_dir() => dest_exists = true,
-        Ok(_) => {
-            return Err(ExportError::Internal(format!(
-                "failed to create export directory {dir}: path exists and is not a directory"
-            )));
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(ExportError::Internal(format!(
-                "failed to create export directory {dir}: {e}"
-            )));
-        }
-    }
-    if dest_exists {
-        for name in BUNDLE_FILE_NAMES {
-            if let Ok(md) = fs::symlink_metadata(root.join(name))
-                && md.is_dir()
-            {
-                return Err(ExportError::Internal(format!(
-                    "export path {name} in {dir} is a directory; refusing to replace it"
-                )));
-            }
-        }
-        // A case variant of a bundle file name is not a bundle file,
-        // so it must survive like any unrelated entry — but on a
-        // case-insensitive filesystem (default macOS/Windows) it IS
-        // the bundle file's directory entry: the in-place install
-        // renames over it and reports success, the swap installs the
-        // new bundle and then strands the previous directory aside
-        // at carry-over, and a now-empty section's variant is
-        // deleted as stale. Windows additionally strips trailing
-        // dots/spaces, so `metadata.json.` conflates the same way.
-        // Refuse before touching anything, on every filesystem, so
-        // a bundle directory also stays safe to copy onto a
-        // case-insensitive one. Failing to list the destination
-        // refuses too: without the listing, no variant can be
-        // ruled out.
-        let entries = fs::read_dir(root).map_err(|e| {
-            ExportError::Internal(format!("failed to read export directory {dir}: {e}"))
-        })?;
-        for entry in entries {
-            let entry = entry.map_err(|e| {
-                ExportError::Internal(format!("failed to read export directory {dir}: {e}"))
-            })?;
-            let entry_name = entry.file_name().to_string_lossy().into_owned();
-            let folded = entry_name.trim_end_matches(['.', ' ']);
-            if let Some(bundle_name) = BUNDLE_FILE_NAMES
-                .iter()
-                .find(|name| folded.eq_ignore_ascii_case(name))
-                && entry_name != *bundle_name
-            {
-                return Err(ExportError::Internal(format!(
-                    "export directory {dir} holds {entry_name}, which collides with                      bundle file {bundle_name} on a case-insensitive filesystem;                      refusing to replace it"
-                )));
-            }
-        }
-    }
+    // Preflight before touching anything, and again immediately
+    // before installing (in the swap / in-place install below):
+    // staging takes time, and a destination that changed meanwhile
+    // must be judged as it is at install, not as it was.
+    let (_, dest_is_symlink) = preflight_bundle_destination(root, dir)?;
 
     let Some(file_name) = file_name else {
         return install_bundle_in_place(bundle, root, dir);
@@ -530,6 +454,26 @@ fn swap_staged_bundle(
     file_name: &str,
 ) -> Result<(), ExportError> {
     use std::fs;
+
+    // Re-judge the destination as it is now: one that became a file,
+    // gained a squatting section directory or a case variant, or
+    // turned into a symlink while the bundle staged must not be
+    // renamed aside and deleted on the stale preflight verdict.
+    match preflight_bundle_destination(root, &root.display().to_string()) {
+        Ok((_, false)) => {}
+        Ok((_, true)) => {
+            let _ = remove_bundle_dir_all(staging);
+            return Err(ExportError::Internal(format!(
+                "export destination {} became a symlink while the bundle \
+                 staged; refusing to replace it",
+                root.display()
+            )));
+        }
+        Err(e) => {
+            let _ = remove_bundle_dir_all(staging);
+            return Err(e);
+        }
+    }
 
     match fs::symlink_metadata(root) {
         // Fresh destination: one rename, the bundle appears complete.
@@ -666,6 +610,14 @@ fn install_bundle_in_place(
             return Err(e);
         }
     };
+    // Re-judge the destination as it is now, before the old marker
+    // is removed: a case variant or squatting section directory that
+    // appeared while staging must refuse with the previous bundle
+    // still intact, not be clobbered or fail mid-install.
+    if let Err(e) = preflight_bundle_destination(root, dir) {
+        let _ = remove_bundle_dir_all(&staging);
+        return Err(e);
+    }
     // Marker last; remove the previous marker first so a refused
     // install leaves no completeness marker beside partial sections.
     let install = (|| -> Result<(), ExportError> {

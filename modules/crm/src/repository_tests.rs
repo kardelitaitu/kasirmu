@@ -1314,3 +1314,124 @@ fn blank_erased_at_tombstone_never_resurrects_or_frees_id() {
         );
     }
 }
+
+/// The read door shares the create door's canonicaliser, so a stored
+/// stamp that canonicalises outside the canonical UTC-millis space
+/// refuses by field name instead of projecting: an expanded year
+/// (10000, or before 0000) sorts before every digit-year stamp and
+/// cannot be re-supplied to the create door, and a leap second
+/// canonicalises to `:60`, which downstream readers such as JS `Date`
+/// reject. A padded spelling is likewise not a stamp the create door
+/// could have planted. Boundary stamps inside the space read back
+/// verbatim with their balances intact.
+#[test]
+fn get_customer_refuses_stored_stamp_outside_canonical_space() {
+    let conn = fresh();
+    for (id, created_at, updated_at) in [
+        (
+            "cust-ts-read-year-over",
+            "9999-12-31T23:00:00-02:00",
+            "9999-12-31T23:59:59.999Z",
+        ),
+        (
+            "cust-ts-read-year-under",
+            "0000-01-01T00:00:00.000Z",
+            "0000-01-01T00:30:00+01:00",
+        ),
+        (
+            "cust-ts-read-leap-second",
+            "2025-06-30T23:59:60Z",
+            "2025-07-01T00:00:00.000Z",
+        ),
+        (
+            "cust-ts-read-padded",
+            " 2025-01-02T03:04:05.000Z ",
+            "2025-01-02T03:04:05.000Z",
+        ),
+        (
+            "cust-ts-read-boundary",
+            "0000-01-01T00:00:00.000Z",
+            "9999-12-31T23:59:59.999Z",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 40, 12345, 'IDR', '', ?2, ?3)",
+            rusqlite::params![id, created_at, updated_at],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for (id, field) in [
+        ("cust-ts-read-year-over", "created_at"),
+        ("cust-ts-read-year-under", "updated_at"),
+        ("cust-ts-read-leap-second", "created_at"),
+        ("cust-ts-read-padded", "created_at"),
+    ] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+    }
+    let boundary = repo.get_customer("cust-ts-read-boundary").unwrap().unwrap();
+    assert_eq!(boundary.created_at, "0000-01-01T00:00:00.000Z");
+    assert_eq!(boundary.updated_at, "9999-12-31T23:59:59.999Z");
+    assert_eq!(boundary.loyalty_points, 40);
+    assert_eq!(boundary.total_spent_minor, 12345);
+}
+
+/// Read/write door parity as a fixed point: every customer the read door
+/// projects must be plantable through the create door verbatim and read
+/// back identical (id aside). Each canonicalisation is pinned on its own
+/// elsewhere; this pins their composition over one legacy-spelled stored
+/// row — padded name, padded contact spellings, floored negative
+/// balances, a lowercase padded currency, and offset stamps. If any
+/// read-side projection drifted from what create accepts or stores
+/// (verbatim currency, untrimmed name, an unfloored balance create
+/// refuses by name), a restore/export round-trip through these doors
+/// would either refuse a customer the read door just handed out or
+/// silently rewrite the identity on the way back in.
+#[test]
+fn read_projection_is_a_create_door_fixed_point() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-legacy-a', '  Legacy Person  ', ' Legacy@Example.COM ', ' +62-812-3456 ', -50, -999, ' idr ', '  keep verbatim  ', '2025-01-02T10:04:05+07:00', '2025-01-02T03:04:06.500Z')",
+        [],
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+    let projected = repo.get_customer("cust-legacy-a").unwrap().unwrap();
+    assert_eq!(projected.name, "Legacy Person");
+    assert_eq!(
+        projected.email.as_ref().unwrap().as_str(),
+        "Legacy@Example.COM"
+    );
+    assert_eq!(projected.phone.as_ref().unwrap().as_str(), "+62-812-3456");
+    assert_eq!(projected.loyalty_points, 0);
+    assert_eq!(projected.total_spent_minor, 0);
+    assert_eq!(projected.currency, "IDR");
+    assert_eq!(projected.notes, "  keep verbatim  ");
+    assert_eq!(projected.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(projected.updated_at, "2025-01-02T03:04:06.500Z");
+
+    let mut replanted = projected.clone();
+    replanted.id = "cust-legacy-b".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &replanted).unwrap();
+    tx.commit().unwrap();
+
+    let round_tripped = repo.get_customer("cust-legacy-b").unwrap().unwrap();
+    assert_eq!(round_tripped.id, "cust-legacy-b");
+    assert_eq!(round_tripped.name, projected.name);
+    assert_eq!(round_tripped.email, projected.email);
+    assert_eq!(round_tripped.phone, projected.phone);
+    assert_eq!(round_tripped.loyalty_points, projected.loyalty_points);
+    assert_eq!(round_tripped.total_spent_minor, projected.total_spent_minor);
+    assert_eq!(round_tripped.currency, projected.currency);
+    assert_eq!(round_tripped.notes, projected.notes);
+    assert_eq!(round_tripped.created_at, projected.created_at);
+    assert_eq!(round_tripped.updated_at, projected.updated_at);
+}

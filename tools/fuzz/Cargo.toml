@@ -45,7 +45,7 @@ cargo-fuzz = true
 [features]
 kasirmu-core-fuzz   = ["dep:kasirmu-core", "kasirmu-core/fuzz", "dep:aead", "dep:aes-gcm", "dep:zstd"]
 kasirmu-plugin-fuzz = ["kasirmu-core-fuzz", "dep:kasirmu-plugin", "dep:toml", "dep:zip"]
-platform-sync-fuzz  = ["kasirmu-core-fuzz", "dep:platform-sync"]
+platform-sync-fuzz  = ["kasirmu-core-fuzz", "dep:platform-sync", "dep:chrono"]
 kasirmu-lan-fuzz    = ["kasirmu-core-fuzz", "dep:kasirmu-lan"]
 lua-fuzz            = []
 
@@ -67,6 +67,12 @@ kasirmu-lua = { path = "../../crates/kasirmu-lua" }
 kasirmu-core = { path = "../../crates/kasirmu-core", optional = true }
 kasirmu-plugin = { path = "../../crates/kasirmu-plugin", optional = true }
 platform-sync = { path = "../../platform/sync", optional = true }
+# Direct dep for sync_conflict: its created-at LWW oracle parses stamps
+# with the same chrono parser production uses (RFC 3339 / legacy naive),
+# the way serde_json is shared for payloads -- the ordering policy is
+# re-derived in the harness, the timestamp grammar is not. Must match
+# the root workspace pin (chrono = "0.4").
+chrono = { version = "0.4", optional = true }
 kasirmu-lan = { path = "../../crates/kasirmu-lan", optional = true }
 # Envelope construction for kasirpkg_import: same versions the root
 # workspace pins for kasirmu-core, so the harness encrypts/compresses

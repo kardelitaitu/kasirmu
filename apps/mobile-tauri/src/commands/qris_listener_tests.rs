@@ -66,6 +66,14 @@ async fn listener_status_reports_the_platform_it_runs_on() {
 }
 
 #[tokio::test]
+async fn listener_settings_door_accepts_a_sales_process_session() {
+    let app = listener_app();
+    open_qris_listener_settings_scoped("owner-token".into(), app.state())
+        .await
+        .expect("sales process holder may open listener settings");
+}
+
+#[tokio::test]
 async fn listener_doors_refuse_missing_session_and_missing_grant() {
     let app = listener_app();
     assert!(matches!(

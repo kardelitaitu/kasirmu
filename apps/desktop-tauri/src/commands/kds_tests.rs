@@ -1533,3 +1533,75 @@ fn blank_or_garbled_carried_identity_publishes_no_frame() {
     foreign.kds_order_id = "kds-other".into();
     assert!(kds_placed_event(&order, vec![], vec![foreign], at).is_none());
 }
+
+/// Peer ingest refuses a placed ticket whole when its lines cannot
+/// describe a real ticket (no lines, impossible quantities, a line
+/// id or position carried twice, a non-positive display number, or
+/// an unbelievable line stamp), so the publisher must not emit such
+/// a frame and report success while the ticket never lands: a
+/// failed line read used to publish the ticket line-less via
+/// `unwrap_or_default`.
+#[test]
+fn implausible_placed_shape_publishes_no_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    let order = carried_order("pending");
+    assert!(
+        kds_placed_event(&order, vec![], vec![], at.clone()).is_none(),
+        "a lineless placed frame must not publish"
+    );
+    for qty in [0, -1] {
+        let mut line = carried_line();
+        line.qty = qty;
+        assert!(
+            kds_placed_event(&order, vec![], vec![line], at.clone()).is_none(),
+            "qty {qty} must publish no placed frame"
+        );
+    }
+    let mut overflow = carried_line();
+    overflow.qty = i64::MAX;
+    let mut second = carried_line();
+    second.id = "line-10".into();
+    second.line_position = 1;
+    assert!(
+        kds_placed_event(&order, vec![], vec![overflow, second], at.clone()).is_none(),
+        "quantities summing past i64 must publish no placed frame"
+    );
+    let mut dup_id = carried_line();
+    dup_id.line_position = 1;
+    assert!(
+        kds_placed_event(&order, vec![], vec![carried_line(), dup_id], at.clone()).is_none(),
+        "one line id carried twice must publish no placed frame"
+    );
+    let mut dup_pos = carried_line();
+    dup_pos.id = "line-10".into();
+    assert!(
+        kds_placed_event(&order, vec![], vec![carried_line(), dup_pos], at.clone()).is_none(),
+        "one line position carried twice must publish no placed frame"
+    );
+    let mut negative_pos = carried_line();
+    negative_pos.line_position = -1;
+    assert!(
+        kds_placed_event(&order, vec![], vec![negative_pos], at.clone()).is_none(),
+        "a negative line position must publish no placed frame"
+    );
+    let mut bad_display = carried_order("pending");
+    bad_display.display_number = Some(0);
+    assert!(
+        kds_placed_event(&bad_display, vec![], vec![carried_line()], at.clone()).is_none(),
+        "a non-positive display number must publish no placed frame"
+    );
+    for created_at in ["", "not-a-stamp", "2999-01-01T00:00:00Z"] {
+        let mut line = carried_line();
+        line.created_at = created_at.into();
+        assert!(
+            kds_placed_event(&order, vec![], vec![line], at.clone()).is_none(),
+            "line created_at {created_at:?} must publish no placed frame"
+        );
+    }
+    let mut garbled_progress = carried_line();
+    garbled_progress.started_at = Some("not-a-stamp".into());
+    assert!(
+        kds_placed_event(&order, vec![], vec![garbled_progress], at).is_none(),
+        "a garbled line progress stamp must publish no placed frame"
+    );
+}

@@ -55,3 +55,7 @@ currency/category tests 6 files / 83 passed; both shells cargo check exit 0.
 Gap is documentary only: expansion past the original pilot scope has in fact
 occurred (through local-payment). Archive-as-earned needs the maintainer to
 ratify that scope or split a successor plan for remaining domains.
+
+## Export-refusal addendum 2027-01-01
+
+A refused bindings export must never leave raw-invoke bindings at the destination. On the desktop this now holds by construction: the generator writes a unique scratch sibling (destination name plus a non-`.ts` suffix, removed afterwards, so even an orphaned scratch file is never picked up as bindings), the `loggedInvoke` routing guard judges that text, and only routed text is written to the destination — a routing refusal leaves the previous bindings untouched, and a destination path with no file name is refused before anything is written (`export_bindings`/`scratch_path`/`publish_routed`, `apps/desktop-tauri/src/ipc_specta_export.rs:15,35,57`). The tablet exporter has the same shape (`export_bindings`/`scratch_path`/`publish_routed`, `apps/mobile-tauri/src/ipc_specta.rs:519,539,561`), so criterion 3 holds for the export failure path on both shells, not only for committed bindings.

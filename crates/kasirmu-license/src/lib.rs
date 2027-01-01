@@ -539,7 +539,11 @@ pub enum LocalPayloadVerdict {
 /// `revoked`/`expired` inactive whatever the dates say, unknown
 /// statuses inactive), a malformed `expires_at`/`grace_until` is
 /// inactive (substituting `now` reported perpetual grace),
-/// `grace_period` is bounded by expiry plus `grace_days`, and a
+/// grace is bounded by the earlier of expiry plus `grace_days`
+/// and the signed `grace_until` (the server's own statement of
+/// when offline grace ends — a locally recomputed tier window
+/// must never grant past it, and a longer signed grace never
+/// extends the tier window), and a
 /// parseable `starts_at` still in the future (beyond the same
 /// five-minute clock-skew tolerance the CRL freshness door allows)
 /// is not yet valid — a scheduled or pre-issued period grants
@@ -578,7 +582,7 @@ pub fn local_payload_verdict(
             );
         }
     }
-    let (Ok(expires_at), Ok(_grace_until)) = (
+    let (Ok(expires_at), Ok(grace_until)) = (
         chrono::DateTime::parse_from_rfc3339(&payload.expires_at),
         chrono::DateTime::parse_from_rfc3339(&payload.grace_until),
     ) else {
@@ -628,9 +632,13 @@ pub fn local_payload_verdict(
     // try_days, not days: an absurd window must fail closed to the
     // expiry instant, and Duration::days panics out of range before
     // checked_add_signed ever gets to refuse.
-    let grace_deadline = chrono::Duration::try_days(grace_days)
+    let tier_deadline = chrono::Duration::try_days(grace_days)
         .and_then(|window| expires_at.checked_add_signed(window))
         .unwrap_or(expires_at);
+    // The signed bound caps the tier window in both directions:
+    // `min` also keeps the overflow fail-close above intact,
+    // since a failed window already collapsed to `expires_at`.
+    let grace_deadline = tier_deadline.min(grace_until.with_timezone(&chrono::Utc));
     if status == "active" && deadline_verdict(now, expires_at, Boundary::Exclusive).is_live() {
         (true, LocalPayloadVerdict::Valid, None, false)
     } else if deadline_verdict(now, grace_deadline, Boundary::Exclusive).is_live() {

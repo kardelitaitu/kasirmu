@@ -118,6 +118,14 @@ struct PaymentData {
     status: String,
     amount_money: MoneyAmountResponse,
     created_at: Option<String>,
+    /// Money already returned by prior refunds, when Square echoes
+    /// it; the refundable remainder is `amount_money` minus this.
+    #[serde(default)]
+    refunded_money: Option<MoneyAmountResponse>,
+    /// Prior refund ids, when echoed. Naming refunds without a
+    /// positive `refunded_money` leaves the remainder unreadable.
+    #[serde(default)]
+    refund_ids: Option<Vec<String>>,
 }
 
 /// Minimal refund response fields.
@@ -636,6 +644,43 @@ impl PaymentProcessor for SquarePaymentProcessor {
             }
         }
         let original = Self::to_money(payment.amount_money.amount, &payment.amount_money.currency)?;
+        // The refundable ceiling is the remainder, not the gross:
+        // after a partial refund a full refund (None) must submit
+        // gross minus `refunded_money` (the Stripe twin refunds the
+        // remaining balance), and a stated amount above the
+        // remainder but below the gross is money already returned.
+        // Refund ids without a positive refunded figure leave the
+        // remainder unreadable — refuse rather than guess gross.
+        let refunded = match &payment.refunded_money {
+            Some(r) => {
+                let currency = Self::to_currency(&r.currency)?;
+                if currency != original.currency || !(0..=original.minor_units).contains(&r.amount)
+                {
+                    return Err(PaymentError::InvalidResponse(format!(
+                        "refunded_money {} {} is not within the original charge {} {} for {transaction_id}",
+                        r.amount, currency, original.minor_units, original.currency
+                    )));
+                }
+                r.amount
+            }
+            None => 0,
+        };
+        if payment
+            .refund_ids
+            .as_deref()
+            .is_some_and(|ids| !ids.is_empty())
+            && refunded == 0
+        {
+            return Err(PaymentError::InvalidResponse(format!(
+                "payment {transaction_id} names prior refunds without a refunded amount; refundable remainder unreadable"
+            )));
+        }
+        let remaining = original.minor_units - refunded;
+        if remaining <= 0 {
+            return Err(PaymentError::InvalidAmount(format!(
+                "payment {transaction_id} has no refundable balance remaining"
+            )));
+        }
         let charged_amount = match amount {
             Some(a) => {
                 if a.currency != original.currency {
@@ -644,15 +689,18 @@ impl PaymentProcessor for SquarePaymentProcessor {
                         a.currency, original.currency
                     )));
                 }
-                if a.minor_units > original.minor_units {
+                if a.minor_units > remaining {
                     return Err(PaymentError::InvalidAmount(format!(
-                        "refund amount {} exceeds the original charge amount {}",
-                        a.minor_units, original.minor_units
+                        "refund amount {} exceeds the refundable remainder {remaining}",
+                        a.minor_units
                     )));
                 }
                 a
             }
-            None => original,
+            None => Money {
+                minor_units: remaining,
+                currency: original.currency,
+            },
         };
         require_bounded_amount(&charged_amount, "refund")?;
         let currency_str = String::from_utf8_lossy(&charged_amount.currency.0).into_owned();

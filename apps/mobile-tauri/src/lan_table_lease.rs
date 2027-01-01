@@ -210,6 +210,15 @@ fn release_tracked_lease(
     tracker.release(&resolved).then_some(resolved)
 }
 
+/// What one discovery-snapshot reconcile may announce to the UI.
+pub(crate) struct DiscoveredLeaseReconciliation {
+    /// Snapshot leases the replica accepted, to announce as acquired.
+    pub(crate) acquired: Vec<TableLease>,
+    /// Leases the replica held before the snapshot that the snapshot no
+    /// longer carries, to announce as released.
+    pub(crate) released: Vec<TableLockReleased>,
+}
+
 /// Reconcile the tracker replica with a discovery snapshot.
 ///
 /// The snapshot is the desktop tracker's accepted set at (re)connect, so it
@@ -219,11 +228,25 @@ fn release_tracked_lease(
 /// extend a lease the holder may already have let lapse). Returns the
 /// snapshot leases that were accepted and may be announced to the UI;
 /// expired or conflicting snapshot entries are dropped silently.
+///
+/// A lease active in the replica before the snapshot but absent from the
+/// accepted set -- released or expired on the desktop while this tablet
+/// was disconnected, or re-claimed under a different holder or cart --
+/// returns as a release to announce, naming the old holder so the UI
+/// owner check clears exactly that entry. Announcing only acquires left
+/// the phantom holder and its conflict warning on screen until the
+/// previously announced TTL ran out. A lease the snapshot still carries
+/// (same table, holder and cart) announces no release, only its
+/// refreshed acquire; an already-expired replica lease announces
+/// nothing, as the UI expiry for it has already passed. Callers emit
+/// releases before acquires so a holder change clears the old entry
+/// before the new one lands.
 pub(crate) fn reconcile_discovered_leases(
     tracker: &mut TableLeaseTracker,
     leases: &[TableLease],
     now_ms: u64,
-) -> Vec<TableLease> {
+) -> DiscoveredLeaseReconciliation {
+    let previously_active = tracker.active_leases(now_ms);
     *tracker = TableLeaseTracker::new();
     let mut announced = Vec::new();
     for lease in leases {
@@ -281,7 +304,28 @@ pub(crate) fn reconcile_discovered_leases(
             announced.push(announced_lease);
         }
     }
-    announced
+    let released_at = chrono::DateTime::from_timestamp_millis(now_ms as i64)
+        .map(|now| now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        .unwrap_or_default();
+    let released = previously_active
+        .into_iter()
+        .filter(|old| {
+            !announced.iter().any(|new| {
+                new.table_id == old.table_id
+                    && new.terminal_id == old.terminal_id
+                    && new.held_cart_id == old.held_cart_id
+            })
+        })
+        .map(|old| TableLockReleased {
+            table_id: old.table_id,
+            terminal_id: old.terminal_id,
+            released_at: released_at.clone(),
+        })
+        .collect();
+    DiscoveredLeaseReconciliation {
+        acquired: announced,
+        released,
+    }
 }
 
 #[cfg(test)]

@@ -82,6 +82,10 @@ async fn staff_read_wrappers_reject_an_unknown_session_before_store_access() {
     let app = build_app(crate::state::AppState::for_test());
     let state: tauri::State<'_, crate::state::AppState> = app.state();
     assert!(matches!(
+        get_staff_profile_scoped("ghost".into(), "user".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
         list_staff_scoped("ghost".into(), state.clone()).await,
         Err(AppError::InvalidSession)
     ));

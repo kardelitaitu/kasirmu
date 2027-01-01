@@ -174,7 +174,10 @@ pub(crate) fn server_addr_from_read<E>(
 /// else. Only never-dialable grammar is refused -- a hostname that
 /// merely does not resolve today may resolve tomorrow, so it
 /// dials; a value with no port, a zero/overflow port, a scheme or
-/// path, userinfo, interior whitespace/control, or unbracketed
+/// path, userinfo, interior whitespace/control, a hostname with an
+/// empty DNS label (a leading or doubled dot -- no resolver answers
+/// a name with a zero-length label; a single trailing dot is a
+/// legitimate fully-qualified name and dials), or unbracketed
 /// IPv6 (which `TcpStream::connect` splits at the last colon and
 /// resolves as a hostname) can never connect, however long the
 /// client retries it.
@@ -198,7 +201,11 @@ fn dialable_server_addr(addr: &str) -> bool {
     }
     match addr.split_once(':') {
         Some((host, port)) => {
-            !host.is_empty()
+            // One trailing dot is the FQDN root label; every label
+            // before it must be non-empty.
+            let labels = host.strip_suffix('.').unwrap_or(host);
+            !labels.is_empty()
+                && labels.split('.').all(|label| !label.is_empty())
                 && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
                 && dialable_port(port)
         }

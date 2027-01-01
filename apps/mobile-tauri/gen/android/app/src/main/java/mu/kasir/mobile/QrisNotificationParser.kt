@@ -95,7 +95,9 @@ object QrisNotificationParser {
     )
     // Separator-grouped thousands or an exponent directly after a
     // figure (`Rp 50-000`, `Rp 50/000`, `Rp 50_000`, `Rp 50'000`,
-    // `Rp 5e4`): the digit capture is only the first group (50, or
+    // `Rp 50:000`, `Rp 50;000`, en/em-dash, unicode-minus,
+    // middle-dot and bullet spellings, `Rp 5e4`): the digit
+    // capture is only the first group (50, or
     // 5), so such a figure poisons the extraction in extractAmount
     // like a space-grouped figure, unless it is a labelled
     // balance/fee figure set aside there. Exactly three digits not
@@ -103,7 +105,8 @@ object QrisNotificationParser {
     // (`Rp 50.000,-`), a dash-separated date (`Rp 50.000-15/09`),
     // or a year after a plain figure is not grouping.
     private val SEPARATOR_GROUPED_SUFFIX_REGEX = Regex(
-        "^(?:[-/_']\\d{3}(?!\\d)|[eE][+-]?\\d)"
+        "^(?:[-/_':;\\u2013\\u2014\\u2212\\u00B7\\u2022]\\d{3}(?!\\d)" +
+            "|[eE][+-]?\\d)"
     )
     // Invisible format characters that can hide inside a figure:
     // every Unicode format character (category Cf -- soft hyphen,
@@ -687,11 +690,15 @@ object QrisNotificationParser {
         // Separator-grouped or exponent suffix form (`50/500 Rp`
         // captured as `500`, `5e4 Rp` as `4`): a grouping separator
         // or exponent marker immediately before the figure, itself
-        // preceded by a digit. A prefix-form figure is preceded by
-        // the currency token or whitespace, never by this shape.
+        // preceded by a digit. The separator set mirrors
+        // SEPARATOR_GROUPED_SUFFIX_REGEX (the hyphen forms are
+        // already poisoned as signed figures). A prefix-form figure
+        // is preceded by the currency token or whitespace, never by
+        // this shape.
         val beforeIndex = span.first - 1
         if (beforeIndex >= 1 &&
-            (text[beforeIndex] in "/_'" || text[beforeIndex] in "eE") &&
+            (text[beforeIndex] in "/_':;\u2013\u2014\u2212\u00B7\u2022" ||
+                text[beforeIndex] in "eE") &&
             text[beforeIndex - 1].isDigit()
         ) {
             return true

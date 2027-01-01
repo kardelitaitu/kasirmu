@@ -228,7 +228,8 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
          JOIN sales s ON sl.sale_id = s.id
          LEFT JOIN products p
                 ON p.id = COALESCE(sl.product_id,
-                                   (SELECT p2.id FROM products p2 WHERE p2.sku = sl.sku ORDER BY p2.id LIMIT 1))
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, sl.sku), UPPER(TRIM(sl.currency)), sl.unit_minor,
@@ -247,7 +248,9 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
 /// (`sl.cost_minor`), never today's product cost.
 ///
 /// The product join repeats the scoped rule the sales query uses: the sale line's
-/// snapshot when present, one deterministic legacy row otherwise.
+/// snapshot when present, then the refund tenant's own product for a legacy
+/// line, then one deterministic legacy row — so it resolves the same product
+/// identity the sales aggregate resolved and the refund actually nets.
 const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS product_id,
                 rl.sku AS sku,
                 UPPER(TRIM(rl.currency)) AS currency,
@@ -257,7 +260,7 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS prod
          FROM refund_lines rl
          JOIN refunds r ON r.id = rl.refund_id
          LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
-         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
+         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
          WHERE r.created_at >= ?1 AND r.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, rl.sku), UPPER(TRIM(rl.currency)), rl.sku";
 
@@ -376,10 +379,13 @@ pub fn query_menu_engineering(
     let mut stmt = conn.prepare(
         // REPORT-PRODUCT-JOIN-CROSSES-TENANTS-01: the join keys on the product ID
         // the line SNAPSHOTTED (`sl.product_id`, written by `insert_sale_line`),
-        // and only a legacy line with no snapshot falls back to the SKU -- through a
-        // scalar subquery that picks ONE row. A sku-only join matched every tenant
+        // and only a legacy line with no snapshot falls back to the SKU -- through
+        // scalar subqueries that pick ONE row, the SALE tenant's own product
+        // first (the core reports' round-159 rule) and any tenant's only when
+        // the sale tenant has none. A sku-only join matched every tenant
         // that shares the SKU (`products` is unique on `(tenant_id, sku)`), and each
-        // match multiplied SUM(qty)/SUM(line_minor).
+        // match multiplied SUM(qty)/SUM(line_minor); picking the first product
+        // by id regardless of tenant booked another tenant's cost instead.
         //
         // REP-A: still a LEFT JOIN, with the SKU as the name/id fallback, so a
         // product later deleted keeps its sale history. An INNER join erased the whole

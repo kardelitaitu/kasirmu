@@ -39,6 +39,18 @@ starts green. That is a property worth stating: a gate that begins life red gets
 disabled, which is the lesson from the over-broad async-overlap scan considered and
 rejected in round 80.
 
+The keyword arm names every word that can START a statement or declaration
+after the semicolon, not only the declaration words the first incidents
+happened to merge: measured 2027-01-01, an export, switch, try, class,
+break, continue, do, async, type, interface, enum, import, yield, delete,
+void or new second half all graded clean while the const shape was caught,
+and the widened arm still reports zero findings over ui/src. A plain
+identifier-call or assignment second half is NOT graded yet, for a measured
+reason rather than an oversight: four such merged lines exist in ui/src
+today, so widening to that shape turns this gate red until those lines are
+split -- the split belongs with the UI files, and the widening should land
+with it, not before it.
+
 WHY ONLY `.ts`/`.tsx`, measured rather than assumed (round 125). The generator that caused
 this wrote `.rs`, `.py` AND `.sh` as well, so the risk was NOT obviously TypeScript-only
 and the scope was checked before being left alone. A sweep of every `.rs`/`.py`/`.sh` in
@@ -81,7 +93,8 @@ def fixture_root() -> str | None:
 # first half ends a statement, second half begins a declaration
 STMT_DECL = re.compile(
     r";\s{2,}(?:const|let|var|useEffect|useState|useRef|useCallback|useMemo|"
-    r"function|if|for|while|return|throw|await)\b"
+    r"function|if|for|while|return|throw|await|export|import|class|switch|"
+    r"try|do|break|continue|async|type|interface|enum|yield|delete|void|new)\b"
 )
 # a line comment whose text is then followed by real code on the SAME line
 COMMENT_CODE = re.compile(
@@ -120,6 +133,54 @@ def _self_test() -> int:
     ], 0)
     add("an assignment merged into a declaration IS found", [
         "  l10nRef.current = l10n;    const { settings } = useSettings();",
+    ], 1)
+    add("an export merged after a semicolon IS found", [
+        "  foo();  export function bar() {}",
+    ], 1)
+    add("a switch merged after a semicolon IS found", [
+        "  foo();  switch (x) {",
+    ], 1)
+    add("a try merged after a semicolon IS found", [
+        "  foo();  try { bar(); } catch {}",
+    ], 1)
+    add("a class merged after a semicolon IS found", [
+        "  foo();  class Widget {}",
+    ], 1)
+    add("a break merged after a semicolon IS found", [
+        "  foo();  break;",
+    ], 1)
+    add("a continue merged after a semicolon IS found", [
+        "  foo();  continue;",
+    ], 1)
+    add("a do merged after a semicolon IS found", [
+        "  foo();  do { bar(); } while (x);",
+    ], 1)
+    add("an async function merged after a semicolon IS found", [
+        "  foo();  async function bar() {}",
+    ], 1)
+    add("a type merged after a semicolon IS found", [
+        "  foo();  type Id = string;",
+    ], 1)
+    add("an interface merged after a semicolon IS found", [
+        "  foo();  interface Props { a: number }",
+    ], 1)
+    add("an enum merged after a semicolon IS found", [
+        "  foo();  enum Kind { A }",
+    ], 1)
+    add("an import merged after a semicolon IS found", [
+        "  foo();  import { x } from \"./x\";",
+    ], 1)
+    add("a yield merged after a semicolon IS found", [
+        "  foo();  yield x;",
+    ], 1)
+    add("a delete merged after a semicolon IS found", [
+        "  foo();  delete obj.x;",
+    ], 1)
+    add("a void merged after a semicolon IS found", [
+        "  foo();  void bar();",
+    ], 1)
+    add("a new merged after a semicolon IS found", [
+        "  foo();  new Widget();",
     ], 1)
     add("a doc line quoting code is NOT found", [
         "//   :467  if (!sessionToken) { setLoyaltyAccount(null); return; }",
@@ -206,6 +267,20 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_case(run, build, tmp, label, files, argv, want_rc, want_in,
+                 want_not=()):
+    """One shell-ladder rung: build the fixture (or use tmp itself when
+    files is None), drive main() through run(), grade rc and output."""
+    root = tmp if files is None else build(tmp, files)
+    rc, said = run(root, *argv)
+    ok = (rc == want_rc and all(s in said for s in want_in)
+          and all(s not in said for s in want_not))
+    if not ok:
+        print("  x %s (rc=%r said=%r)" % (label, rc, said[-240:]),
+              file=sys.stderr)
+    return ok
+
+
 def _shell_ladder_body() -> int:
     """r235: the root contract, graded on fixture ui/src trees through main().
 
@@ -242,84 +317,57 @@ def _shell_ladder_body() -> int:
 
     MERGED = "  const a = useRef(0);  useEffect(() => {\n"
     CLEAN = "  const a = useRef(0);\n  useEffect(() => {\n"
+    SCANNED_ONE = ("scanned 1 .ts/.tsx",)
 
-    shell = 0
-    with tempfile.TemporaryDirectory(dir=fixture_root(),
-                                     ignore_cleanup_errors=True) as tmp:
+    # (label, fixture files or None for tmp itself, argv, want rc,
+    #  substrings that must appear, substrings that must not)
+    cases = [
         # rung 1 -- the killing rung: the fixture's merge is what gets reported.
-        root = build(tmp, {"ui/src/x/A.tsx": MERGED})
-        rc, said = run(root)
-        if rc != 1 or "ui/src/x/A.tsx:1" not in said:
-            print("  x rung 1: a merged fixture line must exit 1 naming it "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("a merged fixture line must exit 1 naming it",
+         {"ui/src/x/A.tsx": MERGED}, (), 1, ("ui/src/x/A.tsx:1",), ()),
         # rung 2 -- a clean fixture greens, and the scan count is the fixture's.
-        root = build(tmp, {"ui/src/x/Clean.tsx": CLEAN})
-        rc, said = run(root)
-        if rc != 0 or "scanned 1 .ts/.tsx file(s)" not in said:
-            print("  x rung 2: a clean fixture must exit 0 counting one file "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("a clean fixture must exit 0 counting one file",
+         {"ui/src/x/Clean.tsx": CLEAN}, (), 0,
+         ("scanned 1 .ts/.tsx file(s)",), ()),
         # rung 3 -- the refusal floor: no ui/src under the fixture root.
-        base = Path(tempfile.mkdtemp(dir=tmp, prefix="empty_"))
-        rc, said = run(base)
         # r241 (review): asserted on the ACTUAL refusal text, not a bare
         # "REFUSED" token. A main that refused with any other wording still
         # satisfied the old operand, so the rung graded "something went wrong"
         # rather than "this gate refused for this reason".
-        if rc != 2 or "is not a directory" not in said:
-            print("  x rung 3: a fixture without ui/src must refuse rc 2 naming why "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("a fixture without ui/src must refuse rc 2 naming why",
+         None, (), 2, ("is not a directory",), ()),
         # rung 4 -- scope: the same merge outside ui/src is not this gate's job.
-        root = build(tmp, {"ui/src/x/Clean.tsx": CLEAN, "others/B.tsx": MERGED})
-        rc, said = run(root)
-        if rc != 0 or "scanned 1 .ts/.tsx" not in said:
-            print("  x rung 4: a merge outside ui/src must not be scanned "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("a merge outside ui/src must not be scanned",
+         {"ui/src/x/Clean.tsx": CLEAN, "others/B.tsx": MERGED}, (), 0,
+         SCANNED_ONE, ()),
         # rung 5 -- SKIP_DIR: node_modules under ui/src is never read.
-        root = build(tmp, {"ui/src/x/Clean.tsx": CLEAN,
-                           "ui/src/node_modules/dep/C.tsx": MERGED})
-        rc, said = run(root)
-        if rc != 0 or "scanned 1 .ts/.tsx" not in said:
-            print("  x rung 5: a file under node_modules must never be read "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("a file under node_modules must never be read",
+         {"ui/src/x/Clean.tsx": CLEAN,
+          "ui/src/node_modules/dep/C.tsx": MERGED}, (), 0, SCANNED_ONE, ()),
         # rung 6 -- a file that is not .ts/.tsx is not scanned even when merged.
-        root = build(tmp, {"ui/src/x/notes.md": MERGED, "ui/src/x/A.tsx": CLEAN})
-        rc, said = run(root)
-        if rc != 0 or "scanned 1 .ts/.tsx" not in said:
-            print("  x rung 6: only .ts/.tsx is in scope "
-                  "(rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("only .ts/.tsx is in scope",
+         {"ui/src/x/notes.md": MERGED, "ui/src/x/A.tsx": CLEAN}, (), 0,
+         SCANNED_ONE, ()),
         # rung 7 -- --quiet keeps the verdict and the exit code, drops the count.
-        root = build(tmp, {"ui/src/x/A.tsx": MERGED})
-        rc, said = run(root, "--quiet")
-        if rc != 1 or "scanned" in said or "ui/src/x/A.tsx:1" not in said:
-            print("  x rung 7: --quiet must stay exit 1 naming the file, without the "
-                  "scan line (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("--quiet must stay exit 1 naming the file, without the scan line",
+         {"ui/src/x/A.tsx": MERGED}, ("--quiet",), 1,
+         ("ui/src/x/A.tsx:1",), ("scanned",)),
         # rung 8 -- --self-test dispatch flows through argv; re-entry is guarded.
-        root = build(tmp, {"ui/src/x/Clean.tsx": CLEAN})
-        rc, said = run(root, "--self-test")
-        if rc != 0 or "SELF-TEST OK" not in said or "ladder re-entry" not in said:
-            print("  x rung 8: --self-test through argv must pass rc 0 and skip the "
-                  "nested ladder (rc=%r said=%r)" % (rc, said[-240:]), file=sys.stderr)
-            return 1
-        shell += 1
+        ("--self-test through argv must pass rc 0 and skip the nested ladder",
+         {"ui/src/x/Clean.tsx": CLEAN}, ("--self-test",), 0,
+         ("SELF-TEST OK", "ladder re-entry"), ()),
+    ]
+
+    with tempfile.TemporaryDirectory(dir=fixture_root(),
+                                     ignore_cleanup_errors=True) as tmp:
+        for label, files, argv, want_rc, want_in, want_not in cases:
+            if not _ladder_case(run, build, tmp, label, files, argv,
+                                want_rc, want_in, want_not):
+                return 1
 
     print("MERGED-LINES SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+          "no repository file touched)" % len(cases))
     return 0
-
 
 def main(argv=None, root=None) -> int:
     """r179: argv and root parameterized, the r166..r178 contract -- root

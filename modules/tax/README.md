@@ -49,7 +49,7 @@ through signed division. `TaxRateScope::classify` refuses a present-but-blank
 entity/location id exactly as it refuses the both-set pair; only NULL means
 tenant-global. The command door (`scoped_scope`) names the blank target
 first when both are set, so the operator is sent to the garbled field
-rather than the mutual-exclusion fault, and the category/rate-batch doors likewise name the garbled field (`category_id`, `rate_ids`) in the refusal message itself. `TaxRepository` get/list refuse a stored `rate_bps` outside `0..=1_000_000` outright; `display_rate` sign-awareness covers wire/display values only.
+rather than the mutual-exclusion fault, and the category/rate-batch doors likewise name the garbled field (`category_id`, `rate_ids`) in the refusal message itself. `TaxRepository` get/list and the live command list door (`run_list_tax_rates` behind `list_tax_rates_scoped`) refuse a stored `rate_bps` outside `0..=1_000_000` (`MAX_TAX_RATE_BPS`, TAX-04) outright — `Validation` on `rate_bps`, "tax rate {id} stores rate_bps {n}, outside 0..=1000000 bps" — so a foreign, synced, or tampered active row is never vended as a normal editable rate; one such row fails the whole listing, while garbage parked on an archived row is filtered before the check and cannot block it, and the bound endpoints 0 and 1,000,000 are legal rates that list exactly. Pinned by `list_refuses_stored_out_of_bound_rate_bps_like_the_repository`. `display_rate` sign-awareness covers wire/display values only.
 
 ## Currently Owns
 

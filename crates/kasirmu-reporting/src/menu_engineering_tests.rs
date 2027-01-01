@@ -2452,3 +2452,67 @@ fn subtract_refunds_nets_only_the_refunded_product_row() {
         "the refunded product row nets volume, revenue and margin"
     );
 }
+
+/// Twin parity with the core reports (round 159): a legacy line with no
+/// snapshots must resolve its product from the SALE's tenant first, and the
+/// refund aggregate must resolve the same product from the REFUND's tenant,
+/// or the row carries another tenant's identity/cost and the refund never
+/// nets against it.
+#[test]
+fn menu_engineering_legacy_line_and_refund_prefer_their_own_tenant_product() {
+    let conn = fresh();
+    seed_product(&conn, "LEG-TEN-E", 1000, 300);
+    let sale_id = complete_sale(&conn, "LEG-TEN-E", 2, 1000);
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "UPDATE sales SET tenant_id = 't2' WHERE id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'LEG-TEN-E'", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('a-tenant', 'LEG-TEN-E', 'Alpha', 1000, 'USD', 't1', 300), \
+                ('z-tenant', 'LEG-TEN-E', 'Zeta', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by, tenant_id) \
+         VALUES ('rf-ten', ?1, 1000, 'USD', 'damaged', 'u1', 't2')",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) \
+         VALUES ('rfl-ten', 'rf-ten', ?1, 'LEG-TEN-E', 1, 1000, 1000, 'USD')",
+        params![line_id],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(row.product_id, "z-tenant", "the sale tenant's product");
+    assert_eq!(row.name, "Zeta");
+    assert_eq!(row.unit_cost_minor, 900, "the sale tenant's cost, not t1's");
+    assert_eq!(row.total_volume, 1, "2 sold minus 1 refunded");
+    assert_eq!(row.total_revenue_minor, 1000);
+    assert_eq!(
+        row.total_margin_minor, 100,
+        "one net unit at the t2 cost: 1000 - 900"
+    );
+}

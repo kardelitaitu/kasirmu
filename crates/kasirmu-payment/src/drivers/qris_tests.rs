@@ -1772,3 +1772,138 @@ async fn qris_capture_refuses_a_settled_body_in_another_currency() {
         "got {err:?}"
     );
 }
+
+#[tokio::test]
+async fn qris_capture_refuses_a_settled_non_qris_transaction() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Twin gap (currency shape, 22d3a2d6e): `payment_type` was parsed
+    // on the status body but never checked, so a settled credit_card
+    // transaction on the same merchant account -- order-id reuse
+    // across channels, or a card transaction id handed to this driver
+    // -- booked as a Confirmed QRIS capture. The tender, fees, and
+    // chargeback exposure are the card's, not QRIS's. An absent
+    // payment_type stays acceptable (older bodies omit it, as with
+    // currency); a stated non-QRIS one is not this charge.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-capture-card/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-cap-card","order_id":"order-capture-card","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR","payment_type":"credit_card"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .capture("order-capture-card")
+        .await
+        .expect_err("a settled card transaction must not book as QRIS capture");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn qris_receipt_refuses_a_settled_non_qris_transaction() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Receipt twin of the capture door: the receipt hardcodes
+    // PaymentMethod::Qr, so a settled card body produced a QR receipt
+    // for money that never moved over QRIS.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-receipt-card/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-rcpt-card","order_id":"order-receipt-card","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR","payment_type":"credit_card"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .receipt("order-receipt-card")
+        .await
+        .expect_err("a settled card transaction must not yield a QRIS receipt");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn qris_refund_refuses_a_non_qris_original_without_submitting() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Refund twin: the original lookup checked linkage, currency,
+    // state, and ceiling but not tender, so a QRIS refund was
+    // submitted against a settled card transaction and booked as a
+    // Confirmed QRIS refund. Refusal must happen before any POST.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-refund-card/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-ref-card","order_id":"order-refund-card","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR","payment_type":"credit_card"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-refund-card/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-ref-card","order_id":"order-refund-card","refund_amount":"50000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .refund("order-refund-card", None, None)
+        .await
+        .expect_err("a card original must not be refunded as QRIS");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_sale_for_a_non_qris_transaction_stays_a_duplicate() {
+    // Duplicate-resolve twin: the landed transaction under this order
+    // id settled by card, so resolving the duplicate as a Confirmed
+    // QRIS sale books the wrong tender. The duplicate must stand.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-dup-card","order_id":"QRIS-qr-sale-card","transaction_status":"settlement","gross_amount":"50000.00","currency":"IDR","payment_type":"credit_card"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .sale(&sale_request("qr-sale-card"))
+        .await
+        .expect_err("a card settlement must not resolve a QRIS duplicate");
+    assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn qris_sale_refuses_a_charge_response_for_another_payment_type() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Charge door: the charge response did not even parse
+    // payment_type, so a pending non-QRIS charge body carrying a QR
+    // payload issued as this sale's live QR.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/charge"))
+        .respond_with(ResponseTemplate::new(201).set_body_string(
+            r#"{"status_code":"201","status_message":"ok","transaction_id":"tx-charge-card","order_id":"QRIS-qr-charge-card","gross_amount":"50000.00","transaction_status":"pending","currency":"IDR","payment_type":"credit_card","qr_string":"000201-not-a-qris-payload"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .sale(&sale_request("qr-charge-card"))
+        .await
+        .expect_err("a non-QRIS charge response must not issue as a QRIS sale");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "got {err:?}"
+    );
+}
