@@ -110,6 +110,104 @@ fn lww_remote_wins_on_tie() {
     assert_eq!(resolved.winner.id, remote.id);
 }
 
+/// Created-at LWW must order by the instant a stamp names, not by
+/// its spelling — the twin of the anchor fix
+/// (`canonical_anchor_stamp`): the ingest gate accepts every
+/// RFC 3339 offset and the legacy SQLite naive shape, so an
+/// offset-spelled item is a legitimate producer shape, yet
+/// comparing the text let wall-clock digits decide. A
+/// `12:00+07:00` write (05:00Z) beat a real 10:00Z write, and
+/// the mirror pair lost the same way, so the stale side won and
+/// the newer local row was marked resolved behind it. Same
+/// instant in two spellings is a tie (remote wins), and a stamp
+/// naming no instant (garbage, date-only, zone-less `T` form —
+/// all shapes the ingest gate refuses) never beats a real one.
+#[test]
+fn created_at_lww_compares_instants_not_spellings() {
+    for (local_ts, remote_ts, local_wins) in [
+        // Offset digits ahead, instant behind: 12:00+07:00 is 05:00Z.
+        (
+            "2025-06-01T12:00:00+07:00",
+            "2025-06-01T10:00:00.000Z",
+            false,
+        ),
+        // Mirror: the newer instant must win from the local side too.
+        (
+            "2025-06-01T10:00:00.000Z",
+            "2025-06-01T12:00:00+07:00",
+            true,
+        ),
+        // Offset digits behind, instant ahead: 08:00-05:00 is 13:00Z.
+        (
+            "2025-06-01T08:00:00-05:00",
+            "2025-06-01T12:00:00.000Z",
+            true,
+        ),
+        (
+            "2025-06-01T12:00:00.000Z",
+            "2025-06-01T08:00:00-05:00",
+            false,
+        ),
+        // Same instant, different spellings: a tie, so remote wins.
+        (
+            "2025-06-01T17:00:00+07:00",
+            "2025-06-01T10:00:00.000Z",
+            false,
+        ),
+        (
+            "2025-06-01T10:00:00+00:00",
+            "2025-06-01T10:00:00.000Z",
+            false,
+        ),
+        ("2025-06-01T10:00:00.5Z", "2025-06-01T10:00:00.500Z", false),
+        // Fractional precision orders within the second.
+        ("2025-06-01T10:00:00.500Z", "2025-06-01T10:00:00.250Z", true),
+        // Legacy SQLite naive shape reads as UTC; its space
+        // separator sorted before every `T` stamp textually.
+        ("2025-06-01 12:00:00", "2025-06-01T10:00:00.000Z", true),
+        ("2025-06-01T10:00:00.000Z", "2025-06-01 12:00:00", false),
+        // A stamp naming no instant never beats a real one,
+        // whichever side carries it.
+        ("zzzz-not-a-timestamp", "2025-06-01T10:00:00.000Z", false),
+        ("2025-06-01T10:00:00.000Z", "zzzz-not-a-timestamp", true),
+        ("2025-06-02", "2025-06-01T10:00:00.000Z", false),
+        ("2025-06-01T10:00:00.000Z", "2025-06-02", true),
+        ("2025-06-01T12:00:00", "2025-06-01T10:00:00.000Z", false),
+    ] {
+        let local = make_item(local_ts, "payment.recorded");
+        let remote = make_item(remote_ts, "payment.recorded");
+        let winner = resolve_lww(&local, &remote).winner;
+        assert_eq!(
+            winner.id == local.id,
+            local_wins,
+            "created_at {local_ts:?} vs {remote_ts:?}"
+        );
+        // The dispatched fallback (payment.recorded has no version
+        // or status axis) must agree with the bare resolver.
+        let winner = resolve_conflict(&local, &remote).winner;
+        assert_eq!(
+            winner.id == local.id,
+            local_wins,
+            "dispatched created_at {local_ts:?} vs {remote_ts:?}"
+        );
+    }
+
+    // The version-LWW missing-version fallback is the same axis:
+    // location.* carries no version today, so this is its live rule.
+    let local = make_item("2025-06-01T12:00:00+07:00", "location.updated");
+    let remote = make_item("2025-06-01T10:00:00.000Z", "location.updated");
+    assert_eq!(
+        resolve_version_lww(&local, &remote).winner.id,
+        remote.id,
+        "offset-spelled older instant must lose the version fallback"
+    );
+    assert_eq!(
+        resolve_conflict(&local, &remote).winner.id,
+        remote.id,
+        "dispatched location conflict must agree"
+    );
+}
+
 #[test]
 fn lww_different_actions() {
     let local = make_item("2025-06-01T12:00:00.000Z", "create_product");
@@ -1826,16 +1924,16 @@ fn crdt_huge_delta_counts_are_preserved_and_duplicates_collapse() {
 /// `version` is an i64 or it is missing: the full i64 range counts,
 /// float spellings (`1e2`, `-0`) do not, and a duplicated JSON key
 /// keeps the last value (serde_json map semantics — a producer
-/// never emits one). `created_at` comparison is lexicographic,
-/// which is chronological only for the producer's UTC
-/// RFC3339-millis shape: a far-future clock (year 9999) wins every
-/// LWW it enters, a five-digit year sorts BEFORE 9999, an offset
-/// timestamp compares by its wall-clock digits, and an empty
+/// never emits one). `created_at` comparison is by instant: a
+/// far-future clock (year 9999) wins every LWW it enters, a
+/// five-digit year names no instant a producer shape can carry
+/// and loses to 9999, an offset timestamp compares by the instant
+/// it names rather than its wall-clock digits, and an empty
 /// timestamp loses to any real one. No clamp is invented here —
 /// bounding clock skew is a policy decision for the lane that owns
 /// ingest, flagged in the journal.
 #[test]
-fn version_and_created_at_extremes_are_bounded_and_lexicographic() {
+fn version_and_created_at_extremes_are_bounded_and_instant_ordered() {
     assert_eq!(
         extract_version(r#"{"version":-9223372036854775808}"#),
         Some(i64::MIN)
@@ -1872,12 +1970,12 @@ fn version_and_created_at_extremes_are_bounded_and_lexicographic() {
             "9999-12-31T23:59:59.999Z",
             false,
         ),
-        // 12:00+07:00 is 05:00Z — earlier than 10:00Z — but the
-        // digits sort later, and digits are what is compared.
+        // 12:00+07:00 is 05:00Z — earlier than 10:00Z — and the
+        // instant is what is compared, not the digits.
         (
             "2025-06-01T12:00:00+07:00",
             "2025-06-01T10:00:00.000Z",
-            true,
+            false,
         ),
         ("", "2025-06-01T10:00:00.000Z", false),
         ("2025-06-01T10:00:00.000Z", "", true),
