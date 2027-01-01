@@ -8,7 +8,10 @@ the next one. This gate scans Rust sources for `#[derive(... Debug ...)]`
 (and `cfg_attr(..., derive(Debug))`) on structs with secret-named fields
 and fails, naming the struct and field. Enum named variants are scanned
 the same way: `enum Login { Password { password: String } }` with a
-derived Debug prints the secret exactly like a struct would. The remedy
+derived Debug prints the secret exactly like a struct would. Secret-named
+tuple variants are judged like secret-named tuple structs (below):
+`enum Login { Password(String) }` with a derived Debug prints the payload
+just the same, and the named-variant scan alone never saw it. The remedy
 is a hand-written redacted Debug impl, as in the Wave 5 fix.
 
 Field-name matching is token-based (split on '_'): pin, password, passwd,
@@ -100,6 +103,21 @@ ALLOWLIST: dict[tuple[str, str, str], str] = {
     ("apps/mobile-tauri/src/commands/updater.rs",
      "AndroidPlatformAsset", "url"):
         "public APK download URL, sha256-pinned in same manifest",
+    # Secret-named tuple-variant entries, read at their definitions and
+    # producers: each String is a diagnostic message (or a permission
+    # key NAME), never signature or key material.
+    ("crates/kasirmu-core/src/error.rs", "CoreError",
+     "(tuple:InvalidSubscriptionSignature)"):
+        "diagnostic message about a bad subscription signature",
+    ("crates/kasirmu-license/src/error.rs", "LicenseError",
+     "(tuple:InvalidSubscriptionSignature)"):
+        "diagnostic message about a bad subscription signature",
+    ("crates/kasirmu-plugin/src/error.rs", "PluginError",
+     "(tuple:Signature)"):
+        "diagnostic message about plugin signature verification",
+    ("platform/core/src/permission_registry.rs", "RegistryError",
+     "(tuple:UnknownKey)"):
+        "unregistered permission key name, e.g. sales.void",
 }
 
 
@@ -261,6 +279,37 @@ def variant_fields(body: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def tuple_variants(body: str) -> list[tuple[str, list[str]]]:
+    """(variant, inner types) for tuple variants at enum top level.
+
+    Segment on top-level commas first: a regex hunt for `Name(` would
+    also match a type named inside another variant payload
+    (`Other(ApiToken)`) and judge a variant that does not exist.
+    Angle brackets need no depth of their own -- commas inside a
+    tuple payload sit within its parentheses, and named-variant
+    commas within its braces.
+    """
+    out = []
+    depth = 0
+    start = 0
+    parts = []
+    for i, ch in enumerate(body):
+        if ch in "{[(":
+            depth += 1
+        elif ch in "}])":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    parts.append(body[start:])
+    for part in parts:
+        part = re.sub(r"#\[[^\]]*\]", " ", part).strip()
+        m = re.match(r"([A-Z][A-Za-z0-9_]*)\s*\((.*)\)$", part, re.S)
+        if m:
+            out.append((m.group(1), tuple_inner_types(m.group(2))))
+    return out
+
+
 def camel_tokens(name: str) -> list[str]:
     """`MetricsAdminKey` -> [metrics, admin, key]; `Hash16` -> [hash16]."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name)
@@ -364,6 +413,19 @@ def scan_source(src: str, rel: str) -> list[str]:
                 f"{rel}:{line}: {owner} derives Debug with "
                 f"secret-named field `{name}` -- write a redacted Debug "
                 f"impl instead (see 068d9674f)")
+        if kind == "enum":
+            for variant, inners in tuple_variants(body):
+                if not secret_type_name(variant):
+                    continue
+                if not any(string_like(t) for t in inners):
+                    continue
+                if (rel, item, f"(tuple:{variant})") in ALLOWLIST:
+                    continue
+                line = clean.count("\n", 0, brace) + 1
+                findings.append(
+                    f"{rel}:{line}: enum {item} variant {variant} derives "
+                    f"Debug as a secret-named tuple variant -- write a "
+                    f"redacted Debug impl instead (see 068d9674f)")
     return findings
 
 
@@ -466,6 +528,25 @@ SELF_TEST_CASES = [
     # The enum scan must not swallow a following struct's own derive.
     ("#[derive(Debug)]\nenum E { A { name: String } }\n"
      "#[derive(Debug)]\nstruct S { password: String }", 1),
+    # Secret-named tuple variants print their payload exactly like a
+    # secret-named tuple struct; the named-variant scan never saw them
+    # (measured: Password(String) scanned clean before this pin).
+    ("#[derive(Debug)]\nenum Login { Password(String) }", 1),
+    ("#[derive(Debug)]\nenum Login { ApiKey(String),"
+     " SessionToken(Option<String>) }", 2),
+    ("#[derive(Debug)]\nenum Wrap { MasterKeyBytes([u8; 32]),"
+     " CardNumber(String) }", 2),
+    ("#[cfg_attr(test, derive(Debug))]\nenum T { Secret(String) }", 1),
+    ("#[derive(Debug)]\nenum E { #[error(\"bad\")] Password(String) }", 1),
+    ("#[derive(Debug)]\nenum E {\n    Password(\n        String,\n    ),\n}", 1),
+    # Plain tuple variants, unit variants and non-string inners stay
+    # clean; a secret-named TYPE inside a plain variant is no variant.
+    ("#[derive(Debug)]\nenum Ok { Tuple(String), UserId(String),"
+     " SigningKeyHandle(u64), Password, Other(ApiToken) }", 0),
+    ("#[derive(Clone)]\nenum NoDebug { Password(String) }", 0),
+    # Named and tuple secret variants in one enum both count.
+    ("#[derive(Debug)]\nenum Mix { A { password: String },"
+     " ApiKey(String) }", 2),
 ]
 
 
@@ -535,6 +616,13 @@ def self_test() -> int:
         failures += 1
         print(f"self-test allowlist case: expected 0 findings, "
               f"got {allowed}")
+    allowed_variant = scan_source(
+        "#[derive(Debug)]\nenum PluginError { Signature(String) }",
+        "crates/kasirmu-plugin/src/error.rs")
+    if allowed_variant:
+        failures += 1
+        print(f"self-test allowlist variant case: expected 0 findings, "
+              f"got {allowed_variant}")
     tree_failures = self_test_tree()
     for failure in tree_failures:
         print(f"self-test {failure}")
