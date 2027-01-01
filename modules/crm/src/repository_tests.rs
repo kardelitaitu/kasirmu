@@ -1381,3 +1381,57 @@ fn get_customer_refuses_stored_stamp_outside_canonical_space() {
     assert_eq!(boundary.loyalty_points, 40);
     assert_eq!(boundary.total_spent_minor, 12345);
 }
+
+/// Read/write door parity as a fixed point: every customer the read door
+/// projects must be plantable through the create door verbatim and read
+/// back identical (id aside). Each canonicalisation is pinned on its own
+/// elsewhere; this pins their composition over one legacy-spelled stored
+/// row — padded name, padded contact spellings, floored negative
+/// balances, a lowercase padded currency, and offset stamps. If any
+/// read-side projection drifted from what create accepts or stores
+/// (verbatim currency, untrimmed name, an unfloored balance create
+/// refuses by name), a restore/export round-trip through these doors
+/// would either refuse a customer the read door just handed out or
+/// silently rewrite the identity on the way back in.
+#[test]
+fn read_projection_is_a_create_door_fixed_point() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-legacy-a', '  Legacy Person  ', ' Legacy@Example.COM ', ' +62-812-3456 ', -50, -999, ' idr ', '  keep verbatim  ', '2025-01-02T10:04:05+07:00', '2025-01-02T03:04:06.500Z')",
+        [],
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+    let projected = repo.get_customer("cust-legacy-a").unwrap().unwrap();
+    assert_eq!(projected.name, "Legacy Person");
+    assert_eq!(
+        projected.email.as_ref().unwrap().as_str(),
+        "Legacy@Example.COM"
+    );
+    assert_eq!(projected.phone.as_ref().unwrap().as_str(), "+62-812-3456");
+    assert_eq!(projected.loyalty_points, 0);
+    assert_eq!(projected.total_spent_minor, 0);
+    assert_eq!(projected.currency, "IDR");
+    assert_eq!(projected.notes, "  keep verbatim  ");
+    assert_eq!(projected.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(projected.updated_at, "2025-01-02T03:04:06.500Z");
+
+    let mut replanted = projected.clone();
+    replanted.id = "cust-legacy-b".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &replanted).unwrap();
+    tx.commit().unwrap();
+
+    let round_tripped = repo.get_customer("cust-legacy-b").unwrap().unwrap();
+    assert_eq!(round_tripped.id, "cust-legacy-b");
+    assert_eq!(round_tripped.name, projected.name);
+    assert_eq!(round_tripped.email, projected.email);
+    assert_eq!(round_tripped.phone, projected.phone);
+    assert_eq!(round_tripped.loyalty_points, projected.loyalty_points);
+    assert_eq!(round_tripped.total_spent_minor, projected.total_spent_minor);
+    assert_eq!(round_tripped.currency, projected.currency);
+    assert_eq!(round_tripped.notes, projected.notes);
+    assert_eq!(round_tripped.created_at, projected.created_at);
+    assert_eq!(round_tripped.updated_at, projected.updated_at);
+}
