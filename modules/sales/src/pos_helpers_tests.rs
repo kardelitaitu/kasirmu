@@ -869,9 +869,11 @@ fn preview_cart_refuses_control_character_sku_instead_of_panicking() {
 /// write door and the settlement doors refuse a unit price above
 /// `MAX_MINOR_UNITS` (MONEY-BOUNDS), but the sales price doors here
 /// sign-checked only. An over-ceiling override persisted into the
-/// active cart, a preview priced a basket checkout must refuse, and
-/// a stored over-ceiling catalog price read back as the sellable
-/// truth a caller price could match without the override privilege.
+/// active cart, a preview priced a basket checkout must refuse, a
+/// stored over-ceiling catalog price read back as the sellable
+/// truth a caller price could match without the override privilege,
+/// and the add-line / shortfall wire prices persisted or rebuilt a
+/// basket settlement must refuse.
 /// Each seat must refuse as Invalid; the ceiling itself stays
 /// legitimate at every seat.
 #[test]
@@ -959,5 +961,36 @@ fn price_doors_refuse_over_ceiling_unit_price() {
             .map(|m| m.minor_units),
         Some(ceiling),
         "the ceiling boundary catalog price still resolves"
+    );
+
+    // Wire-price seats: the add-line and shortfall-reconstruction
+    // doors resolve their caller price through these two helpers and
+    // sign-check only, so an over-ceiling price persisted into the
+    // active cart (add-line, free-text SKU) or rebuilt a basket
+    // settlement must refuse (shortfall). Both must refuse as
+    // Invalid; the ceiling itself stays legitimate.
+    for (seat, resolved) in [
+        ("add-line", line_unit_price(over, None, usd())),
+        (
+            "shortfall",
+            shortfall_line_unit_price(over, Some("USD"), usd()),
+        ),
+    ] {
+        assert!(
+            matches!(resolved, Err(PosHelperError::Invalid(_))),
+            "over-ceiling {seat} wire price refuses as Invalid: {resolved:?}"
+        );
+    }
+    assert_eq!(
+        line_unit_price(ceiling, None, usd()).unwrap().minor_units,
+        ceiling,
+        "the ceiling boundary add-line wire price stays legitimate"
+    );
+    assert_eq!(
+        shortfall_line_unit_price(ceiling, None, usd())
+            .unwrap()
+            .minor_units,
+        ceiling,
+        "the ceiling boundary shortfall wire price stays legitimate"
     );
 }

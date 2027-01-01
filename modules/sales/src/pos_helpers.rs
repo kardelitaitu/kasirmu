@@ -273,11 +273,19 @@ pub fn cart_total_minor_for_plugins(cart: &Cart) -> Result<i64, PosHelperError> 
 /// The line's own currency crosses the IPC boundary so a cross-currency
 /// line is rejected by `Cart::add_line` instead of being silently re-stamped
 /// to the fallback currency. `None` preserves the legacy fallback.
+///
+/// The money ceiling is refused here, at the one resolver both wire
+/// doors share: the add-line and shortfall callers sign-check only, so
+/// an over-ceiling price persisted into the active cart (free-text
+/// SKU) or rebuilt a basket settlement must refuse, exactly the
+/// poisoning [`refuse_over_ceiling_unit_price`] already guards at the
+/// override, preview and catalog seats.
 fn wire_unit_price(
     unit_price_minor: i64,
     unit_price_currency: Option<&str>,
     fallback_currency: Currency,
 ) -> Result<Money, PosHelperError> {
+    refuse_over_ceiling_unit_price(unit_price_minor)?;
     let currency = match unit_price_currency {
         Some(s) => s
             .parse::<Currency>()
@@ -315,7 +323,8 @@ fn refuse_over_ceiling_unit_price(unit_price_minor: i64) -> Result<(), PosHelper
 ///
 /// # Errors
 ///
-/// Returns [`PosHelperError::Invalid`] on an unparseable wire currency.
+/// Returns [`PosHelperError::Invalid`] on an unparseable wire currency
+/// or a unit price above the money ceiling.
 pub fn line_unit_price(
     unit_price_minor: i64,
     unit_price_currency: Option<&str>,
@@ -332,7 +341,8 @@ pub fn line_unit_price(
 ///
 /// # Errors
 ///
-/// Returns [`PosHelperError::Invalid`] on an unparseable wire currency.
+/// Returns [`PosHelperError::Invalid`] on an unparseable wire currency
+/// or a unit price above the money ceiling.
 pub fn shortfall_line_unit_price(
     unit_price_minor: i64,
     unit_price_currency: Option<&str>,
