@@ -1471,12 +1471,14 @@ fn ledger_journal_sqlite_materializes_balanced_and_replay_is_a_noop() {
     assert_eq!(ledger_count(&conn, "ledger_lines"), 5);
 }
 
+type JournalMutationCase = (fn(&mut LedgerJournalPayload), &'static str, &'static str);
+
 #[test]
 fn ledger_journal_sqlite_refuses_invalid_journals_without_writing() {
     let conn = ledger_conn();
     seed_ledger_accounts(&conn);
 
-    let cases: Vec<(fn(&mut LedgerJournalPayload), &str, &str)> = vec![
+    let cases: Vec<JournalMutationCase> = vec![
         (
             |j| j.id = "  ".into(),
             "blank id",
