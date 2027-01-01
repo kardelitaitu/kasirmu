@@ -926,7 +926,11 @@ fn validate_ledger_journal(journal: &LedgerJournalPayload) -> Result<String, Str
     }
     let mut debit = 0_i64;
     let mut credit = 0_i64;
+    let mut line_ids = std::collections::HashSet::with_capacity(journal.lines.len());
     for line in &journal.lines {
+        if !line_ids.insert(line.id.as_str()) {
+            return Err("duplicate ledger line id".into());
+        }
         if line.id.trim().is_empty()
             || line.account_id.trim().is_empty()
             || line.amount_minor <= 0
