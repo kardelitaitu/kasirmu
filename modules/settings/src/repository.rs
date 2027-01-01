@@ -147,8 +147,8 @@ impl<'a> SettingsRepository<'a> {
     /// (`Settings::settings_capacity_refusal`): a table at its key,
     /// namespace, or total-bytes cap refuses growth here, while
     /// overwriting an existing row still lands. Manager-owned keys
-    /// (`local_api.*`, `lan_server.*`, the audit-sweep marker) refuse
-    /// on write too, asking platform-core's
+    /// (`local_api.*`, `lan_server.*`, `lan_client.*`, the
+    /// audit-sweep marker) refuse on write too, asking platform-core's
     /// `manager_owned_key_refusal` exactly as the generic doors on
     /// both shells do. Device-bound identity keys
     /// (`sync_terminal_id`, `machine_id`, `hardware_fingerprint`)

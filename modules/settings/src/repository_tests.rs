@@ -1245,3 +1245,72 @@ fn set_refuses_peer_named_hazard_keys_but_typed_credit_still_writes() {
     );
     repo.set("credit.reminder_interval", "24").unwrap();
 }
+
+#[test]
+fn lan_client_pairing_keys_refuse_on_the_mirror() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+
+    // The tablet LAN pairing family is owned by the pairing controls,
+    // exactly as `lan_server.*` is manager-owned on the desktop:
+    // `server_addr` is where the tablet dials and presents its Noise
+    // identity, and `noise_static` is the sealed static secret itself.
+    // Upstream now names both halves (the credential deny list holds
+    // the identity slot; the manager-owned rule holds the family), so
+    // this mirror carries no arm of its own — this pin guards the twin:
+    // the mirror (no permission check) must keep asking those
+    // predicates and refuse here, not just on the generic doors.
+    for key in [
+        "lan_client.server_addr",
+        "lan_client.noise_static",
+        "lan_client.future_pairing_knob",
+        // The shared fold: a case variant names the same family.
+        "LAN_Client.Server_Addr",
+        "Lan_Client.Noise_Static",
+    ] {
+        let err = repo
+            .set(key, "planted.example:9999")
+            .expect_err("lan_client pairing key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+    }
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no lan_client row may land through the mirror");
+
+    // The sealed identity must not read back through this door either,
+    // even when another door seeded the row.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params!["lan_client.noise_static", "sealed-blob", "2027-01-01"],
+    )
+    .unwrap();
+    let err = repo
+        .get("lan_client.noise_static")
+        .expect_err("sealed LAN identity must not read back through the mirror");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "key", .. }),
+        "expected key-field validation refusal, got {err:?}"
+    );
+
+    // The destination itself stays readable, matching the other
+    // hazard families, and a merely similar prefix is not collateral.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params!["lan_client.server_addr", "192.0.2.1:7777", "2027-01-01"],
+    )
+    .unwrap();
+    assert_eq!(
+        repo.get("lan_client.server_addr").unwrap().as_deref(),
+        Some("192.0.2.1:7777")
+    );
+    repo.set("lan_clientx.note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("lan_clientx.note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
