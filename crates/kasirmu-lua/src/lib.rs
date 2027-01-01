@@ -1395,6 +1395,12 @@ impl LuaRuntime {
     }
 
     /// Load all `.lua` files from a directory (non-recursive).
+    /// The extension match is case-insensitive (`.LUA`/`.Lua`
+    /// load too): on the case-insensitive filesystems merchants
+    /// copy plugin folders from, an uppercase extension is the
+    /// same script kind, and skipping it silently behind an
+    /// `Ok(())` would leave its hooks absent while the load
+    /// reports success.
     ///
     /// All-or-nothing w.r.t. top-level definitions: if any file
     /// fails, globals are restored to their pre-`load_dir` state,
@@ -1414,7 +1420,12 @@ impl LuaRuntime {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "lua"))
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lua"))
+            })
             .collect();
         entries.sort_by_key(|e| e.file_name());
 

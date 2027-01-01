@@ -5077,3 +5077,43 @@ fn failed_load_cannot_be_masked_by_shadowing_error() {
         "the partial hook definition must be rolled back"
     );
 }
+
+/// A script file whose extension is uppercase (`.LUA`, as Windows
+/// and macOS tooling commonly produce on case-insensitive
+/// filesystems) must load, not be silently skipped behind an
+/// `Ok(())`: the merchant's validation/discount hook would be
+/// absent while `load_dir` reports success, so checkout proceeds
+/// as if the plugin had never been installed. Mixed case is the
+/// same file kind; a merely similar extension (`.luac`, compiled
+/// bytecode this loader must not execute as source) stays ignored.
+#[test]
+fn load_dir_loads_case_variant_lua_extensions() {
+    let dir =
+        std::env::temp_dir().join(format!("kasirmu-lua-load-dir-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.LUA"),
+        "function validate_order() return { 'from A' } end",
+    )
+    .unwrap();
+    std::fs::write(dir.join("b.Lua"), "marker = 'from b'").unwrap();
+    std::fs::write(dir.join("c.luac"), "error('bytecode must not load')").unwrap();
+
+    let lua = runtime();
+    let result = lua.load_dir(&dir);
+    let validate = lua.validate_order(&[], 0, "USD");
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    result.unwrap();
+    assert_eq!(
+        validate.unwrap(),
+        vec!["from A".to_string()],
+        "the .LUA file's validate_order hook must be live after load_dir"
+    );
+    assert!(
+        matches!(&marker, mlua::Value::String(s) if s.to_str().is_ok_and(|t| t == "from b")),
+        "the .Lua file must load too, got {marker:?}"
+    );
+}
