@@ -22,7 +22,7 @@ The background sync daemon stays in each shell because it depends on that shell'
 | `DaemonHealth`, `DaemonRegistry`, `DaemonState` | Daemon supervision and status. |
 | `event_handlers` | The event-bus wiring. |
 | `rate_sync` | The exchange-rate auto-sync daemon (`init_rate_sync_at`). |
-| `hardware` | Startup hardware registration from the saved terminal profile. |
+| `hardware` | Startup hardware registration: `register_bootstrap` registers the saved profile first, then configured card terminals, merging both into one `BootstrapReport` (terminals still register with no profile); both shells call this one composition so registration order cannot drift. |
 | `console` | Console/diagnostics support. |
 
 ## Invariants

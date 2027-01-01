@@ -78,7 +78,7 @@
    "path": "docs/architecture/module-boot-sequence.md",
    "class": "claims",
    "title": "Module Boot Sequence",
-   "lines": 212,
+   "lines": 216,
    "headings": [
     "Module Boot Sequence",
     "1. The sequence at a glance",
@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares deterministic empty event fails governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
+   "keywords": "both calls contracts declare declares deterministic empty event every governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -21850,7 +21850,7 @@
     "Parsing",
     "Related"
    ],
-   "keywords": "array capabilities default dependencies empty fields inventory json kernel load lokasi must opname permissions platform sales src stock stok string",
+   "keywords": "array capabilities default dependencies empty fields json kernel load lokasi must name permissions platform sales src string",
    "audited": "2026-12-08"
   },
   {

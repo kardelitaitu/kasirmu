@@ -161,9 +161,12 @@ Two compatibility doors are open on purpose, and both log rather than silently
 pass:
 
 - **Undeclared capabilities.** A module whose manifest declares none still
-  boots; its gated subscriptions take outcome 3 above and each logs a
-  deprecation warning naming the module. Populating the vertical manifests is
-  the remaining migration; the mechanism is live and tested now.
+  boots at runtime (legacy path); its gated subscriptions take outcome 3 above
+  and each logs a deprecation warning naming the module. But no production
+  module may use it: every `modules/*/manifest.json` must declare at least one
+  capability, enforced by `every_manifest_declares_at_least_one_capability`
+  (`platform/kernel/tests/module_manifests.rs:197`), so an empty list can no
+  longer silently skip capability enforcement for a shipped module.
 - **Raw connection access (REMOVED).** `NamespacedStore::raw`
   (`crates/kasirmu-core/src/db/namespaced.rs`) used to run the namespace check and
   return the SQL unchanged — an escape hatch that let the Phase 1 code keep
@@ -188,6 +191,7 @@ frozen record of what is tolerated until then is
 | An ungranted subscription is refused; a granted one is accepted; undeclared is allowed | `platform/startup/src/startup_tests.rs` (P3 tests) |
 | The registry fails fast and names the first unsatisfied module | `platform/kernel/src/capability_tests.rs`, `platform/kernel/src/kernel/capability_lifecycle_tests.rs` |
 | Manifest ids match the registered set | `platform/startup/src/startup_tests.rs` (`every_module_manifest_is_registered`) |
+| Every production manifest declares a capability | `platform/kernel/tests/module_manifests.rs` (`every_manifest_declares_at_least_one_capability`) |
 
 ## 9. Firewall completion criteria
 

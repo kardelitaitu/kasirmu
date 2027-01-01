@@ -34,6 +34,10 @@ talk through the event bus instead of calling each other.
   snapshotted under a short-lived read lock.
 - **A panicking handler does not take the process down** (`catch_unwind`), and
   poison is recovered through `into_inner`.
+- **Manifest versions are strict SemVer core:** leading-zero components
+  (`01.0.0`) refuse validation; every production manifest must declare at
+  least one capability (test-enforced), though the runtime still tolerates an
+  empty declaration on the legacy path.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test
