@@ -110,7 +110,13 @@ fn canonical_effective_date(raw: &str) -> Result<String, CurrencyError> {
 /// the shape `usable_stored_currency` requires -- or a stored
 /// `ZZ`->`EUR`, `USDD`->`EUR`, or empty-code row is offered as a
 /// current conversion in a currency that does not exist, which
-/// the write doors refuse to create.
+/// the write doors refuse to create. The denominating currencies
+/// must also exist and be usable themselves: a stored rate into a
+/// currency row `list_currencies` hides (exponent outside 0..=3,
+/// type-corrupt fields) or into no currency row at all converts
+/// at an exponent that mis-scales the amount, and the write doors
+/// refuse to create it for exactly that reason -- the reads must
+/// not offer what the writes refuse.
 fn usable_stored_rate(alias: &str) -> String {
     format!(
         "typeof({alias}rate_millionths) = 'integer' \
@@ -129,7 +135,13 @@ fn usable_stored_rate(alias: &str) -> String {
          AND {alias}effective_date GLOB \
              '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \
          AND substr({alias}effective_date, 6, 2) BETWEEN '01' AND '12' \
-         AND substr({alias}effective_date, 9, 2) BETWEEN '01' AND '31'"
+         AND substr({alias}effective_date, 9, 2) BETWEEN '01' AND '31' \
+         AND EXISTS (SELECT 1 FROM currencies cf \
+                     WHERE cf.code = {alias}from_currency AND {usable_from}) \
+         AND EXISTS (SELECT 1 FROM currencies ct \
+                     WHERE ct.code = {alias}to_currency AND {usable_to})",
+        usable_from = usable_stored_currency("cf."),
+        usable_to = usable_stored_currency("ct.")
     )
 }
 
@@ -148,13 +160,15 @@ fn usable_stored_rate(alias: &str) -> String {
 /// path and the exchange-rate write doors share this predicate so
 /// they cannot disagree on what a usable currency is: a rate must
 /// never be persisted for a currency the list refuses to offer.
-fn usable_stored_currency() -> &'static str {
-    "typeof(code) = 'text' \
-     AND code GLOB '[A-Z][A-Z][A-Z]' \
-     AND typeof(name) = 'text' \
-     AND typeof(symbol) = 'text' \
-     AND typeof(minor_exponent) = 'integer' \
-     AND minor_exponent BETWEEN 0 AND 3"
+fn usable_stored_currency(alias: &str) -> String {
+    format!(
+        "typeof({alias}code) = 'text' \
+         AND {alias}code GLOB '[A-Z][A-Z][A-Z]' \
+         AND typeof({alias}name) = 'text' \
+         AND typeof({alias}symbol) = 'text' \
+         AND typeof({alias}minor_exponent) = 'integer' \
+         AND {alias}minor_exponent BETWEEN 0 AND 3"
+    )
 }
 
 /// Database access repository for currency and exchange-rate data.
@@ -177,7 +191,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT code, name, minor_exponent, symbol FROM currencies
              WHERE {usable}
              ORDER BY code",
-            usable = usable_stored_currency()
+            usable = usable_stored_currency("")
         ))?;
         let rows = stmt.query_map([], |row| {
             Ok(CurrencyDto {
@@ -423,7 +437,7 @@ impl<'a> CurrencyRepository<'a> {
         let n: i64 = self.conn.query_row(
             &format!(
                 "SELECT COUNT(*) FROM currencies WHERE code = ?1 AND {usable}",
-                usable = usable_stored_currency()
+                usable = usable_stored_currency("")
             ),
             rusqlite::params![code],
             |row| row.get(0),

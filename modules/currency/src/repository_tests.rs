@@ -2404,3 +2404,90 @@ fn legacy_malformed_code_stored_rates_are_never_returned_as_usable() {
         .expect("valid rate must still be selected");
     assert_eq!(got.rate_millionths, 920_000);
 }
+
+#[test]
+fn legacy_rates_denominated_in_unusable_or_absent_currencies_are_never_returned() {
+    // Invariant: the read paths, the currency list, and the write
+    // doors must agree on what a usable currency is. The write
+    // doors refuse a rate denominated in a stored currency row
+    // list_currencies hides (exponent outside 0..=3, type-corrupt
+    // fields) or in no currency row at all, because that exponent
+    // scales every converted amount. But usable_stored_rate only
+    // checked the code SHAPE, so a legacy/foreign rate row already
+    // denominated in such a currency was still offered by every
+    // read path as a current conversion -- in a currency whose
+    // exponent would mis-scale the money, or that does not exist.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "GBP", "826", "Pound", 2, "\u{a3}");
+    conn.execute_batch(
+        "INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZB', '902', 'Oversized exponent', 9, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZE', '907', x'6c6567616379', 2, 'Z');",
+    )
+    .unwrap();
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-01-01")
+        .unwrap();
+    repo.create_exchange_rate("EUR", "GBP", 850_000, "ecb", "2026-01-01")
+        .unwrap();
+    // Legacy rows seeded directly, bypassing create validation
+    // (FK enforcement is per-connection and off by default).
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-to-oversized-exp', 'USD', 'ZZB', 500000, 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-from-oversized-exp', 'ZZB', 'EUR', 500000, 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-to-blob-name', 'USD', 'ZZE', 500000, 'legacy', '2026-02-01');
+         INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('legacy-to-absent', 'USD', 'QQQ', 500000, 'legacy', '2026-02-01');",
+    )
+    .unwrap();
+
+    for (from, to) in [
+        ("USD", "ZZB"),
+        ("ZZB", "EUR"),
+        ("USD", "ZZE"),
+        ("USD", "QQQ"),
+    ] {
+        assert!(
+            repo.get_latest_exchange_rate(from, to, "2026-12-15")
+                .unwrap()
+                .is_none(),
+            "rate denominated in an unusable/absent currency {from}->{to} must read as absent"
+        );
+        assert!(
+            repo.list_exchange_rates_for_pair(from, to)
+                .unwrap()
+                .is_empty(),
+            "pair listing must treat {from}->{to} as absent"
+        );
+    }
+
+    for rows in [
+        repo.list_exchange_rates().unwrap(),
+        repo.list_latest_exchange_rates().unwrap(),
+    ] {
+        assert_eq!(
+            rows.len(),
+            2,
+            "only rates denominated in usable currencies may be listed: {rows:?}"
+        );
+        assert!(
+            rows.iter().all(|r| {
+                !["ZZB", "ZZE", "QQQ"].contains(&r.from_currency.as_str())
+                    && !["ZZB", "ZZE", "QQQ"].contains(&r.to_currency.as_str())
+            }),
+            "list paths must never return an unusable-denominated rate: {rows:?}"
+        );
+    }
+    let got = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-12-15")
+        .unwrap()
+        .expect("valid rate must still be selected");
+    assert_eq!(got.rate_millionths, 920_000);
+}
