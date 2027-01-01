@@ -27,11 +27,22 @@ pub fn runtime_kds_target_instances(plan: &Value, source_instance_id: &str) -> V
     let mut targets = Vec::new();
     if let Some(routes) = plan.get("routes").and_then(Value::as_array) {
         for route in routes {
+            // The generic operation pairing also feeds a warehouse
+            // from a store POS; the compiler annotates that arm
+            // target_node_kind="warehouse" and the sales consumer
+            // claims it as a stock target. Only a workspace target
+            // is a KDS feed. A legacy route without the annotation
+            // keeps selecting as it did before the annotation.
+            let target_is_kds_workspace = match route.get("target_node_kind") {
+                None => true,
+                Some(kind) => kind.as_str() == Some("workspace"),
+            };
             let is_operation_route = route.get("source_instance_id").and_then(Value::as_str)
                 == Some(source_instance_id)
                 && route.get("from_port_id").and_then(Value::as_str) == Some("operation-out")
                 && route.get("to_port_id").and_then(Value::as_str) == Some("operation-in")
-                && route.get("relationship_type").and_then(Value::as_str) == Some("generic");
+                && route.get("relationship_type").and_then(Value::as_str) == Some("generic")
+                && target_is_kds_workspace;
             if !is_operation_route {
                 continue;
             }
