@@ -26,7 +26,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 regex = { workspace = true }
-rusqlite = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks"] } # progress handler: statement VM budget (db::MAX_STATEMENT_VM_OPS)
 zip = { workspace = true }
 
 [dev-dependencies]
