@@ -1603,3 +1603,58 @@ async fn a_rotation_whose_certificate_restore_is_refused_reports_both_failures()
         "{last}"
     );
 }
+
+/// A LAN mutation that waits on the lifecycle op lock must be
+/// branch-gated against the store served when it ACTS, not the
+/// store served when it was called: a store switch landing while
+/// the door waits (the switch holds the same op lock) must not let
+/// a branch-scoped editor mutate the LAN config now serving a
+/// branch outside their assignment.
+#[tokio::test]
+async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Wake};
+
+    struct NoopWaker;
+    impl Wake for NoopWaker {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // branch-token is scoped to store-1, which is served initially.
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(update_config_door(
+        &state,
+        "branch-token",
+        false,
+        None,
+        3199,
+        None,
+        None,
+    ));
+    let waker = std::task::Waker::from(Arc::new(NoopWaker));
+    assert!(
+        matches!(
+            door.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        ),
+        "door did not wait on the op lock"
+    );
+    // The store switch lands while the door waits: store-b is now
+    // the served store, outside branch-token's assignment.
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "store-b").unwrap();
+    }
+    drop(op);
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "mutation gated against the pre-switch store landed on store-b: {result:?}"
+    );
+    // Nothing persisted: the refused save's port never landed.
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert_eq!(status.store_id, "store-b");
+    assert_eq!(status.port, 3100, "refused save persisted its port");
+}

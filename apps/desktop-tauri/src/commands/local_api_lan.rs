@@ -354,9 +354,13 @@ async fn update_config_door(
     discovery: Option<bool>,
     access_override: Option<LanTierAccess>,
 ) -> Result<LanStatusDto, AppError> {
+    // Gate INSIDE the op lock: the branch check judges the served
+    // store, and a store switch (same lock) landing while this door
+    // waits must not leave it authorised against the previous store
+    // while it mutates the config now serving another branch.
+    let _op = state.local_api_op.lock().await;
     gate(state, token, permissions::SETTINGS_EDIT).await?;
     let image_dir = image_dir_for(state)?;
-    let _op = state.local_api_op.lock().await;
 
     let (previous, loopback_port, access) = {
         let db = state.db.lock().await;
@@ -486,9 +490,11 @@ async fn update_config_door(
 /// rotates only. Tier never gates rotation — it is the identity
 /// remedy, not an enable.
 async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatusDto, AppError> {
+    // Gate inside the op lock, as in update_config_door: the branch
+    // check must judge the store served when the door acts.
+    let _op = state.local_api_op.lock().await;
     gate(state, token, permissions::SETTINGS_EDIT).await?;
     let image_dir = image_dir_for(state)?;
-    let _op = state.local_api_op.lock().await;
 
     let (settings, loopback_port) = {
         let db = state.db.lock().await;
@@ -597,8 +603,10 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
 /// identity + no bind refuses naming the remedy; a corrupt
 /// identity refuses naming rotation, never silently regenerates.
 async fn export_cert_door(state: &AppState, token: &str) -> Result<LanCertDto, AppError> {
-    gate(state, token, permissions::SETTINGS_EDIT).await?;
+    // Gate inside the op lock, as in update_config_door: the branch
+    // check must judge the store served when the door acts.
     let _op = state.local_api_op.lock().await;
+    gate(state, token, permissions::SETTINGS_EDIT).await?;
     let (settings, loopback_port) = {
         let db = state.db.lock().await;
         (
