@@ -14,7 +14,7 @@ use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedS
 use kasirmu_core::settings::keys::{
     CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
     RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
-    TAX_ROUNDING_MODE, device_base, is_secret_setting_key,
+    TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key, is_secret_setting_key,
 };
 
 use rusqlite::Connection;
@@ -154,7 +154,13 @@ impl<'a> SettingsRepository<'a> {
     /// (`sync_terminal_id`, `machine_id`, `hardware_fingerprint`)
     /// refuse on write too, asking platform-core's `device_base`:
     /// with no permission check here, this door must not
-    /// re-identity the install. The synthetic
+    /// re-identity the install. Peer-named hazard keys
+    /// (`sync_server_url`, `pg_sync.*`, report/cloud-export
+    /// destinations, revocation/attestation families) refuse as
+    /// well, asking `is_peer_named_hazard_key` — the caller is
+    /// untrusted-equivalent until a permission check is wired;
+    /// the typed credit keys stay writable under the typed gate.
+    /// The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
@@ -223,6 +229,28 @@ impl<'a> SettingsRepository<'a> {
                 "key",
                 format!(
                     "{key} is the device identity setting {canonical} — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Peer-named hazard keys refuse on write too, asking
+        // platform-core's `is_peer_named_hazard_key` rather than
+        // restating its lists: `sync_server_url` is where the sync
+        // bearer credential is sent, `pg_sync.*` repoints the
+        // transport, `report_schedule`/`cloud_export_config`
+        // redirect report email and cloud export, and the
+        // `device.`/`crl.`/`machine.`/`hardware.` families carry
+        // revocation and attestation state. With no permission
+        // check and no ingest policy, this mirror's caller is
+        // untrusted-equivalent, so it gets the RemoteSync answer.
+        // The typed keys are exempt: the `credit.` hazard prefix
+        // exists for the peer lane, and the canonical typed-value
+        // gate below already governs `credit.max_limit` and
+        // `credit.reminder_interval` on this door.
+        if is_peer_named_hazard_key(key) && !TYPED_KEYS.contains(&key) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} names a sync/report destination or security state — the settings mirror refuses to plant it"
                 ),
             ));
         }

@@ -1184,3 +1184,64 @@ fn set_refuses_device_identity_keys_but_get_still_reads_them() {
         "device identity rows still read back, as on the canonical surface"
     );
 }
+
+/// Peer-named hazard keys (`is_peer_named_hazard_key` in
+/// platform-core) are the names no untrusted lane may plant:
+/// `sync_server_url` is where the sync bearer credential is sent,
+/// `pg_sync.*` repoints the transport, `report_schedule` /
+/// `cloud_export_config` redirect report email and cloud export,
+/// and the `device.` / `crl.` / `machine.` / `hardware.` families
+/// carry revocation and attestation state. This mirror has no
+/// permission check and no ingest policy, so its caller is
+/// untrusted-equivalent: admitting these names is the same
+/// plant-a-destination hole the RemoteSync arm refuses. The typed
+/// credit keys stay writable — the canonical typed-value gate
+/// governs them, and the `credit.` hazard prefix exists for the
+/// peer lane, not to disable the local ceiling door.
+#[test]
+fn set_refuses_peer_named_hazard_keys_but_typed_credit_still_writes() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+
+    for key in [
+        "sync_server_url",
+        "sync_enabled",
+        "pg_sync.host",
+        "pg_sync.enabled",
+        "report_schedule",
+        "cloud_export_config",
+        "report_delivery:weekly",
+        "device.revoked",
+        "crl.version",
+        "machine.attestation",
+        "hardware.fingerprint",
+        "media.destination",
+        "printer.destination",
+        "credit.untyped_knob",
+        // The shared fold: a case variant names the same hazard.
+        "Sync_Server_URL",
+        "PG_SYNC.HOST",
+    ] {
+        let err = repo
+            .set(key, "https://planted.example")
+            .expect_err("peer-named hazard key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+    }
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no hazard row may land through the mirror");
+
+    // The typed credit door this mirror explicitly supports is
+    // not collateral damage of the `credit.` hazard prefix.
+    repo.set("credit.max_limit", "7500").unwrap();
+    assert_eq!(
+        repo.get("credit.max_limit").unwrap().as_deref(),
+        Some("7500")
+    );
+    repo.set("credit.reminder_interval", "24").unwrap();
+}
