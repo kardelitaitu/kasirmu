@@ -315,23 +315,15 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
             )
         }; // Connection is !Send; guard dropped before any await.
 
-        let mut report = match profile {
-            Some(profile) => {
-                platform_startup::hardware::register_hardware(&registry, &profile).await
-            }
-            None => {
-                tracing::info!(
-                    terminal_id = terminal_id.as_deref().unwrap_or("<refused>"),
-                    "no hardware profile saved yet; nothing to register"
-                );
-                kasirmu_hal::BootstrapReport::default()
-            }
-        };
-        let terminals =
-            platform_startup::hardware::register_card_terminals(&registry, &terminals).await;
-        report.registered.extend(terminals.registered);
-        report.skipped.extend(terminals.skipped);
-        report.rejected.extend(terminals.rejected);
+        if profile.is_none() {
+            tracing::info!(
+                terminal_id = terminal_id.as_deref().unwrap_or("<refused>"),
+                "no hardware profile saved yet; nothing to register"
+            );
+        }
+        let report =
+            platform_startup::hardware::register_bootstrap(&registry, profile.as_ref(), &terminals)
+                .await;
 
         tracing::info!(%report, "hardware registry bootstrap complete");
         for (id, reason) in &report.rejected {

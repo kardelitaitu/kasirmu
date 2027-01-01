@@ -388,6 +388,26 @@ pub async fn register_card_terminals(
     report
 }
 
+/// Register the saved hardware profile and configured card terminals together.
+///
+/// Startup shells share one registry and one bootstrap report. Keeping the composition here
+/// makes profile and terminal registration order consistent across desktop and mobile.
+pub async fn register_bootstrap(
+    registry: &DriverRegistry,
+    profile: Option<&TerminalProfile>,
+    terminals: &[EdcTerminalConfig],
+) -> BootstrapReport {
+    let mut report = match profile {
+        Some(profile) => register_hardware(registry, profile).await,
+        None => BootstrapReport::default(),
+    };
+    merge(
+        &mut report,
+        register_card_terminals(registry, terminals).await,
+    );
+    report
+}
+
 /// Fold one device's report into the running total.
 fn merge(into: &mut BootstrapReport, from: BootstrapReport) {
     into.registered.extend(from.registered);
