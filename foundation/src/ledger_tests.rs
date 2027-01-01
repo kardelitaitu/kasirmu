@@ -21,6 +21,33 @@ fn line(account_id: &str, direction: EntryDirection, amount_minor: i64) -> Journ
 }
 
 #[test]
+fn stored_keys_round_trip_and_refuse_unknown_values() {
+    for account_type in [
+        AccountType::Asset,
+        AccountType::Liability,
+        AccountType::Equity,
+        AccountType::Revenue,
+        AccountType::CostOfGoodsSold,
+        AccountType::Expense,
+    ] {
+        assert_eq!(
+            AccountType::from_stored(account_type.as_str()),
+            Some(account_type)
+        );
+    }
+    assert_eq!(AccountType::from_stored("ASSET"), None);
+    assert_eq!(AccountType::from_stored(""), None);
+    for direction in [EntryDirection::Debit, EntryDirection::Credit] {
+        assert_eq!(
+            EntryDirection::from_stored(direction.as_str()),
+            Some(direction)
+        );
+    }
+    assert_eq!(EntryDirection::from_stored("Debit"), None);
+    assert_eq!(EntryDirection::from_stored(""), None);
+}
+
+#[test]
 fn account_validation_rejects_self_parent_and_blank_code() {
     let mut account = Account {
         id: "cash".into(),

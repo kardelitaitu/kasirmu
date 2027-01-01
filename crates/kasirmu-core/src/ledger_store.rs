@@ -356,11 +356,8 @@ pub fn load_journal(
     )?;
     let rows = statement.query_map([journal_id], |row| {
         let direction: String = row.get(1)?;
-        let direction = match direction.as_str() {
-            "debit" => EntryDirection::Debit,
-            "credit" => EntryDirection::Credit,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
+        let direction =
+            EntryDirection::from_stored(&direction).ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(JournalLine {
             account_id: row.get(0)?,
             direction,
@@ -436,15 +433,8 @@ pub fn list_accounts(
     )?;
     let rows = statement.query_map(params![tenant_id, currency.trim()], |row| {
         let account_type: String = row.get(4)?;
-        let account_type = match account_type.as_str() {
-            "asset" => crate::ledger::AccountType::Asset,
-            "liability" => crate::ledger::AccountType::Liability,
-            "equity" => crate::ledger::AccountType::Equity,
-            "revenue" => crate::ledger::AccountType::Revenue,
-            "cost_of_goods_sold" => crate::ledger::AccountType::CostOfGoodsSold,
-            "expense" => crate::ledger::AccountType::Expense,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
+        let account_type = crate::ledger::AccountType::from_stored(&account_type)
+            .ok_or(rusqlite::Error::InvalidQuery)?;
         let active: i64 = row.get(7)?;
         Ok(Account {
             id: row.get(0)?,
@@ -688,16 +678,18 @@ fn refund_cost_of_goods_in_tx(
     Ok(cost_minor)
 }
 
-/// Resolve the optional cost pair for a sale.
+/// Resolve the optional cost pair for a sale or refund.
 ///
 /// A store that has configured neither cogs nor inventory posts no cost lines,
 /// exactly as before. A half-configured pair is refused rather than posting
-/// inventory movement against an unstated expense account.
-fn sale_journal_cost_in_tx(
+/// inventory movement against an unstated expense account. The cost sum runs
+/// only once both mappings resolve, so an unconfigured store never pays for
+/// (or fails on) a query whose result it would discard.
+fn journal_cost_in_tx(
     tx: &rusqlite::Transaction<'_>,
-    sale_id: &str,
     tenant_id: &str,
     currency: &str,
+    cost_minor: impl FnOnce() -> Result<i64, LedgerStoreError>,
 ) -> Result<Option<JournalCost>, LedgerStoreError> {
     let cogs_account_id = optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Cogs)?;
     let inventory_account_id =
@@ -707,35 +699,7 @@ fn sale_journal_cost_in_tx(
         (None, Some(_)) => Err(missing_pair_mapping(tenant_id, currency, "cogs")),
         (Some(_), None) => Err(missing_pair_mapping(tenant_id, currency, "inventory")),
         (Some(cogs_account_id), Some(inventory_account_id)) => {
-            let cost_minor = sale_cost_of_goods_in_tx(tx, sale_id)?;
-            if cost_minor <= 0 {
-                return Ok(None);
-            }
-            Ok(Some(JournalCost {
-                cost_minor,
-                cogs_account_id,
-                inventory_account_id,
-            }))
-        }
-    }
-}
-
-/// Resolve the optional cost pair for a refund.
-fn refund_journal_cost_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    refund_id: &str,
-    tenant_id: &str,
-    currency: &str,
-) -> Result<Option<JournalCost>, LedgerStoreError> {
-    let cogs_account_id = optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Cogs)?;
-    let inventory_account_id =
-        optional_mapping(tx, tenant_id, currency, &LedgerMappingKey::Inventory)?;
-    match (cogs_account_id, inventory_account_id) {
-        (None, None) => Ok(None),
-        (None, Some(_)) => Err(missing_pair_mapping(tenant_id, currency, "cogs")),
-        (Some(_), None) => Err(missing_pair_mapping(tenant_id, currency, "inventory")),
-        (Some(cogs_account_id), Some(inventory_account_id)) => {
-            let cost_minor = refund_cost_of_goods_in_tx(tx, refund_id)?;
+            let cost_minor = cost_minor()?;
             if cost_minor <= 0 {
                 return Ok(None);
             }
@@ -811,7 +775,9 @@ pub fn post_sale_journal_from_mappings_in_tx(
         )?;
         tender_accounts.insert(method.trim().to_ascii_lowercase(), account_id);
     }
-    let cost = sale_journal_cost_in_tx(tx, sale_id, &tenant_id, &currency)?;
+    let cost = journal_cost_in_tx(tx, &tenant_id, &currency, || {
+        sale_cost_of_goods_in_tx(tx, sale_id)
+    })?;
     let tax = sale_journal_tax_in_tx(tx, sale_id, &tenant_id, &currency)?;
     post_sale_journal_from_payments_with_adjustments_in_tx(
         tx,
@@ -857,7 +823,9 @@ pub fn post_refund_journal_from_mappings_in_tx(
         )?;
         tender_accounts.insert(tender.method.trim().to_ascii_lowercase(), account_id);
     }
-    let cost = refund_journal_cost_in_tx(tx, refund_id, tenant_id, currency)?;
+    let cost = journal_cost_in_tx(tx, tenant_id, currency, || {
+        refund_cost_of_goods_in_tx(tx, refund_id)
+    })?;
     let journal = refund_journal_with_cost(
         tenant_id,
         refund_id,
@@ -975,35 +943,51 @@ pub fn post_receivable_payment_journal_if_configured_in_tx(
     tx: &rusqlite::Transaction<'_>,
     payment_id: &str,
 ) -> Result<Option<PostStatus>, LedgerStoreError> {
-    let Some(row) = read_settlement_row(tx, "receivable_payments", "receivable_id", payment_id)?
-    else {
+    post_settlement_journal_if_configured_in_tx(
+        tx,
+        payment_id,
+        "receivable_payments",
+        "receivable_id",
+        &LedgerMappingKey::ReceivableAccount,
+        |row, tender_account_id, receivable_account_id| {
+            receivable_payment_journal(
+                &row.tenant_id,
+                payment_id,
+                &row.parent_id,
+                &row.currency,
+                row.amount_minor,
+                tender_account_id,
+                receivable_account_id,
+            )
+        },
+    )
+}
+
+/// Shared settlement posting: read the payment row, treat a missing or
+/// mismatched control mapping as "not configured" (`Ok(None)`), then resolve
+/// the tender mapping fail-closed and post the journal `build` composes from
+/// the row, tender account, and control account.
+fn post_settlement_journal_if_configured_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    payment_id: &str,
+    table: &str,
+    parent_column: &str,
+    control_key: &LedgerMappingKey,
+    build: impl FnOnce(&SettlementRow, &str, &str) -> Result<Journal, LedgerError>,
+) -> Result<Option<PostStatus>, LedgerStoreError> {
+    let Some(row) = read_settlement_row(tx, table, parent_column, payment_id)? else {
         return Ok(None);
     };
     if row.amount_minor <= 0 {
         return Ok(None);
     }
-    let receivable_account_id = match resolve_ledger_account_mapping(
-        tx,
-        &row.tenant_id,
-        &row.currency,
-        &LedgerMappingKey::ReceivableAccount,
-    ) {
-        Ok(account_id) => account_id,
-        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
-            return Ok(None);
-        }
-        Err(error) => return Err(LedgerStoreError::Mapping(error)),
+    let Some(control_account_id) =
+        optional_mapping(tx, &row.tenant_id, &row.currency, control_key)?
+    else {
+        return Ok(None);
     };
     let tender_account_id = settlement_tender_account(tx, &row)?;
-    let journal = receivable_payment_journal(
-        &row.tenant_id,
-        payment_id,
-        &row.parent_id,
-        &row.currency,
-        row.amount_minor,
-        &tender_account_id,
-        &receivable_account_id,
-    )?;
+    let journal = build(&row, &tender_account_id, &control_account_id)?;
     post_journal_in_tx(tx, &journal).map(Some)
 }
 
@@ -1020,35 +1004,24 @@ pub fn post_payable_payment_journal_if_configured_in_tx(
     tx: &rusqlite::Transaction<'_>,
     payment_id: &str,
 ) -> Result<Option<PostStatus>, LedgerStoreError> {
-    let Some(row) = read_settlement_row(tx, "payable_payments", "payable_id", payment_id)? else {
-        return Ok(None);
-    };
-    if row.amount_minor <= 0 {
-        return Ok(None);
-    }
-    let payable_account_id = match resolve_ledger_account_mapping(
+    post_settlement_journal_if_configured_in_tx(
         tx,
-        &row.tenant_id,
-        &row.currency,
-        &LedgerMappingKey::PayableAccount,
-    ) {
-        Ok(account_id) => account_id,
-        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
-            return Ok(None);
-        }
-        Err(error) => return Err(LedgerStoreError::Mapping(error)),
-    };
-    let tender_account_id = settlement_tender_account(tx, &row)?;
-    let journal = payable_payment_journal(
-        &row.tenant_id,
         payment_id,
-        &row.parent_id,
-        &row.currency,
-        row.amount_minor,
-        &payable_account_id,
-        &tender_account_id,
-    )?;
-    post_journal_in_tx(tx, &journal).map(Some)
+        "payable_payments",
+        "payable_id",
+        &LedgerMappingKey::PayableAccount,
+        |row, tender_account_id, payable_account_id| {
+            payable_payment_journal(
+                &row.tenant_id,
+                payment_id,
+                &row.parent_id,
+                &row.currency,
+                row.amount_minor,
+                payable_account_id,
+                tender_account_id,
+            )
+        },
+    )
 }
 
 /// Post the two-line journal for one cash payout when the store is configured.
@@ -1106,18 +1079,9 @@ pub fn post_payout_journal_if_configured_in_tx(
     if currency.is_empty() {
         return Ok(None);
     }
-    let resolve = |key: &LedgerMappingKey| -> Result<Option<String>, LedgerStoreError> {
-        match resolve_ledger_account_mapping(tx, &tenant_id, &currency, key) {
-            Ok(account_id) => Ok(Some(account_id)),
-            Err(
-                LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. },
-            ) => Ok(None),
-            Err(error) => Err(LedgerStoreError::Mapping(error)),
-        }
-    };
     let (Some(expense_account_id), Some(cash_account_id)) = (
-        resolve(&LedgerMappingKey::PayoutExpense)?,
-        resolve(&LedgerMappingKey::PayoutCash)?,
+        optional_mapping(tx, &tenant_id, &currency, &LedgerMappingKey::PayoutExpense)?,
+        optional_mapping(tx, &tenant_id, &currency, &LedgerMappingKey::PayoutCash)?,
     ) else {
         return Ok(None);
     };
@@ -1264,12 +1228,8 @@ fn stored_payload_matches(
             .iter()
             .zip(&journal.lines)
             .all(|(stored, expected)| {
-                let expected_direction = match expected.direction {
-                    EntryDirection::Debit => "debit",
-                    EntryDirection::Credit => "credit",
-                };
                 stored.0 == expected.account_id
-                    && stored.1 == expected_direction
+                    && stored.1 == expected.direction.as_str()
                     && stored.2 == expected.amount_minor
                     && stored.3 == expected.currency.trim()
             })
@@ -1328,10 +1288,7 @@ fn insert_journal(
     tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, journal.tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
     for (index, line) in journal.lines.iter().enumerate() {
         let line_id = format!("{}:{index}", journal.id);
-        let direction = match line.direction {
-            crate::ledger::EntryDirection::Debit => "debit",
-            crate::ledger::EntryDirection::Credit => "credit",
-        };
+        let direction = line.direction.as_str();
         tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line_id, journal.id, line.account_id, direction, line.amount_minor, line.currency.trim()])?;
     }
     Ok(())

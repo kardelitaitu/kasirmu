@@ -8,7 +8,8 @@ next: consider sqlite3_set_authorizer as the long-term replacement for the regex
 //!
 //! Every SQL statement executed by a plugin is validated to ensure all
 //! table references use the `plugin_<id_len>_<plugin_id>_` prefix (see
-//! [`PluginDb::new`] for why the length is part of the encoding). This
+//! [`PluginDb::new`](crate::db::PluginDb::new) for why the length is part of the
+//! encoding). This
 //! prevents plugins from accidentally or maliciously modifying core tables (e.g.
 //! `sales`, `users`, `products`).
 //!

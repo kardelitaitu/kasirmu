@@ -1715,7 +1715,7 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
             // (`db/sales_tax.rs:370-377`).
             //
             // The documented shape is `{rate_bps, is_inclusive}` or `nil`
-            // (`lib.rs:152`, `docs/guides/developer/plugin-guide.md:252`,
+            // (`lib.rs:155`, `docs/guides/developer/plugin-guide.md:262`,
             // `crates/kasirmu-lua/README.md:16`), with `nil` as the way to return nothing, so `None`
             // is the contract-conformant answer for a half-formed table -- and the
             // fail-SAFE one: the override is dropped and the line falls back to the
