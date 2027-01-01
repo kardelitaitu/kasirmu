@@ -1465,7 +1465,7 @@ async fn trash_purge_tick_reports_erasure_counts_per_trash_half() {
         )
         .expect("count the expired role");
     assert_eq!(expired_role, 0, "the expired role row is really deleted");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert_eq!(
         trash_purge_tick(&db).await.expect("the re-run succeeds"),
