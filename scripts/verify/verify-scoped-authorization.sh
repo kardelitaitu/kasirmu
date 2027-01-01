@@ -40,8 +40,14 @@ STRICT=0
 SRC="crates/kasirmu-bridge/src"
 
 # A permission helper. The bridge spells authorization several ways: a shared
-# helper, a module-local one, or the scope-aware session gate.
-PERM="require_queue_status_read|require_session_permission|require_permission|require_tax_permission|require_inventory_permission|require_report_scope|resolve_report_scope|require_audit_permission|require_customer_permission|require_loyalty_permission|require_avatar_write|require_category_permission|require_inventory_count_permission|session_config"
+# helper, a module-local one, or the scope-aware session gate. The longer
+# require_permission_* spellings are listed in their own right: they used to
+# pass only because they CONTAIN "require_permission" as a substring, which
+# also graded require_permissionless_mode() as a gate. The classifier now
+# matches a helper only as a CALL in comment-stripped code (see classify()),
+# so a mention -- in prose, in a longer identifier, or as an uncalled fn
+# pointer -- authorizes nothing.
+PERM="require_queue_status_read|require_session_permission|require_permission_live|require_permission_for_session_resource|require_permission|require_tax_permission|require_inventory_permission|require_report_scope|resolve_report_scope|require_audit_permission|require_customer_permission|require_loyalty_permission|require_avatar_write|require_category_permission|require_inventory_count_permission|session_config"
 
 # Reaching the store or the hardware layer is what makes authorization
 # necessary at all. A fn touching neither is out of scope for this check.
@@ -77,7 +83,13 @@ read -r -d '' AWK_PROG <<'AWK' || true
   # string ... at source line 1", the program never loads) while GNU awk on CI accepts
   # it. Measured 2026-12-08: every self-test case returned empty and the gate aborted
   # with CLASSIFIER WENT DEAF on the dev host while CI stayed green.
-  BEGIN { n = split(LISTED, tmp, "|"); for (i = 1; i <= n; i++) if (tmp[i] != "") listed[tmp[i]] = 1 }
+  BEGIN {
+    n = split(LISTED, tmp, "|"); for (i = 1; i <= n; i++) if (tmp[i] != "") listed[tmp[i]] = 1
+    # A helper counts only when CALLED: identifier boundary before the name
+    # (so a longer identifier containing it does not match) and an opening
+    # paren after it (so naming it without invoking it does not either).
+    perm_re = "(^|[^A-Za-z0-9_])(" PERM ")[[:space:]]*\\("
+  }
 
   # A new top-level fn closes the previous one. The `_scoped` test comes FIRST:
   # the signature line of the fn being tracked also matches the generic
@@ -88,15 +100,26 @@ read -r -d '' AWK_PROG <<'AWK' || true
     nm = $0
     sub(/^[[:space:]]*pub (async )?fn /, "", nm)
     sub(/[(<].*/, "", nm)
-    fn = nm; body = ""; line = FNR; file = FILENAME
+    fn = nm; body = ""; code = ""; line = FNR; file = FILENAME
     next
   }
   /^[[:space:]]*pub (async )?fn / || /^[[:space:]]*fn / || /^#\[cfg\(test\)\]/ {
     if (fn != "") { classify() }
-    fn = ""; body = ""
+    fn = ""; body = ""; code = ""
     next
   }
-  { if (fn != "") body = body $0 "\n" }
+  # body keeps the raw text (the ungated-ok marker IS a comment); code is
+  # the same lines with // comments stripped, and only code is graded for
+  # store reach and permission calls. A helper named in prose is not a
+  # call, and a store named in prose is not reached -- grading raw text
+  # got both directions wrong.
+  {
+    if (fn != "") {
+      body = body $0 "\n"
+      stripped = $0; sub(/\/\/.*/, "", stripped)
+      code = code stripped "\n"
+    }
+  }
 
   # NOTE: there is deliberately NO END block here. The summary END at the bottom of
   # this program already calls classify() for the final fn. An earlier version had
@@ -106,9 +129,11 @@ read -r -d '' AWK_PROG <<'AWK' || true
   function classify() {
     scanned++
     # Only fns that touch the store or the HAL need authorization.
-    if (body !~ STORE) { return }
-    if (body ~ PERM) { return }
-    if (body ~ /ungated-ok:/) { explained++; return }
+    if (code !~ STORE) { return }
+    if (code ~ perm_re) { return }
+    # The escape hatch is a comment a reviewer reads; the same text inside
+    # a string literal is not a stated reason.
+    if (body ~ /\/\/\/?[[:space:]]*ungated-ok:/) { explained++; return }
     if (fn in listed) { explained++; return }
     unreasoned++
     printf "  %s:%d  %s\n", file, line, fn
@@ -255,6 +280,59 @@ self_test() {
     printf '  FAIL the empty subject must exit non-zero, it exited 0\n'
     fails=$((fails + 1))
   fi
+
+  # 8. A permission helper MENTIONED in a comment is not a call: the prose
+  #    below names the exact helper the body never invokes.
+  run_case "comment-only permission mention is UNREASONED" 1 \
+    'pub async fn mentioned_scoped(session: &Session) -> Result<()> {
+       // TODO: require_permission(&session, Sales, Write) goes here
+       let store = resolve_store(&session);
+       Ok(())
+     }'
+
+  # 9. A longer identifier that merely CONTAINS a helper name is not the
+  #    helper: substring matching graded this as gated.
+  run_case "require_permissionless is not require_permission" 1 \
+    'pub async fn prefix_scoped(session: &Session) -> Result<()> {
+       require_permissionless_mode(&session)?;
+       let store = resolve_store(&session);
+       Ok(())
+     }'
+
+  # 10. Naming the helper without calling it (a fn pointer nobody invokes)
+  #     authorizes nothing.
+  run_case "uncalled permission helper is UNREASONED" 1 \
+    'pub async fn pointer_scoped(session: &Session) -> Result<()> {
+       let _gate = require_permission;
+       let store = resolve_store(&session);
+       Ok(())
+     }'
+
+  # 11. The live-permission helper is a real gate in its own right, not
+  #     merely a string that contains require_permission.
+  run_case "require_permission_live call is fine" 0 \
+    'pub async fn live_scoped(session: &Session) -> Result<()> {
+       require_permission_live(ctx, token, Sales).await?;
+       let store = resolve_store(&session);
+       Ok(())
+     }'
+
+  # 12. The ungated-ok escape hatch is a COMMENT marker a reviewer reads;
+  #     the same text inside a string literal explains nothing.
+  run_case "ungated-ok inside a string is UNREASONED" 1 \
+    'pub async fn stringy_scoped(session: &Session) -> Result<()> {
+       let _marker = "ungated-ok: trust me";
+       let store = resolve_store(&session);
+       Ok(())
+     }'
+
+  # 13. Symmetrically, a store named only in a comment is not reached:
+  #     prose must not manufacture a finding either.
+  run_case "store named only in a comment is out of scope" 0 \
+    'pub async fn prose_scoped(session: &Session) -> Result<()> {
+       // a future version will resolve_store(&session) here
+       Ok(())
+     }'
 
   if [ "$fails" -gt 0 ]; then
     printf 'SELF-TEST FAILED (%d of %d)\n' "$fails" "$total" >&2
