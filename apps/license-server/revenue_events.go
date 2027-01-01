@@ -66,6 +66,14 @@ func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 	if err := requireBoundedRevenueAmount(ev.NativeAmountMinor); err != nil {
 		return false, err
 	}
+	// Only USD/IDR have a defined minor-unit/FX meaning here. An
+	// unknown (or blank) currency used to fall through the switch
+	// below and book a zero-amount row, consuming the event_id
+	// dedup key so a corrected redelivery could never land.
+	ev.NativeCurrency = strings.ToUpper(strings.TrimSpace(ev.NativeCurrency))
+	if ev.NativeCurrency != "USD" && ev.NativeCurrency != "IDR" {
+		return false, fmt.Errorf("revenue currency %q is not USD or IDR", ev.NativeCurrency)
+	}
 
 	// Idempotency: skip if the event is already recorded (webhook retry).
 	existing, err := app.FindFirstRecordByData("revenue_events", "event_id", ev.EventID)
@@ -81,7 +89,7 @@ func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 	// integer string in IDR; Paddle totals are decimal in USD. The native
 	// amount arrives in minor units (LSE-7): USD cents, IDR whole rupiah.
 	var amountUsd, amountIdr float64
-	switch strings.ToUpper(ev.NativeCurrency) {
+	switch ev.NativeCurrency {
 	case "USD":
 		amountUsd = float64(ev.NativeAmountMinor) / 100.0
 		fx, _, _ := getFxRate()
@@ -102,7 +110,7 @@ func saveRevenueEvent(app core.App, ev revenueEvent) (bool, error) {
 	rec.Set("event_id", ev.EventID)
 	rec.Set("provider", ev.Provider)
 	rec.Set("tenant_id", ev.TenantID)
-	rec.Set("currency", strings.ToUpper(ev.NativeCurrency))
+	rec.Set("currency", ev.NativeCurrency)
 	rec.Set("amount_usd", round2(amountUsd))
 	rec.Set("amount_idr", int64(amountIdr))
 	if ev.TierKey != "" {

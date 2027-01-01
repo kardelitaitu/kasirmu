@@ -45,9 +45,10 @@ func TestPaddleWebhook_LogsMaskEmail(t *testing.T) {
 		defer app.Cleanup()
 		email := "secretpaddle001@example.com"
 		data, err := json.Marshal(map[string]any{
-			"id":          "txn_mask_001",
-			"status":      "completed",
-			"custom_data": map[string]string{"email": email},
+			"id":            "txn_mask_001",
+			"status":        "completed",
+			"currency_code": "USD",
+			"custom_data":   map[string]string{"email": email},
 		})
 		if err != nil {
 			t.Fatal(err)

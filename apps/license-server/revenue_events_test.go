@@ -534,7 +534,7 @@ func TestRevenueCapture_OverBoundAmountRefusalIsLogged(t *testing.T) {
 		GrossAmount: "1000000000001", PaymentType: "qris", CustomField2: "rev-over@example.com",
 	})
 	paddleCaptureRevenue(app, paddleEvent{EventID: "evt_rev_over", EventType: "transaction.completed",
-		Data: json.RawMessage(`{"id":"txn_paddle_over","status":"completed","custom_data":{"email":"rev-over@example.com"},"totals":{"grand_total":1000000000001}}`)})
+		Data: json.RawMessage(`{"id":"txn_paddle_over","status":"completed","currency_code":"USD","custom_data":{"email":"rev-over@example.com"},"totals":{"grand_total":1000000000001}}`)})
 
 	if n := countRecords(t, app, "revenue_events"); n != 0 {
 		t.Errorf("revenue_events = %d, want 0 (over-ceiling amounts must not book)", n)
