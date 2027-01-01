@@ -244,6 +244,25 @@ export default function TerminalManagementScreen() {
   // must not clear the spinner while the current load is still reading.
   const loadSeq = useRef(0);
 
+  // Identity of the session currently on screen, for the write handlers
+  // below -- same shape as the shifts screen's session-identity ref. The
+  // READ is sequence-guarded above, but a write started under session A
+  // that resolves after a hot-swap to session B used to apply A's outcome
+  // to B's screen: a late save/delete called the load captured under A,
+  // re-reading with A's token and installing A's terminals, whose
+  // Edit/Delete/Bind actions would then run under B's token against ids B
+  // does not own; a late override/bind/reset outcome overwrote the lists
+  // B's own reads had just landed; a late refusal toasted/bannered B with
+  // A's error. The write itself already happened server-side under A; only
+  // its adoption by B's screen is refused. The pending/saving flags still
+  // clear in `finally` either way, so B's buttons re-arm.
+  const sessionTokenRef = useRef(sessionToken);
+  sessionTokenRef.current = sessionToken;
+  const writeSuperseded = useCallback(
+    (token: string) => sessionTokenRef.current !== token,
+    [],
+  );
+
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     const stale = () => loadSeq.current !== seq;
@@ -431,9 +450,12 @@ export default function TerminalManagementScreen() {
     setBindingError(null);
     try {
       await setDeviceBindingScoped(sessionToken, editingId, selectedStoreId, selectedInstanceId);
+      if (writeSuperseded(sessionToken)) return;
       const b = await getDeviceBindingScoped(sessionToken, editingId);
+      if (writeSuperseded(sessionToken)) return;
       setBinding(b);
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       setBindingError(l10n.getString('terminal-error-binding-save'));
     } finally {
       bindingSavingRef.current = false;
@@ -452,10 +474,12 @@ export default function TerminalManagementScreen() {
     setBindingError(null);
     try {
       await clearDeviceBindingScoped(sessionToken, editingId);
+      if (writeSuperseded(sessionToken)) return;
       setBinding({ bounded: false, boundStoreId: null, boundInstanceId: null, signatureValid: false });
       setSelectedStoreId('');
       setSelectedInstanceId('');
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       setBindingError(l10n.getString('terminal-error-binding-clear'));
     } finally {
       bindingSavingRef.current = false;
@@ -510,9 +534,12 @@ export default function TerminalManagementScreen() {
     setOverrideSaving(true);
     try {
       await setTerminalOverrideScoped(sessionToken, editingId, featureKey, nextEnabled);
+      if (writeSuperseded(sessionToken)) return;
       const data = await listTerminalOverridesScoped(sessionToken, editingId);
+      if (writeSuperseded(sessionToken)) return;
       setOverrides(asArray<typeof data[number]>(data));
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       // The write or the refetch failed: undo the optimistic flip, or the
       // switch keeps advertising a state the backend never stored.
       setOverrides(previous);
@@ -541,17 +568,21 @@ export default function TerminalManagementScreen() {
           deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
         ),
       );
+      if (writeSuperseded(sessionToken)) return;
       if (results.some((r) => r.status === 'rejected')) {
         try {
           const data = await listTerminalOverridesScoped(sessionToken, editingId);
+          if (writeSuperseded(sessionToken)) return;
           setOverrides(asArray<typeof data[number]>(data));
         } catch {
+          if (writeSuperseded(sessionToken)) return;
           // The re-read failed too: at least drop the rows whose delete
           // was confirmed, so a retry only re-attempts the rest.
           setOverrides(
             overrides.filter((_, i) => results[i]?.status !== 'fulfilled'),
           );
         }
+        if (writeSuperseded(sessionToken)) return;
         setOverridesError(l10n.getString('terminal-error-override-reset'));
       } else {
         setOverrides([]);
@@ -607,9 +638,11 @@ export default function TerminalManagementScreen() {
         });
       }
 
+      if (writeSuperseded(sessionToken)) return;
       closeModal();
       await load();
     } catch (err) {
+      if (writeSuperseded(sessionToken)) return;
       setError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
     } finally {
       savingRef.current = false;
@@ -627,9 +660,11 @@ export default function TerminalManagementScreen() {
     setDeleting(true);
     try {
       await deleteTerminalScoped(sessionToken, deleteTarget.id);
+      if (writeSuperseded(sessionToken)) return;
       closeDelete();
       await load();
     } catch {
+      if (writeSuperseded(sessionToken)) return;
       addToast({ message: l10n.getString('terminal-error-save'), type: 'error' });
     } finally {
       deletingRef.current = false;
