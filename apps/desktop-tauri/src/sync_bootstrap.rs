@@ -376,7 +376,8 @@ enum CredentialResolution {
 /// rejected registration — the caller falls back to admin-key/open
 /// minting so legacy dev servers keep working. `LeaveUnconfigured`
 /// when the server accepted a pairing this device could not persist,
-/// or accepted the registration but returned unusable credentials:
+/// or accepted the registration but returned unusable or non-echoing
+/// credentials:
 /// provisioning via label mint would mark the install configured and
 /// no later launch would re-pair, so the bootstrap must stop with the
 /// install still unconfigured and retryable. `force_repair` skips
@@ -538,7 +539,12 @@ async fn resolve_terminal_credentials(
 
     // A non-echoing registration names a terminal this device's row is
     // not: the reuse arm would discard it and re-register (rotating the
-    // secret) every bootstrap. Refuse whole; the caller label-mints.
+    // secret) every bootstrap. Refuse whole. But the 2xx was still an
+    // ACCEPTED registration -- the server created/rotated a device
+    // secret -- so this is not a legacy server rejecting registration:
+    // label-minting over it would persist URL/key/enabled and no later
+    // launch would ever re-pair, the same lock-in as garbled
+    // credentials. Leave the install unconfigured and retryable.
     let paired_id = registration
         .terminal_id
         .unwrap_or_else(|| terminal_id.clone());
@@ -546,12 +552,17 @@ async fn resolve_terminal_credentials(
         tracing::warn!(
             paired = %paired_id,
             requested = %terminal_id,
-            "sync bootstrap: registration did not echo the terminal id; not persisting the pairing"
+            "sync bootstrap: registration did not echo the terminal id; leaving sync unconfigured"
         );
-        return CredentialResolution::LabelMintFallback;
+        return CredentialResolution::LeaveUnconfigured;
     }
+    // An accepted registration with no secret to persist is the same
+    // accepted-but-unusable shape: never label-mint over the rotation.
     let Some(device_secret) = registration.device_secret else {
-        return CredentialResolution::LabelMintFallback;
+        tracing::warn!(
+            "sync bootstrap: registration accepted without a device secret; leaving sync unconfigured"
+        );
+        return CredentialResolution::LeaveUnconfigured;
     };
     let mut conn = db.lock().await;
     // Registration took network time: an operator who configured sync
