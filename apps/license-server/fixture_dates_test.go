@@ -37,100 +37,143 @@ import (
 // becoming a way to silence the check.
 func TestNoHardcodedFutureFixtureDates(t *testing.T) {
 	now := time.Now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	dateLiteral := regexp.MustCompile(`([0-9]{4})-([0-9]{2})-([0-9]{2})`)
+	scanner := &fixtureDateScanner{
+		t:           t,
+		fset:        token.NewFileSet(),
+		today:       time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC),
+		dateLiteral: regexp.MustCompile(`([0-9]{4})-([0-9]{2})-([0-9]{2})`),
+	}
 
-	fset := token.NewFileSet()
-	var violations []string
-
-	err := filepath.Walk(".", func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if info.IsDir() {
-			if name := info.Name(); name == "node_modules" || name == ".git" || name == "pb_data" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-
-		src, readErr := os.ReadFile(path)
-		if readErr != nil {
-			t.Errorf("read %s: %v", path, readErr)
-			return nil
-		}
-		file, parseErr := parser.ParseFile(fset, path, src, parser.ParseComments)
-		if parseErr != nil {
-			t.Errorf("parse %s: %v", path, parseErr)
-			return nil
-		}
-		lines := strings.Split(string(src), "\n")
-
-		// optedOut reports whether any line the node spans carries a
-		// fixed-date annotation with a non-empty reason.
-		optedOut := func(n ast.Node) bool {
-			start := fset.Position(n.Pos()).Line
-			end := fset.Position(n.End()).Line
-			for line := start; line <= end && line-1 < len(lines); line++ {
-				text := lines[line-1]
-				if idx := strings.Index(text, "fixed-date:"); idx >= 0 &&
-					strings.TrimSpace(text[idx+len("fixed-date:"):]) != "" {
-					return true
-				}
-			}
-			return false
-		}
-		report := func(n ast.Node, date time.Time) {
-			if date.Before(today) || optedOut(n) {
-				return
-			}
-			pos := fset.Position(n.Pos())
-			violations = append(violations,
-				path+":"+strconv.Itoa(pos.Line)+" hard-codes "+date.Format("2006-01-02"))
-		}
-
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch node := n.(type) {
-			case *ast.BasicLit:
-				if node.Kind != token.STRING {
-					return true
-				}
-				value, unquoteErr := strconv.Unquote(node.Value)
-				if unquoteErr != nil {
-					return true
-				}
-				for _, match := range dateLiteral.FindAllStringSubmatch(value, -1) {
-					// An unparseable triple (a deliberately invalid
-					// date, say) is not a validity window.
-					if date, parseErr := time.Parse("2006-01-02", match[0]); parseErr == nil {
-						report(node, date)
-					}
-				}
-			case *ast.CallExpr:
-				if date, ok := literalTimeDate(node); ok {
-					report(node, date)
-				}
-			}
-			return true
-		})
-		return nil
-	})
-	if err != nil {
+	if err := filepath.Walk(".", scanner.walk); err != nil {
 		t.Fatalf("walk: %v", err)
 	}
 
-	sort.Strings(violations)
-	if len(violations) > 0 {
+	sort.Strings(scanner.violations)
+	if len(scanner.violations) > 0 {
 		t.Errorf("%d hard-coded present/future fixture date(s):\n  %s\n"+
 			"Date validity fixtures relative to now (futureTestExpiryRFC3339, "+
 			"futureTestDate, beyondCapTestDate, pastTestStartRFC3339), or add "+
 			"\"// fixed-date: <reason>\" if the date is a fixed input that "+
 			"never means \"still valid\".",
-			len(violations), strings.Join(violations, "\n  "))
+			len(scanner.violations), strings.Join(scanner.violations, "\n  "))
 	}
+}
+
+// fixtureDateScanner carries the shared state for one run of
+// TestNoHardcodedFutureFixtureDates: the file set positions are
+// resolved against, the start of today (the earliest date that
+// counts as present/future), the date-literal pattern, and the
+// violations collected so far.
+type fixtureDateScanner struct {
+	t           *testing.T
+	fset        *token.FileSet
+	today       time.Time
+	dateLiteral *regexp.Regexp
+	violations  []string
+}
+
+// walk is the filepath.WalkFunc for the guard: it prunes vendored and
+// data directories, ignores non-test sources, and scans each test
+// file it reaches.
+func (s *fixtureDateScanner) walk(path string, info os.FileInfo, walkErr error) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	if info.IsDir() {
+		if isFixtureScanSkippedDir(info.Name()) {
+			return filepath.SkipDir
+		}
+		return nil
+	}
+	if !strings.HasSuffix(path, "_test.go") {
+		return nil
+	}
+	s.scanFile(path)
+	return nil
+}
+
+func isFixtureScanSkippedDir(name string) bool {
+	return name == "node_modules" || name == ".git" || name == "pb_data"
+}
+
+// scanFile parses one test source and inspects every node in it.
+// Read and parse failures are reported as test errors and scanning
+// continues with the next file, so one bad file does not hide
+// violations elsewhere.
+func (s *fixtureDateScanner) scanFile(path string) {
+	src, readErr := os.ReadFile(path)
+	if readErr != nil {
+		s.t.Errorf("read %s: %v", path, readErr)
+		return
+	}
+	file, parseErr := parser.ParseFile(s.fset, path, src, parser.ParseComments)
+	if parseErr != nil {
+		s.t.Errorf("parse %s: %v", path, parseErr)
+		return
+	}
+	lines := strings.Split(string(src), "\n")
+	ast.Inspect(file, func(n ast.Node) bool {
+		s.inspectNode(path, lines, n)
+		return true
+	})
+}
+
+// inspectNode checks the two node shapes that can hard-code a date:
+// string literals and literal time.Date calls.
+func (s *fixtureDateScanner) inspectNode(path string, lines []string, n ast.Node) {
+	switch node := n.(type) {
+	case *ast.BasicLit:
+		s.inspectStringLiteral(path, lines, node)
+	case *ast.CallExpr:
+		if date, ok := literalTimeDate(node); ok {
+			s.report(path, lines, node, date)
+		}
+	}
+}
+
+// inspectStringLiteral reports every parseable date triple embedded
+// in a string literal.
+func (s *fixtureDateScanner) inspectStringLiteral(path string, lines []string, node *ast.BasicLit) {
+	if node.Kind != token.STRING {
+		return
+	}
+	value, unquoteErr := strconv.Unquote(node.Value)
+	if unquoteErr != nil {
+		return
+	}
+	for _, match := range s.dateLiteral.FindAllStringSubmatch(value, -1) {
+		// An unparseable triple (a deliberately invalid
+		// date, say) is not a validity window.
+		if date, parseErr := time.Parse("2006-01-02", match[0]); parseErr == nil {
+			s.report(path, lines, node, date)
+		}
+	}
+}
+
+// report records a violation unless the date is in the past or the
+// node carries a fixed-date opt-out.
+func (s *fixtureDateScanner) report(path string, lines []string, n ast.Node, date time.Time) {
+	if date.Before(s.today) || s.optedOut(lines, n) {
+		return
+	}
+	pos := s.fset.Position(n.Pos())
+	s.violations = append(s.violations,
+		path+":"+strconv.Itoa(pos.Line)+" hard-codes "+date.Format("2006-01-02"))
+}
+
+// optedOut reports whether any line the node spans carries a
+// fixed-date annotation with a non-empty reason.
+func (s *fixtureDateScanner) optedOut(lines []string, n ast.Node) bool {
+	start := s.fset.Position(n.Pos()).Line
+	end := s.fset.Position(n.End()).Line
+	for line := start; line <= end && line-1 < len(lines); line++ {
+		text := lines[line-1]
+		if idx := strings.Index(text, "fixed-date:"); idx >= 0 &&
+			strings.TrimSpace(text[idx+len("fixed-date:"):]) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // literalTimeDate extracts the calendar date from a time.Date call
