@@ -830,6 +830,49 @@ async fn a_matching_pending_charge_still_issues() {
 }
 
 #[tokio::test]
+async fn a_fresh_pending_charge_without_a_qr_payload_is_not_issued() {
+    // `Issued` promises a QR the customer can scan: the payload rides
+    // in `message` and no later door can fetch it (the status body
+    // carries no QR field). A fresh pending charge with no payload --
+    // absent, blank, or only a deeplink action the caller never
+    // receives -- used to report success/Issued with nothing to scan,
+    // so the sale booked an unpayable QR as issued and a cashier retry
+    // minted a second live charge. The duplicate-resolve arm is the
+    // deliberate exception (the first attempt already showed the QR);
+    // a fresh charge is not.
+    for (key, extra) in [
+        ("qr-absent-xcheck", ""),
+        ("qr-blank-xcheck", r#","qr_string":"""#),
+        ("qr-space-xcheck", r#","qr_string":"   ""#),
+        (
+            "qr-action-xcheck",
+            r#","actions":[{"name":"deeplink_redirect","url":"https://example.invalid/pay"}]"#,
+        ),
+    ] {
+        let body: &'static str = Box::leak(
+            format!(
+                r#"{{"status_code":"201","status_message":"created","transaction_id":"tx-noqr","order_id":"QRIS-{key}","gross_amount":"50000.00","transaction_status":"pending"{extra}}}"#
+            )
+            .into_boxed_str(),
+        );
+        let addr = spawn_charge_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        // Both arms share the charge door; alternate so each is proven.
+        let result = if key.contains("blank") || key.contains("action") {
+            processor.authorize(&sale_request(key)).await
+        } else {
+            processor.sale(&sale_request(key)).await
+        };
+        let err = result.expect_err("a fresh charge with no QR payload is not issued");
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{key}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_receipt_for_an_unsettled_transaction_is_refused() {
     for (status, order) in [
         ("pending", "order-pending-receipt"),

@@ -24,7 +24,9 @@ fixed 2026-09-14: QRIS acquirer hardcode removed from charge_qris() — the driv
 //! 2. **`capture`** — Polls the transaction status until `settlement`
 //!    or `expire`.
 //! 3. **`sale`** — Charges the QR and returns it immediately
-//!    (`SCAN_QR|<order_id>[|<qr_url>]` in `message`); `success: true`
+//!    (`SCAN_QR|<order_id>|<qr_url>` in `message` on a fresh charge;
+//!    a duplicate-resolved retry may omit the payload the first
+//!    attempt already showed); `success: true`
 //!    means the QR was **issued**, not settled. The UI displays the QR
 //!    and calls `capture` to poll for settlement.
 //! 4. **`refund`** — Submits a refund via the Midtrans Refund API.
@@ -757,7 +759,26 @@ impl QrisPaymentProcessor {
             )));
         }
         match charge.transaction_status.as_str() {
-            "pending" => Ok(()),
+            // `Issued` promises a scannable QR: the payload rides in
+            // the result message and no later door can fetch it (the
+            // status body carries no QR field), so a fresh pending
+            // charge without one -- absent, blank, or only a deeplink
+            // action the caller never receives -- is not this sale's
+            // payable QR. Refusing is terminal (InvalidResponse), so
+            // no automatic retry/fallback mints a second live charge
+            // against it. The duplicate-resolve arm stays the
+            // deliberate exception: the first attempt showed the QR.
+            "pending"
+                if charge
+                    .qr_code_url
+                    .as_deref()
+                    .is_some_and(|qr| !qr.trim().is_empty()) =>
+            {
+                Ok(())
+            }
+            "pending" => Err(PaymentError::InvalidResponse(format!(
+                "charge for {order_id} is pending but carries no QR payload to scan"
+            ))),
             "deny" | "cancel" | "failure" => Err(PaymentError::Declined(
                 if charge.status_message.is_empty() {
                     format!("QRIS payment {}", charge.transaction_status)
