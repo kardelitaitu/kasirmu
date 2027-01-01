@@ -858,6 +858,27 @@ async fn a_failed_secret_persist_never_leaves_a_half_written_pairing() {
         Some("old-secret"),
         "the previous secret must survive the failed re-pair untouched"
     );
+    // And the install must stay UNCONFIGURED. Falling back to the open
+    // label mint here would persist URL + key + enabled, after which
+    // should_auto_provision is false on every later launch and the
+    // stale pairing above is never re-paired -- sync runs forever
+    // under a token naming no terminal. A local persist failure is
+    // not a legacy server rejecting registration, so it must not
+    // take the label-mint fallback that provisions the install.
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        None,
+        "a failed pairing persist must not provision the install via label mint"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap(),
+        None,
+        "no label-minted key may be persisted after a failed pairing persist"
+    );
+    assert!(
+        !Settings::is_sync_enabled(&conn).unwrap(),
+        "sync must stay disabled until a pairing actually persists"
+    );
 }
 
 /// A three-request loopback sync server: /health answers ok, then
@@ -1352,7 +1373,7 @@ async fn a_device_with_neither_a_row_nor_a_readable_identity_is_not_registered()
 
     let credentials = super::resolve_terminal_credentials(&db, "dev-orphan", false).await;
     assert!(
-        credentials.is_none(),
+        matches!(credentials, CredentialResolution::LabelMintFallback),
         "no row, no legacy identity: the pairing must not be invented"
     );
 }
@@ -1374,7 +1395,7 @@ async fn a_mirror_failure_still_pairs_under_a_persisted_legacy_id() {
     // terminals table is gone. The bootstrap declines rather than registering
     // a pairing it cannot make addressable, which is the fail-closed rule.
     assert!(
-        credentials.is_none(),
+        matches!(credentials, CredentialResolution::LabelMintFallback),
         "an unwritable mirror declines even with a persisted legacy id"
     );
 }
@@ -1422,7 +1443,7 @@ async fn an_unresolvable_terminal_row_never_re_pairs_over_a_stored_pairing() {
     server.await.unwrap();
 
     assert!(
-        credentials.is_none(),
+        matches!(credentials, CredentialResolution::LabelMintFallback),
         "an unresolvable terminal row yields no pairing to mint with"
     );
     let seen = paths.lock().unwrap().clone();
