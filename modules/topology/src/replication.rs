@@ -237,9 +237,33 @@ impl std::fmt::Debug for RemoteTopologyRevision {
 }
 
 /// Trusted signing key registry for additive key rotation (ADR-66 D4 & T10).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TrustedKeyRegistry {
     keys: HashMap<String, Vec<u8>>,
+}
+
+/// Redacted: the registry holds the HMAC secrets that authenticate
+/// replicated revisions, so key ids print for rotation diagnosis and
+/// key material never does -- in the registry or in any config that
+/// embeds it.
+impl std::fmt::Debug for TrustedKeyRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct RedactedKeys<'a>(&'a [&'a str]);
+        impl std::fmt::Debug for RedactedKeys<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let mut map = f.debug_map();
+                for key_id in self.0 {
+                    map.entry(key_id, &"<redacted>");
+                }
+                map.finish()
+            }
+        }
+        let mut key_ids: Vec<&str> = self.keys.keys().map(String::as_str).collect();
+        key_ids.sort_unstable();
+        f.debug_struct("TrustedKeyRegistry")
+            .field("keys", &RedactedKeys(&key_ids))
+            .finish()
+    }
 }
 
 impl TrustedKeyRegistry {

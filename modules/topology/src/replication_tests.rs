@@ -2116,3 +2116,33 @@ fn replicated_revision_with_unknown_contract_version_refuses_whole() {
         .expect("in-range older contract version must still apply");
     assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
 }
+
+// The registry holds the HMAC secrets that authenticate replicated
+// topology revisions: anyone holding the material can sign a forged
+// revision this terminal will apply. Secret-bearing types get a
+// redacted hand-written Debug (owner ruling), so neither the registry
+// nor the config that embeds it may print key bytes in any form,
+// while key ids stay visible for rotation diagnosis.
+#[test]
+fn trusted_key_registry_debug_never_prints_key_material() {
+    let registry = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    for rendered in [format!("{:?}", config.trusted_keys), format!("{config:?}")] {
+        assert!(
+            !rendered.contains("secret-topology-signing-key"),
+            "key material leaked as text: {rendered}"
+        );
+        assert!(
+            !rendered.contains("115, 101, 99, 114, 101, 116"),
+            "key material leaked as bytes: {rendered}"
+        );
+        assert!(
+            rendered.contains(TEST_KEY_ID),
+            "key id must stay diagnosable: {rendered}"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "redaction must be explicit: {rendered}"
+        );
+    }
+}
