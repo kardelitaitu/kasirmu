@@ -2066,7 +2066,8 @@ describe('TableManagementScreen', () => {
       mockUpdateTableStatus,
       'the table was marked seated for a party that was not',
     ).not.toHaveBeenCalled();
-  });  it('seats reserved guests when Seat Guests is clicked, transitioning status to occupied and calling onSelectTable', async () => {
+  });
+  it('seats reserved guests when Seat Guests is clicked, transitioning status to occupied and calling onSelectTable', async () => {
     const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
     mockListTables.mockResolvedValue([table]);
     mockListOpenBills.mockResolvedValue([
