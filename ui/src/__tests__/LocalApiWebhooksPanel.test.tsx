@@ -211,7 +211,7 @@ const ENDPOINT_LAPSED = {
 };
 const CREATED = {
   endpoint: { ...ENDPOINT, id: 'wh-9', name: 'new-hook' },
-  secret: 'whsec_0123456789abcdef0123456789abcdef',
+  secret: 'whsec_test_fixture_not_a_secret',
 };
 const DEAD_DELIVERY = {
   id: 'del-1', endpointId: 'wh-1', eventId: 'evt-1', eventType: 'sale.completed',
