@@ -658,3 +658,126 @@ fn stored_inexact_rule_identities_refuse_at_resolve_instead_of_misrouting() {
         "stored padded category matcher that would match a line must refuse: {err:?}"
     );
 }
+
+#[test]
+fn stored_inexact_device_station_refuses_at_resolve_instead_of_broadcast() {
+    // Twin of the stored routing-rule gate: registration refuses a
+    // padded station id, but a device row stored before that gate
+    // (or written by another path) is still admitted by the list
+    // projection. Its "grill " entry claims nothing verbatim, so a
+    // grill ticket hits the unclaimed-station catch-all and
+    // broadcasts to every display instead of the named station —
+    // or, when another display claims grill exactly, silently
+    // never reaches the display the operator bound to grill.
+    // Resolution must refuse by field when the inexact spelling
+    // bears on this order; an unrelated padded entry, and one
+    // shadowed by an exact entry for the same station on the same
+    // device (no misroute: the ticket still lands there), stay
+    // legitimate.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let set_stations = |id: &str, json: &str| {
+        conn.execute(
+            "UPDATE kds_devices SET station_ids = ?1 WHERE id = ?2",
+            rusqlite::params![json, id],
+        )
+        .unwrap();
+    };
+
+    // An inactive device's padded entry cannot misroute anything.
+    Store::new(&conn).deactivate_kds_device(&bar).unwrap();
+    set_stations(&bar, r#"["grill "]"#);
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "inactive padded device does not block this order"
+    );
+    conn.execute(
+        "UPDATE kds_devices SET is_active = 1 WHERE id = ?1",
+        rusqlite::params![bar],
+    )
+    .unwrap();
+
+    set_stations(&bar, r#"[" cocktail"]"#);
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "an unrelated padded station entry does not block this order"
+    );
+
+    set_stations(&grill, r#"["grill "]"#);
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "station_ids",
+                ..
+            }
+        ),
+        "stored padded device station bearing on a line must refuse by field: {err:?}"
+    );
+
+    let grill_two = Store::new(&conn)
+        .register_kds_device(kasirmu_core::kds::RegisterKdsDeviceInput {
+            name: "Grill display 2".into(),
+            restaurant_pos_id: "pos-main".into(),
+            station_ids: vec!["grill".into()],
+        })
+        .unwrap()
+        .id;
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "station_ids",
+                ..
+            }
+        ),
+        "another exact claimer does not cure the bound display missing its ticket: {err:?}"
+    );
+
+    set_stations(&grill, r#"["grill ", "grill"]"#);
+    let targets = resolve_targets(&conn, "pos-main", &order_id).unwrap();
+    assert_eq!(
+        targets.len(),
+        2,
+        "exact entry beside padded routes: {targets:?}"
+    );
+    assert!(targets.contains(&grill) && targets.contains(&grill_two));
+    assert!(!targets.contains(&bar));
+
+    // The bearing station may come from a winning rule, not only
+    // the zone default.
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Sku,
+            matcher_value: "BURGER".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .unwrap();
+    set_stations(&bar, r#"["bar "]"#);
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "station_ids",
+                ..
+            }
+        ),
+        "padded device station for the rule-supplied station must refuse: {err:?}"
+    );
+
+    set_stations(&bar, r#"["bar"]"#);
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar],
+        "the corrected stored device receives its station ticket"
+    );
+}

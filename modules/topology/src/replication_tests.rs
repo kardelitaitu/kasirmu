@@ -1599,6 +1599,18 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
         ("change_note padded past canonical form", |r| {
             r.change_note = format!("  {}  ", r.change_note);
         }),
+        // Invisible-only change_note is the blank note with a
+        // non-empty spelling: the publish door canonicalises it to
+        // "" (it renders as no note), so a first apply storing the
+        // invisible spelling poisons the immutable history and the
+        // legitimate replay (empty note) refuses as divergent
+        // forever -- the change_note twin of invisible attribution.
+        ("invisible-only change_note", |r| {
+            r.change_note = "\u{200b}\u{feff}".to_string();
+        }),
+        ("bidi-control-only change_note", |r| {
+            r.change_note = "\u{202e}\u{2066}".to_string();
+        }),
         ("blank actor", |r| {
             r.actor = String::default();
         }),

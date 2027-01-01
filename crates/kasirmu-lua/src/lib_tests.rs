@@ -5712,3 +5712,90 @@ fn load_str_in_env_protection_survives_swallowing_newindex() {
         "the env metatable must be protected"
     );
 }
+
+/// The sandbox surface is an exact census, not a sample: every
+/// global and every library key a plugin can resolve is named
+/// here with its type. Census drift is how this sandbox has
+/// actually leaked before — the compat `math` functions this Lua
+/// build exposes (`atan2`, `cosh`, ...) were reachable while the
+/// deadline-guard list missed them, and `string.dump` /
+/// `math.randomseed` rode as residuals until a census named
+/// them. A new key appearing here (an mlua/Lua upgrade, a compat
+/// flag, a removal-list typo) must fail this test and get a
+/// sandbox decision — remove it, guard it, or allow it with a
+/// reason — before the pin is updated; a key disappearing is
+/// the same review in the other direction. The census is taken
+/// through `pairs` from inside the sandbox, so it pins what a
+/// plugin sees, proxies included.
+#[test]
+fn mutation_pin_sandbox_census_is_exact() {
+    let lua = runtime();
+    lua.load_str(
+        "local census = {} \
+         local function dump(name, t) \
+           local keys = {} \
+           for k, v in pairs(t) do \
+             keys[#keys + 1] = tostring(k) .. ':' .. type(v) \
+           end \
+           table.sort(keys) \
+           census[name] = table.concat(keys, ',') \
+         end \
+         dump('globals', _G) \
+         dump('string', string) \
+         dump('table', table) \
+         dump('math', math) \
+         dump('utf8', utf8) \
+         dump('os', os) \
+         __census = census",
+    )
+    .unwrap();
+    let census: mlua::Table = lua.lua.globals().raw_get("__census").unwrap();
+    let expected = [
+        (
+            "globals",
+            "_G:table,_VERSION:string,assert:function,error:function,\
+             getmetatable:function,ipairs:function,math:table,next:function,\
+             os:table,pairs:function,pcall:function,select:function,\
+             setmetatable:function,string:table,table:table,tonumber:function,\
+             tostring:function,type:function,utf8:table,xpcall:function",
+        ),
+        (
+            "string",
+            "byte:function,char:function,find:function,format:function,\
+             gmatch:function,gsub:function,len:function,lower:function,\
+             match:function,pack:function,packsize:function,rep:function,\
+             reverse:function,sub:function,unpack:function,upper:function",
+        ),
+        (
+            "table",
+            "concat:function,insert:function,move:function,pack:function,\
+             remove:function,sort:function,unpack:function",
+        ),
+        (
+            "math",
+            "abs:function,acos:function,asin:function,atan2:function,\
+             atan:function,ceil:function,cos:function,cosh:function,\
+             deg:function,exp:function,floor:function,fmod:function,\
+             frexp:function,huge:number,ldexp:function,log10:function,\
+             log:function,max:function,maxinteger:number,min:function,\
+             mininteger:number,modf:function,pi:number,pow:function,\
+             rad:function,random:function,sin:function,sinh:function,\
+             sqrt:function,tan:function,tanh:function,tointeger:function,\
+             type:function,ult:function",
+        ),
+        (
+            "utf8",
+            "char:function,charpattern:string,codepoint:function,\
+             codes:function,len:function,offset:function",
+        ),
+        ("os", "clock:function,date:function,time:function"),
+    ];
+    for (name, want) in expected {
+        let got: String = census.raw_get(name).unwrap();
+        assert_eq!(
+            got, want,
+            "sandbox {name} census drifted: a new or missing key needs a \
+             remove/guard/allow decision before this pin is updated"
+        );
+    }
+}

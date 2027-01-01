@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tablet tenant ticket token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create delete desktop device dinamis directly door envelope every gate jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any bindings bytes call cannot cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak path pos rather read refused refuses scripts signature string tax v1 write",
+   "keywords": "any bindings bytes call cannot cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name names naming never non pajak pos read refused refuses scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21326,
+   "lines": 21354,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16922,7 +16922,11 @@
     "Round 113 — mobile LAN malformed address refusal",
     "Round 114 — mobile LAN unreadable PSK refusal",
     "Round 115 — LAN identity lock refusal (2027-01-02, mobile)",
-    "Round 117 — LAN dial bracket refusal (2027-01-02, mobile)"
+    "Round 117 — LAN dial bracket refusal (2027-01-02, mobile)",
+    "Round 118 — terminal bound-instance database failure (2027-01-02, mobile)",
+    "Round 119 — cached image symlink-loop refusal (2027-01-02, mobile)",
+    "Round 120 — updater refuses a vanished verified APK (2027-01-02, mobile)",
+    "Round 121 — picker-ticket wrapper refusal (2027-01-02, mobile)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },

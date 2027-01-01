@@ -3195,6 +3195,16 @@ async fn launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest()
         .await
         .expect("the verified bytes launch");
 
+    // A managed name whose file disappeared cannot be hashed and must refuse
+    // through the same verification error, before any install work starts.
+    std::fs::remove_file(&apk).expect("remove the vanished apk");
+    let missing_error = require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("a vanished verified APK must not launch");
+    assert!(missing_error.to_string().contains("download it again"));
+
+    // Restore the fixture, then test same-name corruption.
+    std::fs::write(&apk, b"verified apk bytes").expect("restore apk");
     // Same name, different bytes (swap/corruption after verification).
     std::fs::write(&apk, b"swapped apk bytes!").expect("swap apk");
     require_verified_apk(&apk, verified_apk_record(&conn))

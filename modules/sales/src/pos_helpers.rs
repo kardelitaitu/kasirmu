@@ -438,9 +438,20 @@ pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>,
             // (a NULL variant price means "use parent price").
             // Looking the variant SKU up as a product found nothing, so the
             // line read as free-text and any price passed without the
-            // override privilege.
+            // override privilege. The stored `parent_sku` resolves
+            // through the same trimmed identity as the wire SKU
+            // above: a padded stored spelling (restored/imported
+            // row) missed the exact-match parent lookup and read
+            // as free-text the same way, and a blank or
+            // control-bearing one names no product, so it refuses
+            // here instead of exempting the line.
+            let parent_sku = Sku::try_new(variant.parent_sku.as_str()).ok_or_else(|| {
+                PosHelperError::Invalid(
+                    "variant parent_sku must not be empty or contain control characters".into(),
+                )
+            })?;
             store
-                .get_product(&variant.parent_sku)?
+                .get_product(parent_sku.as_str())?
                 .map(|product| product.product.price)
         }
     } else {

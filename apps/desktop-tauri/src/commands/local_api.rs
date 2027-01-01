@@ -220,16 +220,23 @@ async fn stop_running(state: &AppState) -> Option<u16> {
 /// switch, whose rollback re-serves the previous selection (or
 /// the persisted target when the restore itself failed) — so a
 /// restore cannot resurrect the server onto a moved primary.
+/// The returned status is bound to `status_bound` (the store the
+/// caller's gate judged, or the switch target): the mutation has
+/// already persisted by the time it is built, so a primary move
+/// landing during the restart must neither leak the foreign
+/// branch in the snapshot nor turn a standing change into a
+/// refusal that lies about the state (see `build_status_bound`).
 async fn restart_or_roll_back(
     state: &AppState,
     image_dir: PathBuf,
     port: Option<u16>,
     bound_stores: &[&str],
     rollback_bound: &[&str],
+    status_bound: Option<&str>,
     restore: impl std::future::Future<Output = Result<(), AppError>>,
 ) -> Result<LocalApiStatus, AppError> {
     let Some(old_port) = stop_running(state).await else {
-        return build_status(state).await;
+        return build_status_bound(state, status_bound).await;
     };
     let Err(err) = start_and_store_bound(
         state,
@@ -239,7 +246,7 @@ async fn restart_or_roll_back(
     )
     .await
     else {
-        return build_status(state).await;
+        return build_status_bound(state, status_bound).await;
     };
     // Restart even when the restore persist fails (see doc above):
     // the restart is unconditional, only its result is combined.
@@ -280,6 +287,59 @@ async fn build_status(state: &AppState) -> Result<LocalApiStatus, AppError> {
     })
 }
 
+/// `build_status` bound to the store a mutating door acted on.
+/// The snapshot re-resolves the served store, and a primary
+/// reassignment landing after the door's gate (the locations door
+/// takes no lifecycle op lock) would name the foreign branch now
+/// served — its id, and for a stopped server the persisted port
+/// beside it — to a caller only authorized on the bound store.
+/// The mutation has already persisted when this runs, so refusing
+/// would lie about the state just created; instead the snapshot
+/// is constructed from the bound store: enabled/running/port/
+/// base URL are the device state the door just produced (a
+/// running handle still serves the bound store, so its URL is
+/// the caller's own), and `store_id` stays the store the gate
+/// judged. A later status read re-judges from scratch and
+/// refuses or names the new primary for a caller authorized on
+/// it, so nothing here misstates what that read will say.
+async fn build_status_bound(
+    state: &AppState,
+    bound_store: Option<&str>,
+) -> Result<LocalApiStatus, AppError> {
+    let mut status = build_status(state).await?;
+    if let Some(bound) = bound_store
+        && status.store_id != bound
+    {
+        status.store_id = bound.to_string();
+    }
+    Ok(status)
+}
+
+/// Refuse whole, before any mutation, when the served store moved
+/// after a door's branch gate judged `authorized_store`: the
+/// non-exposing transitions (disable, stopped port change) persist
+/// device intent for whichever store will serve next, so acting
+/// after a primary reassignment would drive the foreign branch
+/// the gate never judged. Judged on the SERVED store (running
+/// handle, else persisted selection / primary), so stopping or
+/// re-porting a server still serving the authorized store stays
+/// legitimate after the primary moves; its returned status is
+/// bound instead (`build_status_bound`).
+async fn refuse_if_served_store_moved(
+    state: &AppState,
+    authorized_store: Option<&str>,
+    action: &str,
+) -> Result<(), AppError> {
+    if let Some(authorized) = authorized_store
+        && state.local_api_served_store_id().await != authorized
+    {
+        return Err(AppError::PermissionDenied(format!(
+            "the store this {action} was authorized for is no longer the served store"
+        )));
+    }
+    Ok(())
+}
+
 /// Enable or disable the server. Logic body of the scoped command;
 /// `image_dir` injected for testability. Holds the lifecycle op lock for
 /// the whole check-then-act sequence (review HIGH-2).
@@ -301,6 +361,11 @@ async fn run_set_enabled_locked(
     enabled: bool,
     authorized_store: Option<&str>,
 ) -> Result<LocalApiStatus, AppError> {
+    // A disable (or an already-running enable) persists device
+    // intent for the store that will serve next: if that store
+    // moved after the gate, refuse whole before persisting. A
+    // stopped enable is bound the same way by `prepare` below.
+    refuse_if_served_store_moved(state, authorized_store, "toggle").await?;
     if !enabled {
         // Persist BEFORE stopping: stop is infallible, persist is not.
         // Stopping first and then failing to persist enabled=0 would
@@ -347,7 +412,7 @@ async fn run_set_enabled_locked(
             return Err(err);
         }
     }
-    build_status(state).await
+    build_status_bound(state, authorized_store).await
 }
 
 /// Port change. Logic body of the scoped command; `port` is re-validated
@@ -377,6 +442,11 @@ async fn run_set_port_locked(
     port: u16,
     authorized_store: Option<&str>,
 ) -> Result<LocalApiStatus, AppError> {
+    // A stopped change only persists the port for the next
+    // enable/boot, so no restart preflight below judges the
+    // served store: refuse whole here if it moved after the
+    // gate, before the port persists for the foreign branch.
+    refuse_if_served_store_moved(state, authorized_store, "port change").await?;
     if !(1024..=65535).contains(&port) {
         return Err(AppError::Invalid(
             "port must be between 1024 and 65535".into(),
@@ -404,7 +474,7 @@ async fn run_set_port_locked(
     let serving = state.local_api.lock().await.as_ref().map(|h| h.port);
     if serving == Some(port) {
         persist(state, local_api::SETTINGS_PORT, &port.to_string()).await?;
-        return build_status(state).await;
+        return build_status_bound(state, authorized_store).await;
     }
     // Validate before mutating (same shape as the secret rotation):
     // when the server is running, the change restarts it, so first
@@ -434,6 +504,7 @@ async fn run_set_port_locked(
         Some(port),
         bound_slice(&authorized_store),
         bound_slice(&authorized_store),
+        authorized_store,
         async { persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await },
     )
     .await
@@ -542,6 +613,7 @@ async fn run_rotate_secret_locked(
         None,
         bound_slice(&authorized_store),
         bound_slice(&authorized_store),
+        authorized_store,
         async {
             // The secret rolls back; the key revocations do not. Rotation
             // is the compromise-recovery act — resurrecting keys the
@@ -642,7 +714,7 @@ async fn run_set_store_locked(
         // drops neither listener's clients).
         restart_lan_after_served_change(state, "store switch", Some(&target), Some(&target))
             .await?;
-        return build_status(state).await;
+        return build_status_bound(state, Some(&target)).await;
     }
     // Validate before mutating: a registered store whose database
     // cannot be opened must be refused here, while the working
@@ -669,6 +741,7 @@ async fn run_set_store_locked(
         None,
         &[&target],
         &[&previous_resolved, &target],
+        Some(&target),
         async { persist(state, local_api::SETTINGS_STORE, &previous).await },
     )
     .await?;

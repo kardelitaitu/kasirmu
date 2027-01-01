@@ -1564,3 +1564,10 @@ async fn destroy_and_keepalive_touch_only_the_named_session() {
     assert!(!store.contains_key("tok-a"), "named session destroyed");
     assert!(store.contains_key("tok-b"), "peer session survives destroy");
 }
+
+#[tokio::test]
+async fn refresh_picker_ticket_wrapper_rejects_an_unknown_session() {
+    let app = login_app(None);
+    let result = refresh_picker_ticket("ghost-picker-token".into(), app.state()).await;
+    assert!(matches!(result, Err(AppError::InvalidSession)));
+}

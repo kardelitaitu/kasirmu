@@ -120,6 +120,64 @@ async fn build_status(state: &AppState) -> Result<LanStatusDto, AppError> {
     ))
 }
 
+/// `build_status` bound to the store a mutating door acted on.
+/// The snapshot re-resolves the served store once no listener is
+/// running, and a primary reassignment landing after the door's
+/// gate (the locations door takes no lifecycle op lock) would
+/// name the foreign branch now primary — its id beside the
+/// persisted bind/port — to a caller only authorized on the
+/// bound store. The mutation has already persisted when this
+/// runs, so refusing would lie about the state just created;
+/// instead `store_id` stays the store the gate judged (a running
+/// handle still serves that store, so its base URL is the
+/// caller's own). A later status read re-judges from scratch.
+/// The loopback doors' `build_status_bound` twin.
+async fn build_status_bound(state: &AppState, bound_store: &str) -> Result<LanStatusDto, AppError> {
+    let mut status = build_status(state).await?;
+    if status.store_id != bound_store {
+        status.store_id = bound_store.to_string();
+    }
+    Ok(status)
+}
+
+/// Refuse whole, before any mutation, when the served store
+/// moved after a door's branch gate judged `authorized_store`:
+/// the non-exposing save (disable, saving a disabled config)
+/// persists device intent for whichever store will serve next,
+/// so acting after a primary reassignment would drive the
+/// foreign branch the gate never judged. Judged on the SERVED
+/// store (running handle, else persisted selection / primary),
+/// so disabling a listener still serving the authorized store
+/// stays legitimate after the primary moves; its returned
+/// status is bound instead (`build_status_bound`). The exposing
+/// starts are additionally bound in `start_lan_and_store`,
+/// covering a move landing during the act itself.
+async fn refuse_if_served_store_moved(
+    state: &AppState,
+    authorized_store: &str,
+    action: &str,
+) -> Result<(), AppError> {
+    let running_store = state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| h.store_id.clone());
+    let served = match running_store {
+        Some(store) => store,
+        None => {
+            let db = state.db.lock().await;
+            local_api::resolve_store_id(&db)
+        }
+    };
+    if served != authorized_store {
+        return Err(AppError::PermissionDenied(format!(
+            "the store this {action} was authorized for is no longer the served store"
+        )));
+    }
+    Ok(())
+}
+
 /// Bind + register the LAN handle (callers hold the op lock).
 /// The tier provider opens its own global-DB connection and is
 /// consulted per request (D10 downgrade without restart).
@@ -427,6 +485,12 @@ async fn update_config_door_with_image_dir(
     let _op = state.local_api_op.lock().await;
     let authorized = gate(state, token, permissions::SETTINGS_EDIT).await?;
     let image_dir = image_dir()?;
+    // A disable (or saving a disabled config) persists device
+    // intent for the store that will serve next: if that store
+    // moved after the gate, refuse whole before persisting. An
+    // exposing start is bound the same way by
+    // `start_lan_and_store` below.
+    refuse_if_served_store_moved(state, &authorized, "LAN save").await?;
 
     let (previous, loopback_port, access) = {
         let db = state.db.lock().await;
@@ -473,13 +537,13 @@ async fn update_config_door_with_image_dir(
         let was_on = previous.enabled || running.is_some();
         stop_lan(state, was_on).await;
         set_last_error(state, None).await;
-        return build_status(state).await;
+        return build_status_bound(state, &authorized).await;
     }
     // INVARIANT: an enabled save yields Some(config) on both arms
     // (validate_lan_save returns None only when disabled).
     let config = config.expect("enabled save validated a config");
     apply_enabled_lan_save(state, image_dir, config, running, same_as_running, &plan).await?;
-    build_status(state).await
+    build_status_bound(state, &authorized).await
 }
 
 struct LanSavePlan<'a> {
@@ -782,7 +846,7 @@ async fn rotate_identity_door_with_image_dir(
             }
         }
     }
-    build_status(state).await
+    build_status_bound(state, &authorized).await
 }
 
 /// Door body of `local_api_lan_export_cert_scoped`. Pinned

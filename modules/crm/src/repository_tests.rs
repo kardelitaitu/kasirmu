@@ -1903,3 +1903,61 @@ fn exact_match_ignores_column_collation() {
     let exact = repo.get_customer("cust-pad").unwrap().unwrap();
     assert_eq!(exact.loyalty_points, 700);
 }
+
+/// Two live rows carrying one id is an ambiguous identity, never a
+/// first-row-wins lookup, the twin of the terminal lookup refusal:
+/// the schema declares `id` the primary key, so duplicates mean the
+/// table was rebuilt/restored outside the writers, and the rows can
+/// disagree on exactly the balances a caller trusts — one row with
+/// 900 loyalty points and a lifetime spend, its twin with none.
+/// Picking whichever row the scan returns first would present one
+/// customer's balance as the other's, nondeterministically.
+/// Identical duplicates refuse too: the identity is ambiguous even
+/// when today's rows happen to agree. A single row on the same
+/// rebuilt schema still resolves, so the refusal is the
+/// multiplicity, not the schema.
+#[test]
+fn get_customer_refuses_duplicate_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('cust-dup', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-dup', 'Sari', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-same', 'Bima', 500, 777, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-same', 'Bima', 500, 777, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-single', 'Dewi', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    for id in ["cust-dup", "cust-same"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "{id}: duplicate id rows must refuse as ambiguous identity, got {err:?}"
+        );
+    }
+
+    let single = repo.get_customer("cust-single").unwrap().unwrap();
+    assert_eq!(single.loyalty_points, 700);
+    assert_eq!(single.total_spent_minor, 54321);
+}

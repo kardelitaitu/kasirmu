@@ -1755,4 +1755,28 @@ mod doors {
             "a refused mismatched binding must not persist, got {binding:?}"
         );
     }
+
+    #[test]
+    fn require_bound_instance_surfaces_a_store_database_failure() {
+        let temp = tempdir();
+        let state = AppState::for_test_with_db_manager(platform_core::StoreDatabaseManager::new(
+            temp.path().to_path_buf(),
+            migrations::ALL,
+        ));
+        let conn = state.db_manager.open_store("store-a").unwrap();
+        {
+            let db = conn.lock().unwrap();
+            db.execute_batch("DROP TABLE workspace_instances").unwrap();
+        }
+        let args = SetDeviceBindingArgs {
+            terminal_id: "term-1".into(),
+            bound_store_id: "store-a".into(),
+            bound_instance_id: "ws-missing".into(),
+        };
+        let err = require_bound_instance_in_bound_store(&state, &args).unwrap_err();
+        assert!(
+            matches!(err, AppError::Core { .. }),
+            "expected database error, got {err:?}"
+        );
+    }
 }

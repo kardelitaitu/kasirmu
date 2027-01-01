@@ -1842,3 +1842,119 @@ fn validate_sql_refuses_non_ascii_start_table_names() {
     // (the previous-word slice assumed a one-byte separator).
     validate_sql("é UPDATE plugin_4_test_items SET id = 1", "plugin_4_test_").unwrap();
 }
+
+/// Write-side twin of the query result-byte ceiling: a single statement
+/// could store a value far past every plugin budget (`zeroblob(1e9)` is
+/// a 17-byte statement), filling the merchant disk from inside a hook,
+/// and a stored cell that wide could never be read back through the
+/// byte-capped query door anyway. Values are therefore capped at the
+/// same 8 MiB the query door charges, refused as permission-denied with
+/// nothing stored; exactly at the cap still stores.
+#[test]
+fn write_value_over_cap_is_refused_and_nothing_is_stored() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let err = db
+        .exec("INSERT INTO plugin_4_test_items VALUES (1, zeroblob(8388609))")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-cap value write must be a permission error, got: {err:?}"
+    );
+    let count = db
+        .query("SELECT count(*) AS n FROM plugin_4_test_items")
+        .unwrap();
+    assert_eq!(count, r#"[{"n":0}]"#, "the refused write stored nothing");
+
+    // The execute() door is the same boundary, not a wider one.
+    let err = db
+        .execute("INSERT INTO plugin_4_test_items VALUES (2, zeroblob(8388609))")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-cap value via execute must refuse identically, got: {err:?}"
+    );
+
+    // A value just under the cap stores whole and reads back its true
+    // length. (The engine limit bounds the whole ROW, record header
+    // included, so an exactly-cap blob beside an id is already over;
+    // a bare exactly-cap value still materialises, pinned below.)
+    db.exec("INSERT INTO plugin_4_test_items VALUES (3, zeroblob(8387584))")
+        .unwrap();
+    let len = db
+        .query("SELECT length(v) AS n FROM plugin_4_test_items WHERE id = 3")
+        .unwrap();
+    assert_eq!(len, r#"[{"n":8387584}]"#);
+    let bare = db
+        .query("SELECT length(zeroblob(8388608)) AS n FROM plugin_4_test_items WHERE id = 3")
+        .unwrap();
+    assert_eq!(bare, r#"[{"n":8388608}]"#);
+}
+
+/// The row/byte ceilings only fire while rows are READ, so a statement
+/// that never yields a row — an aggregate over an unbounded recursive
+/// CTE, or a recursive INSERT filling the table — ran forever holding
+/// the connection lock (and, for the INSERT, the merchant disk). Every
+/// statement door therefore carries a VM-operation budget: over-budget
+/// work aborts as permission-denied, an aborted INSERT stores nothing,
+/// and the connection answers the next statement normally.
+#[test]
+fn statement_over_vm_budget_aborts_and_connection_recovers() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+
+    // Aggregate query: no row is produced until the recursion ends, so
+    // the row ceiling can never fire.
+    let err = db
+        .query(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 2000000) SELECT count(*) AS n FROM cnt",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-budget aggregate must be a permission error, got: {err:?}"
+    );
+
+    // Recursive INSERT through exec: aborted atomically, nothing stored.
+    let err = db
+        .exec(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 2000000) INSERT INTO plugin_4_test_items SELECT x FROM cnt",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-budget insert must be a permission error, got: {err:?}"
+    );
+    let count = db
+        .query("SELECT count(*) AS n FROM plugin_4_test_items")
+        .unwrap();
+    assert_eq!(count, r#"[{"n":0}]"#, "the aborted insert stored nothing");
+
+    // The execute() door carries the same budget.
+    let err = db
+        .execute(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 2000000) INSERT INTO plugin_4_test_items SELECT x FROM cnt",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-budget execute must refuse identically, got: {err:?}"
+    );
+
+    // Under-budget recursion still answers, and the connection is not
+    // left interrupted or locked by the aborts above.
+    let ok = db
+        .query(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 100000) SELECT count(*) AS n FROM cnt",
+        )
+        .unwrap();
+    assert_eq!(ok, r#"[{"n":100000}]"#);
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+}

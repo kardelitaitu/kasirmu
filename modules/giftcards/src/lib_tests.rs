@@ -2330,3 +2330,72 @@ fn money_doors_refuse_garbage_denomination_when_both_sides_agree() {
     let funded = gift_card(5_000, "active", None);
     assert!(models::validate_card_for_redemption(&funded, 5_000, Some("IDR")).is_ok());
 }
+
+#[test]
+fn replay_and_due_doors_refuse_noncanonical_denomination() {
+    // Parity pin for the two money doors the agreed-garbage pin above
+    // does not reach: the idempotent-replay door and the amount-due
+    // door. Both gained the canonical-denomination refusal with the
+    // other money doors, but at this surface only redemption, top-up,
+    // and sale were pinned, and only for empty/short/garbage codes.
+    // A replay honoured in a non-canonical denomination answers
+    // "redeemed" for stored value whose minor-unit exponent is
+    // undefined, and a due derivation in such a denomination caps
+    // the debit by a number nobody can denominate; lower-case and
+    // padded codes refuse here rather than canonicalising, because
+    // the stored row was minted canonical and anything else is a
+    // corrupt/synced row. Door order: the positive-amount refusal
+    // still wins over the denomination refusal on both doors.
+    for noncanonical in ["", "ID", "garbage!", "idr", " IDR", "IDR "] {
+        assert_eq!(
+            refusal_field(models::validate_replay_amount(
+                -5_000,
+                5_000,
+                "sale-1",
+                noncanonical
+            )),
+            "currency",
+            "exact replay in non-canonical denomination {noncanonical:?} must refuse"
+        );
+
+        let mut sale = settlement_row(10_000);
+        sale.currency = noncanonical.into();
+        assert_eq!(
+            refusal_field(models::validate_redemption_due(
+                5_000, &sale, "sale-1", 0, 0, 0, 0
+            )),
+            "currency",
+            "due derivation in non-canonical denomination {noncanonical:?} must refuse"
+        );
+    }
+
+    // Amount door first: a non-positive amount refuses on the amount
+    // even when the denomination is also non-canonical, so the
+    // denomination check cannot mask the sign refusal.
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(-5_000, 0, "sale-1", "idr")),
+        "amount_minor",
+        "replay amount refusal precedes denomination"
+    );
+    let mut sale = settlement_row(10_000);
+    sale.currency = "idr".into();
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            0, &sale, "sale-1", 0, 0, 0, 0
+        )),
+        "amount_minor",
+        "due amount refusal precedes denomination"
+    );
+
+    // Controls: the same exact replay and due derivation in the
+    // canonical denomination pass, so the refusals above are
+    // specifically the denomination, not replay/due themselves.
+    models::validate_replay_amount(-5_000, 5_000, "sale-1", "IDR")
+        .expect("exact replay in canonical denomination is honoured");
+    let sale = settlement_row(10_000);
+    assert_eq!(
+        models::validate_redemption_due(5_000, &sale, "sale-1", 0, 0, 0, 0).unwrap(),
+        10_000,
+        "due derivation in canonical denomination returns the due"
+    );
+}

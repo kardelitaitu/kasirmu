@@ -26,10 +26,12 @@ next: consider sqlite3_set_authorizer as the long-term replacement for the regex
 //! # Ok(())
 //! # }
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use regex::Regex;
 use rusqlite::Connection;
+use rusqlite::limits::Limit;
 
 use crate::PluginError;
 
@@ -100,6 +102,43 @@ pub const MAX_QUERY_ROWS: usize = 10_000;
 /// into one JSON key, so no statement shape can under-report its size.
 pub const MAX_QUERY_RESULT_BYTES: usize = 8 * 1024 * 1024;
 
+/// Maximum size, in bytes, of any single string/BLOB value (or table
+/// row) a plugin statement may materialise, enforced by the engine via
+/// `SQLITE_LIMIT_LENGTH` on the plugin connection.
+///
+/// The query ceilings above only fire while rows are read back, so
+/// without this the write side was unbounded: `zeroblob(1000000000)`
+/// is a 17-byte statement that stores a gigabyte, and repeated
+/// doubling (`SET v = v || v`) fills the merchant disk from inside a
+/// hook. The same hole existed on the read side one step earlier than
+/// the byte ceiling: `SELECT zeroblob(...)` allocates the cell inside
+/// SQLite before the borrowed-value charge can refuse it. Capping the
+/// value itself at the query-result ceiling loses nothing legitimate —
+/// a cell wider than [`MAX_QUERY_RESULT_BYTES`] could never be read
+/// back whole through the byte-capped query door anyway. Exceeding it
+/// refuses as [`PluginError::PermissionDenied`], storing nothing.
+pub const MAX_VALUE_BYTES: usize = MAX_QUERY_RESULT_BYTES;
+
+/// Maximum SQLite VM operations one plugin statement (or one
+/// `execute` batch) may run before the engine aborts it, enforced via
+/// the connection progress handler.
+///
+/// The row/byte ceilings fire only while rows are READ, so a statement
+/// that never yields a row ran forever holding the connection lock:
+/// an aggregate over an unbounded recursive CTE, or a recursive
+/// `INSERT ... SELECT` filling the plugin table (and the disk) until
+/// the process died. Ten million operations is far beyond a legitimate
+/// hook statement — reading the full 10 000-row query ceiling costs
+/// well under a million, and a 100 000-row recursive aggregate about
+/// two million — while bounding a runaway statement to a fraction of
+/// a second and, for a write, to an atomic abort that stores nothing.
+/// Exceeding it refuses as [`PluginError::PermissionDenied`].
+pub const MAX_STATEMENT_VM_OPS: u64 = 10_000_000;
+
+/// Progress-handler granularity: the handler runs (and charges the
+/// budget) once per this many VM operations.
+const VM_OPS_PER_PROGRESS_TICK: i32 = 1_000;
+
 /// A validated, namespace-isolated database handle for a single plugin.
 ///
 /// Wraps a shared `rusqlite::Connection` behind `Arc<Mutex<>>` so that
@@ -109,6 +148,11 @@ pub const MAX_QUERY_RESULT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct PluginDb {
     conn: Arc<Mutex<Connection>>,
+    /// VM operations charged to the statement currently running,
+    /// reset under the connection lock before every statement door.
+    /// Shared by clones (which share the connection) and by the
+    /// progress handler installed on that connection.
+    vm_ops: Arc<AtomicU64>,
     /// Sanitised plugin identifier used as the table-name prefix.
     plugin_id: String,
     /// Pre-computed prefix: `plugin_<len>_<sanitised>_`
@@ -134,14 +178,70 @@ impl PluginDb {
     /// at the digit/underscore boundary. Tables created under the
     /// old unlengthened prefix are therefore no longer reachable
     /// through this handle and must be renamed to the new prefix.
-    pub fn new(conn: Connection, plugin_id: &str) -> Self {
+    pub fn new(mut conn: Connection, plugin_id: &str) -> Self {
         let sanitised = plugin_id.replace('-', "_");
         let prefix = format!("plugin_{}_{sanitised}_", sanitised.len());
+        // Bound the engine itself, not just the doors (see
+        // MAX_VALUE_BYTES / MAX_STATEMENT_VM_OPS). The connection is
+        // owned by this handle — clones share it through the Arc and
+        // the host keeps no second handle — so connection-level
+        // limits cannot leak into host work. The value limit is only
+        // ever lowered: a host that already set a tighter bound keeps
+        // it. Both installs are best-effort hardening on an open
+        // connection (the recovery.rs idiom); the tests prove they
+        // take effect on a plain connection.
+        if conn
+            .limit(Limit::SQLITE_LIMIT_LENGTH)
+            .is_ok_and(|current| current > MAX_VALUE_BYTES as i32)
+        {
+            let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES as i32);
+        }
+        let vm_ops = Arc::new(AtomicU64::new(0));
+        let charged = Arc::clone(&vm_ops);
+        let _ = conn.progress_handler(
+            VM_OPS_PER_PROGRESS_TICK,
+            Some(move || {
+                charged.fetch_add(VM_OPS_PER_PROGRESS_TICK as u64, Ordering::Relaxed)
+                    >= MAX_STATEMENT_VM_OPS
+            }),
+        );
         Self {
             conn: Arc::new(Mutex::new(conn)),
+            vm_ops,
             plugin_id: sanitised,
             prefix,
         }
+    }
+
+    /// Reset the VM-operation budget. Callers hold the connection
+    /// lock, so no clone can be mid-statement while this runs.
+    fn reset_vm_budget(&self) {
+        self.vm_ops.store(0, Ordering::Relaxed);
+    }
+
+    /// Map an engine error to the plugin-facing error: the two
+    /// budget refusals (value too wide, statement aborted over its
+    /// VM budget) are permission errors the plugin author can fix,
+    /// everything else stays internal with its context.
+    fn statement_error(&self, context: &str, e: rusqlite::Error) -> PluginError {
+        if let rusqlite::Error::SqliteFailure(inner, _) = &e {
+            match inner.code {
+                rusqlite::ErrorCode::TooBig => {
+                    return PluginError::PermissionDenied(format!(
+                        "value exceeds {MAX_VALUE_BYTES} bytes — plugin values are capped at {MAX_VALUE_BYTES} bytes; store smaller values or split them across rows"
+                    ));
+                }
+                rusqlite::ErrorCode::OperationInterrupted
+                    if self.vm_ops.load(Ordering::Relaxed) >= MAX_STATEMENT_VM_OPS =>
+                {
+                    return PluginError::PermissionDenied(format!(
+                        "statement exceeded {MAX_STATEMENT_VM_OPS} VM operations — plugin statements are budgeted; narrow the statement, add a LIMIT, or page through the data"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        PluginError::Internal(format!("{context}: {e}"))
     }
 
     /// The sanitised plugin identifier used as the namespace prefix.
@@ -164,9 +264,10 @@ impl PluginDb {
             .conn
             .lock()
             .map_err(|e| PluginError::Internal(format!("database lock poisoned: {e}")))?;
+        self.reset_vm_budget();
         let count = conn
             .execute(sql, [])
-            .map_err(|e| PluginError::Internal(format!("database error: {e}")))?;
+            .map_err(|e| self.statement_error("database error", e))?;
         Ok(count)
     }
 
@@ -199,9 +300,10 @@ impl PluginDb {
             .lock()
             .map_err(|e| PluginError::Internal(format!("database lock poisoned: {e}")))?;
 
+        self.reset_vm_budget();
         let mut stmt = conn
             .prepare(sql)
-            .map_err(|e| PluginError::Internal(format!("query prepare error: {e}")))?;
+            .map_err(|e| self.statement_error("query prepare error", e))?;
 
         // O-M48: the column names are resolved ONCE per query, not once per
         // cell. The old code collected them up front and then `name.clone()`d
@@ -228,13 +330,13 @@ impl PluginDb {
         {
             let mut row_iter = stmt
                 .query([])
-                .map_err(|e| PluginError::Internal(format!("query error: {e}")))?;
+                .map_err(|e| self.statement_error("query error", e))?;
             let mut seen: usize = 0;
             // Encoded JSON bytes charged so far, starting with `[]`.
             let mut result_bytes: usize = 2;
             while let Some(row) = row_iter
                 .next()
-                .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?
+                .map_err(|e| self.statement_error("row read error", e))?
             {
                 if seen == MAX_QUERY_ROWS {
                     return Err(PluginError::PermissionDenied(format!(
@@ -306,8 +408,9 @@ impl PluginDb {
             .conn
             .lock()
             .map_err(|e| PluginError::Internal(format!("database lock poisoned: {e}")))?;
+        self.reset_vm_budget();
         conn.execute_batch(sql)
-            .map_err(|e| PluginError::Internal(format!("database error: {e}")))
+            .map_err(|e| self.statement_error("database error", e))
     }
 }
 

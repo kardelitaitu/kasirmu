@@ -2527,6 +2527,155 @@ async fn set_port_refuses_when_primary_moves_after_gate() {
         .unwrap();
 }
 
+/// The stopped lifecycle doors act on the store the API will serve
+/// on enable/boot (the primary, when no selection is persisted),
+/// but only the exposing transitions re-judged it: a stopped port
+/// change and a disable persisted device intent and returned a
+/// status naming whichever branch was primary when they finished.
+/// A primary reassignment landing between gate and act (the
+/// locations door takes no lifecycle op lock) must refuse whole,
+/// before the intent persists — the rotate-secret twin. The
+/// image-dir closure runs in exactly that gate-to-act gap, so it
+/// flips the primary there.
+#[tokio::test]
+async fn stopped_port_and_disable_refuse_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let flip_primary = |state: &AppState| {
+        let db = state.db.clone();
+        move || -> Result<PathBuf, AppError> {
+            std::thread::spawn(move || {
+                let conn = db.blocking_lock();
+                conn.execute_batch(
+                    "UPDATE locations SET is_primary = 0;
+                     UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+                )
+                .unwrap();
+            })
+            .join()
+            .unwrap();
+            Ok(PathBuf::new())
+        }
+    };
+
+    // Control: primary is store-1, the branch editor's own branch,
+    // so a stopped port change is legitimate.
+    let s = set_port_door(&state, "branch-token", 4021, dir)
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(s.port, 4021);
+
+    // Same port change, but the primary moves to store-b after the
+    // gate judged store-1: refuse whole, persisted port untouched.
+    let result = set_port_door(&state, "branch-token", 4022, flip_primary(&state)).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "stopped port change gated on store-1 persisted for the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.1.as_deref(),
+        Some("4021"),
+        "a refused port change must not persist the new port"
+    );
+
+    // Restore store-1 as primary with the enabled intent on (server
+    // stopped): disabling is legitimate on the editor's own branch.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+    }
+    let s = set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+    assert!(!s.enabled);
+    assert_eq!(s.store_id, "store-1");
+
+    // Same disable, but the primary moves after the gate: refuse
+    // whole, leaving the enabled intent describing the new primary
+    // exactly as its own branch left it.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+    }
+    let result = set_enabled_door(&state, "branch-token", false, flip_primary(&state)).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "disable gated on store-1 turned off the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.0.as_deref(),
+        Some("1"),
+        "a refused disable must not persist the enabled intent"
+    );
+}
+
+/// Disabling a running server whose primary moved after it started
+/// is legitimate — the gate judges the store actually served — but
+/// the returned snapshot re-resolves the served store after the
+/// stop, when the stopped fallback names the moved primary. The
+/// mutation stands, so the door must neither refuse after the fact
+/// (that would lie about the state it just created) nor name the
+/// foreign branch: the returned status is bound to the store the
+/// door acted on.
+#[tokio::test]
+async fn disable_running_server_returns_status_bound_to_served_store() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_enabled_door(&state, "branch-token", true, dir)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+
+    // The primary moves while store-1 is served; the branch editor
+    // may still stop their own branch's server.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let s = set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+    assert!(!s.enabled);
+    assert!(!s.running);
+    assert!(s.base_url.is_none());
+    assert_eq!(
+        s.store_id, "store-1",
+        "the returned status must stay bound to the served store the gate judged"
+    );
+    // The flip really landed: an unbound snapshot now names the new
+    // primary as the next-serve store, which is exactly what the
+    // bound return must not leak to the store-1 branch editor.
+    assert_eq!(build_status(&state).await.unwrap().store_id, "store-b");
+}
+
 /// Status names the served store and its loopback port/base URL, so
 /// it is a read of THAT store, not just the session store: a
 /// branch-scoped `settings:read` holder assigned to store-1 must not
