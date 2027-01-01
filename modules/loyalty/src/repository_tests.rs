@@ -1615,3 +1615,82 @@ fn noncanonical_spend_decision_text_projects_verbatim_never_laundered() {
         assert_eq!(card.current_balance_minor, balance);
     }
 }
+
+// ── Invariant: corrupt expiry_date is never laundered to no-expiry ────
+//
+// The non-canonical-text pin above covers currency/tier_id, but the
+// other spend-decision text on the card, `expiry_date`, was only ever
+// seeded canonical or NULL. Downstream, foundation's
+// `refuse_expired_card` answers the two shapes oppositely: `None`
+// means the card never expires and stays spendable, while
+// `Some(unparseable)` is treated as already expired (fail-safe epoch
+// fallback) and redemption/top-up refuse. A read-door refactor that
+// blank-filtered or trimmed the optional expiry — the plausible
+// "clean the optional text" shape — would launder a corrupt-expiry
+// card into a never-expiring spendable balance, and every existing
+// seed (canonical date or NULL) would still pass. Corrupt expiry text
+// must project verbatim as `Some(..)` so the spend door keeps
+// refusing; a BLOB-stored expiry must error like the other
+// spend-decision columns, never coerce or vanish.
+#[test]
+fn corrupt_expiry_date_projects_verbatim_never_as_no_expiry() {
+    let conn = fresh();
+    for (id, number, expiry) in [
+        ("gc-expiry-blank", "GC-EXPIRY-BLANK", ""),
+        ("gc-expiry-space", "GC-EXPIRY-SPACE", " "),
+        ("gc-expiry-garbage", "GC-EXPIRY-GARBAGE", "not-a-date"),
+        // Padded but otherwise a future RFC3339 instant: verbatim it
+        // is unparseable downstream and refused; trimmed it would
+        // become a live expiry the stored row never validly carried.
+        (
+            "gc-expiry-padded",
+            "GC-EXPIRY-PADDED",
+            " 2999-01-01T00:00:00Z ",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, updated_at)
+             VALUES (?1, ?2, 9000, 9000, 'IDR', 'active', '', '2025-01-01', ?3, '2025-01-01')",
+            rusqlite::params![id, number, expiry],
+        )
+        .unwrap();
+    }
+    // x'323939392d30312d3031' is the ASCII spelling of "2999-01-01".
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, updated_at)
+         VALUES ('gc-expiry-blob', 'GC-EXPIRY-BLOB', 9000, 9000, 'IDR', 'active', '', '2025-01-01', x'323939392d30312d3031', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(expiry_date) FROM gift_cards WHERE id = 'gc-expiry-blob'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "blob", "expiry seed must store BLOB");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for (number, expiry) in [
+        ("GC-EXPIRY-BLANK", ""),
+        ("GC-EXPIRY-SPACE", " "),
+        ("GC-EXPIRY-GARBAGE", "not-a-date"),
+        ("GC-EXPIRY-PADDED", " 2999-01-01T00:00:00Z "),
+    ] {
+        let card = repo.get_gift_card_by_number(number).unwrap().unwrap();
+        assert_eq!(
+            card.expiry_date.as_deref(),
+            Some(expiry),
+            "corrupt expiry for {number} must project verbatim, never as no-expiry"
+        );
+        assert_eq!(card.current_balance_minor, 9_000);
+    }
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-EXPIRY-BLOB"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB expiry_date must error, not project a card with a coerced or dropped expiry"
+    );
+}
