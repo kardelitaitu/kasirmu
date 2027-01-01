@@ -897,10 +897,11 @@ fn validate_ledger_period(p: &LedgerPeriodPayload) -> Result<String, String> {
     if p.id.trim().is_empty() || currency.is_empty() || start > end {
         return Err("invalid ledger period".into());
     }
-    if p.closed_at.is_some() != p.closed_by.is_some()
-        || p.closed_by.as_ref().is_some_and(|v| v.trim().is_empty())
-    {
-        return Err("invalid ledger period close metadata".into());
+    if p.closed_at.is_none() && p.closed_by.as_ref().is_some_and(|v| !v.trim().is_empty()) {
+        return Err("open ledger period cannot name a closer".into());
+    }
+    if p.closed_by.as_ref().is_some_and(|v| v.trim().is_empty()) {
+        return Err("invalid ledger period closer".into());
     }
     Ok(currency)
 }

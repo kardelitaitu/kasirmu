@@ -1086,6 +1086,21 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
     assert_eq!(mapping.method, "cash");
     let period = parse_ledger_period_item("ledger.period.upsert", &serde_json::json!({"id":"p","currency":"IDR","starts_on":"2027-01-01","ends_on":"2027-01-31","closed_at":null,"closed_by":null}).to_string()).unwrap().unwrap();
     assert_eq!(period.ends_on, "2027-01-31");
+    let anonymous_close = LedgerPeriodPayload {
+        id: "p".into(),
+        currency: "IDR".into(),
+        starts_on: "2027-01-01".into(),
+        ends_on: "2027-01-31".into(),
+        closed_at: Some("2027-01-31T23:00:00Z".into()),
+        closed_by: None,
+    };
+    assert!(validate_ledger_period(&anonymous_close).is_ok());
+    let open_with_closer = LedgerPeriodPayload {
+        closed_at: None,
+        closed_by: Some("operator".into()),
+        ..anonymous_close.clone()
+    };
+    assert!(validate_ledger_period(&open_with_closer).is_err());
     let malformed_period = LedgerPeriodPayload {
         id: "p".into(),
         currency: "IDR".into(),
