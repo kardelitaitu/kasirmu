@@ -1060,3 +1060,42 @@ fn get_customer_refuses_stored_garbage_currency_and_canonicalises_case() {
     let padded = repo.get_customer("cust-cur-padded").unwrap().unwrap();
     assert_eq!(padded.currency, "USD");
 }
+
+/// The create door refuses a blank name and stores the trimmed spelling,
+/// so the read door must not project a stored blank or padded name
+/// verbatim: a blank identity carrying loyalty points and lifetime spend
+/// is an unnamed customer every reader would attach money to, and a
+/// padded spelling is a second identity beside the trimmed one the
+/// create door would have planted. Blank refuses by field name, the
+/// classification the create door gives the same value; padded
+/// canonicalises exactly as create canonicalises it, as stored padded
+/// currency already does in this projection.
+#[test]
+fn get_customer_refuses_stored_blank_name_and_trims_padded() {
+    let conn = fresh();
+    for (id, name) in [
+        ("cust-name-blank", ""),
+        ("cust-name-spaces", "   "),
+        ("cust-name-padded", "  Sari Dewi  "),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, ?2, 40, 12345, 'IDR', '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![id, name],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-name-blank", "cust-name-spaces"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "name"),
+            "expected Validation on name for {id}, got {err:?}"
+        );
+    }
+    let padded = repo.get_customer("cust-name-padded").unwrap().unwrap();
+    assert_eq!(padded.name, "Sari Dewi");
+    assert_eq!(padded.loyalty_points, 40);
+    assert_eq!(padded.total_spent_minor, 12345);
+}

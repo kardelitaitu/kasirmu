@@ -70,6 +70,21 @@ impl<'a> CrmRepository<'a> {
                 // an unambiguous legacy spelling (lowercase, padded)
                 // canonicalises exactly as create canonicalises it.
                 let customer_id: String = row.get(0)?;
+                // The name is the identity the balances below attach to,
+                // so a stored blank name must not project as an unnamed
+                // customer: the create door refuses the same value by
+                // field name. A padded spelling canonicalises trimmed,
+                // exactly as create stores it, rather than reading as a
+                // second identity beside the trimmed one.
+                let stored_name: String = row.get(1)?;
+                let name = stored_name.trim();
+                if name.is_empty() {
+                    return Err(CrmError::validation(
+                        "name",
+                        format!("customer {customer_id} carries a blank stored name"),
+                    ));
+                }
+                let name = name.to_owned();
                 let stored_currency: String = row.get(6)?;
                 let currency = match stored_currency.trim().parse::<foundation::Currency>() {
                     Ok(parsed) => parsed.to_string(),
@@ -85,7 +100,7 @@ impl<'a> CrmRepository<'a> {
 
                 Ok(Customer {
                     id: customer_id,
-                    name: row.get(1)?,
+                    name,
                     email,
                     phone,
                     loyalty_points: row.get::<_, i64>(4)?.max(0),
