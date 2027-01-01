@@ -3539,3 +3539,66 @@ fn legacy_local_api_secret_shape_is_exactly_64_hex() {
     value.replace_range(63..64, "g");
     assert!(!is_legacy_local_api_secret(&value));
 }
+
+/// A blank stored value is a CLEARED credential, not a legacy plaintext
+/// one: the licence twin (`rewrap_license_api_key`) already no-ops on
+/// empty, the rekey sweep filters empty rows before rewrapping, and the
+/// settings getters read a blank credential as absent. The generic
+/// sweep must agree for every family — sealing "" (or whitespace only)
+/// resurrects a cleared row as a non-empty envelope, so any raw-value
+/// "is it configured" probe flips and the sweep tallies a conversion
+/// where nothing was stored. WebhookSecret / LanTlsKey / LocalApiSecret
+/// already answer Unreadable here; the shape-gated families must too.
+/// A padded REAL value is not blank and must still migrate verbatim:
+/// the gate judges blankness, it never trims a credential.
+#[test]
+fn blank_stored_value_is_a_cleared_credential_never_sealed_over() {
+    use AtRestFamily::*;
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+    for family in [
+        SyncApiKey,
+        SyncTerminalSecret,
+        PgSyncPassword,
+        RateApiKey,
+        LanPsk,
+        LocalApiSecret,
+        SmtpAtRest,
+        ProfileAtRest,
+        CloudExportAtRest,
+        PaymentGatewayAtRest,
+        LicenseApiKey,
+        WebhookSecret,
+        LanTlsKey,
+    ] {
+        for blank in ["", " ", "  \t\n "] {
+            assert_eq!(
+                rewrap_resumable(family, blank).unwrap(),
+                RewrapOutcome::Unreadable,
+                "{family:?} must leave a blank row untouched, not seal it"
+            );
+            assert_eq!(
+                rewrap(family, blank).unwrap(),
+                None,
+                "{family:?} must not rewrite a blank row"
+            );
+        }
+    }
+    // The licence twin agrees: a blank licence row is a no-op, never
+    // sealed into a confident-looking envelope.
+    for blank in ["", " ", "  \t\n "] {
+        assert_eq!(
+            rewrap_license_api_key(blank, Some("machine-a")).unwrap(),
+            None,
+            "a blank licence row must be left untouched"
+        );
+    }
+    // Counter-pin: padding around a real legacy value is part of the
+    // credential and migrates byte-for-byte.
+    let padded = " padded-legacy-secret ";
+    let rewritten = rewrap(SyncApiKey, padded)
+        .unwrap()
+        .expect("a padded real value is a legacy plaintext row");
+    assert_eq!(decrypt_sync_api_key(&rewritten).unwrap(), padded);
+}
