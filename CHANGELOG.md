@@ -124,7 +124,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Sales price doors refuse an over-ceiling unit price**: a stored catalog price, a price override, or a preview line above 1,000,000,000,000 minor units refuses `Invalid` instead of poisoning the persisted cart or previewing a basket checkout must refuse; the boundary itself stays legitimate.
 
-- **Catalog list refuses duplicate product identity**: two products under one id or one SKU refuse `Validation` naming `id`/`sku` instead of forwarding an ambiguous catalog whose displayed price can differ from the charged one; distinct identities stay legitimate.
+- **Catalog list refuses duplicate product identity**: two products under one id, one SKU, or one present barcode refuse `Validation` naming `id`/`sku`/`barcode` instead of forwarding an ambiguous catalog whose displayed price can differ from the charged one; distinct identities stay legitimate.
 
 - **Terminal mirror refuses duplicate id rows**: `get_terminal` answers `Validation` on `id` when more than one row carries the id instead of presenting whichever row scans first (secret and active flag included); a single row is unchanged.
 
@@ -205,6 +205,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **Desktop memo push refuses a garbled acknowledgement**: a cloud memo-sync ack carrying a negative `upserted` or `deleted` count is treated as a failed push and retried next tick, instead of wrapping to a quintillion-row success or reading as a clean empty push.
 
 - **Tablet refuses placed KDS tickets with unbelievable stamps**: a replicated ticket whose `occurred_at` is unparseable, before the 2000-01-01 stamp floor, or more than 24 hours ahead of the tablet clock is refused whole instead of landing with a `received_at` that buries or front-jumps it in the board's text ordering; a believable stamp is stored in canonical UTC spelling, never the offset spelling the wire used.
+
+- **CRM mirror refuses noncanonical customer ids**: create refuses a control-bearing id and `get_customer` refuses a stored blank/padded/control-bearing id, both `Validation` on `id`, instead of planting or resolving a shared identity.
+
+- **Sales mirror refuses a discount percent the total never granted**: a header claiming e.g. half off while charging the full subtotal refuses `Validation` on `discount_percent`; the granted residual must cover the ceiling of the claimed percentage.
+
+- **Replicated topology revisions outside the supported contract range refuse whole**: `contract_schema_version` above this terminal's contract (or non-positive) refuses `InvalidTopology` instead of applying and being re-stamped with the local version; older in-range revisions still apply.
 
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
