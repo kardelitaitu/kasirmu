@@ -127,13 +127,38 @@ pub fn list_rules(
 ///
 /// # Errors
 ///
-/// Propagates [`KitchenError::Core`] for a rejected rule (blank
-/// matcher value / target station) or a store fault.
+/// Returns [`KitchenError::Validation`] when the scope, a matcher
+/// value or a target station is padded or control-bearing — every
+/// one is matched verbatim downstream (scope against the session,
+/// matcher against the line SKU / product category, station
+/// against device `station_ids`), so such a spelling would save
+/// successfully and then never match, silently leaving routing on
+/// the zone default. Blank spellings keep the store's typed
+/// [`KitchenError::Core`] refusal, as does any store fault.
 pub fn save_rules(
     conn: &Connection,
     restaurant_pos_id: &str,
     rules: &[KdsRoutingRuleInput],
 ) -> Result<Vec<KdsRoutingRule>, KitchenError> {
+    // Exact-spelling gate for the non-blank cases the store's
+    // blank check lets through. Interior whitespace is part of a
+    // spelling (a SKU may carry it) and stays legitimate.
+    let exact = |field: &'static str, value: &str| -> Result<(), KitchenError> {
+        if value.trim().is_empty() {
+            return Ok(());
+        }
+        foundation::identity::validate_identity_exact(field, value).map_err(|e| {
+            KitchenError::Validation {
+                field: e.field,
+                message: e.message,
+            }
+        })
+    };
+    exact("restaurant_pos_id", restaurant_pos_id)?;
+    for rule in rules {
+        exact("matcher_value", &rule.matcher_value)?;
+        exact("target_station", &rule.target_station)?;
+    }
     Ok(Store::new(conn).save_kds_routing_rules(restaurant_pos_id, rules)?)
 }
 
