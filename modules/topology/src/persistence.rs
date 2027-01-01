@@ -382,16 +382,52 @@ pub struct TopologyApplyRecovery {
 /// databases, so Apply uses a forward-write plus compensation boundary. The
 /// restore itself is transactional and preserves the exact prior raw setting,
 /// including legacy envelopes.
+///
+/// The compiled runtime plan is restored in the same transaction: save
+/// and replication write diagram + plan as one atomic pair and the
+/// KDS/stock-routing consumers read only the plan, so restoring the
+/// diagram alone would leave them routing by the compensated-away
+/// topology — targeting workspaces the compensation just deleted. A
+/// legacy recovery journal (no `desired_topology`) reaches this restore
+/// after a crash past the global commit, where the live plan is the new
+/// topology's. A previous envelope carrying nodes/wires arrays recompiles
+/// its plan exactly as save compiled it; a previous with no compilable
+/// graph (legacy/corrupt bytes, restored verbatim above) and the
+/// no-previous case remove the plan instead, so no stale routes survive
+/// a diagram that does not describe them. An absent plan is the
+/// consumers' legacy fallback, never a wrong route.
 pub fn restore_topology_setting(
     conn: &Connection,
     setting_key: &str,
     previous: Option<&str>,
 ) -> Result<(), TopologyError> {
+    let runtime_key = topology_runtime_setting_key(setting_key)?;
     let tx = conn.unchecked_transaction()?;
     match previous {
-        Some(json) => kasirmu_core::Settings::set(&tx, setting_key, json)?,
+        Some(json) => {
+            kasirmu_core::Settings::set(&tx, setting_key, json)?;
+            let graph = serde_json::from_str::<Value>(json).ok().and_then(|value| {
+                let nodes = value.get("nodes")?.as_array()?.clone();
+                let wires = value.get("wires")?.as_array()?.clone();
+                Some((nodes, wires))
+            });
+            match graph {
+                Some((nodes, wires)) => {
+                    let branch_id = setting_key
+                        .strip_prefix(&format!("{TOPOLOGY_SETTING_KEY}/"))
+                        .map(str::to_owned);
+                    let plan = compile_topology_runtime_plan(&nodes, &wires, branch_id);
+                    let plan_json = serialize_json(&plan, "topology runtime plan")?;
+                    kasirmu_core::Settings::set(&tx, &runtime_key, &plan_json)?;
+                }
+                None => {
+                    kasirmu_core::Settings::remove(&tx, &runtime_key)?;
+                }
+            }
+        }
         None => {
             kasirmu_core::Settings::remove(&tx, setting_key)?;
+            kasirmu_core::Settings::remove(&tx, &runtime_key)?;
         }
     }
     tx.commit()?;
