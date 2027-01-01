@@ -177,6 +177,10 @@ fn for_test_creates_valid_state() {
     assert_eq!(state.db_path.to_str(), Some(":memory:"));
     assert!(state.app.is_none());
     assert!(state.plugin_watcher.is_none());
+    assert!(
+        !state.plugin_watcher_failed,
+        "no watcher was attempted in the test state, so none failed"
+    );
     assert_eq!(state.plugin_change_refused.load(Ordering::SeqCst), 0);
 }
 
@@ -245,8 +249,9 @@ async fn plugin_change_is_refused_and_live_set_survives() {
         .content_hash();
 
     let refused = Arc::new(AtomicU64::new(0));
-    let watcher = start_plugin_watcher(refused.clone(), tmp.path().to_path_buf())
-        .expect("watcher starts on an existing plugins directory");
+    let (watcher, watcher_failed) = start_plugin_watcher(refused.clone(), tmp.path().to_path_buf());
+    assert!(!watcher_failed, "a started watcher must not report failure");
+    let watcher = watcher.expect("watcher starts on an existing plugins directory");
 
     // Change the existing script and drop in a brand-new plugin — the exact
     // two shapes the old watcher turned into in-process execution.
@@ -941,7 +946,31 @@ fn resolve_scope_rejects_unknown_and_expired_tokens() {
 fn plugin_watcher_on_missing_dir_is_none_not_panic() {
     let refused = Arc::new(AtomicU64::new(0));
     let missing = Path::new("/nonexistent-kasirmu-state-test/plugins");
-    assert!(start_plugin_watcher(refused, missing.to_path_buf()).is_none());
+    let (watcher, watcher_failed) = start_plugin_watcher(refused.clone(), missing.to_path_buf());
+    assert!(watcher.is_none());
+    // A watcher that failed to start must be distinguishable from a
+    // healthy watcher with no refusals and from no plugins directory
+    // at all: with a dead watcher a plugin change goes unobserved,
+    // so neither the refusal counter nor the absent watcher
+    // alone may be the only signal.
+    assert!(
+        watcher_failed,
+        "watcher-start failure must surface, not read as healthy"
+    );
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        0,
+        "a failed start is not a refused change and must not count as one"
+    );
+}
+
+#[test]
+fn plugin_watcher_on_existing_dir_starts_and_reports_not_failed() {
+    let tmp = kasirmu_test_support::tempdir();
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) = start_plugin_watcher(refused, tmp.path().to_path_buf());
+    assert!(watcher.is_some());
+    assert!(!watcher_failed);
 }
 
 #[test]

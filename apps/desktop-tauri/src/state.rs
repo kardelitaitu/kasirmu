@@ -299,6 +299,19 @@ pub struct AppState {
     /// silent; the pending set is picked up on the next restart.
     pub plugin_change_refused: Arc<AtomicU64>,
 
+    /// True when the plugin watcher was attempted (a plugins
+    /// directory exists) but failed to start.
+    ///
+    /// Without this, a dead watcher is indistinguishable from a
+    /// healthy one with no refusals and from having no plugins
+    /// directory at all: plugin_watcher is None and the refusal
+    /// counter is 0 in all three cases, yet only the failed case
+    /// means a plugin change can go entirely unobserved. Set once
+    /// synchronously during setup, before this state exists, so a
+    /// plain bool is enough — unlike the refusal counter, no
+    /// callback ever writes it.
+    pub plugin_watcher_failed: bool,
+
     /// Background sync daemon. Started during app setup via
     /// `SyncDaemon::start` (platform_sync::daemon::SyncDaemon).
     pub sync_daemon: SyncDaemon,
@@ -582,11 +595,11 @@ impl AppState {
         // Start the plugin change watcher (C2). It refuses rather than reloads:
         // a changed plugin set is never swapped into the live runtime.
         let plugin_change_refused = Arc::new(AtomicU64::new(0));
-        let plugin_watcher = match plugins_dir.as_ref() {
+        let (plugin_watcher, plugin_watcher_failed) = match plugins_dir.as_ref() {
             Some(dir) if dir.exists() => {
                 start_plugin_watcher(plugin_change_refused.clone(), dir.clone())
             }
-            _ => None,
+            _ => (None, false),
         };
 
         // ── Kernel shutdown channel (M-2) ────────────────────────────
@@ -598,6 +611,7 @@ impl AppState {
             cache_healthy = cache.is_healthy(),
             ?db_path,
             plugins_loaded = plugins.try_lock().is_ok_and(|g| g.is_some()),
+            plugin_watcher_failed,
             "AppState initialised"
         );
 
@@ -624,6 +638,7 @@ impl AppState {
             plugins,
             plugin_watcher,
             plugin_change_refused,
+            plugin_watcher_failed,
             sync_daemon: SyncDaemon::new(),
             pg_sync_daemon: PgSyncDaemon::new(),
             cache,
@@ -1195,10 +1210,14 @@ fn record_plugin_watch_event(
 ///
 /// `refused` counts observed change events so the shell can surface a loud,
 /// visible refusal rather than ignoring the edit silently.
+/// The bool is true when the watcher failed to start: the caller
+/// records it on AppState so a dead watcher never reads as a
+/// healthy watcher with zero refusals. A failed start is not a
+/// refused change, so it does not touch the counter.
 fn start_plugin_watcher(
     refused: Arc<AtomicU64>,
     plugins_dir: PathBuf,
-) -> Option<notify::RecommendedWatcher> {
+) -> (Option<notify::RecommendedWatcher>, bool) {
     // The closure owns a copy: `plugins_dir` is still needed for the watch call
     // below and the log line, and it is a small path, not a hot loop.
     let watched = plugins_dir.clone();
@@ -1210,21 +1229,29 @@ fn start_plugin_watcher(
     ) {
         Ok(w) => w,
         Err(e) => {
-            tracing::warn!(error = %e, "failed to create plugin file watcher");
-            return None;
+            tracing::error!(
+                error = %e,
+                dir = %plugins_dir.display(),
+                "plugin watcher FAILED to start: plugin changes will go unobserved; the running plugins are unchanged"
+            );
+            return (None, true);
         }
     };
 
     if let Err(e) = watcher.watch(&plugins_dir, notify::RecursiveMode::Recursive) {
-        tracing::warn!(error = %e, "failed to watch plugins directory");
-        return None;
+        tracing::error!(
+            error = %e,
+            dir = %plugins_dir.display(),
+            "plugin watcher FAILED to start: plugin changes will go unobserved; the running plugins are unchanged"
+        );
+        return (None, true);
     }
 
     tracing::info!(
         dir = %plugins_dir.display(),
         "plugin watcher started — changes are refused, not hot-reloaded"
     );
-    Some(watcher)
+    (Some(watcher), false)
 }
 
 /// Resolve the live database path, running the one-time data-dir migration.
@@ -1440,6 +1467,7 @@ impl AppState {
             plugins: Arc::new(Mutex::new(None)),
             plugin_watcher: None,
             plugin_change_refused: Arc::new(AtomicU64::new(0)),
+            plugin_watcher_failed: false,
             sync_daemon: SyncDaemon::new(),
             pg_sync_daemon: PgSyncDaemon::new(),
             cache: kasirmu_core::cache::create_cache("redis://127.0.0.1/", 300),
