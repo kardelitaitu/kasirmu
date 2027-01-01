@@ -198,10 +198,17 @@ impl<'a> CrmRepository<'a> {
     /// (list, search, update, loyalty projection) already treats the
     /// tombstone as retired. Returning the scrubbed row here would let a
     /// caller re-attach activity to an identity that was erased.
+    ///
+    /// The id comparison pins `COLLATE BINARY` explicitly, the twin of
+    /// the terminal lookup: the match must not loosen to whatever
+    /// collation a rebuilt/restored table declares, or a case-variant
+    /// spelling (`COLLATE NOCASE`) or a padded spelling (`COLLATE
+    /// RTRIM`) would resolve the row — loyalty points and lifetime
+    /// spend included — that the exact spelling alone may name.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
         let rows = self.ns.own().query_try(
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
-             FROM customers WHERE id = ?1 AND erased_at IS NULL",
+             FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL",
             rusqlite::params![id],
             |row| -> Result<Customer, CrmError> {
                 // A non-text stored contact (a BLOB in a TEXT column)
@@ -496,6 +503,11 @@ impl<'a> CrmRepository<'a> {
         // caller's transaction; a tombstone planted concurrently after
         // it still refuses at the primary key, so no interleaving
         // resurrects the erased customer.
+        // The comparison pins `COLLATE BINARY` like the read door: a
+        // case-variant of an erased id is a different identity, so it
+        // must not earn the erased-id refusal under a rebuilt table's
+        // `COLLATE NOCASE` — it meets the storage conflict a live
+        // duplicate meets, and no spelling plants over the tombstone.
         // Read the stamp as a raw value, not `Option<String>`: type
         // affinity lets a BLOB/INTEGER/REAL sit in this TEXT column,
         // and NULL is the only live spelling, so any non-NULL value
@@ -503,7 +515,7 @@ impl<'a> CrmRepository<'a> {
         // corruption as a transient database error a caller retries
         // forever, instead of the permanent refusal below.
         let erased = ns.own().query(
-            "SELECT erased_at FROM customers WHERE id = ?1",
+            "SELECT erased_at FROM customers WHERE id = ?1 COLLATE BINARY",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
