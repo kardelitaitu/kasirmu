@@ -657,6 +657,26 @@ fn an_absent_or_blank_change_note_normalises_to_empty() {
         "",
         "whitespace-only must not consume budget or land as padding in history"
     );
+    // Invisible-only is blank with a non-empty spelling: format and
+    // bidi characters are neither whitespace (trim keeps them) nor
+    // visible text, so the canonical stored form is the empty note
+    // it renders as -- the same blank the replication door demands
+    // of unsigned attribution. A visible note is untouched.
+    assert_eq!(
+        normalize_topology_change_note(Some("\u{200b}\u{feff}")).unwrap(),
+        "",
+        "invisible-only must normalise to the empty note it renders as"
+    );
+    assert_eq!(
+        normalize_topology_change_note(Some(" \u{202e}\u{2066} ")).unwrap(),
+        "",
+        "bidi-control-only must normalise to the empty note it renders as"
+    );
+    assert_eq!(
+        normalize_topology_change_note(Some("moved \u{200b}grill")).unwrap(),
+        "moved \u{200b}grill",
+        "a visible note keeps its spelling"
+    );
 }
 
 #[test]

@@ -37,7 +37,7 @@ use crate::persistence::{
 };
 use crate::revisions::{
     TopologyRevisionContext, TopologyRevisionGraph, canonical_topology_revision_payload,
-    insert_topology_revision_scoped, normalize_topology_change_note,
+    insert_topology_revision_scoped, normalize_topology_change_note, renders_as_blank,
     verify_topology_revision_signature,
 };
 
@@ -552,24 +552,14 @@ fn check_unsigned_attribution_fields(
         // empty/trim/control checks, render as blank provenance
         // in the immutable history, and stored on first apply
         // make the legitimate replay refuse as divergent forever.
-        // Judged per character through the foundation blank seam
-        // plus the bidi marks/controls that seam omits, so a
-        // mixture of format and bidi characters still names
-        // nobody; any visible character makes it a real
-        // attribution again, judged as spelled below.
-        let names_nobody = value.chars().all(|c| {
-            let mut buf = [0u8; 4];
-            foundation::identity::is_blank_identity(c.encode_utf8(&mut buf))
-                || matches!(
-                    c,
-                    '\u{061c}'
-                        | '\u{200e}'
-                        | '\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-        });
-        if names_nobody || value.trim() != value.as_str() || value.chars().any(char::is_control) {
+        // The change note above is judged by the same predicate
+        // through its canonical form: the publish door stores an
+        // invisible-only note as "", so that spelling arriving
+        // here is non-canonical and refuses the same way.
+        if renders_as_blank(value)
+            || value.trim() != value.as_str()
+            || value.chars().any(char::is_control)
+        {
             return Err(refuse(field));
         }
     }
