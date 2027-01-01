@@ -200,6 +200,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Padded stored table section names normalise on read**: a section stored with surrounding whitespace (e.g. `" Patio "`) now reads as the same section as its trimmed name instead of rendering a duplicate chip that matches no table row and that the add-section duplicate guard would let the operator add again; blank entries still drop, and the stored setting is not rewritten.
 
+- **Runner-commands gate now grades PowerShell `-File` script references**: `powershell`/`pwsh -File scripts\…\*.ps1` (quoted or backslash-spelled) resolves like every other runner reference, so renaming a `.ps1` script can no longer leave the gate green over a dangling step; commented usage lines remain documentation.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
