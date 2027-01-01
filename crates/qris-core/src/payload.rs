@@ -362,6 +362,124 @@ impl QrisPayload {
             seen_extra_tags.push(*tag);
         }
 
+        // Typed-field twin of the same rule, for the fields the
+        // money and identity checks above do not cover: a payload
+        // with no merchant account, a malformed NMID, a blank
+        // provider GUID/PAN/criteria, a malformed currency/MCC/
+        // country, an overlong or blank merchant name/city/postal
+        // code, or a blank additional-data label serialised with a
+        // valid CRC into a QR this crate itself refuses to parse
+        // back -- denominated in a currency no reader agrees on,
+        // settling to an NMID no acquirer can route, under a name
+        // the payer app truncates or reads as absent. Parse,
+        // validate() and the builder all refuse these shapes with
+        // the error forms mirrored here. A constructed empty
+        // additional-data template stays the one deliberate
+        // exception: it drops tag 62 below, as the builder
+        // normalises it to None, rather than refusing.
+        if self.merchant_accounts.is_empty() {
+            return Err(QrisError::NoMerchantAccount);
+        }
+        for slot in &self.merchant_accounts {
+            if slot.nmid.is_empty() {
+                return Err(QrisError::MissingNmid);
+            }
+            crate::nmid::NmidInfo::parse(&slot.nmid)?;
+            if slot.guid.trim().is_empty() {
+                return Err(QrisError::InvalidTagValue {
+                    tag: slot.tag,
+                    value: String::new(),
+                    reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
+                });
+            }
+            for optional in [&slot.merchant_pan, &slot.criteria] {
+                if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                    return Err(QrisError::InvalidTagValue {
+                        tag: slot.tag,
+                        value: String::new(),
+                        reason: "optional field must not be empty or whitespace-only when set",
+                    });
+                }
+            }
+        }
+        fn require_typed(
+            value: &str,
+            tag: u8,
+            valid: impl Fn(&str) -> bool,
+            reason: &'static str,
+        ) -> Result<(), QrisError> {
+            if value.is_empty() {
+                Err(QrisError::MissingTag(tag))
+            } else if valid(value) {
+                Ok(())
+            } else {
+                Err(QrisError::InvalidTagValue {
+                    tag,
+                    value: value.to_owned(),
+                    reason,
+                })
+            }
+        }
+        require_typed(
+            &self.merchant_category_code,
+            TAG_MCC,
+            crate::validate::is_valid_mcc,
+            "merchant category code must be four decimal digits",
+        )?;
+        require_typed(
+            &self.currency,
+            TAG_CURRENCY,
+            crate::validate::is_valid_currency,
+            "currency must be the three-digit ISO 4217 numeric code",
+        )?;
+        require_typed(
+            &self.country_code,
+            TAG_COUNTRY,
+            crate::validate::is_valid_country,
+            "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
+        )?;
+        require_typed(
+            &self.merchant_name,
+            TAG_MERCHANT_NAME,
+            crate::validate::is_valid_merchant_name,
+            "merchant name must carry visible text and be at most 25 characters",
+        )?;
+        require_typed(
+            &self.merchant_city,
+            TAG_MERCHANT_CITY,
+            crate::validate::is_valid_merchant_city,
+            "merchant city must carry visible text and be at most 15 characters",
+        )?;
+        if let Some(pc) = &self.postal_code
+            && !crate::validate::is_valid_postal_code(pc)
+        {
+            return Err(QrisError::InvalidTagValue {
+                tag: TAG_POSTAL_CODE,
+                value: pc.clone(),
+                reason: "postal code must be 1-10 visible characters",
+            });
+        }
+        if let Some(ad) = &self.additional_data {
+            for field in [
+                &ad.bill_number,
+                &ad.mobile_number,
+                &ad.store_label,
+                &ad.loyalty_number,
+                &ad.reference_label,
+                &ad.customer_label,
+                &ad.terminal_label,
+                &ad.purpose,
+            ] {
+                if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                    return Err(QrisError::InvalidTagValue {
+                        tag: TAG_ADDITIONAL_DATA,
+                        value: String::new(),
+                        reason: "optional field must not be empty or whitespace-only when set",
+                    });
+                }
+            }
+        }
+
         let mut out = String::new();
 
         // 00: Payload Format Indicator
