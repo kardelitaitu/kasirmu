@@ -359,7 +359,7 @@ Key requirements:
 5. **Sign the plugin** (see "Signing plugins" above) — required on every
    install that is not in explicit dev mode
 6. Restart kasir.mu to load the plugin
-7. Check the logs for any load errors. Also check for `plugin watcher FAILED to start` (and `plugin_watcher_failed=true` on the `AppState initialised` line): the loaded plugins keep running unchanged, but later on-disk plugin changes will go unobserved — neither refused nor counted — until the cause is fixed. A healthy watcher and no plugins directory at all both report `plugin_watcher_failed=false`
+7. Check the logs for any load errors. Also check for `plugin watcher FAILED to start` (and `plugin_watcher_failed=true` on the `AppState initialised` line): the loaded plugins keep running unchanged, but later on-disk plugin changes will go unobserved — neither refused nor counted — until the cause is fixed. A healthy watcher reports `plugin_watcher_failed=false`, including on a fresh install: when the plugins root resolves, the directory is created at boot if absent and watched from then on, so a plugin dropped into it later is counted as a refused change (restart to load it) rather than going unobserved. Only a refused plugins root watches nothing while still reporting `false`; a directory that cannot be created (a regular file in its place, a read-only data directory) reports `true`, like a watch-registration failure
 
 ## Testing Plugins
 

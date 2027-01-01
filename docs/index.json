@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 179,
+   "lines": 180,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -3451,7 +3451,7 @@
     "On-Features — Optional Paid Add-ons",
     "Dependency Graph"
    ],
-   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log mapping month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sql sqlite src status step stock stok struk tablet targets tauri tests time toko v1 v2 v4 void windows",
+   "keywords": "across apps audit auto automated barcode button cancel card cargo cart cash cashier category commands crates custom customer desktop display dmg driver enabled entry exchange expected export file full goal gudang init integration ipc karyawan kategori key lanjutkan list local log mapping month name never opname order pajak pelanggan pembayaran penjualan pin platform pos produk rate receipt records refund resume retur role sale sales scripts server shift sinkronisasi sql sqlite src state status step stock stok struk tablet targets tauri tests toko v1 v2 v4 void windows",
    "audited": "2026-10-11"
   },
   {
@@ -4575,15 +4575,16 @@
    "path": "docs/plans/_active/plan-specta-ipc-pilot.md",
    "class": "in-flight",
    "title": "Specta IPC pilot — currency + categories",
-   "lines": 58,
+   "lines": 62,
    "headings": [
     "Specta IPC pilot — currency + categories",
     "Exit criteria (written before implementation)",
     "Status addendum 2026-12-25 (Doc Auditor)",
     "Status addendum 2026-12-25 (Doc Auditor, 12h plan H2)",
-    "Criterion-7 acceptance addendum 2026-12-25 (Doc Auditor)"
+    "Criterion-7 acceptance addendum 2026-12-25 (Doc Auditor)",
+    "Export-refusal addendum"
    ],
-   "keywords": "api bindings check commands desktop domains drift gates generated invoke kategori needs shell tablet tauri test verify",
+   "keywords": "api bindings commands desktop domains drift generated invoke kategori needs path shell src tablet tauri test verify",
    "token": "plan"
   },
   {
