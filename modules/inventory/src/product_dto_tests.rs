@@ -1169,3 +1169,63 @@ fn map_dto_refuses_an_image_hash_outside_the_hash16_grammar() {
     let hashes: Vec<&str> = images.iter().map(|image| image.hash.as_str()).collect();
     assert_eq!(hashes, vec!["0123456789abcdef", "fedcba9876543210"]);
 }
+
+/// Noncanonical-identity twin of the duplicate-identity guard above:
+/// the repository lookup door refuses a blank, padded, or
+/// control-bearing product id because ids are minted unpadded with
+/// no controls and matched exactly, but this mapper forwarded the
+/// same spelling onto the wire. Worse, a padded twin (`" p1 "`)
+/// evades the batch duplicate guard, which compares ids verbatim,
+/// so one catalog can carry two sellable entries for one identity
+/// at different prices while every exact-match door downstream
+/// refuses (or resolves) only the canonical spelling — the charged
+/// price and stock deducted can differ from the tile picked.
+/// Refuse by field name on both mapping paths; the canonical id and
+/// a legacy interior-space id (which the repository door also
+/// exact-matches) stay legitimate.
+#[test]
+fn map_dto_refuses_a_noncanonical_product_id() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad_id in [" p1 ", "", "   ", "p1\u{7}"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.id = bad_id.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a noncanonical product id must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "the refusal must be a typed Validation naming id, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a noncanonical product id too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "the batch refusal must name id, got: {err:?}"
+        );
+    }
+
+    // The padded twin that evades the verbatim duplicate guard:
+    // same identity as the canonical entry, different SKU and price.
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+    let mut twin = store.get_product("BAGEL").unwrap().unwrap();
+    twin.product.id = " p1 ".to_string();
+    let err = map_products_to_dtos(&store, vec![latte, twin])
+        .expect_err("a padded twin of a listed id must refuse, not forward both entries");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "the padded-twin refusal must name id, got: {err:?}"
+    );
+
+    // Canonical and legacy interior-space ids map verbatim, matching
+    // the repository door's exact-match spellings.
+    for good_id in ["p1", "front register 1"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.id = good_id.to_string();
+        let dto = map_pwd_to_dto(&store, Some(pwd))
+            .unwrap()
+            .expect("a canonical product id must still map");
+        assert_eq!(dto.id, good_id);
+    }
+}

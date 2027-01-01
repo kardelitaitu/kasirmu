@@ -44,7 +44,9 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// product carrying one tax rate assigned twice or under a
 /// blank/padded/control-bearing id rather than forwarding a
 /// catalog that would charge that tax twice or silently fall
-/// through to the category/default rate.
+/// through to the category/default rate, and a product under a
+/// blank/padded/control-bearing id rather than forwarding an
+/// identity no exact-match door can resolve.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -126,8 +128,9 @@ pub fn map_products_to_dtos(
 /// popularity score, an out-of-range /
 /// duplicate image slot or an out-of-grammar image hash, an
 /// `image_hash` mirror disagreeing
-/// with the slot-1 image, or one tax rate assigned twice
-/// or under a noncanonical id the same way.
+/// with the slot-1 image, one tax rate assigned twice
+/// or under a noncanonical id, or a blank/padded/control-bearing
+/// product id the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -144,7 +147,8 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `sku` when it
+/// Refuses with [`CoreError::Validation`] naming `id` when the
+/// product id is blank, padded, or control-bearing, naming `sku` when it
 /// is over 50 chars, naming `name` when it is blank or over
 /// 255 chars, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
@@ -168,6 +172,26 @@ fn product_dto(
     pwd: ProductWithDetails,
     tax_rate_ids: Vec<String>,
 ) -> Result<ProductDto, CoreError> {
+    // Noncanonical-identity guard, twin of the repository lookup
+    // door (`InventoryRepository::get_product` refuses the same
+    // spellings): product ids are minted unpadded with no controls
+    // and matched exactly downstream, but `products.id` is
+    // unconstrained TEXT, so a restored/imported row (or a
+    // caller-constructed input) can carry a blank, padded, or
+    // control-bearing id. Forwarding it puts a sellable tile on the
+    // wire whose identity no exact-match door can resolve — and a
+    // padded twin (`" p1 "`) evades the batch duplicate guard,
+    // which compares ids verbatim, so one catalog can carry two
+    // entries for one identity at different prices. The id itself
+    // is not echoed: it is caller-controlled and may carry control
+    // characters into logs and the wire. A legacy interior-space id
+    // stays legitimate, as at the repository door.
+    if foundation::validate_identity_exact("id", &pwd.product.id).is_err() {
+        return Err(CoreError::Validation {
+            field: "id",
+            message: "product id must not be blank, padded, or contain control characters; refusing to forward a catalog identity no exact-match door can resolve".to_string(),
+        });
+    }
     // Stored-SKU guard, twin of the stored-name guard below:
     // every producer door caps the SKU at 50 chars (core create,
     // PG create, snapshot sync-apply in both engines), but
