@@ -21265,3 +21265,10 @@ A focused run passed 1/1. A clean same-filter pair for `commands::updater::tests
 Added `a_configured_server_loads_the_static_identity_only_when_dialling` to `apps/mobile-tauri/src/setup_lan_tests.rs`. With a migrated in-memory database and a valid stored loopback address, the test verifies `read_lan_config` trims the terminal identity, returns the expected server, preserves an unset PSK as unauthenticated, and loads a stable Noise identity only after the dial decision accepts the pass.
 
 The focused test passed 1/1. A clean same-filter pair for `setup_lan::tests` had identical 375-line denominators and 17 versus 18 tests: setup_lan.rs moved from 155/375 (41.33%) to 164/375 (43.73%), closing nine lines. Reports: `/Volumes/External/kasirmu-tmp/pair108-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair108-lan/after.json`.
+
+
+## Round 109 — authentication command lifecycle shims
+
+Added `auth_command_reads_and_session_lifecycle_cover_the_tablet_shims` to `apps/mobile-tauri/src/commands/auth_tests.rs`. The focused test passed and covers the tablet `has_users`, `verify_pin`, and `destroy_session` command paths, including idempotent replay of an already removed session.
+
+A clean git-archive same-filter pair for `commands::auth::tests` passed 32 tests before and 33 after. `auth.rs` moved from 80/117 (68.38%) to 98/117 (83.76%), identical denominators, closing 18 lines. Reports: `/Volumes/External/kasirmu-tmp/pair109-auth/before.json` and `/Volumes/External/kasirmu-tmp/pair109-auth/after.json`.
