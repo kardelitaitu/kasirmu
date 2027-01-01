@@ -1287,12 +1287,16 @@ impl IngestPolicyKind for IngestPolicy {
 }
 
 /// True for keys owned by a dedicated lifecycle manager rather than by the
-/// generic settings surface: `local_api.*` and `lan_server.*`.
+/// generic settings surface: `local_api.*`, `lan_server.*` and the tablet
+/// LAN pairing family `lan_client.*`.
 ///
 /// Writing one through a bulk lane desyncs the manager behind its back:
 /// `local_api.enabled` persisted without the Local API server running is a
-/// fail-open intent, and `lan_server.bind` widens a listener with no PSK
-/// change. The sealed policy is where the rule belongs, because it is exactly
+/// fail-open intent, `lan_server.bind` widens a listener with no PSK
+/// change, and `lan_client.server_addr` repoints where the tablet dials
+/// and presents its sealed Noise identity (`lan_client.noise_static`,
+/// also on the credential deny list) at a chosen host. The sealed policy
+/// is where the rule belongs, because it is exactly
 /// the per-lane difference a policy type exists to express — and this is now
 /// the ONLY definition of it. The desktop bridge used to carry the same
 /// decision as a second `starts_with` pair (`managed_key_owner` over
@@ -1318,7 +1322,7 @@ impl IngestPolicyKind for IngestPolicy {
 ///   owner label the refusal message shows. The label stays in the bridge
 ///   because the message text is a UI surface rather than a second policy, and
 ///   even it takes its prefixes from `keys::LOCAL_API_SECRET` /
-///   `keys::LAN_SERVER_PSK` instead of a retyped list. A third prefix joining
+///   `keys::LAN_SERVER_PSK` instead of a retyped list. A further prefix joining
 ///   this predicate therefore refuses on every lane at once, and the desktop
 ///   message falls back to a generic label rather than to accepting.
 /// * Sync ingest (`platform/sync/src/queue.rs`) — refuses the deny list and
@@ -1362,6 +1366,7 @@ pub fn is_manager_owned_key(key: &str) -> bool {
     let candidate = crate::settings::keys::normalised_candidate(key);
     candidate.starts_with("local_api.")
         || candidate.starts_with("lan_server.")
+        || candidate.starts_with("lan_client.")
         // MSL-17: the audit-retention sweep marker. This is not a manager key by
         // prefix, but it is the SAME KIND of thing — a row the application writes
         // for its own machinery, whose presence changes a SECURITY decision.
