@@ -1312,18 +1312,22 @@ impl LuaRuntime {
         // load live and fail only when first called. (This
         // refusal used to fall out of the load wrapper's own
         // `pcall` lookup failing in a bare env; the wrapper is
-        // gone, so the check is explicit.)
+        // gone, so the check is explicit.) A present `__index`
+        // that is neither a table nor a function is the same
+        // non-chain: Lua resolves nothing through it, so it
+        // refuses identically instead of admitting the hook
+        // behind a load that reports success.
         let Some(env_mt) = env.metatable() else {
             return Err(LuaError::Script(
                 "plugin environment has no metatable chaining __index to the sandboxed globals"
                     .to_string(),
             ));
         };
-        if matches!(
+        if !matches!(
             env_mt
                 .raw_get::<mlua::Value>("__index")
                 .map_err(script_error)?,
-            mlua::Value::Nil
+            mlua::Value::Table(_) | mlua::Value::Function(_)
         ) {
             return Err(LuaError::Script(
                 "plugin environment metatable does not chain __index to the sandboxed globals"

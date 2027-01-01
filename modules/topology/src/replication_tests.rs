@@ -2338,3 +2338,96 @@ fn empty_key_id_refuses_at_apply_and_verify_doors() {
         Ok(RevisionApplyOutcome::Applied { revision: 1 })
     ));
 }
+
+// Inexact key_id is the empty-key_id twin one spelling over: a
+// whitespace-only or padded identity is not producer-canonical
+// (the unsigned-attribution gate already demands that of actor /
+// published_by), yet a registry holding the secret under that exact
+// spelling -- a config value one loader trimmed and another did
+// not -- authenticated it and stored the inexact spelling as the
+// revision provenance. Worse, on a deflated duplicate the
+// divergence proof compares key_id exactly, so a divergent signed
+// replay citing the padded twin of the stored key_id skipped as
+// an idempotent duplicate instead of refusing. Present-but-inexact
+// must refuse as MissingKeyId at verify, at apply, and before the
+// duplicate shortcut; absent (None) keeps its existing meaning.
+#[test]
+fn inexact_key_id_refuses_at_verify_apply_and_duplicate_doors() {
+    for inexact in ["   ", " key-2026-v1 ", "key-2026-v1\t", "\u{200b}\u{feff}"] {
+        let registry = TrustedKeyRegistry::new().with_key(inexact, TEST_KEY.to_vec());
+        let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+        let signed = create_signed_remote_revision(
+            "branch-main",
+            "tenant-1",
+            "org-hq",
+            1,
+            None,
+            inexact,
+            TEST_KEY,
+        );
+        match verify_remote_topology_revision(&signed, &config) {
+            Err(TopologyReplicationError::MissingKeyId(revision)) => {
+                assert_eq!(revision, 1)
+            }
+            other => panic!("verify must refuse inexact key_id {inexact:?}, got {other:?}"),
+        }
+        let mut conn = fresh_conn();
+        match apply_single_replicated_revision(&mut conn, &signed, &config) {
+            Err(TopologyReplicationError::MissingKeyId(revision)) => {
+                assert_eq!(revision, 1)
+            }
+            other => panic!("apply must refuse inexact key_id {inexact:?}, got {other:?}"),
+        }
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "refused inexact-key_id revision must not move the watermark"
+        );
+    }
+
+    // Duplicate door: apply the genuine revision, deflate its
+    // diagram, then replay a divergent signed envelope at the same
+    // number citing the padded twin of the stored key_id (same
+    // secret registered under both spellings). The exact-match
+    // divergence proof cannot see it as the same key, so only the
+    // inexact-identity refusal stops a silent SkippedDuplicate.
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let genuine = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(matches!(
+        apply_single_replicated_revision(&mut conn, &genuine, &config),
+        Ok(RevisionApplyOutcome::Applied { revision: 1 })
+    ));
+    conn.execute(
+        "UPDATE topology_revisions SET diagram = NULL WHERE branch_id = 'branch-main'",
+        [],
+    )
+    .unwrap();
+    let mut divergent = genuine.clone();
+    let diagram = divergent
+        .diagram
+        .as_deref()
+        .unwrap()
+        .replace("Main Branch", "Divergent Branch");
+    let canonical =
+        canonical_topology_revision_payload("tenant-1", "org-hq", "branch-main", 1, None, &diagram);
+    divergent.signature = Some(sign_topology_revision_payload(TEST_KEY, &canonical));
+    divergent.diagram = Some(diagram);
+    divergent.key_id = Some(format!(" {TEST_KEY_ID} "));
+    let registry = TrustedKeyRegistry::new()
+        .with_key(TEST_KEY_ID, TEST_KEY.to_vec())
+        .with_key(format!(" {TEST_KEY_ID} "), TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    match apply_single_replicated_revision(&mut conn, &divergent, &config) {
+        Err(TopologyReplicationError::MissingKeyId(revision)) => assert_eq!(revision, 1),
+        other => panic!("padded-key divergent duplicate must refuse, not skip, got {other:?}"),
+    }
+}

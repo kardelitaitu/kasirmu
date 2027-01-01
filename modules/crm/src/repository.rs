@@ -129,6 +129,56 @@ fn stored_balance(
     }
 }
 
+/// Whether a customer id is effectively blank: built only from
+/// characters that render as nothing.
+///
+/// `foundation::validate_identity_exact` refuses blank, padded and
+/// control-bearing ids, but format characters are neither whitespace
+/// nor controls in Rust, so an id of zero-width/BOM/bidi/braille-blank
+/// characters alone planted a customer that renders blank in every
+/// list while carrying loyalty points and lifetime spend, resolvable
+/// by whoever presents that effectively blank spelling. The loyalty
+/// and terminal doors already refuse this class at their balance and
+/// identity lookups; the doors that plant and project the same
+/// balance apply the same supplement over
+/// `foundation::identity::is_blank_identity`. A visible character
+/// alongside format characters stays a real, byte-exact identity.
+/// When the foundation set is widened to cover these, this supplement
+/// can go.
+fn is_blank_customer_identity(identity: &str) -> bool {
+    fn renders_as_nothing(c: char) -> bool {
+        matches!(
+            c,
+            '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2061}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+    }
+    let stripped: String = identity
+        .chars()
+        .filter(|c| !renders_as_nothing(*c))
+        .collect();
+    foundation::identity::is_blank_identity(&stripped)
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -188,6 +238,13 @@ impl<'a> CrmRepository<'a> {
                 foundation::validate_identity_exact("id", &customer_id).map_err(|err| {
                     CrmError::validation(err.field, format!("customer {}", err.message))
                 })?;
+                if is_blank_customer_identity(&customer_id) {
+                    return Err(CrmError::validation(
+                        "id",
+                        "customer id must not be blank or contain only invisible characters"
+                            .to_owned(),
+                    ));
+                }
                 // The name is the identity the balances below attach to,
                 // so a stored blank or overlong name must not project as
                 // a customer no door can plant or re-save: the create
@@ -327,6 +384,12 @@ impl<'a> CrmRepository<'a> {
         // code or refused — never verbatim garbage.
         foundation::validate_identity_exact("id", &customer.id)
             .map_err(|err| CrmError::validation(err.field, format!("customer {}", err.message)))?;
+        if is_blank_customer_identity(&customer.id) {
+            return Err(CrmError::validation(
+                "id",
+                "customer id must not be blank or contain only invisible characters",
+            ));
+        }
         let name = customer.name.trim();
         if name.is_empty() {
             return Err(CrmError::validation(

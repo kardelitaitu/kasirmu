@@ -2122,3 +2122,75 @@ fn top_up_doors_admit_corrupt_negative_balance_the_redemption_door_refuses() {
     let empty = gift_card(0, "active", None);
     assert!(models::validate_card_for_top_up(&empty, Some("IDR")).is_ok());
 }
+
+#[test]
+fn replay_door_has_no_denomination_guard_so_card_door_order_is_load_bearing() {
+    // Hazard pin, denomination twin of the replay-after-drain pin
+    // above: the replay door compares only the amount. Its
+    // `card_currency` argument formats the refusal message; there
+    // is no caller-currency input, so an exact-amount retry quoted
+    // in a different denomination is honoured by this door alone.
+    // Today the denomination is protected only because core runs
+    // the card door (status -> expiry -> currency -> balance)
+    // BEFORE the replay lookup -- the same order that breaks
+    // replay-after-drain. The sale door cannot substitute: replay
+    // lookup deliberately runs before the sale checks so a
+    // completed sale still returns its original transaction. So
+    // the drain fix must not simply move replay first; it has to
+    // carry the currency refusal into the replay path (or run
+    // `refuse_currency_mismatch` before honouring the stored
+    // debit) while skipping status/expiry/balance. Otherwise a
+    // retry entered as 5_000 USD against a 5_000 IDR debit answers
+    // Ok and the settlement books a tender in a denomination the
+    // card never paid. When that fix lands, the replay-door Ok
+    // below must flip deliberately for the mismatched caller.
+    let original_amount = 5_000;
+    let stored_delta = -original_amount;
+    let funded = gift_card(original_amount, "active", None);
+
+    // The replay door honours the exact amount with no way to
+    // express that the retry was quoted in USD.
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay is honoured by the replay door alone");
+
+    // The card door is currently the only denomination guard on
+    // that retry, and it refuses with the card denomination first.
+    assert_eq!(
+        models::validate_card_for_redemption(&funded, original_amount, Some("USD")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into()),
+        "card door refuses the wrong-denomination retry"
+    );
+    assert_eq!(
+        models::refuse_currency_mismatch(Some("USD"), "IDR").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into()),
+        "the standalone currency refusal the replay path would need"
+    );
+
+    // Nor can the sale door guard the retry denomination: it
+    // compares the sale currency against the card denomination
+    // (both IDR here, so it passes) and likewise has no
+    // caller-currency input -- and replay lookup runs before it
+    // by design (completed-sale replay) regardless.
+    let sale = settlement_row(original_amount);
+    assert!(
+        models::validate_sale_for_redemption(&sale, "sale-1", "IDR", None).is_ok(),
+        "sale door passes card/sale denomination and never sees the caller currency"
+    );
+
+    // Controls: the same retry in the card denomination passes
+    // every door, and a non-exact amount still refuses at the
+    // replay door, so the hazard is specifically the missing
+    // caller-currency input, not replay honouring itself.
+    assert!(models::validate_card_for_redemption(&funded, original_amount, Some("IDR")).is_ok());
+    assert!(models::refuse_currency_mismatch(Some("IDR"), "IDR").is_ok());
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            stored_delta,
+            original_amount + 1,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "non-exact replay still refuses"
+    );
+}

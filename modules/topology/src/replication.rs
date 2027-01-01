@@ -481,6 +481,34 @@ fn check_revision_at_least_one(
     Ok(())
 }
 
+/// Present-but-inexact `key_id` refusal (I5): the empty spelling
+/// is the absent sentinel, and its twins -- whitespace-only or
+/// invisible-only (names nothing), padded (a spelling no producer
+/// mints, the same canonical form the unsigned-attribution gate
+/// demands of `actor`/`published_by`), or control-bearing
+/// (garbled) -- are not identities either. A registry holding the
+/// secret under that exact spelling (a config value one loader
+/// trimmed and another did not) must not authenticate it or store
+/// it as the revision provenance; and on a deflated duplicate the
+/// divergence proof compares `key_id` exactly, so a divergent
+/// replay citing the padded twin of the stored key would skip as
+/// idempotent. Refuse whole as `MissingKeyId` (the value is
+/// attacker-controlled and never echoed) at verify, and in apply
+/// before the duplicate shortcut. Absent (`None`) keeps its
+/// existing meaning: refused at verify, an idempotent skip on a
+/// duplicate that changes no state.
+fn check_key_id_exact_if_present(
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    if let Some(key_id) = item.key_id.as_deref()
+        && (foundation::identity::validate_identity_exact("key_id", key_id).is_err()
+            || foundation::identity::is_blank_identity(key_id))
+    {
+        return Err(TopologyReplicationError::MissingKeyId(item.revision));
+    }
+    Ok(())
+}
+
 /// Unsigned-but-persisted field validation (I3): the canonical
 /// payload signs tenant/org/branch/revision/base/diagram only, yet
 /// the apply door stores `actor`, `published_by`, `change_note`,
@@ -579,10 +607,10 @@ pub fn verify_remote_topology_revision<'a>(
     // holding a secret under "" (an unset key-id config value
     // loaded beside a real secret) must not authenticate it --
     // the identity twin of the empty-material refusal below.
+    check_key_id_exact_if_present(item)?;
     let key_id = item
         .key_id
         .as_deref()
-        .filter(|key_id| !key_id.is_empty())
         .ok_or(TopologyReplicationError::MissingKeyId(item.revision))?;
     // Empty key material is not a key: HMAC accepts b"" and anyone
     // can sign with it, so a registry entry holding empty bytes
@@ -865,6 +893,11 @@ pub fn apply_single_replicated_revision(
     // skipped as a duplicate (I5 precedes I4).
     check_revision_containment(item, config)?;
     check_revision_at_least_one(item)?;
+    // Inexact key identity before idempotence, for the same reason
+    // containment precedes it: a padded twin of the stored key_id
+    // must not slip a divergent deflated replay past the
+    // exact-match divergence proof as a duplicate skip.
+    check_key_id_exact_if_present(item)?;
 
     let local_watermark = get_local_topology_watermark(conn, &item.branch_id)?;
 

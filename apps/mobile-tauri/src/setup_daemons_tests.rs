@@ -207,6 +207,18 @@ async fn second_sync_wakeup_install_replaces_the_first() {
     );
 }
 
+#[test]
+fn configure_with_a_migrated_state_runs_immediate_daemon_ticks() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let state = AppState::for_test_with_conn(conn);
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configured daemons");
+    std::thread::sleep(std::time::Duration::from_millis(25));
+}
+
 /// WorkManager can fire before setup installs the hook (or after a
 /// failed boot): nudging with nothing installed is a no-op, never
 /// a panic across the JNI boundary.

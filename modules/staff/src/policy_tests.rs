@@ -2566,3 +2566,78 @@ fn scope_policy_must_not_narrow_sole_effective_owner() {
     )
     .expect("narrowing one of two effective Owners is allowed");
 }
+
+#[test]
+fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
+    // Authorization resolves the assignment row first
+    // (`effective_role_id`), and every guard judges that spelling:
+    // current-role, last-owner, self-change and full-access all read
+    // the assignment. The roster DTO rendered `users.role_id` alone,
+    // so a divergent account authorization treats as Owner presented
+    // as Lite (and an assignment-demoted account still presented as
+    // Owner). An admin editing from that DTO re-saves the displayed
+    // spelling, demoting the effective Owner while believing the
+    // role is unchanged; the last-owner guard only saves the sole
+    // Owner, not one of two.
+    let roles = vec![
+        Role::new("role-lite", "Lite"),
+        Role::new("role-owner", "Owner"),
+    ];
+    let assignment = |role_id: &str| Assignment {
+        user_id: "user-1".into(),
+        role_id: role_id.into(),
+        scope_mode: ScopeMode::Global,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let user = |role_id: &str| User {
+        id: "user-1".into(),
+        username: "alice".into(),
+        pin_hash: "hash".into(),
+        display_name: "Alice".into(),
+        role_id: role_id.into(),
+        is_active: true,
+        created_at: String::new(),
+        updated_at: String::new(),
+    };
+
+    // Assignment promotes past the users spelling: DTO says Owner.
+    let member = to_staff_dto(
+        &user("role-lite"),
+        &roles,
+        None,
+        Some(&assignment("role-owner")),
+    );
+    assert_eq!(member.role_id, "role-owner");
+    assert_eq!(member.role_name, "Owner");
+
+    // Assignment demotes the users spelling: the stale Owner
+    // spelling must not render as held.
+    let member = to_staff_dto(
+        &user("role-owner"),
+        &roles,
+        None,
+        Some(&assignment("role-lite")),
+    );
+    assert_eq!(member.role_id, "role-lite");
+    assert_eq!(member.role_name, "Lite");
+
+    // The pre-resolved-name mapper carries the same effective id,
+    // so the list path cannot split id from assignment either.
+    let member = to_staff_dto_with_role_name(
+        &user("role-lite"),
+        "Owner".into(),
+        None,
+        Some(&assignment("role-owner")),
+    );
+    assert_eq!(member.role_id, "role-owner");
+
+    // Legacy row without an assignment keeps the users spelling.
+    let member = to_staff_dto(&user("role-lite"), &roles, None, None);
+    assert_eq!(member.role_id, "role-lite");
+    assert_eq!(member.role_name, "Lite");
+}

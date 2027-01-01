@@ -386,7 +386,8 @@ pub fn decide_update(
     device_abi: &str,
 ) -> UpdateCheckResult {
     let newer = is_version_newer(current_version, &manifest.version);
-    // An asset outside the trust boundary (plain-HTTP url, malformed digest)
+    // An asset outside the trust boundary (plain-HTTP url, malformed
+    // digest, impossible size)
     // is not installable: offering it would let a rewritten manifest verify
     // its own APK. Drop such assets BEFORE the foundation selection runs,
     // so an untrusted exact-ABI entry cannot shadow a trusted universal
@@ -396,6 +397,7 @@ pub fn decide_update(
     manifest.platforms.retain(|_, asset| {
         update_url_is_trusted(&asset.url)
             && foundation::updater::sha256_hex_is_well_formed(&asset.sha256)
+            && (1..=MAX_APK_DOWNLOAD_BYTES).contains(&asset.size_bytes)
     });
     let below_min_supported =
         is_below_min_supported(current_version, manifest.min_supported_version.as_deref());

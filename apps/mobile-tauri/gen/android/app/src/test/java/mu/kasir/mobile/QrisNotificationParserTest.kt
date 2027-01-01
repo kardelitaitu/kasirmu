@@ -1783,4 +1783,59 @@ class QrisNotificationParserTest {
         }
     }
 
+    @Test
+    fun unicodeSeparatorAndDigitContinuationNeverTruncatesFigure() {
+        // The separator-grouped guard enumerated ASCII and a few
+        // dash/dot spellings, so the same thousands grouping spelled
+        // with a typographic apostrophe, a fullwidth colon or
+        // semicolon, an Arabic thousands separator, a one-dot leader
+        // or another punctuation/symbol character ("Rp 50\u2019000"
+        // is 50.000) captured only the first group and read as a
+        // 50-rupiah payment, and the suffix form ("50\u2019500 Rp")
+        // read as 500. A figure continuing in non-ASCII digits
+        // ("Rp 50" + fullwidth or Arabic-Indic zeros) truncated the
+        // same way. Either could auto-confirm a small pending sale
+        // against a payment that was never for that amount, so
+        // these refuse rather than guessing which group is the
+        // amount; a settled payment in that format falls back to
+        // manual confirmation.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50\u2019000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u02BC000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\uFF1A000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\uFF1B000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u066C000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2024000 berhasil diterima",
+            "Pembayaran QRIS Rp 50|000 berhasil diterima",
+            "Pembayaran QRIS Rp 50~000 berhasil diterima",
+            "Pembayaran QRIS Rp 50+000 berhasil diterima",
+            "Pembayaran QRIS Rp 50`000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\\000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\uFF10\uFF10\uFF10 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u0660\u0660\u0660 berhasil diterima",
+            "Pembayaran QRIS 50\u2019500 Rp berhasil diterima",
+            "Pembayaran QRIS 50\uFF1A500 Rp berhasil diterima",
+            "Pembayaran QRIS \uFF15\uFF10" + "500 Rp berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A typographic-separator labelled balance beside a real
+        // payment stays set aside, like a dash-grouped balance.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1\u2019000\u2019000. QRIS masuk Rp 50.000"))
+        // Punctuation after a plain figure that does not group a
+        // three-digit continuation still parses: the exact-amount
+        // notation, a closing parenthesis, and a time.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000,- diterima"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk (Rp 50.000) dari BUDI pukul 13:00"))
+    }
+
 }

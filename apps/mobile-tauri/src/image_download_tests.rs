@@ -363,6 +363,27 @@ fn seed_lru_does_not_count_a_symlinked_image_at_its_targets_size() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[tokio::test]
+async fn cached_image_verifies_missing_and_non_regular_entries_as_absent() {
+    let tmp =
+        crate::state::test_scratch_root().join(format!("oz-imgverify-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let missing = tmp.join("missing.webp");
+    assert!(
+        !cached_image_verifies(&missing, "aaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    let directory = tmp.join("directory.webp");
+    std::fs::create_dir_all(&directory).unwrap();
+    assert!(
+        !cached_image_verifies(&directory, "aaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 // ── Missing-set / run_cycle ──────────────────────────────────────────
 
 /// Insert a minimal product row so `set_product_image` finds it.

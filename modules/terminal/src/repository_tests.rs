@@ -1412,3 +1412,89 @@ fn get_terminal_refuses_remaining_renders_as_nothing_identity() {
         Some("s\u{2800}")
     );
 }
+
+/// A locked database is an error, never absence: `Ok(None)` means "no
+/// such terminal", and a caller that reads absence as licence to
+/// provision would mint a fresh terminal identity over a register
+/// that exists merely because another terminal holds the write lock
+/// (heartbeat, registration) at lookup time. The dropped-table pin
+/// covers a gone table; a contended lock is the everyday fault with
+/// concurrent terminals and arrives through a different SQLite
+/// result (locked/busy, at prepare or step), for a missing id just
+/// as much as an existing one — the existence check before minting
+/// is exactly the lookup that must not answer `None` under lock.
+/// The failed lookups must also consume nothing: once the writer
+/// rolls back, replaying the same lookups resolves the exact
+/// original row (secret included) and the missing id is absent
+/// again, unchanged on replay.
+#[test]
+fn get_terminal_locked_database_errors_never_reports_absence_and_replay_recovers() {
+    // Shared-cache in-memory database so a second connection
+    // contends for the same table; the name is process-unique so
+    // parallel test processes never share it (shared cache is
+    // per-process anyway).
+    let uri = format!(
+        "file:terminal-locked-{}?mode=memory&cache=shared",
+        std::process::id()
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+    let mut writer = Connection::open_with_flags(&uri, flags).unwrap();
+    kasirmu_core::migrations::run(&mut writer).unwrap();
+    writer
+        .execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+             VALUES ('t-locked', 'POS-locked', 'dev-locked', 'locked-secret', 1)",
+            [],
+        )
+        .unwrap();
+
+    let reader = Connection::open_with_flags(&uri, flags).unwrap();
+    reader.pragma_update(None, "busy_timeout", "0").unwrap();
+    let repo = TerminalRepository::new(&reader);
+    assert_eq!(
+        repo.get_terminal("t-locked")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("locked-secret")
+    );
+    assert!(repo.get_terminal("t-new").unwrap().is_none());
+
+    // Another terminal mid-write on the terminals table.
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    writer
+        .execute(
+            "UPDATE terminals SET name = 'POS-renamed' WHERE id = 't-locked'",
+            [],
+        )
+        .unwrap();
+
+    for id in ["t-locked", "t-new"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Db(_) | TerminalError::Namespace(_))
+                && format!("{err}").contains("locked"),
+            "{id}: a locked terminals table must error as locked, never report absence, got {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains("locked-secret"),
+            "{id}: locked refusal must not disclose the stored secret, got {err:?}"
+        );
+    }
+
+    // The writer aborts; replaying the identical lookups recovers
+    // the exact original row — the failed attempts consumed
+    // nothing and the aborted rename never landed.
+    writer.execute_batch("ROLLBACK").unwrap();
+    for _ in 0..2 {
+        let terminal = repo.get_terminal("t-locked").unwrap().unwrap();
+        assert_eq!(terminal.name, "POS-locked");
+        assert_eq!(terminal.device_id, "dev-locked");
+        assert!(terminal.is_active);
+        assert_eq!(terminal.terminal_secret.as_deref(), Some("locked-secret"));
+        assert!(repo.get_terminal("t-new").unwrap().is_none());
+    }
+}

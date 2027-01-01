@@ -53,7 +53,13 @@ impl<'a> InventoryRepository<'a> {
     /// an existing product that it does not exist. Same refusal
     /// shape as the sale-line SKU guards in the core checkout; interior
     /// plain space stays allowed so a stored legacy id carrying one
-    /// can still exact-match.
+    /// can still exact-match. A stored row whose fields fall outside
+    /// every producer door's grammar (negative/over-ceiling price or
+    /// cost, blank/overlong name, overlong SKU, control-bearing
+    /// barcode, non-positive version, non-boolean flags, or an
+    /// `image_hash` outside the 16-lowercase-hex Hash16 grammar)
+    /// likewise refuses rather than reading back as a sellable
+    /// product.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
         if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
             return Err(InventoryError::validation(
@@ -228,6 +234,30 @@ impl<'a> InventoryRepository<'a> {
             "InventoryRepository::get_product",
         );
 
+        // Stored image-hash guard, twin of the DTO door's slot-hash
+        // guard in `product_dto`: the only writer parses every hash
+        // through `Hash16` (exactly 16 lowercase hex) before
+        // mirroring it into `products.image_hash`, because consumers
+        // interpolate the hash into `{hash}.webp` filesystem paths
+        // and image URLs. The column is unconstrained TEXT with no
+        // CHECK, so a restored or imported row can carry a
+        // traversal-shaped, uppercase, truncated, or blank hash;
+        // forwarding it hands the caller a product whose image path
+        // escapes the image cache. An absent (NULL) hash stays
+        // legitimate. The hash itself is not echoed: it is
+        // caller-controlled and may carry control characters into
+        // logs. `image_hash` is index 21 (see the note in the
+        // struct literal below).
+        let image_hash: Option<String> = row.get(21)?;
+        if let Some(hash) = &image_hash {
+            if !kasirmu_core::db::Hash16::is_valid(hash) {
+                return Err(InventoryError::validation(
+                    "image_hash",
+                    "stored image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths",
+                ));
+            }
+        }
+
         Ok(Product {
             id: row.get(0)?,
             sku,
@@ -348,7 +378,7 @@ impl<'a> InventoryRepository<'a> {
                 }
             },
             default_supplier_id: row.get(19)?,
-            image_hash: row.get(21)?,
+            image_hash,
         })
     }
 

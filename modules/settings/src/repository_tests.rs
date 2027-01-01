@@ -1854,3 +1854,118 @@ fn refused_overwrite_preserves_prior_row_whole_across_refusal_classes() {
     repo.set("store.name", "To").unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("To"));
 }
+
+/// Drift guard for the mirror's hand-carried `TYPED_KEYS` list
+/// (2027-01-02): the read door only canonicalises keys that list
+/// names, and `validate_key` only refuses case variants of keys it
+/// names, so a typed arm added to the canonical gate without the
+/// mirror list gaining the key would silently reopen both holes for
+/// that key -- a corrupt seeded row (the next money/tax setting)
+/// reading back verbatim, and its case variant landing as an inert
+/// row. Nothing at runtime can enumerate the gate's arms, so the
+/// pin grades the three source lists that must agree: the canonical
+/// gate's own `TYPED_SETTING_KEYS`, the `match key` arms of
+/// `validated_value` itself (a typed arm added to the match alone
+/// drifts from both lists), and this mirror's `TYPED_KEYS`. The
+/// legacy currency key is the one spelling the mirror carries as a
+/// literal because its constant is crate-private upstream; it is
+/// normalised to that constant's name here. Mutation target:
+/// dropping (or duplicating) any entry in the mirror list, which
+/// every behavioural test above survives for the keys it does not
+/// enumerate.
+#[test]
+fn typed_keys_mirror_the_canonical_gate_without_drift() {
+    use std::collections::BTreeSet;
+
+    /// Constant names named after a `::` in `block`, in order.
+    fn qualified_consts(block: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut rest = block;
+        while let Some(at) = rest.find("::") {
+            rest = &rest[at + 2..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            if name.len() > 2 {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    fn as_set(names: &[String], what: &str) -> BTreeSet<String> {
+        let set: BTreeSet<String> = names.iter().cloned().collect();
+        assert_eq!(
+            set.len(),
+            names.len(),
+            "{what} names a typed key twice: {names:?}"
+        );
+        assert!(
+            set.contains("CREDIT_MAX_LIMIT"),
+            "premise broken: {what} extraction found no credit ceiling, \
+             so this guard pins nothing: {names:?}"
+        );
+        set
+    }
+
+    let canonical = source("../../platform/core/src/settings/raw.rs");
+    let (_, after_list) = canonical
+        .split_once("const TYPED_SETTING_KEYS")
+        .expect("canonical gate still declares TYPED_SETTING_KEYS");
+    let (list_block, _) = after_list
+        .split_once("];")
+        .expect("TYPED_SETTING_KEYS list still closes");
+    let canonical_list = as_set(
+        &qualified_consts(list_block),
+        "canonical TYPED_SETTING_KEYS",
+    );
+
+    let (_, after_gate) = canonical
+        .split_once("pub fn validated_value(")
+        .expect("canonical gate still defines validated_value");
+    let (_, after_match) = after_gate
+        .split_once("match key {")
+        .expect("validated_value still matches on the key");
+    let (match_block, _) = after_match
+        .split_once("_ => Ok(value.to_string())")
+        .expect("validated_value still passes ordinary keys through verbatim");
+    let gate_arms = as_set(&qualified_consts(match_block), "validated_value match arms");
+
+    let mirror = source("src/repository.rs");
+    let (_, after_mirror) = mirror
+        .split_once("const TYPED_KEYS")
+        .expect("mirror still declares TYPED_KEYS");
+    let (mirror_block, _) = after_mirror
+        .split_once("];")
+        .expect("mirror TYPED_KEYS list still closes");
+    let mut mirror_names: Vec<String> = mirror_block
+        .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .filter(|word| word.len() > 2)
+        .map(str::to_string)
+        .collect();
+    if mirror_block.contains("\"store.default_currency\"") {
+        mirror_names.push("OLD_DEFAULT_CURRENCY".to_string());
+    }
+    let mirror_list = as_set(&mirror_names, "mirror TYPED_KEYS");
+
+    assert_eq!(
+        gate_arms, canonical_list,
+        "validated_value types a key its own TYPED_SETTING_KEYS does not name \
+         (or the reverse): its case-variant refusal would miss that key"
+    );
+    assert_eq!(
+        mirror_list, canonical_list,
+        "mirror TYPED_KEYS drifted from the canonical typed gate: a key the \
+         gate types but the mirror does not name reads back corrupt-verbatim \
+         through get and admits case variants; add it to TYPED_KEYS in the \
+         same change that adds the typed arm"
+    );
+    // The runtime list and the graded source list are the same list:
+    // every name above resolves to a row the read door canonicalises.
+    assert_eq!(
+        TYPED_KEYS.len(),
+        mirror_list.len(),
+        "runtime TYPED_KEYS and its source census disagree"
+    );
+}

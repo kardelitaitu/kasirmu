@@ -68,6 +68,16 @@ pub fn require_permission_for_user(
 }
 
 /// Build the wire DTO for one staff member with a pre-resolved role name.
+///
+/// `role_id` is the EFFECTIVE role — the assignment row when one
+/// exists, `users.role_id` for a legacy row without one — the same
+/// resolution authorization and every staff guard use
+/// (`effective_role_id`). Rendering the users spelling alone showed
+/// a divergent account authorization treats as Owner as Lite (and an
+/// assignment-demoted account as still Owner), and an edit saved
+/// from that DTO re-wrote the displayed spelling over the effective
+/// role. A caller pre-resolving `role_name` must resolve it for this
+/// same effective id.
 pub fn to_staff_dto_with_role_name(
     user: &User,
     role_name: String,
@@ -84,7 +94,7 @@ pub fn to_staff_dto_with_role_name(
         // The live paths never produce a trashed row; the trash read stamps
         // this after the fact.
         deleted_at: None,
-        role_id: user.role_id.clone(),
+        role_id: assignment.map_or_else(|| user.role_id.clone(), |a| a.role_id.clone()),
         role_name,
         is_active: user.is_active,
         national_id_masked: profile
@@ -109,9 +119,10 @@ pub fn to_staff_dto(
     profile: Option<&UserProfile>,
     assignment: Option<&Assignment>,
 ) -> StaffMemberDto {
+    let effective_role_id = assignment.map_or(user.role_id.as_str(), |a| a.role_id.as_str());
     let role_name = roles
         .iter()
-        .find(|r| r.id == user.role_id)
+        .find(|r| r.id == effective_role_id)
         .map(|r| r.name.clone())
         .unwrap_or_default();
     to_staff_dto_with_role_name(user, role_name, profile, assignment)

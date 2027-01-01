@@ -105,9 +105,19 @@ object QrisNotificationParser {
     // balance/fee figure set aside there. Exactly three digits not
     // followed by another digit, so the exact-amount notation
     // (`Rp 50.000,-`), a dash-separated date (`Rp 50.000-15/09`),
-    // or a year after a plain figure is not grouping.
+    // or a year after a plain figure is not grouping. The
+    // separator is any punctuation or symbol character, not an
+    // enumerated list: the same grouping spelled with a
+    // typographic apostrophe, a fullwidth colon/semicolon, an
+    // Arabic thousands separator or a one-dot leader truncated
+    // identically while the list spelled only some of them. A
+    // figure continuing in non-ASCII digits (fullwidth or
+    // Arabic-Indic zeros after an ASCII group) is the same
+    // truncation with no separator at all, so any following
+    // non-ASCII number character refuses too.
     private val SEPARATOR_GROUPED_SUFFIX_REGEX = Regex(
-        "^(?:[-/_':;\\u2013\\u2014\\u2212\\u00B7\\u2022]\\d{3}(?!\\d)" +
+        "^(?:[\\p{P}\\p{S}\\p{Lm}]\\d{3}(?!\\d)" +
+            "|[\\p{N}&&[^0-9]]" +
             "|[eE][+-]?\\d)"
     )
     // Invisible format characters that can hide inside a figure:
@@ -119,6 +129,34 @@ object QrisNotificationParser {
     // guards spell the same set \p{Cf}.
     private fun isFormatChar(c: Char): Boolean =
         c.category == CharCategory.FORMAT
+
+    // Punctuation/symbol grouping separator (see
+    // SEPARATOR_GROUPED_SUFFIX_REGEX), excluding the
+    // figure-internal dot and comma.
+    private fun isGroupingSeparator(c: Char): Boolean =
+        c != '.' && c != ',' && c.category in setOf(
+            CharCategory.CONNECTOR_PUNCTUATION,
+            CharCategory.DASH_PUNCTUATION,
+            CharCategory.START_PUNCTUATION,
+            CharCategory.END_PUNCTUATION,
+            CharCategory.INITIAL_QUOTE_PUNCTUATION,
+            CharCategory.FINAL_QUOTE_PUNCTUATION,
+            CharCategory.OTHER_PUNCTUATION,
+            CharCategory.MATH_SYMBOL,
+            CharCategory.CURRENCY_SYMBOL,
+            CharCategory.MODIFIER_SYMBOL,
+            CharCategory.OTHER_SYMBOL,
+            // Modifier letters spell the apostrophe-like
+            // separators (U+02BC) punctuation categories miss.
+            CharCategory.MODIFIER_LETTER
+        )
+
+    private fun isNonAsciiNumber(c: Char): Boolean =
+        c !in '0'..'9' && c.category in setOf(
+            CharCategory.DECIMAL_DIGIT_NUMBER,
+            CharCategory.LETTER_NUMBER,
+            CharCategory.OTHER_NUMBER
+        )
 
     // Keyword-scan normalisation (see keywordScanVariants): Unicode
     // whitespace -- NBSP and friends, U+0085 included as in the Rust
@@ -693,13 +731,19 @@ object QrisNotificationParser {
         // captured as `500`, `5e4 Rp` as `4`): a grouping separator
         // or exponent marker immediately before the figure, itself
         // preceded by a digit. The separator set mirrors
-        // SEPARATOR_GROUPED_SUFFIX_REGEX (the hyphen forms are
-        // already poisoned as signed figures). A prefix-form figure
-        // is preceded by the currency token or whitespace, never by
-        // this shape.
+        // SEPARATOR_GROUPED_SUFFIX_REGEX -- any punctuation or
+        // symbol character except the figure-internal dot/comma
+        // (the hyphen forms are already poisoned as signed
+        // figures) -- and a non-ASCII digit immediately before
+        // the figure is a group continuing in another script.
+        // A prefix-form figure is preceded by the currency token
+        // or whitespace, never by this shape.
         val beforeIndex = span.first - 1
+        if (beforeIndex >= 0 && isNonAsciiNumber(text[beforeIndex])) {
+            return true
+        }
         if (beforeIndex >= 1 &&
-            (text[beforeIndex] in "/_':;\u2013\u2014\u2212\u00B7\u2022" ||
+            (isGroupingSeparator(text[beforeIndex]) ||
                 text[beforeIndex] in "eE") &&
             text[beforeIndex - 1].isDigit()
         ) {
