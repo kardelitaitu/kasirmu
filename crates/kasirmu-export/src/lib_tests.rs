@@ -644,6 +644,25 @@ fn bundle_csv_refuses_when_dir_path_is_a_file() {
 }
 
 #[test]
+fn bundle_csv_refuses_blank_destination_dir() {
+    // A blank destination is not ".": Path::new("") has no file name,
+    // so it fell into the in-place install and wrote the bundle into
+    // the process working directory, overwriting any metadata.json /
+    // section CSVs there while reporting success. A whitespace-only
+    // destination is the same blank field one step removed (a
+    // directory literally named with spaces under the cwd). Refuse
+    // before touching anything, like the file-destination refusal.
+    for dir in ["", "   ", "\t"] {
+        let err = write_analytics_bundle_csv(&full_bundle(), dir)
+            .expect_err("a blank export directory must refuse, not mean the cwd");
+        assert!(
+            matches!(err, ExportError::Validation { field: "dir", .. }),
+            "expected Validation on dir for {dir:?}, got {err:?}"
+        );
+    }
+}
+
+#[test]
 fn bundle_csv_refuses_when_metadata_path_is_a_directory() {
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-metadir");
     std::fs::create_dir_all(scratch.path().join("metadata.json")).unwrap();
