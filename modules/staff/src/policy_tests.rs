@@ -2379,3 +2379,93 @@ fn org_global_reach_requires_the_preset_grant_not_just_the_id() {
     assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
     assert_eq!(caller_staff_reach(&store, "user-owner").unwrap(), None);
 }
+
+#[test]
+fn last_owner_count_requires_an_effective_org_global_owner() {
+    // Kills: `count_effective_active_owners` keyed on the Owner
+    // role id alone. Org-global reach already requires a live
+    // preset row still carrying its grant on an org-wide (or
+    // absent legacy) assignment; the last-owner count read none
+    // of that, so a branch-scoped second Owner inflated the
+    // count past the sole org-global Owner, who could then be
+    // demoted leaving nobody able to administer the org or mint
+    // a full-access assignment outside one branch. A narrowed,
+    // unreadable or trashed Owner row is the same phantom: it
+    // authorizes no full access, so it counts for nobody, and
+    // with zero effective Owners the guard preserves the
+    // owner-spelled recovery accounts instead of letting an
+    // Admin strip them.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-owner-scoped', 'scopedowner', 'hash', 'Scoped Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner-scoped', 'role-owner', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES ('user-owner-scoped', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-owner-scoped', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // The scoped Owner is not a second effective Owner: the sole
+    // org-global Owner stays protected.
+    let err =
+        enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+            .expect_err("sole org-global Owner is protected despite a scoped Owner");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+
+    // Demoting the scoped Owner itself is not frozen: the
+    // org-global Owner remains either way.
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-owner-scoped"),
+        "role-lite",
+        true,
+    )
+    .expect("demoting a scoped Owner leaves the org-global Owner in place");
+
+    // Positive control: widening the second Owner to org-wide
+    // makes the same demotion legitimate.
+    conn.execute_batch(
+        "UPDATE assignments SET scope_mode = 'global', branch_scope = 'all',
+             workspace_scope = 'all', scope_type = 'organization', scope_id = NULL
+         WHERE user_id = 'user-owner-scoped';",
+    )
+    .unwrap();
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+        .expect("demoting one of two org-global Owners is allowed");
+
+    // A narrowed, unreadable or trashed Owner row holds no full
+    // access for anyone: zero effective Owners, so the guard
+    // preserves the owner-spelled accounts as the recovery path.
+    for update in [
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\",42]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\"]', deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-owner'",
+    ] {
+        conn.execute(update, []).unwrap();
+        let err = enforce_role_assignment_policy(
+            &store,
+            "user-admin",
+            Some("user-owner"),
+            "role-lite",
+            true,
+        )
+        .expect_err("no effective Owner: owner-spelled accounts stay protected");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "cannot deactivate or demote the last active Owner"),
+            "{update}: got {err:?}"
+        );
+        conn.execute_batch(
+            "UPDATE roles SET permissions = '[\"*\"]', deleted_at = NULL WHERE id = 'role-owner';",
+        )
+        .unwrap();
+    }
+}

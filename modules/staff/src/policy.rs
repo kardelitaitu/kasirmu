@@ -613,8 +613,17 @@ pub fn enforce_role_assignment_policy(
                 .assignment_for_user(target_id)?
                 .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
             if target.role_id == kasirmu_core::builtin_roles::OWNER || assignment_owner {
-                let active_owners = count_effective_active_owners(store)?;
-                if active_owners <= 1 {
+                let effective_owners = effective_active_owner_ids(store)?;
+                // Block when this write would leave zero effective
+                // Owners: the target is the sole one, or there is
+                // none already and the target is an owner-spelled
+                // recovery account. Removing a non-effective
+                // owner spelling (scoped, phantom) while an
+                // effective Owner remains is not frozen.
+                if effective_owners.is_empty()
+                    || (effective_owners.len() == 1
+                        && effective_owners.iter().any(|id| id == target_id))
+                {
                     return Err(StaffPolicyError::PermissionDenied(
                         "cannot deactivate or demote the last active Owner".into(),
                     ));
@@ -664,32 +673,44 @@ pub fn enforce_role_assignment_policy(
     Ok(())
 }
 
-/// Active Owners under the role resolution authorization uses:
-/// the assignment row when one exists, `users.role_id` for a
-/// legacy row without one (see [`effective_role_id`]).
-///
-/// `Store::count_active_owners` reads `users.role_id` alone, so
-/// phantom Owners — users.role_id still Owner, assignment demoted
-/// — inflated the last-owner guard's count past the sole
-/// effective Owner, who could then be demoted leaving zero
-/// Owners. An unreadable assignment proves no Owner and counts
-/// for nobody; trashed accounts are excluded by `list_users`,
-/// inactive ones by the `is_active` read.
-fn count_effective_active_owners(store: &Store<'_>) -> Result<usize, StaffPolicyError> {
+/// Active Owners who actually hold org-global full access: the
+/// same bar `is_org_global_caller` applies to the Owner preset.
+/// The live Owner role must still carry `*` (a narrowed,
+/// unreadable or trashed preset row authorizes no full access
+/// for anyone), and the holder's assignment must be org-wide or
+/// the absent legacy row — a branch-scoped Owner is a restricted
+/// holder, not a second org-global Owner. `users.role_id` alone
+/// never counts when an assignment row exists (phantom Owners
+/// inflated the guard past the sole effective Owner), an
+/// unreadable assignment proves no Owner, trashed accounts are
+/// excluded by `list_users`, inactive ones by the `is_active`
+/// read. An empty result is meaningful to the caller: with no
+/// effective Owner left, owner-spelled accounts are the recovery
+/// path and stay protected.
+fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPolicyError> {
+    let Some(owner_role) = store.get_live_role(kasirmu_core::builtin_roles::OWNER)? else {
+        return Ok(Vec::new());
+    };
+    if !owner_role.has_permission("*") {
+        return Ok(Vec::new());
+    }
     let (assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
-    let mut count = 0;
+    let mut ids = Vec::new();
     for user in store.list_users()? {
         if !user.is_active || unreadable.iter().any(|id| id == &user.id) {
             continue;
         }
-        let role_id = assignments
-            .get(&user.id)
-            .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
-        if role_id == kasirmu_core::builtin_roles::OWNER {
-            count += 1;
+        let effective = match assignments.get(&user.id) {
+            Some(assignment) => {
+                assignment.role_id == kasirmu_core::builtin_roles::OWNER && assignment.is_org_wide()
+            }
+            None => user.role_id == kasirmu_core::builtin_roles::OWNER,
+        };
+        if effective {
+            ids.push(user.id);
         }
     }
-    Ok(count)
+    Ok(ids)
 }
 
 /// The single refusal for "that account is outside your reach, or the reach
