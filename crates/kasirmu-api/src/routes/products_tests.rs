@@ -324,3 +324,90 @@ async fn create_product_padded_sku_still_stamps_the_tenant() {
     assert_eq!(sku, "PAD-1", "the stored SKU is the trimmed spelling");
     assert_eq!(tenant, "tenant-a", "the stamp landed on the stored row");
 }
+
+/// Multi-location refusal parity: a draw beyond the canonical default
+/// location's row (but within the cross-location total) is refused by
+/// the canonical writer as `InsufficientStockAtLocation`. That is a
+/// client-correctable oversell — the same 422 the PG arm answers via
+/// `PgError::Validation` — never a 500. Emptying the default row
+/// exactly still succeeds and leaves the branch stock untouched.
+#[tokio::test]
+async fn patch_stock_beyond_default_location_is_422_not_500() {
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    {
+        let db = state.db.lock().await;
+        let store = Store::new(&db);
+        let product = store
+            .create_product(
+                "ML-1",
+                "Multi",
+                kasirmu_core::Money {
+                    minor_units: 100,
+                    currency: "USD".parse().unwrap(),
+                },
+                None,
+                None,
+                5,
+                None,
+            )
+            .expect("create with 5 at the default location");
+        db.execute(
+            "INSERT INTO inventory_locations (id, name) VALUES ('loc-b', 'Branch')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) \
+             VALUES (?1, 'loc-b', 45, '')",
+            rusqlite::params![product.id],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE inventory SET qty = 50 WHERE product_id = ?1",
+            rusqlite::params![product.id],
+        )
+        .unwrap();
+    }
+    let claims = || {
+        Extension(ApiTokenClaims {
+            sub: "test".into(),
+            jti: "jti-1".into(),
+            exp: 9_999_999_999,
+            iat: 1_000_000_000,
+            tenant_id: Some("tenant-a".into()),
+            terminal_id: None,
+            permissions: None,
+        })
+    };
+    // Total is 50, but the default row holds only 5: -7 must refuse 422.
+    let resp = patch_stock(
+        State(state.clone()),
+        HeaderMap::new(),
+        claims(),
+        Path("ML-1".to_string()),
+        Json(PatchStockRequest { delta: -7 }),
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "oversell at the default location is a refusal, not a server fault"
+    );
+    // Exactly the default row: succeeds, branch stock remains.
+    let resp = patch_stock(
+        State(state.clone()),
+        HeaderMap::new(),
+        claims(),
+        Path("ML-1".to_string()),
+        Json(PatchStockRequest { delta: -5 }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let db = state.db.lock().await;
+    let total: i64 = db
+        .query_row("SELECT COALESCE(SUM(qty), 0) FROM stock_summary", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(total, 45, "only the default row was drawn");
+}
