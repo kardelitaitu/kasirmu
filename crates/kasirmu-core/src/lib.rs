@@ -310,6 +310,8 @@ pub mod ledger_periods;
 pub mod ledger_reports;
 /// Standard chart-of-accounts seeding for a tenant and currency.
 pub mod ledger_seed;
+/// Configured settlement posting for sales, settlements, and payouts.
+pub mod ledger_settlement;
 /// Atomic persistence for validated general-ledger journals.
 pub mod ledger_store;
 /// SQL migration definitions embedded at compile time.

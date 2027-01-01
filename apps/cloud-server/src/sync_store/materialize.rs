@@ -985,7 +985,11 @@ pub(crate) fn materialize_ledger_journal_sqlite(
                 .prepare("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY id")?
                 .query_map(params![journal.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect::<Result<_, _>>()?;
-            let incoming_lines: Vec<(String, String, String, i64, String)> = journal
+            // Lines are a set keyed by id: the stored side is read
+            // ORDER BY id, so sort the incoming side the same way or
+            // an identical replay whose lines arrive in another order
+            // (debit before credit) reads as a payload mismatch.
+            let mut incoming_lines: Vec<(String, String, String, i64, String)> = journal
                 .lines
                 .iter()
                 .map(|line| {
@@ -998,6 +1002,7 @@ pub(crate) fn materialize_ledger_journal_sqlite(
                     )
                 })
                 .collect();
+            incoming_lines.sort();
             if existing_lines == incoming_lines {
                 return Ok(());
             }
@@ -1308,7 +1313,7 @@ pub(crate) async fn materialize_ledger_account_pg(
         Ok(currency) => currency,
         Err(message) => {
             return tx
-                .execute("SELECT CAST($1 AS integer)", &[&message])
+                .execute("SELECT CAST($1::text AS integer)", &[&message])
                 .await
                 .map(|_| ());
         }
@@ -1322,7 +1327,7 @@ pub(crate) async fn materialize_ledger_account_pg(
     if owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger account ID belongs to another tenant"],
             )
             .await
@@ -1331,7 +1336,7 @@ pub(crate) async fn materialize_ledger_account_pg(
     if p.parent_id.as_deref() == Some(p.id.as_str()) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger account cannot parent itself"],
             )
             .await
@@ -1347,7 +1352,7 @@ pub(crate) async fn materialize_ledger_account_pg(
         if parent.is_none() {
             return tx
                 .execute(
-                    "SELECT CAST($1 AS integer)",
+                    "SELECT CAST($1::text AS integer)",
                     &[&"ledger parent missing or mismatched"],
                 )
                 .await
@@ -1362,7 +1367,7 @@ pub(crate) async fn materialize_ledger_account_pg(
         if cycle.is_some() {
             return tx
                 .execute(
-                    "SELECT CAST($1 AS integer)",
+                    "SELECT CAST($1::text AS integer)",
                     &[&"ledger account hierarchy cycle"],
                 )
                 .await
@@ -1378,13 +1383,13 @@ pub(crate) async fn materialize_ledger_account_pg(
     if code_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger account code already belongs to another ID"],
             )
             .await
             .map(|_| ());
     }
-    tx.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency,parent_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,account_type=EXCLUDED.account_type,currency=EXCLUDED.currency,parent_id=EXCLUDED.parent_id,active=EXCLUDED.active WHERE ledger_accounts.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.code,&p.name,&p.account_type,&currency,&p.parent_id,&p.active]).await.map(|_| ())
+    tx.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency,parent_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,account_type=EXCLUDED.account_type,currency=EXCLUDED.currency,parent_id=EXCLUDED.parent_id,active=EXCLUDED.active WHERE ledger_accounts.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.code,&p.name,&p.account_type,&currency,&p.parent_id,&(p.active as i64)]).await.map(|_| ())
 }
 pub(crate) async fn materialize_ledger_mapping_pg(
     tx: &deadpool_postgres::Transaction<'_>,
@@ -1395,7 +1400,7 @@ pub(crate) async fn materialize_ledger_mapping_pg(
         Ok(currency) => currency,
         Err(message) => {
             return tx
-                .execute("SELECT CAST($1 AS integer)", &[&message])
+                .execute("SELECT CAST($1::text AS integer)", &[&message])
                 .await
                 .map(|_| ());
         }
@@ -1409,7 +1414,7 @@ pub(crate) async fn materialize_ledger_mapping_pg(
     if mapping_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger mapping ID belongs to another tenant"],
             )
             .await
@@ -1425,23 +1430,23 @@ pub(crate) async fn materialize_ledger_mapping_pg(
     if key_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger mapping key already belongs to another ID"],
             )
             .await
             .map(|_| ());
     }
-    let account = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = TRUE", &[&p.account_id, &tenant_id, &currency]).await?;
+    let account = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = 1", &[&p.account_id, &tenant_id, &currency]).await?;
     if account.is_none() {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger mapping account missing or mismatched"],
             )
             .await
             .map(|_| ());
     }
-    tx.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=EXCLUDED.id,account_id=EXCLUDED.account_id,active=EXCLUDED.active", &[&p.id,&tenant_id,&currency,&p.purpose,&method,&p.account_id,&p.active]).await.map(|_| ())
+    tx.execute("INSERT INTO ledger_account_mappings (id,tenant_id,currency,purpose,method,account_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,currency,purpose,method) DO UPDATE SET id=EXCLUDED.id,account_id=EXCLUDED.account_id,active=EXCLUDED.active", &[&p.id,&tenant_id,&currency,&p.purpose,&method,&p.account_id,&(p.active as i64)]).await.map(|_| ())
 }
 pub(crate) async fn materialize_ledger_period_pg(
     tx: &deadpool_postgres::Transaction<'_>,
@@ -1452,7 +1457,10 @@ pub(crate) async fn materialize_ledger_period_pg(
         Ok(currency) => currency,
         Err(_) => {
             return tx
-                .execute("SELECT CAST($1 AS integer)", &[&"invalid ledger period"])
+                .execute(
+                    "SELECT CAST($1::text AS integer)",
+                    &[&"invalid ledger period"],
+                )
                 .await
                 .map(|_| ());
         }
@@ -1466,7 +1474,7 @@ pub(crate) async fn materialize_ledger_period_pg(
     if period_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger period ID belongs to another tenant"],
             )
             .await
@@ -1481,7 +1489,7 @@ pub(crate) async fn materialize_ledger_period_pg(
     if window_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger period window already belongs to another ID"],
             )
             .await
@@ -1500,7 +1508,10 @@ pub(crate) async fn materialize_ledger_journal_pg(
         Ok(currency) => currency,
         Err(_) => {
             return tx
-                .execute("SELECT CAST($1 AS integer)", &[&"invalid ledger journal"])
+                .execute(
+                    "SELECT CAST($1::text AS integer)",
+                    &[&"invalid ledger journal"],
+                )
                 .await
                 .map(|_| ());
         }
@@ -1514,7 +1525,7 @@ pub(crate) async fn materialize_ledger_journal_pg(
     if journal_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger journal ID belongs to another tenant"],
             )
             .await
@@ -1528,24 +1539,40 @@ pub(crate) async fn materialize_ledger_journal_pg(
             && row.get::<_, String>(3) == currency;
         if matches {
             let existing_lines = tx.query("SELECT id, account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = $1 ORDER BY id", &[&journal.id]).await?;
-            let same_lines = existing_lines.len() == journal.lines.len()
-                && existing_lines
-                    .iter()
-                    .zip(&journal.lines)
-                    .all(|(row, line)| {
-                        row.get::<_, String>(0) == line.id
-                            && row.get::<_, String>(1) == line.account_id
-                            && row.get::<_, String>(2) == line.direction
-                            && row.get::<_, i64>(3) == line.amount_minor
+            // Lines are a set keyed by id (stored side is ORDER BY
+            // id): sort the incoming side before comparing, or an
+            // identical replay in another line order (debit before
+            // credit) reads as a payload mismatch.
+            let mut incoming_lines: Vec<(&String, &String, &String, i64)> = journal
+                .lines
+                .iter()
+                .map(|line| {
+                    (
+                        &line.id,
+                        &line.account_id,
+                        &line.direction,
+                        line.amount_minor,
+                    )
+                })
+                .collect();
+            incoming_lines.sort();
+            let same_lines = existing_lines.len() == incoming_lines.len()
+                && existing_lines.iter().zip(&incoming_lines).all(
+                    |(row, (id, account_id, direction, amount_minor))| {
+                        row.get::<_, String>(0) == **id
+                            && row.get::<_, String>(1) == **account_id
+                            && row.get::<_, String>(2) == **direction
+                            && row.get::<_, i64>(3) == *amount_minor
                             && row.get::<_, String>(4) == currency
-                    });
+                    },
+                );
             if same_lines {
                 return Ok(());
             }
         }
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger journal payload mismatch"],
             )
             .await
@@ -1556,7 +1583,7 @@ pub(crate) async fn materialize_ledger_journal_pg(
         if row.is_none() {
             return tx
                 .execute(
-                    "SELECT CAST($1 AS integer)",
+                    "SELECT CAST($1::text AS integer)",
                     &[&"ledger account missing or mismatched"],
                 )
                 .await
@@ -1567,7 +1594,7 @@ pub(crate) async fn materialize_ledger_journal_pg(
     if source_owner.is_some_and(|row| row.get::<_, String>(0) != journal.id) {
         return tx
             .execute(
-                "SELECT CAST($1 AS integer)",
+                "SELECT CAST($1::text AS integer)",
                 &[&"ledger journal source already belongs to another ID"],
             )
             .await
@@ -1579,7 +1606,7 @@ pub(crate) async fn materialize_ledger_journal_pg(
         if line_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
             return tx
                 .execute(
-                    "SELECT CAST($1 AS integer)",
+                    "SELECT CAST($1::text AS integer)",
                     &[&"ledger line ID belongs to another tenant"],
                 )
                 .await

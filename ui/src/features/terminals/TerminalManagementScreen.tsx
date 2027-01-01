@@ -261,21 +261,14 @@ export default function TerminalManagementScreen() {
 
   // ── Save / Update ──────────────────────────────────────────────
 
-  // Validation runs BEFORE setSaving(true) to avoid calling setSaving(false)
-  // twice (once in try, once in finally) and a visible loading flicker.
+  // No blank-name/deviceId refusal here: the modal's saveDisabled
+  // gate uses the same two trimmed predicates, so Save cannot be
+  // dispatched with either blank and a refusal arm would be
+  // unreachable (it sat uncovered behind the disabled button).
   // No useCallback needed — only used as onClick on a single button.
   const handleSave = async () => {
     const name = form.name.trim();
     const deviceId = form.deviceId.trim();
-
-    if (!name) {
-      setError(l10n.getString('terminal-error-name-required'));
-      return;
-    }
-    if (!deviceId) {
-      setError(l10n.getString('terminal-error-device-id-required'));
-      return;
-    }
 
     // Re-entry guard, after the two validations. REGISTER mints a new terminal row bound to
     // `deviceId`, refused only by device_id UNIQUE -- and that refusal lands in the catch as

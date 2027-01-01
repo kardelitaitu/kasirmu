@@ -1498,11 +1498,18 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
         ("tenant-1", "Cash drawer", "IDR", 0)
     );
 
-    // The same account id under another tenant must not steal the row.
+    // The same account id under another tenant must not steal the
+    // row: it is refused outright (reject cross-tenant ledger config
+    // IDs), never a silent no-op the sender reads as accepted.
     let mut stolen = ledger_account("acct-cash", "9999", "asset");
     stolen.name = "Stolen".into();
-    materialize_ledger_account_sqlite(&conn, "tenant-2", &stolen)
-        .expect("cross-tenant account upsert is a guarded no-op");
+    let err = materialize_ledger_account_sqlite(&conn, "tenant-2", &stolen)
+        .expect_err("cross-tenant account upsert must be refused");
+    assert!(
+        err.to_string()
+            .contains("ledger account ID belongs to another tenant"),
+        "{err}"
+    );
     let (tenant, name): (String, String) = conn
         .query_row(
             "SELECT tenant_id, name FROM ledger_accounts WHERE id = ?1",
@@ -1529,8 +1536,17 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
     }
     assert_eq!(ledger_count(&conn, "ledger_accounts"), 2);
 
+    // Mapping writes require an ACTIVE account; reactivate cash
+    // (deactivated above to pin the account upsert) before mapping to it.
+    let mut cash_active = cash.clone();
+    cash_active.active = true;
+    materialize_ledger_account_sqlite(&conn, "tenant-1", &cash_active)
+        .expect("reactivate cash account");
+
     // Mapping: keyed by (tenant, currency, purpose, method); a re-upsert
-    // repoints the same slot instead of duplicating it.
+    // under the SAME id repoints the same slot instead of duplicating
+    // it, while a different id claiming the slot is refused (preserve
+    // ledger mapping identity).
     let mapping = LedgerMappingPayload {
         id: "map-1".into(),
         currency: "idr".into(),
@@ -1540,8 +1556,17 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
         active: true,
     };
     materialize_ledger_mapping_sqlite(&conn, "tenant-1", &mapping).expect("mapping insert");
+    let mut rival = mapping.clone();
+    rival.id = "map-2".into();
+    rival.account_id = "acct-revenue".into();
+    let err = materialize_ledger_mapping_sqlite(&conn, "tenant-1", &rival)
+        .expect_err("a different mapping id must not claim the slot");
+    assert!(
+        err.to_string()
+            .contains("ledger mapping key already belongs to another ID"),
+        "{err}"
+    );
     let mut repointed = mapping.clone();
-    repointed.id = "map-2".into();
     repointed.account_id = "acct-revenue".into();
     repointed.active = false;
     materialize_ledger_mapping_sqlite(&conn, "tenant-1", &repointed).expect("mapping upsert");
@@ -1555,7 +1580,7 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
         .expect("mapping row");
     assert_eq!(
         (id.as_str(), currency.as_str(), account_id.as_str(), active),
-        ("map-2", "IDR", "acct-revenue", 0)
+        ("map-1", "IDR", "acct-revenue", 0)
     );
 
     for blank in ["id", "currency", "purpose", "account_id"] {
@@ -1602,11 +1627,17 @@ fn ledger_account_mapping_period_sqlite_upserts_are_tenant_guarded() {
     assert_eq!(ends_on, "2026-12-30");
     assert_eq!(closed_by.as_deref(), Some("user-1"));
 
-    // Another tenant cannot close (or reopen) this tenant's period.
+    // Another tenant cannot close (or reopen) this tenant's period:
+    // refused outright, like the account arm above.
     let mut foreign = closed.clone();
     foreign.closed_by = Some("intruder".into());
-    materialize_ledger_period_sqlite(&conn, "tenant-2", &foreign)
-        .expect("cross-tenant period upsert is a guarded no-op");
+    let err = materialize_ledger_period_sqlite(&conn, "tenant-2", &foreign)
+        .expect_err("cross-tenant period upsert must be refused");
+    assert!(
+        err.to_string()
+            .contains("ledger period ID belongs to another tenant"),
+        "{err}"
+    );
     let closed_by: Option<String> = conn
         .query_row(
             "SELECT closed_by FROM ledger_periods WHERE id = ?1",
@@ -1678,13 +1709,26 @@ fn ledger_journal_sqlite_materializes_balanced_and_replay_is_a_noop() {
     assert_eq!(ledger_count(&conn, "ledger_journals"), 1);
     assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
 
-    // Same header, different line ids: still the documented no-op —
-    // the header is the idempotency identity, lines are not compared.
+    // Identical replay with the lines in the opposite order: still a
+    // no-op. Lines are a set keyed by id, not a sequence.
+    let mut reversed = journal.clone();
+    reversed.lines.reverse();
+    materialize_ledger_journal_sqlite(&conn, "tenant-1", &reversed)
+        .expect("replay with reversed lines");
+    assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
+
+    // Same header, different line ids: refused. The lines ARE part
+    // of the replay identity (reject altered ledger replay lines);
+    // accepting fresh ids would let a retry rewrite the journal.
     let mut relined = journal.clone();
     relined.lines[0].id = "line-1-retry".into();
     relined.lines[1].id = "line-2-retry".into();
-    materialize_ledger_journal_sqlite(&conn, "tenant-1", &relined)
-        .expect("replay with fresh line ids");
+    let err = materialize_ledger_journal_sqlite(&conn, "tenant-1", &relined)
+        .expect_err("replay with fresh line ids must be refused");
+    assert!(
+        err.to_string().contains("ledger journal payload mismatch"),
+        "{err}"
+    );
     assert_eq!(ledger_count(&conn, "ledger_lines"), 2);
 
     // Same id, differing header: refused, stored journal untouched.

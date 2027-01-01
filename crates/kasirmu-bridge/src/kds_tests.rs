@@ -1904,7 +1904,7 @@ async fn slice12c_print_for_order_prefers_kitchen_then_default_and_emits() {
 }
 
 #[tokio::test]
-async fn slice12c_print_for_order_failing_kitchen_does_not_fall_back() {
+async fn slice12c_print_for_order_failing_kitchen_falls_back_to_default() {
     let order = test_kds_order("o1");
     let registry = kasirmu_hal::DriverRegistry::default();
     let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
@@ -1915,10 +1915,13 @@ async fn slice12c_print_for_order_failing_kitchen_does_not_fall_back() {
         .register_printer("default", default_printer.clone())
         .await;
 
-    // The fallback is for a MISSING kitchen printer, not a failing
-    // one: a failed print reports false and stays off the default.
-    assert!(!print_kds_chit_for_order(&order, &registry, None).await);
-    assert!(default_printer.printed_raw.lock().unwrap().is_empty());
+    // The fallback covers a failing kitchen printer too, not only a
+    // missing one (modules_kitchen::chit): auto-print is best-effort
+    // and nobody sees a false, so a registered-but-disconnected
+    // kitchen printer must not swallow the chit when the default
+    // receipt printer is healthy.
+    assert!(print_kds_chit_for_order(&order, &registry, None).await);
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
