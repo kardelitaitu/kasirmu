@@ -288,6 +288,43 @@ async fn sqlite_push_batch_rejects_ledger_account_code_collision() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_materializes_ledger_mapping_end_to_end() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES ('cash-map', 'tenant-map', '1000', 'Cash', 'asset', 'IDR')",
+            [],
+        )
+        .unwrap();
+    }
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-a", "currency": "idr", "purpose": "tender",
+            "method": " CASH ", "account_id": "cash-map", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[item], "tenant-map").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT method FROM ledger_account_mappings WHERE id = 'mapping-a' AND tenant_id = 'tenant-map'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "cash"
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
