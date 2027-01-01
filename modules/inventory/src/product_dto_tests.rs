@@ -1018,3 +1018,67 @@ fn map_dto_refuses_an_overlong_product_sku() {
         .expect("a 50-char SKU must still map");
     assert_eq!(dto.sku.chars().count(), 50);
 }
+
+/// Noncanonical tax-assignment twin of the duplicate refusal above:
+/// every assignment write door resolves each id against active
+/// `tax_rates` by exact match (`ensure_active_tax_rate_ids`), so a
+/// blank, padded, or control-bearing `tax_rate_id` can only arrive
+/// through a restored/imported `product_taxes` table. It names no
+/// rate the sale-tax resolver can find — `get_tax_rate` exact-matches
+/// and the resolver silently skips a miss, falling through to the
+/// category/default rate — so forwarding it lets the catalog reach
+/// the till charging a different tax than the product assignment
+/// claims. Refuse by field name on both mapping paths; a canonical
+/// id (interior whitespace included, matching the identity rule the
+/// snapshot doors apply to reference ids) stays legitimate.
+#[test]
+fn map_dto_refuses_a_noncanonical_tax_rate_assignment() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch(
+        "INSERT INTO tax_rates (id, name, rate_bps) VALUES
+            ('r-vat', 'VAT', 1100);
+         DROP TABLE product_taxes;
+         CREATE TABLE product_taxes (
+            product_sku TEXT NOT NULL,
+            tax_rate_id TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT '2025-01-01T00:00:00.000Z'
+         );",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    for stored_id in [" r-vat ", "", "r-vat\u{7}"] {
+        conn.execute_batch("DELETE FROM product_taxes;").unwrap();
+        conn.execute(
+            "INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES ('LATTE', ?1)",
+            rusqlite::params![stored_id],
+        )
+        .unwrap();
+        let pwd = store.get_product("LATTE").unwrap().unwrap();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a noncanonical tax assignment must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tax_rate_ids"),
+            "the refusal must be a typed Validation naming tax_rate_ids, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a noncanonical tax assignment too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tax_rate_ids"),
+            "the batch refusal must name tax_rate_ids, got: {err:?}"
+        );
+    }
+
+    // The canonical spelling of the same assignment maps verbatim.
+    conn.execute_batch(
+        "DELETE FROM product_taxes;
+         INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES ('LATTE', 'r-vat');",
+    )
+    .unwrap();
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a canonical tax assignment must still map");
+    assert_eq!(dto.tax_rate_ids, vec!["r-vat".to_string()]);
+}

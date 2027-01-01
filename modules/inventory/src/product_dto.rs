@@ -40,8 +40,10 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// any of them onto the wire (see [`product_dto`]), a list
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
-/// product carrying one tax rate assigned twice rather than
-/// forwarding a catalog that would charge that tax twice.
+/// product carrying one tax rate assigned twice or under a
+/// blank/padded/control-bearing id rather than forwarding a
+/// catalog that would charge that tax twice or silently fall
+/// through to the category/default rate.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -122,8 +124,8 @@ pub fn map_products_to_dtos(
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, an out-of-range /
 /// duplicate image slot, an `image_hash` mirror disagreeing
-/// with the slot-1 image, or one tax rate assigned twice the
-/// same way.
+/// with the slot-1 image, or one tax rate assigned twice
+/// or under a noncanonical id the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -149,7 +151,8 @@ pub fn map_pwd_to_dto(
 /// `images` when an image slot is outside 1..=5 or claimed
 /// twice, naming `image_hash` when the mirror disagrees with
 /// the slot-1 image assignment, naming `tax_rate_ids` when one
-/// tax rate is assigned more than once, and naming `currency`
+/// tax rate is assigned more than once or under a
+/// blank/padded/control-bearing id, and naming `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
 /// store read path parses currency fail-closed, so this shape
@@ -352,6 +355,23 @@ fn product_dto(
     // unremarked. Distinct assigned rates stay legitimate.
     let mut seen_tax_rate_ids = std::collections::HashSet::with_capacity(tax_rate_ids.len());
     for tax_rate_id in &tax_rate_ids {
+        // Noncanonical-assignment twin of the duplicate guard
+        // below: every assignment write door resolves each id
+        // against active `tax_rates` by exact match, so a blank,
+        // padded, or control-bearing stored id (restored/imported
+        // `product_taxes` rebuilt without its FK) names no rate
+        // the sale-tax resolver can find. The resolver silently
+        // skips the miss and falls through to the category/default
+        // rate, so the till charges a different tax than the
+        // product assignment claims. Refuse by field name; the id
+        // itself is not echoed, as it is caller-controlled and may
+        // carry control characters into logs and the wire.
+        if foundation::validate_identity_exact("tax_rate_ids", tax_rate_id).is_err() {
+            return Err(CoreError::Validation {
+                field: "tax_rate_ids",
+                message: "tax rate assignment id must not be blank, padded, or contain control characters; refusing to forward a catalog whose assigned tax cannot resolve".to_string(),
+            });
+        }
         if !seen_tax_rate_ids.insert(tax_rate_id.as_str()) {
             return Err(CoreError::Validation {
                 field: "tax_rate_ids",
