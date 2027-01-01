@@ -1327,6 +1327,30 @@ oz.log("shouty-unknown-level", "u")
 }
 
 #[test]
+fn oz_log_overlong_level_refused_at_binding() {
+    // The message is capped at 2048 chars so a plugin cannot grow
+    // Rust-side log allocation past the VM memory cap, but the level
+    // was echoed unbounded into the unknown-level branch: a near
+    // VM-limit level string bypassed that cap entirely. A level is a
+    // name token (the guide lists four), so it gets the same
+    // 128-byte refusal as hook names; short unknown levels still
+    // degrade to info, and the boundary itself is legitimate.
+    let lua = r#"
+local ok_long, err_long = pcall(oz.log, string.rep("x", 129), "m")
+assert(not ok_long, "129-byte level must be refused")
+assert(
+    string.find(tostring(err_long), "128", 1, true),
+    "refusal must name the cap, got: " .. tostring(err_long)
+)
+oz.log(string.rep("y", 128), "boundary level accepted")
+oz.log("shouty-unknown-level", "short unknown still degrades")
+"#;
+    let (_dir, root) = create_plugin_dir("log-level-cap", lua, &["log:write"]);
+    PluginManager::new_with_signing_policy(&root, SigningPolicy::AllowUnsignedDevMode)
+        .expect("overlong level refused in Lua; boundary and short unknown levels run");
+}
+
+#[test]
 fn oz_apply_discount_percent_out_of_range_refused_and_not_queued() {
     // P0-5 at the binding: percent outside 0..=100 errors in Lua and queues
     // nothing; the boundary values themselves are legitimate.

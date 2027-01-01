@@ -101,6 +101,16 @@ fn validate_hook_name(binding: &str, what: &str, value: &str) -> mlua::Result<()
     Ok(())
 }
 
+/// Maximum bytes in an `oz.log` level. The message is capped at
+/// 2048 chars for the same reason hook names are capped: the VM
+/// memory limit does not bound strings handed to the host. The
+/// level was echoed unbounded into the unknown-level log line, so
+/// a near-VM-limit level bypassed the message cap entirely. A
+/// level is a name token (the guide lists four), so an over-long
+/// one is refused at the binding like an over-long hook name;
+/// short unknown levels still degrade to info.
+const MAX_LOG_LEVEL_BYTES: usize = 128;
+
 /// Environment variable holding the plugin-signing public key (PEM).
 ///
 /// Read once at [`PluginManager::new`]. Signing is required for
@@ -528,6 +538,15 @@ impl PluginManager {
             .map_err(|e| PluginError::Lua(e.to_string()))?;
         let log_fn: mlua::Function = lua
             .create_function(|_, (level, message): (String, String)| {
+                if level.len() > MAX_LOG_LEVEL_BYTES {
+                    // Name only the size: echoing the level would
+                    // copy the over-long string into the error and
+                    // every log that prints it.
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "oz.log: level must be at most {MAX_LOG_LEVEL_BYTES} bytes, got {}",
+                        level.len()
+                    )));
+                }
                 // Cap Rust-side log allocation: the VM memory limit
                 // does not bound strings handed to the host.
                 let message: String = message.chars().take(2048).collect();
