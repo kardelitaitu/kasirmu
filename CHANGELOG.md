@@ -240,6 +240,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Stored locale choice honoured over the org default**: a stored full BCP-47 tag such as `en-US` now counts as the user's explicit language choice (narrowed by primary subtag, like every locale input) instead of reading as never-chosen and letting the org default override it.
 
+- **Settled-read copies gate grades by declaration, not by line**: a hand-copied `{ ok: true; value: T } | { ok: false }` alias split across lines by a formatter is now caught instead of grading clean, while a distinct verdict shape whose failure arm carries its reason is no longer flagged.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
