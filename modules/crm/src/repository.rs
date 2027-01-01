@@ -31,6 +31,62 @@ pub struct CrmRepository<'a> {
     ns: NamespacedStore<'a>,
 }
 
+/// Canonicalise one supplied or stored stamp to the UTC-millisecond
+/// form every door writes, refusing a spelling that is not a real
+/// RFC 3339 instant inside the canonical stamp space. Empty or
+/// whitespace-only means absent (`None`); each caller decides what
+/// absence means at its door. Shared by create and read so the two
+/// doors cannot drift on what a stamp is.
+fn canonical_stamp(
+    field: &'static str,
+    raw: &str,
+    customer_id: &str,
+) -> Result<Option<(String, chrono::DateTime<chrono::Utc>)>, CrmError> {
+    if raw.trim().is_empty() {
+        Ok(None)
+    } else if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        let instant = parsed.with_timezone(&chrono::Utc);
+        // The canonical form must stay inside the stamp space
+        // every other door writes: an offset can push the UTC
+        // instant into an expanded year (10000, or before 0000)
+        // whose spelling sorts before every digit-year stamp and
+        // cannot be re-supplied to this door, and a leap second
+        // canonicalises to `:60`, which downstream readers such
+        // as JS `Date` reject. Refuse both by field name.
+        use chrono::Datelike;
+        if !(0..=9999).contains(&instant.year())
+            || instant.timestamp_subsec_nanos() >= 1_000_000_000
+        {
+            return Err(CrmError::validation(
+                field,
+                format!(
+                    "customer {} carries {field} {raw:?} outside the canonical UTC timestamp range",
+                    customer_id
+                ),
+            ));
+        }
+        // Coherence is judged on the canonical instant that is
+        // stored, not the supplied precision: a microsecond pair
+        // canonicalising to one millisecond is coherent, and
+        // comparing raw instants would refuse it while naming two
+        // identical canonical stamps as inverted.
+        let canonical =
+            chrono::DateTime::from_timestamp_millis(instant.timestamp_millis()).unwrap_or(instant);
+        Ok(Some((
+            canonical.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            canonical,
+        )))
+    } else {
+        Err(CrmError::validation(
+            field,
+            format!(
+                "customer {} carries invalid {field} {raw:?}; expected an RFC 3339 timestamp",
+                customer_id
+            ),
+        ))
+    }
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -98,6 +154,50 @@ impl<'a> CrmRepository<'a> {
                     }
                 };
 
+                // The stamps order this identity against every other
+                // record, so a stored garbage, blank, or inverted pair
+                // must not project verbatim: a non-timestamp sorts
+                // lexicographically among real stamps and parses as
+                // invalid downstream. Refuse by field name, the
+                // classification the create door gives the same value,
+                // through the same canonicaliser create uses; an
+                // unambiguous offset or non-millisecond spelling
+                // canonicalises exactly as create canonicalises it.
+                let stored_created: String = row.get(8)?;
+                let stored_updated: String = row.get(9)?;
+                let (created_at, created) =
+                    match canonical_stamp("created_at", &stored_created, &customer_id)? {
+                        Some(stamp) => stamp,
+                        None => {
+                            return Err(CrmError::validation(
+                                "created_at",
+                                format!(
+                                    "customer {customer_id} carries a blank stored created_at"
+                                ),
+                            ));
+                        }
+                    };
+                let (updated_at, updated) =
+                    match canonical_stamp("updated_at", &stored_updated, &customer_id)? {
+                        Some(stamp) => stamp,
+                        None => {
+                            return Err(CrmError::validation(
+                                "updated_at",
+                                format!(
+                                    "customer {customer_id} carries a blank stored updated_at"
+                                ),
+                            ));
+                        }
+                    };
+                if updated < created {
+                    return Err(CrmError::validation(
+                        "updated_at",
+                        format!(
+                            "customer {customer_id} carries updated_at {updated_at} before created_at {created_at}"
+                        ),
+                    ));
+                }
+
                 Ok(Customer {
                     id: customer_id,
                     name,
@@ -107,8 +207,8 @@ impl<'a> CrmRepository<'a> {
                     total_spent_minor: row.get::<_, i64>(5)?.max(0),
                     currency,
                     notes: row.get(7)?,
-                    created_at: row.get(8)?,
-                    updated_at: row.get(9)?,
+                    created_at,
+                    updated_at,
                 })
             },
         )?;
@@ -197,58 +297,8 @@ impl<'a> CrmRepository<'a> {
         // is in the future, and fabricates a fresh modification time a
         // restore never claimed. Only a pair with neither stamp supplied
         // is stamped at insert.
-        let resolve_stamp = |field: &'static str,
-                             raw: &str|
-         -> Result<
-            Option<(String, chrono::DateTime<chrono::Utc>)>,
-            CrmError,
-        > {
-            if raw.trim().is_empty() {
-                Ok(None)
-            } else if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
-                let instant = parsed.with_timezone(&chrono::Utc);
-                // The canonical form must stay inside the stamp space
-                // every other door writes: an offset can push the UTC
-                // instant into an expanded year (10000, or before 0000)
-                // whose spelling sorts before every digit-year stamp and
-                // cannot be re-supplied to this door, and a leap second
-                // canonicalises to `:60`, which downstream readers such
-                // as JS `Date` reject. Refuse both by field name.
-                use chrono::Datelike;
-                if !(0..=9999).contains(&instant.year())
-                    || instant.timestamp_subsec_nanos() >= 1_000_000_000
-                {
-                    return Err(CrmError::validation(
-                        field,
-                        format!(
-                            "customer {} carries {field} {raw:?} outside the canonical UTC timestamp range",
-                            customer.id
-                        ),
-                    ));
-                }
-                // Coherence is judged on the canonical instant that is
-                // stored, not the supplied precision: a microsecond pair
-                // canonicalising to one millisecond is coherent, and
-                // comparing raw instants would refuse it while naming two
-                // identical canonical stamps as inverted.
-                let canonical = chrono::DateTime::from_timestamp_millis(instant.timestamp_millis())
-                    .unwrap_or(instant);
-                Ok(Some((
-                    canonical.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    canonical,
-                )))
-            } else {
-                Err(CrmError::validation(
-                    field,
-                    format!(
-                        "customer {} carries invalid {field} {raw:?}; expected an RFC 3339 timestamp",
-                        customer.id
-                    ),
-                ))
-            }
-        };
-        let supplied_created = resolve_stamp("created_at", &customer.created_at)?;
-        let supplied_updated = resolve_stamp("updated_at", &customer.updated_at)?;
+        let supplied_created = canonical_stamp("created_at", &customer.created_at, &customer.id)?;
+        let supplied_updated = canonical_stamp("updated_at", &customer.updated_at, &customer.id)?;
         let (created_at, updated_at) = match (supplied_created, supplied_updated) {
             (Some((created_at, created)), Some((updated_at, updated))) => {
                 if updated < created {

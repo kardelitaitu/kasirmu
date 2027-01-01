@@ -104,7 +104,7 @@ fn stored_negative_customer_value_never_projects() {
     let conn = fresh();
     conn.execute(
         "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
-         VALUES ('cust-neg', 'Negative', -500, -12345, 'USD', '', '2025-01-01', '2025-01-01')",
+         VALUES ('cust-neg', 'Negative', -500, -12345, 'USD', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
         [],
     )
     .unwrap();
@@ -1032,7 +1032,7 @@ fn get_customer_refuses_stored_garbage_currency_and_canonicalises_case() {
     ] {
         conn.execute(
             "INSERT INTO customers (id, name, total_spent_minor, currency, notes, created_at, updated_at)
-             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01', '2025-01-01')",
+             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
             rusqlite::params![id, currency],
         )
         .unwrap();
@@ -1040,7 +1040,7 @@ fn get_customer_refuses_stored_garbage_currency_and_canonicalises_case() {
     for (id, currency) in [("cust-cur-lower", "idr"), ("cust-cur-padded", " usd ")] {
         conn.execute(
             "INSERT INTO customers (id, name, total_spent_minor, currency, notes, created_at, updated_at)
-             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01', '2025-01-01')",
+             VALUES (?1, 'Stored', 12345, ?2, '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
             rusqlite::params![id, currency],
         )
         .unwrap();
@@ -1080,7 +1080,7 @@ fn get_customer_refuses_stored_blank_name_and_trims_padded() {
     ] {
         conn.execute(
             "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
-             VALUES (?1, ?2, 40, 12345, 'IDR', '', '2025-01-01', '2025-01-01')",
+             VALUES (?1, ?2, 40, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
             rusqlite::params![id, name],
         )
         .unwrap();
@@ -1098,4 +1098,70 @@ fn get_customer_refuses_stored_blank_name_and_trims_padded() {
     assert_eq!(padded.name, "Sari Dewi");
     assert_eq!(padded.loyalty_points, 40);
     assert_eq!(padded.total_spent_minor, 12345);
+}
+
+/// The create door refuses a garbage or inverted stamp pair and stores
+/// only canonical UTC-millis, so the read door must not project a stored
+/// garbage, empty, or inverted pair verbatim: a non-timestamp sorts
+/// lexicographically among real stamps and parses as invalid downstream,
+/// and an updated-before-created pair is incoherent for every reader
+/// ordering or merging by modification time. Garbage refuses by field
+/// name, the classification the create door gives the same value; an
+/// unambiguous offset or non-millisecond spelling canonicalises exactly
+/// as create canonicalises it, as stored padded name and currency
+/// already do in this projection.
+#[test]
+fn get_customer_refuses_stored_garbage_or_inverted_stamps_and_canonicalises_offset() {
+    let conn = fresh();
+    for (id, created_at, updated_at) in [
+        ("cust-ts-garbage", "not-a-date", "2025-01-02T03:04:05.000Z"),
+        ("cust-ts-empty", "", "2025-01-02T03:04:05.000Z"),
+        (
+            "cust-ts-date-only",
+            "2025-01-02",
+            "2025-01-02T03:04:05.000Z",
+        ),
+        (
+            "cust-ts-updated-garbage",
+            "2025-01-02T03:04:05.000Z",
+            "yesterday",
+        ),
+        (
+            "cust-ts-inverted",
+            "2025-06-07T08:09:10.000Z",
+            "2025-06-07T08:09:09.000Z",
+        ),
+        (
+            "cust-ts-offset",
+            "2025-01-02T10:04:05+07:00",
+            "2025-01-02T03:04:06.5Z",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 40, 12345, 'IDR', '', ?2, ?3)",
+            rusqlite::params![id, created_at, updated_at],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for (id, field) in [
+        ("cust-ts-garbage", "created_at"),
+        ("cust-ts-empty", "created_at"),
+        ("cust-ts-date-only", "created_at"),
+        ("cust-ts-updated-garbage", "updated_at"),
+        ("cust-ts-inverted", "updated_at"),
+    ] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+    }
+    let offset = repo.get_customer("cust-ts-offset").unwrap().unwrap();
+    assert_eq!(offset.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(offset.updated_at, "2025-01-02T03:04:06.500Z");
+    assert_eq!(offset.loyalty_points, 40);
+    assert_eq!(offset.total_spent_minor, 12345);
 }
