@@ -133,7 +133,7 @@ These choices balance performance, reliability, and scalability across small bou
   is no secure-enclave integration. Deleting a wrapped secret fails
   loudly: if the Android at-rest store cannot commit the removal it
   throws rather than reporting success while the blob stays readable,
-  which key-rotation retirement relies on.
+  which key-rotation retirement relies on. Reading one is format-gated the same way: a stored wrapped secret must be exactly the canonical `base64(iv):base64(ciphertext)` form the writer produces — an extra separator, an empty part, or a non-canonical Base64 part (whitespace-padded, re-padded, or with non-zero discarded bits) is a corrupt entry and throws as malformed rather than decrypting through the platform decoder's leniency or reading as absent, so a damaged entry can never trigger generation of a fresh install key over existing rows.
 - **Extensibility:** Plug-and-play drivers and Lua scripts enable rapid feature addition.
 - **Cross-Platform Reach:** Same core binary runs on Windows, Linux, and Android tablets. iPad/iOS is **not** built today: there is no `apps/*/gen/apple/` scaffold and no live iOS workflow.
 - **Feature-Toggle Architecture:** Every feature is off by default. Merchants activate only what they need via the Setup Wizard — keeping the UI clean and the system lean.

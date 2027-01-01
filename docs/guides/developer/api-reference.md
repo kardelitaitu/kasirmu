@@ -287,13 +287,13 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 ### `commands::customers` (7)
 
-- **`create_customer_scoped`** [D+T] — Create a customer in the store resolved from a session token.
+- **`create_customer_scoped`** [D+T] — Create a customer in the store resolved from a session token. On the tablet, a name whose trimmed spelling contains a control character is refused `Invalid` (`name must not contain control characters`) before the session, permission, and store checks (edge padding is trimmed as paste noise; interior whitespace that is not a control character is kept); the desktop/bridge twin does not yet apply this door check.
 - **`delete_customer_scoped`** [D+T] — Delete a customer from the store resolved from a session token. ADR #7.
 - **`get_customer_history_scoped`** [D+T] — Get the read-only history for a customer (CUST-05). ADR #7.
 - **`get_customer_scoped`** [D+T] — Scoped variant of `get_customer` (ADR #7).
 - **`list_customers_scoped`** [D+T] — List customers for the store resolved from a session token. ADR #7.
 - **`search_customers_scoped`** [D+T] — Search customers in the store resolved from a session token. ADR #7.
-- **`update_customer_scoped`** [D+T] — Update a customer in the store resolved from a session token. ADR #7.
+- **`update_customer_scoped`** [D+T] — Update a customer in the store resolved from a session token. ADR #7. On the tablet, a name whose trimmed spelling contains a control character is refused `Invalid` (`name must not contain control characters`) before the session, permission, and store checks (edge padding is trimmed as paste noise; interior whitespace that is not a control character is kept); the desktop/bridge twin does not yet apply this door check.
 
 ### `commands::data` (10)
 
