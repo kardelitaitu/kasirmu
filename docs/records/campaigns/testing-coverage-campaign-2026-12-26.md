@@ -21098,3 +21098,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose fro
 Extended tax_scoped_read_wrappers_reject_an_unknown_session in apps/mobile-tauri/src/commands/tax_tests.rs to cover the category tax-rate setter with a ghost token.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 99/118 = 83.90% to 110/118 = 93.22%, with identical denominators and eleven newly covered lines. Reports: /Volumes/External/kasirmu-tmp/tax491-before.json and /Volumes/External/kasirmu-tmp/tax491-after.json.
+
+### Round 494 — tablet staff read wrapper gates
+
+Added staff_read_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The test drives staff, role, permission-key, and trash read wrappers with a ghost token.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from 42/192 = 21.88% to 72/192 = 37.50%, with identical denominators and 30 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/staff494-before.json and /Volumes/External/kasirmu-tmp/staff494-after.json.

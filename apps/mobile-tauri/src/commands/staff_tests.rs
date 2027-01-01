@@ -11,6 +11,28 @@ fn run_bootstrap_owner(
 }
 
 use super::*;
+
+#[tokio::test]
+async fn staff_read_wrappers_reject_an_unknown_session_before_store_access() {
+    let app = build_app(crate::state::AppState::for_test());
+    let state: tauri::State<'_, crate::state::AppState> = app.state();
+    assert!(matches!(
+        list_staff_scoped("ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_roles_scoped("ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_permission_keys_scoped("ghost".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_staff_trash_scoped("ghost".into(), state).await,
+        Err(AppError::InvalidSession)
+    ));
+}
 use kasirmu_test_support::tempdir;
 use std::time::{SystemTime, UNIX_EPOCH};
 
