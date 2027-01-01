@@ -96,10 +96,29 @@ fn canonical_effective_date(raw: &str) -> Result<String, CurrencyError> {
 /// padded impossible day (`2026-02-30`) still passes: it sorts
 /// between its real neighbours, so it can only take effect a day
 /// late, never shadow a newer rate.
+///
+/// The predicate checks storage types, not just values:
+/// `rate_millionths > 0` alone is true for a REAL, TEXT, or BLOB
+/// rate (SQLite type ordering puts TEXT/BLOB above INTEGER), and
+/// such a row then fails projection -- one type-corrupt row turned
+/// every read path into a Db error instead of falling back. The
+/// same for BLOB text columns, and for non-canonical codes: the
+/// raw-string pair comparison let a stored `usd`->`USD` doubling
+/// row (or a space-padded code no pair lookup can match) surface
+/// on the list paths while `get_latest` could not see it.
 fn usable_stored_rate(alias: &str) -> String {
     format!(
-        "{alias}rate_millionths > 0 \
+        "typeof({alias}rate_millionths) = 'integer' \
+         AND {alias}rate_millionths > 0 \
+         AND typeof({alias}id) = 'text' \
+         AND typeof({alias}source) = 'text' \
+         AND typeof({alias}created_at) = 'text' \
+         AND typeof({alias}from_currency) = 'text' \
+         AND typeof({alias}to_currency) = 'text' \
+         AND {alias}from_currency = upper(trim({alias}from_currency)) \
+         AND {alias}to_currency = upper(trim({alias}to_currency)) \
          AND {alias}from_currency <> {alias}to_currency \
+         AND typeof({alias}effective_date) = 'text' \
          AND {alias}effective_date GLOB \
              '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \
          AND substr({alias}effective_date, 6, 2) BETWEEN '01' AND '12' \
