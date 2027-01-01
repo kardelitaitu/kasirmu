@@ -21272,3 +21272,10 @@ The focused test passed 1/1. A clean same-filter pair for `setup_lan::tests` had
 Added `auth_command_reads_and_session_lifecycle_cover_the_tablet_shims` to `apps/mobile-tauri/src/commands/auth_tests.rs`. The focused test passed and covers the tablet `has_users`, `verify_pin`, and `destroy_session` command paths, including idempotent replay of an already removed session.
 
 A clean git-archive same-filter pair for `commands::auth::tests` passed 32 tests before and 33 after. `auth.rs` moved from 80/117 (68.38%) to 98/117 (83.76%), identical denominators, closing 18 lines. Reports: `/Volumes/External/kasirmu-tmp/pair109-auth/before.json` and `/Volumes/External/kasirmu-tmp/pair109-auth/after.json`.
+
+
+## Round 110 — mobile memory-pressure command wrapper
+
+Added `notify_memory_pressure_command_updates_state_and_clamps` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the registered command through a Tauri MockRuntime, verifies the 255 input is clamped to Android’s maximum level, and confirms the shared sync gate receives it.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 29 tests before and 30 after. `health.rs` moved from 97/164 (59.15%) to 108/164 (65.85%), identical denominators, closing 11 lines. Reports: `/Volumes/External/kasirmu-tmp/pair110-health/before.json` and `/Volumes/External/kasirmu-tmp/pair110-health/after.json`.

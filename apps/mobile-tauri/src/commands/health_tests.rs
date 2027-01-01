@@ -241,6 +241,23 @@ fn memory_pressure_level_is_clamped_to_the_android_maximum() {
 }
 
 #[tokio::test]
+async fn notify_memory_pressure_command_updates_state_and_clamps() {
+    let state = crate::state::AppState::for_test();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    notify_memory_pressure(255, app.state()).await.unwrap();
+    assert_eq!(
+        app.state::<crate::state::AppState>()
+            .sync_daemon
+            .memory_pressure_gate()
+            .effective_level(),
+        80
+    );
+}
+
+#[tokio::test]
 async fn notify_memory_pressure_updates_state() {
     // The door reports onto the sync daemon's shared gate — the one
     // signal the run loop reads. Below the threshold (40) sync keeps
