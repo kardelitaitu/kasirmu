@@ -136,6 +136,21 @@ fn json_round_trip_preserves_the_delta() {
 }
 
 #[test]
+fn empty_terminal_id_fails_closed() {
+    let payload = json!({
+        "movement_id": "m1",
+        "sku": "SKU-A",
+        "quantity": 1,
+        "terminal_id": "  ",
+        "clock": { "counter": 1, "terminal_id": "t1" }
+    });
+    assert!(
+        DeltaMutation::try_from_json(&payload).is_err(),
+        "a delta with an empty terminal_id must be rejected"
+    );
+}
+
+#[test]
 fn a_payload_missing_a_field_fails_closed() {
     // Defaulting would apply a wrong quantity to the wrong product, so this
     // must be an error rather than a delta full of empty strings and zeros.
