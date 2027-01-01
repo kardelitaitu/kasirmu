@@ -1732,3 +1732,125 @@ fn set_write_refusals_precede_begin_inside_caller_transaction() {
     repo.set("store.name", "Toko").unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
 }
+
+/// Refused-overwrite preservation (2027-01-02): every refusal class
+/// on the mirror write door must leave a pre-existing row WHOLE --
+/// value, `updated_at`, and both origin-stamp columns byte-identical,
+/// and no sibling row added. The per-class tests above pin that each
+/// class refuses; most do not seed a prior row under the refused key,
+/// so a regression that touched the row before refusing (a
+/// stamp-on-attempt update, an UPSERT moved above a check) would
+/// report the same refusal while silently rewriting the stored
+/// value or its LWW origin -- for `credit.max_limit` that is the
+/// ceiling itself, for `sync_server_url` the destination the sync
+/// bearer token is sent to. Capacity is the one class decided inside
+/// the write transaction, so its leg also pins that the refusal
+/// rolls the transaction back rather than committing a partial
+/// overwrite. Mutation target: any write to the row before the
+/// refusal is decided.
+#[test]
+fn refused_overwrite_preserves_prior_row_whole_across_refusal_classes() {
+    type Row = (String, String, Option<String>, Option<String>);
+    fn snapshot(conn: &Connection, key: &str) -> Row {
+        conn.query_row(
+            "SELECT value, updated_at, origin_created_at, origin_terminal_id \
+             FROM settings WHERE key = ?1",
+            rusqlite::params![key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+    }
+    fn seed(conn: &Connection, key: &str, value: &str) {
+        conn.execute(
+            "INSERT INTO settings \
+             (key, value, updated_at, origin_created_at, origin_terminal_id) \
+             VALUES (?1, ?2, '2027-01-01T00:00:00.000Z', \
+                     '2027-01-01T00:00:00.000Z', 'term-prior')",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // (key, prior value, refused overwrite, expected error field)
+    let oversized = "x".repeat(64 * 1024 + 1);
+    let cases: [(&str, &str, &str, &str); 7] = [
+        // Credential: cleartext secret must not be replaced either.
+        ("stripe.api_key", "prior-secret", "planted-secret", "key"),
+        // Manager-owned: fail-open intent behind its manager.
+        ("local_api.enabled", "false", "true", "key"),
+        // Device identity: re-identifies the install.
+        ("sync_terminal_id", "term-prior", "planted-identity", "key"),
+        // Peer-named hazard: where the sync bearer token is sent.
+        (
+            "sync_server_url",
+            "https://prior.example",
+            "https://planted.example",
+            "key",
+        ),
+        // Typed gate: a negative ceiling reads as no ceiling.
+        ("credit.max_limit", "100", "-1", "value"),
+        // Typed gate: an unknown rounding mode falls back silently.
+        ("tax.rounding_mode", "half_up", "HALF_UP", "value"),
+        // Bounds gate: value over the per-value byte cap.
+        ("store.name", "Toko", oversized.as_str(), "value"),
+    ];
+    for (key, prior, refused, field) in cases {
+        seed(&conn, key, prior);
+        let before = snapshot(&conn, key);
+        let err = repo
+            .set(key, refused)
+            .expect_err("refused overwrite must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: f, .. } if f == field),
+            "expected {field}-field validation refusal for {key}, got {err:?}"
+        );
+        assert_eq!(
+            snapshot(&conn, key),
+            before,
+            "refused overwrite of {key} must preserve the prior row whole"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 7, "no refused overwrite may add a row");
+
+    // Capacity: growth past the total-bytes cap refuses inside the
+    // write transaction; the prior row survives the rollback whole.
+    // Seeded blobs sit exactly at the 16 MiB cap in aggregate, so a
+    // 60 KiB overwrite of a 4-byte value projects past it while
+    // staying under the per-value bounds cap.
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO settings \
+         (key, value, updated_at, origin_created_at, origin_terminal_id) \
+         VALUES ('store.name', 'Toko', '2027-01-01T00:00:00.000Z', \
+                 '2027-01-01T00:00:00.000Z', 'term-prior'); \
+         WITH RECURSIVE seq(n) AS ( \
+             SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 7 \
+         ) \
+         INSERT INTO settings (key, value, updated_at) \
+         SELECT 'flood.big' || n, zeroblob(2 * 1024 * 1024), '' FROM seq;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let before = snapshot(&conn, "store.name");
+    let err = repo
+        .set("store.name", &"x".repeat(60_000))
+        .expect_err("growth past the total-bytes cap must refuse");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "value", .. }),
+        "expected value-field capacity refusal, got {err:?}"
+    );
+    assert_eq!(
+        snapshot(&conn, "store.name"),
+        before,
+        "capacity-refused overwrite must preserve the prior row whole"
+    );
+    // A shrinking overwrite still lands on the over-cap table: the
+    // refusal above was the growth, not a poisoned connection.
+    repo.set("store.name", "To").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("To"));
+}
