@@ -1731,3 +1731,77 @@ fn redemption_due_corrupt_negative_components_fail_closed() {
         "negative service charge must not be clamped away"
     );
 }
+
+#[test]
+fn replay_door_honours_exact_amount_when_card_no_longer_spendable() {
+    // Hazard pin, AGENT3-1738-GIFTCARD-REPLAY-AFTER-DRAIN-01: the
+    // replay door and the card door answer different questions. The
+    // replay door honours an exact-amount retry of a debit that
+    // already landed, whatever the card looks like NOW; the card
+    // door refuses a card that can no longer spend. A caller that
+    // composes card-door-before-replay-lookup therefore breaks
+    // idempotency exactly when the first redemption drained the
+    // card (status flips to `redeemed`, balance zero) -- the retry
+    // is refused as "not active" instead of returning the original
+    // transaction, inviting a void or a second tender for a sale
+    // already paid. The sale-closed twin is already honoured
+    // (replay lookup before the open-sale checks, ADR-82 D5); the
+    // card-state twin is not: core's redeem door validates the card
+    // before the replay lookup. The fix belongs in that caller
+    // (replay lookup first, then the card door for fresh debits);
+    // this pin fixes the two pure facts that make the order
+    // load-bearing, so neither door can be "simplified" into the
+    // other.
+    let original_amount = 5_000;
+    let stored_delta = -original_amount;
+
+    // Card states a retry can legitimately meet after the original
+    // debit landed, with the field the card door refuses on.
+    let unspendable = [
+        // Drained by the original redemption itself.
+        (gift_card(0, "redeemed", None), "status"),
+        // Frozen after the sale, balance since spent elsewhere.
+        (gift_card(100, "frozen", None), "status"),
+        // Expired between the debit and the retry.
+        (
+            gift_card(100, "active", Some("2020-01-01T00:00:00Z")),
+            "expiry_date",
+        ),
+        // Still active, but the remaining balance no longer covers
+        // the original amount.
+        (gift_card(4_999, "active", None), "current_balance_minor"),
+    ];
+    for (card, field) in &unspendable {
+        models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+            .expect("exact replay is honoured regardless of current card state");
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(
+                card,
+                original_amount,
+                Some("IDR")
+            )),
+            *field,
+            "card door refuses the now-unspendable card on {field}"
+        );
+        // The replay door is not a blanket Ok: a different amount
+        // still refuses, so honouring the retry cannot be used to
+        // book a tender that never left the card.
+        assert_eq!(
+            refusal_field(models::validate_replay_amount(
+                stored_delta,
+                original_amount + 1,
+                "sale-1",
+                "IDR"
+            )),
+            "amount_minor",
+            "non-exact replay still refuses"
+        );
+    }
+
+    // Control: a still-spendable card passes both doors, so the
+    // refusals above are the card's current state, not the amount.
+    let funded = gift_card(original_amount, "active", None);
+    assert!(models::validate_card_for_redemption(&funded, original_amount, Some("IDR")).is_ok());
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay honoured for a spendable card too");
+}
