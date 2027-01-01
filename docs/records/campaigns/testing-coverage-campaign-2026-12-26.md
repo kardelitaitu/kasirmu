@@ -20984,3 +20984,9 @@ A clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` ro
 Added `scale_commands_reject_an_unknown_session_before_hardware_access` to `apps/mobile-tauri/src/commands/scale_tests.rs`. The test mounts a headless tablet AppState and drives both registered scale commands with a ghost token, proving the session gate returns InvalidSession before hardware access.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/scale.rs` rose from **0/22 = 0.00%** to **20/22 = 90.91%**, with identical denominators and twenty newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/scale465-before.json` and `/Volumes/External/kasirmu-tmp/scale465-after.json`.
+
+### Round 467 — tablet daily staff analytics command
+
+Added `owner_views_daily_staff_analytics` to `apps/mobile-tauri/src/commands/analytics_tests.rs`. The test mounts the tablet AppState, authenticates an owner session, calls `get_staff_analytics_daily_scoped`, and verifies the daily row and sale count from the seeded staff sales.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/analytics.rs` rose from **12/33 = 36.36%** to **31/33 = 93.94%**, with identical denominators and nineteen newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/analytics466-before.json` and `/Volumes/External/kasirmu-tmp/analytics466-after.json`.
