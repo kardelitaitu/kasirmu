@@ -1094,6 +1094,28 @@ fn ledger_account_mapping_and_period_actions_parse_strictly() {
 }
 
 #[test]
+fn ledger_mapping_rejects_missing_or_cross_tenant_account() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash','tenant-a','1000','Cash','asset','IDR')", []).unwrap();
+    let payload = LedgerMappingPayload {
+        id: "map-1".into(),
+        currency: "IDR".into(),
+        purpose: "tender".into(),
+        method: "cash".into(),
+        account_id: "missing".into(),
+        active: true,
+    };
+    assert!(materialize_ledger_mapping_sqlite(&conn, "tenant-a", &payload).is_err());
+    let mut cross_tenant = payload.clone();
+    cross_tenant.account_id = "cash".into();
+    assert!(materialize_ledger_mapping_sqlite(&conn, "tenant-b", &cross_tenant).is_err());
+}
+
+#[test]
 fn materializer_ignores_unrelated_actions() {
     assert!(parse_ledger_journal_item("product.created", "{}").is_none());
     assert!(parse_ledger_account_item("product.created", "{}").is_none());
