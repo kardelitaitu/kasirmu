@@ -991,6 +991,113 @@ fn location_payload_refuses_out_of_bounds_stamps() {
 }
 
 #[test]
+fn ledger_journal_contract_rejects_invalid_and_accepts_balanced_payload() {
+    let valid = LedgerJournalPayload {
+        id: "j-1".into(),
+        source_type: "sale".into(),
+        source_id: "s-1".into(),
+        description: "Sale".into(),
+        currency: "idr".into(),
+        lines: vec![
+            LedgerJournalLinePayload {
+                id: "l-1".into(),
+                account_id: "cash".into(),
+                direction: "debit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+            LedgerJournalLinePayload {
+                id: "l-2".into(),
+                account_id: "revenue".into(),
+                direction: "credit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+        ],
+    };
+    assert_eq!(validate_ledger_journal(&valid).unwrap(), "IDR");
+    let mut bad = valid.clone();
+    bad.lines[1].amount_minor = 99;
+    assert!(validate_ledger_journal(&bad).is_err());
+    bad.lines[1].amount_minor = 100;
+    bad.lines[0].amount_minor = 0;
+    assert!(validate_ledger_journal(&bad).is_err());
+}
+
+#[test]
+fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!(
+        "../../../../crates/kasirmu-core/migrations/20261230_general_ledger.sql"
+    ))
+    .unwrap();
+    conn.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash','tenant-a','1000','Cash','asset','IDR'),('revenue','tenant-a','4000','Revenue','revenue','IDR')", []).unwrap();
+    let journal = LedgerJournalPayload {
+        id: "j-1".into(),
+        source_type: "sale".into(),
+        source_id: "s-1".into(),
+        description: "Sale".into(),
+        currency: "IDR".into(),
+        lines: vec![
+            LedgerJournalLinePayload {
+                id: "l-1".into(),
+                account_id: "cash".into(),
+                direction: "debit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+            LedgerJournalLinePayload {
+                id: "l-2".into(),
+                account_id: "revenue".into(),
+                direction: "credit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+        ],
+    };
+    materialize_ledger_journal_sqlite(&conn, "tenant-a", &journal).unwrap();
+    materialize_ledger_journal_sqlite(&conn, "tenant-a", &journal).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let mut conflict = journal.clone();
+    conflict.description = "Changed".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &conflict).is_err());
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn ledger_account_mapping_and_period_actions_parse_strictly() {
+    let account = parse_ledger_account_item("ledger.account.upsert", &serde_json::json!({"id":"a","code":"1000","name":"Cash","account_type":"asset","currency":"IDR","parent_id":null,"active":true}).to_string()).unwrap().unwrap();
+    assert_eq!(account.code, "1000");
+    let mapping = parse_ledger_mapping_item("ledger.mapping.upsert", &serde_json::json!({"id":"m","currency":"IDR","purpose":"tender","method":"cash","account_id":"a","active":true}).to_string()).unwrap().unwrap();
+    assert_eq!(mapping.method, "cash");
+    let period = parse_ledger_period_item("ledger.period.upsert", &serde_json::json!({"id":"p","currency":"IDR","starts_on":"2027-01-01","ends_on":"2027-01-31","closed_at":null,"closed_by":null}).to_string()).unwrap().unwrap();
+    assert_eq!(period.ends_on, "2027-01-31");
+    assert!(
+        parse_ledger_account_item("ledger.account.upsert", "{}")
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[test]
+fn materializer_ignores_unrelated_actions() {
+    assert!(parse_ledger_journal_item("product.created", "{}").is_none());
+    assert!(parse_ledger_account_item("product.created", "{}").is_none());
+    assert!(parse_ledger_mapping_item("product.created", "{}").is_none());
+    assert!(parse_ledger_period_item("product.created", "{}").is_none());
+}
+
+#[test]
 fn materialize_refuses_out_of_bounds_sale_and_refund_stamps() {
     let mut sale: CompleteSalePayload = serde_json::from_value(json!({
         "sale_id": "sale-1", "total_minor": 100, "currency": "IDR",
