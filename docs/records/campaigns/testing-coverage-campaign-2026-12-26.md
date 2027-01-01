@@ -20972,3 +20972,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose fr
 Added `provision_device_command_refuses_an_invalid_fresh_install_payload` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The tablet command now executes through the provisioning boundary on a fresh migrated database and proves an invalid empty location is refused without relying on native runtime state. The focused test passed 1/1.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **39/55 = 70.91%** to **50/55 = 90.91%**, identical denominators and eleven newly covered lines. Commit `d2c50157e` contains the test.
+
+### Round 465 — tablet subscription capability command
+
+Added [1m[0m`subscription_capabilities_command_returns_fail_closed_caps_on_a_fresh_db` to `apps/mobile-tauri/src/commands/subscription_tests.rs`. The command-level test mounts `AppState` in a Tauri mock runtime and calls the real tablet `get_subscription_capabilities` door; a fresh database returns the fail-closed `free` tier with `unavailable` state. The focused test passed 1/1.
+
+A clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` rose from **15/66 = 22.73%** to **24/66 = 36.36%**, with identical denominators and nine newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/sub464-before.json` and `/Volumes/External/kasirmu-tmp/sub464-after.json`.
