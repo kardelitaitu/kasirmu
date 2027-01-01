@@ -108,6 +108,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop table-status sync normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
 
+- **Tablet table-lease uplink frames normalise carried identities**: claim and release frames publish padded tab, table, and terminal identities trimmed, and publish nothing when any is blank or control-carrying; a present-but-blank table number never falls back to the tab key, while an absent one still keys on the tab. Caller-supplied tab/table identity remains exact-or-refused at the door.
+
 - **Sales price doors refuse an over-ceiling unit price**: a stored catalog price, a price override, or a preview line above 1,000,000,000,000 minor units refuses `Invalid` instead of poisoning the persisted cart or previewing a basket checkout must refuse; the boundary itself stays legitimate.
 
 - **Catalog list refuses duplicate product identity**: two products under one id or one SKU refuse `Validation` naming `id`/`sku` instead of forwarding an ambiguous catalog whose displayed price can differ from the charged one; distinct identities stay legitimate.
