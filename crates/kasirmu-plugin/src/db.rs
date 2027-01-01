@@ -7,8 +7,9 @@ next: consider sqlite3_set_authorizer as the long-term replacement for the regex
 //! Isolated database namespace for plugins.
 //!
 //! Every SQL statement executed by a plugin is validated to ensure all
-//! table references use the `plugin_<plugin_id>_` prefix. This prevents
-//! plugins from accidentally or maliciously modifying core tables (e.g.
+//! table references use the `plugin_<id_len>_<plugin_id>_` prefix (see
+//! [`PluginDb::new`] for why the length is part of the encoding). This
+//! prevents plugins from accidentally or maliciously modifying core tables (e.g.
 //! `sales`, `users`, `products`).
 //!
 //! # Example
@@ -18,9 +19,9 @@ next: consider sqlite3_set_authorizer as the long-term replacement for the regex
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let conn = rusqlite::Connection::open_in_memory()?;
 //! let db = PluginDb::new(conn, "my-plugin");
-//! db.exec("CREATE TABLE plugin_my_plugin_items (id INTEGER PRIMARY KEY)")?;
-//! db.exec("INSERT INTO plugin_my_plugin_items VALUES (1)")?;
-//! let result = db.query("SELECT * FROM plugin_my_plugin_items")?;
+//! db.exec("CREATE TABLE plugin_9_my_plugin_items (id INTEGER PRIMARY KEY)")?;
+//! db.exec("INSERT INTO plugin_9_my_plugin_items VALUES (1)")?;
+//! let result = db.query("SELECT * FROM plugin_9_my_plugin_items")?;
 //! # Ok(())
 //! # }
 
@@ -84,13 +85,13 @@ pub const MAX_QUERY_ROWS: usize = 10_000;
 /// Wraps a shared `rusqlite::Connection` behind `Arc<Mutex<>>` so that
 /// multiple plugins can safely share the same underlying database file.
 /// Every SQL statement is validated before execution to enforce the
-/// `plugin_<plugin_id>_` table-name prefix.
+/// `plugin_<id_len>_<plugin_id>_` table-name prefix.
 #[derive(Debug, Clone)]
 pub struct PluginDb {
     conn: Arc<Mutex<Connection>>,
     /// Sanitised plugin identifier used as the table-name prefix.
     plugin_id: String,
-    /// Pre-computed prefix: `plugin_<sanitised>_`
+    /// Pre-computed prefix: `plugin_<len>_<sanitised>_`
     prefix: String,
 }
 
@@ -99,9 +100,23 @@ impl PluginDb {
     ///
     /// The `plugin_id` is sanitised (hyphens → underscores) before being
     /// used as the table-name prefix.
+    ///
+    /// The prefix is `plugin_<len>_<sanitised>_`, length-prefixed so
+    /// namespaces are disjoint for every pair of ids. A plain
+    /// `plugin_<sanitised>_` is not: ids are kebab-case, so `shop`
+    /// beside `shop-pro` gave prefixes `plugin_shop_` and
+    /// `plugin_shop_pro_`, and the first is a prefix of every table
+    /// the second plugin owns — `shop` could read, write, and drop
+    /// `shop-pro`'s tables while naming only tables that pass its
+    /// own check. With the length first, a table carrying one
+    /// plugin's prefix cannot carry another's: equal lengths force
+    /// the id segment to match exactly, and unequal lengths differ
+    /// at the digit/underscore boundary. Tables created under the
+    /// old unlengthened prefix are therefore no longer reachable
+    /// through this handle and must be renamed to the new prefix.
     pub fn new(conn: Connection, plugin_id: &str) -> Self {
         let sanitised = plugin_id.replace('-', "_");
-        let prefix = format!("plugin_{sanitised}_");
+        let prefix = format!("plugin_{}_{sanitised}_", sanitised.len());
         Self {
             conn: Arc::new(Mutex::new(conn)),
             plugin_id: sanitised,
@@ -114,7 +129,8 @@ impl PluginDb {
         &self.plugin_id
     }
 
-    /// The required prefix for all table references: `plugin_<id>_`.
+    /// The required prefix for all table references:
+    /// `plugin_<id_len>_<id>_` (see [`PluginDb::new`]).
     pub fn prefix(&self) -> &str {
         &self.prefix
     }

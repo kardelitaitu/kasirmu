@@ -110,14 +110,14 @@ fn keyword_regex_cache_compiles_and_matches_every_keyword() {
 /// validation — reaching the core schema with no quoting at all.
 #[test]
 fn validate_sql_rejects_comments_between_keyword_and_table() {
-    let prefix = "plugin_my_plugin_";
+    let prefix = "plugin_9_my_plugin_";
     let bypasses = [
         "DELETE FROM/**/sales",
         "SELECT * FROM--x\n sales",
         "CREATE TABLE/**/sales (id INT)",
         "UPDATE/**/users SET x=1",
         "INSERT INTO/**/products VALUES (1)",
-        "SELECT * FROM plugin_my_plugin_a JOIN/**/sales ON 1",
+        "SELECT * FROM plugin_9_my_plugin_a JOIN/**/sales ON 1",
         "DELETE FROM /* c */ sales",
     ];
     for sql in bypasses {
@@ -133,10 +133,10 @@ fn validate_sql_rejects_comments_between_keyword_and_table() {
 /// removes comments, it does not refuse every commented statement.
 #[test]
 fn validate_sql_still_accepts_prefixed_tables_behind_comments() {
-    let prefix = "plugin_my_plugin_";
+    let prefix = "plugin_9_my_plugin_";
     for sql in [
-        "SELECT * FROM/**/plugin_my_plugin_items",
-        "UPDATE/* c */plugin_my_plugin_items SET x=1",
+        "SELECT * FROM/**/plugin_9_my_plugin_items",
+        "UPDATE/* c */plugin_9_my_plugin_items SET x=1",
     ] {
         assert!(
             validate_sql(sql, prefix).is_ok(),
@@ -168,14 +168,14 @@ fn strip_sql_comments_leaves_string_literals_intact() {
 
 #[test]
 fn validate_allowed_select() {
-    validate_sql("SELECT * FROM plugin_test_items", "plugin_test_").unwrap();
+    validate_sql("SELECT * FROM plugin_4_test_items", "plugin_4_test_").unwrap();
 }
 
 #[test]
 fn validate_allowed_insert() {
     validate_sql(
-        "INSERT INTO plugin_test_items (id, name) VALUES (1, 'foo')",
-        "plugin_test_",
+        "INSERT INTO plugin_4_test_items (id, name) VALUES (1, 'foo')",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -183,36 +183,40 @@ fn validate_allowed_insert() {
 #[test]
 fn validate_allowed_update() {
     validate_sql(
-        "UPDATE plugin_test_items SET name = 'bar' WHERE id = 1",
-        "plugin_test_",
+        "UPDATE plugin_4_test_items SET name = 'bar' WHERE id = 1",
+        "plugin_4_test_",
     )
     .unwrap();
 }
 
 #[test]
 fn validate_allowed_delete() {
-    validate_sql("DELETE FROM plugin_test_items WHERE id = 1", "plugin_test_").unwrap();
+    validate_sql(
+        "DELETE FROM plugin_4_test_items WHERE id = 1",
+        "plugin_4_test_",
+    )
+    .unwrap();
 }
 
 #[test]
 fn validate_allowed_create_table() {
     validate_sql(
-        "CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY, name TEXT)",
-        "plugin_test_",
+        "CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, name TEXT)",
+        "plugin_4_test_",
     )
     .unwrap();
 }
 
 #[test]
 fn validate_allowed_drop_table() {
-    validate_sql("DROP TABLE plugin_test_items", "plugin_test_").unwrap();
+    validate_sql("DROP TABLE plugin_4_test_items", "plugin_4_test_").unwrap();
 }
 
 #[test]
 fn validate_allowed_create_table_if_not_exists() {
     validate_sql(
-        "CREATE TABLE IF NOT EXISTS plugin_test_items (id INTEGER)",
-        "plugin_test_",
+        "CREATE TABLE IF NOT EXISTS plugin_4_test_items (id INTEGER)",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -220,8 +224,8 @@ fn validate_allowed_create_table_if_not_exists() {
 #[test]
 fn validate_allowed_join() {
     validate_sql(
-        "SELECT a.* FROM plugin_test_a a INNER JOIN plugin_test_b b ON a.id = b.id",
-        "plugin_test_",
+        "SELECT a.* FROM plugin_4_test_a a INNER JOIN plugin_4_test_b b ON a.id = b.id",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -229,23 +233,23 @@ fn validate_allowed_join() {
 #[test]
 fn validate_allowed_left_join() {
     validate_sql(
-        "SELECT * FROM plugin_test_items LEFT JOIN plugin_test_tags ON plugin_test_items.id = plugin_test_tags.item_id",
-        "plugin_test_",
+        "SELECT * FROM plugin_4_test_items LEFT JOIN plugin_4_test_tags ON plugin_4_test_items.id = plugin_4_test_tags.item_id",
+        "plugin_4_test_",
     )
     .unwrap();
 }
 
 #[test]
 fn validate_rejects_core_table_in_from() {
-    let err = validate_sql("SELECT * FROM sales", "plugin_test_").unwrap_err();
+    let err = validate_sql("SELECT * FROM sales", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("prefix"));
 }
 
 #[test]
 fn validate_rejects_core_table_in_join() {
     let err = validate_sql(
-        "SELECT * FROM plugin_test_items JOIN users ON plugin_test_items.owner_id = users.id",
-        "plugin_test_",
+        "SELECT * FROM plugin_4_test_items JOIN users ON plugin_4_test_items.owner_id = users.id",
+        "plugin_4_test_",
     )
     .unwrap_err();
     assert!(err.to_string().contains("prefix"));
@@ -253,8 +257,11 @@ fn validate_rejects_core_table_in_join() {
 
 #[test]
 fn validate_rejects_core_table_in_insert() {
-    let err =
-        validate_sql("INSERT INTO products (sku) VALUES ('test')", "plugin_test_").unwrap_err();
+    let err = validate_sql(
+        "INSERT INTO products (sku) VALUES ('test')",
+        "plugin_4_test_",
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("prefix"));
 }
 
@@ -262,7 +269,7 @@ fn validate_rejects_core_table_in_insert() {
 fn validate_rejects_core_table_in_update() {
     let err = validate_sql(
         "UPDATE users SET name = 'hacker' WHERE id = 1",
-        "plugin_test_",
+        "plugin_4_test_",
     )
     .unwrap_err();
     assert!(err.to_string().contains("prefix"));
@@ -270,33 +277,33 @@ fn validate_rejects_core_table_in_update() {
 
 #[test]
 fn validate_rejects_core_table_in_delete() {
-    let err = validate_sql("DELETE FROM sales WHERE id = 1", "plugin_test_").unwrap_err();
+    let err = validate_sql("DELETE FROM sales WHERE id = 1", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("prefix"));
 }
 
 #[test]
 fn validate_rejects_pragma() {
-    let err = validate_sql("PRAGMA table_info(plugin_test_items)", "plugin_test_").unwrap_err();
+    let err = validate_sql("PRAGMA table_info(plugin_4_test_items)", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("PRAGMA"));
 }
 
 #[test]
 fn validate_rejects_attach() {
-    let err = validate_sql("ATTACH DATABASE 'other.db' AS other", "plugin_test_").unwrap_err();
+    let err = validate_sql("ATTACH DATABASE 'other.db' AS other", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("ATTACH"));
 }
 
 #[test]
 fn validate_rejects_vacuum() {
-    let err = validate_sql("VACUUM", "plugin_test_").unwrap_err();
+    let err = validate_sql("VACUUM", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("VACUUM"));
 }
 
 #[test]
 fn validate_rejects_alter_table() {
     let err = validate_sql(
-        "ALTER TABLE plugin_test_items ADD COLUMN x INTEGER",
-        "plugin_test_",
+        "ALTER TABLE plugin_4_test_items ADD COLUMN x INTEGER",
+        "plugin_4_test_",
     )
     .unwrap_err();
     assert!(err.to_string().contains("ALTER TABLE"));
@@ -305,8 +312,8 @@ fn validate_rejects_alter_table() {
 #[test]
 fn validate_rejects_create_index() {
     let err = validate_sql(
-        "CREATE INDEX idx_test ON plugin_test_items(id)",
-        "plugin_test_",
+        "CREATE INDEX idx_test ON plugin_4_test_items(id)",
+        "plugin_4_test_",
     )
     .unwrap_err();
     assert!(err.to_string().contains("CREATE INDEX"));
@@ -315,8 +322,8 @@ fn validate_rejects_create_index() {
 #[test]
 fn validate_allows_cte_with_prefixed_tables() {
     validate_sql(
-        "WITH ranked AS (SELECT * FROM plugin_test_items ORDER BY id) SELECT * FROM ranked",
-        "plugin_test_",
+        "WITH ranked AS (SELECT * FROM plugin_4_test_items ORDER BY id) SELECT * FROM ranked",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -324,8 +331,8 @@ fn validate_allows_cte_with_prefixed_tables() {
 #[test]
 fn validate_rejects_cte_with_non_prefixed_table() {
     let err = validate_sql(
-        "WITH bad AS (SELECT * FROM sales) SELECT * FROM plugin_test_items JOIN bad",
-        "plugin_test_",
+        "WITH bad AS (SELECT * FROM sales) SELECT * FROM plugin_4_test_items JOIN bad",
+        "plugin_4_test_",
     )
     .unwrap_err();
     assert!(err.to_string().contains("prefix"));
@@ -334,8 +341,8 @@ fn validate_rejects_cte_with_non_prefixed_table() {
 #[test]
 fn validate_allows_subquery_in_from() {
     validate_sql(
-        "SELECT * FROM (SELECT id FROM plugin_test_items) AS sub",
-        "plugin_test_",
+        "SELECT * FROM (SELECT id FROM plugin_4_test_items) AS sub",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -351,8 +358,8 @@ fn validate_with_different_prefix() {
 #[test]
 fn validate_allows_insert_or_replace() {
     validate_sql(
-        "INSERT OR REPLACE INTO plugin_test_items (id, name) VALUES (1, 'x')",
-        "plugin_test_",
+        "INSERT OR REPLACE INTO plugin_4_test_items (id, name) VALUES (1, 'x')",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -363,19 +370,19 @@ fn validate_allows_insert_or_replace() {
 fn plg11_rejects_double_quoted_table_reference() {
     // Before the fix: zero tables captured, statement passed validation
     // and reached the core schema.
-    let err = validate_sql("DELETE FROM \"sales\"", "plugin_test_").unwrap_err();
+    let err = validate_sql("DELETE FROM \"sales\"", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("quoted identifiers"));
 }
 
 #[test]
 fn plg11_rejects_backtick_table_reference() {
-    let err = validate_sql("SELECT * FROM `sales`", "plugin_test_").unwrap_err();
+    let err = validate_sql("SELECT * FROM `sales`", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("quoted identifiers"));
 }
 
 #[test]
 fn plg11_rejects_bracket_table_reference() {
-    let err = validate_sql("SELECT * FROM [sales]", "plugin_test_").unwrap_err();
+    let err = validate_sql("SELECT * FROM [sales]", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("quoted identifiers"));
 }
 
@@ -385,7 +392,7 @@ fn plg11_rejects_quoted_identifier_via_execute_batch_path() {
     // multi-statement form inherits the same fail-closed scan.
     let db = make_db("plugin_test");
     let err = db
-        .execute("DELETE FROM plugin_test_items; DELETE FROM \"sales\";")
+        .execute("DELETE FROM plugin_4_test_items; DELETE FROM \"sales\";")
         .unwrap_err();
     assert!(err.to_string().contains("quoted identifiers"));
 }
@@ -395,8 +402,8 @@ fn plg11_allows_quote_chars_inside_string_literals() {
     // Values legitimately containing quote/bracket characters are invisible
     // to the scan inside single-quoted literals (with '' doubling).
     validate_sql(
-        "INSERT INTO plugin_test_items (id, name) VALUES (1, 'it''s \"quoted\" [brackets] `ticks`')",
-        "plugin_test_",
+        "INSERT INTO plugin_4_test_items (id, name) VALUES (1, 'it''s \"quoted\" [brackets] `ticks`')",
+        "plugin_4_test_",
     )
     .unwrap();
 }
@@ -406,8 +413,8 @@ fn plg11_rejects_unterminated_string_literal() {
     // Fail-closed: an unterminated literal is malformed SQL whose quote
     // characters cannot be classified as values.
     let err = validate_sql(
-        "INSERT INTO plugin_test_items (id, name) VALUES (1, 'unterminated)",
-        "plugin_test_",
+        "INSERT INTO plugin_4_test_items (id, name) VALUES (1, 'unterminated)",
+        "plugin_4_test_",
     )
     .unwrap_err();
     assert!(err.to_string().contains("unterminated string literal"));
@@ -417,7 +424,8 @@ fn plg11_rejects_unterminated_string_literal() {
 fn plg11_rejects_quoted_identifier_between_literals() {
     // The quote characters sit BETWEEN two string literals — outside, and
     // therefore identified as an identifier quoting dialect.
-    let err = validate_sql("SELECT * FROM \"sales\" WHERE name = 'x'", "plugin_test_").unwrap_err();
+    let err =
+        validate_sql("SELECT * FROM \"sales\" WHERE name = 'x'", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("quoted identifiers"));
 }
 
@@ -434,9 +442,9 @@ fn plg11_comment_quote_cannot_hide_quoted_core_table() {
         "-- '\nDELETE FROM \"sales\"; -- '",
         "/* ' */ DELETE FROM `sales`; /* ' */",
         "-- '\nDELETE FROM [sales]; -- '",
-        "SELECT * FROM plugin_test_items; -- '\nDELETE FROM \"sales\"; -- '",
+        "SELECT * FROM plugin_4_test_items; -- '\nDELETE FROM \"sales\"; -- '",
     ] {
-        let err = validate_sql(sql, "plugin_test_").unwrap_err();
+        let err = validate_sql(sql, "plugin_4_test_").unwrap_err();
         assert!(
             err.to_string().contains("quoted identifiers"),
             "comment-hidden quoted core table must be rejected: {sql:?} -> {err}"
@@ -450,10 +458,10 @@ fn plg11_comment_quote_cannot_hide_quoted_core_table() {
 #[test]
 fn plg11_quote_chars_inside_comments_do_not_reject_prefixed_sql() {
     for sql in [
-        "-- don't \"quote\" [this] `here`\nSELECT * FROM plugin_test_items",
-        "/* it's \"fine\" [really] */ SELECT * FROM plugin_test_items",
+        "-- don't \"quote\" [this] `here`\nSELECT * FROM plugin_4_test_items",
+        "/* it's \"fine\" [really] */ SELECT * FROM plugin_4_test_items",
     ] {
-        validate_sql(sql, "plugin_test_")
+        validate_sql(sql, "plugin_4_test_")
             .unwrap_or_else(|e| panic!("comment quotes must not reject {sql:?}: {e}"));
     }
 }
@@ -487,11 +495,11 @@ fn make_db(plugin_id: &str) -> PluginDb {
 #[test]
 fn plugin_db_create_and_query() {
     let db = make_db("test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY, name TEXT)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, name TEXT)")
         .unwrap();
-    db.exec("INSERT INTO plugin_test_items VALUES (1, 'hello')")
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1, 'hello')")
         .unwrap();
-    let result = db.query("SELECT * FROM plugin_test_items").unwrap();
+    let result = db.query("SELECT * FROM plugin_4_test_items").unwrap();
     assert!(result.contains("\"id\":1"));
     assert!(result.contains("\"name\":\"hello\""));
 }
@@ -508,12 +516,12 @@ fn plugin_db_rejects_non_prefixed() {
 #[test]
 fn plugin_db_query_returns_json_array() {
     let db = make_db("test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY, val TEXT)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, val TEXT)")
         .unwrap();
-    db.exec("INSERT INTO plugin_test_items VALUES (1, 'a'), (2, 'b')")
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1, 'a'), (2, 'b')")
         .unwrap();
     let result = db
-        .query("SELECT * FROM plugin_test_items ORDER BY id")
+        .query("SELECT * FROM plugin_4_test_items ORDER BY id")
         .unwrap();
     let parsed: Vec<serde_json::Value> = serde_json::from_str(&result).unwrap();
     assert_eq!(parsed.len(), 2);
@@ -524,19 +532,19 @@ fn plugin_db_query_returns_json_array() {
 #[test]
 fn plugin_db_query_empty_result() {
     let db = make_db("test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
         .unwrap();
-    let result = db.query("SELECT * FROM plugin_test_items").unwrap();
+    let result = db.query("SELECT * FROM plugin_4_test_items").unwrap();
     assert_eq!(result, "[]");
 }
 
 #[test]
 fn plugin_db_exec_returns_row_count() {
     let db = make_db("test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
         .unwrap();
     let count = db
-        .exec("INSERT INTO plugin_test_items VALUES (1), (2), (3)")
+        .exec("INSERT INTO plugin_4_test_items VALUES (1), (2), (3)")
         .unwrap();
     assert_eq!(count, 3);
 }
@@ -544,16 +552,16 @@ fn plugin_db_exec_returns_row_count() {
 #[test]
 fn plugin_db_multiple_instances_share_connection() {
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch("CREATE TABLE plugin_shared_data (id INTEGER)")
+    conn.execute_batch("CREATE TABLE plugin_6_shared_data (id INTEGER)")
         .unwrap();
 
     let db1 = PluginDb::new(conn, "shared");
     // db1 uses the connection; db2 is a clone sharing the same Arc
     let db2 = db1.clone();
 
-    db1.exec("INSERT INTO plugin_shared_data VALUES (42)")
+    db1.exec("INSERT INTO plugin_6_shared_data VALUES (42)")
         .unwrap();
-    let result = db2.query("SELECT * FROM plugin_shared_data").unwrap();
+    let result = db2.query("SELECT * FROM plugin_6_shared_data").unwrap();
     assert!(result.contains("42"));
 }
 
@@ -561,14 +569,14 @@ fn plugin_db_multiple_instances_share_connection() {
 fn plugin_db_sanitises_hyphens_in_id() {
     let db = make_db("my-plugin");
     assert_eq!(db.plugin_id(), "my_plugin");
-    assert_eq!(db.prefix(), "plugin_my_plugin_");
+    assert_eq!(db.prefix(), "plugin_9_my_plugin_");
 }
 
 #[test]
 fn plugin_db_rejects_blocked_pragma() {
     let db = make_db("test");
     let err = db
-        .query("PRAGMA table_info(plugin_test_items)")
+        .query("PRAGMA table_info(plugin_4_test_items)")
         .unwrap_err();
     assert!(err.to_string().contains("PRAGMA"));
 }
@@ -585,29 +593,30 @@ fn plugin_db_rejects_attach_database() {
 #[test]
 fn validate_allows_multiple_prefixed_tables_in_from() {
     validate_sql(
-        "SELECT a.*, b.* FROM plugin_test_a a, plugin_test_b b WHERE a.id = b.id",
-        "plugin_test_",
+        "SELECT a.*, b.* FROM plugin_4_test_a a, plugin_4_test_b b WHERE a.id = b.id",
+        "plugin_4_test_",
     )
     .unwrap();
 }
 
 #[test]
 fn validate_rejects_mixed_prefix_and_non_prefix() {
-    let err = validate_sql("SELECT * FROM plugin_test_items, sales", "plugin_test_").unwrap_err();
+    let err =
+        validate_sql("SELECT * FROM plugin_4_test_items, sales", "plugin_4_test_").unwrap_err();
     assert!(err.to_string().contains("prefix"));
 }
 
 #[test]
 fn validate_allows_drop_table_if_exists() {
-    validate_sql("DROP TABLE IF EXISTS plugin_test_items", "plugin_test_").unwrap();
+    validate_sql("DROP TABLE IF EXISTS plugin_4_test_items", "plugin_4_test_").unwrap();
 }
 
 // ── extract_table_references unit tests ─────────────────────────——
 
 #[test]
 fn extract_tables_from_select() {
-    let tables = extract_table_references("SELECT * FROM plugin_test_items");
-    assert_eq!(tables, vec!["plugin_test_items"]);
+    let tables = extract_table_references("SELECT * FROM plugin_4_test_items");
+    assert_eq!(tables, vec!["plugin_4_test_items"]);
 }
 
 #[test]
@@ -621,51 +630,55 @@ fn extract_tables_from_join() {
 
 #[test]
 fn extract_tables_skips_cte_names() {
-    let tables =
-        extract_table_references("WITH cte AS (SELECT * FROM plugin_test_items) SELECT * FROM cte");
+    let tables = extract_table_references(
+        "WITH cte AS (SELECT * FROM plugin_4_test_items) SELECT * FROM cte",
+    );
     // cte should NOT appear (it's a CTE name, not a real table)
-    // plugin_test_items should appear
-    assert!(tables.contains(&"plugin_test_items".to_string()));
+    // plugin_4_test_items should appear
+    assert!(tables.contains(&"plugin_4_test_items".to_string()));
     // But 'cte' might also appear — actually CTE names in FROM should be skipped
     // The current implementation skips CTE names only in FROM clauses, not in JOIN etc.
     // Since CTE is used in FROM, it should be skipped.
-    // Let's just verify plugin_test_items is there
+    // Let's just verify plugin_4_test_items is there
     assert!(!tables.is_empty());
 }
 
 #[test]
 fn extract_tables_from_create_table() {
-    let tables = extract_table_references("CREATE TABLE plugin_test_items (id INTEGER)");
-    assert_eq!(tables, vec!["plugin_test_items"]);
+    let tables = extract_table_references("CREATE TABLE plugin_4_test_items (id INTEGER)");
+    assert_eq!(tables, vec!["plugin_4_test_items"]);
 }
 
 #[test]
 fn extract_tables_from_delete() {
-    let tables = extract_table_references("DELETE FROM plugin_test_items WHERE id = 1");
-    assert_eq!(tables, vec!["plugin_test_items"]);
+    let tables = extract_table_references("DELETE FROM plugin_4_test_items WHERE id = 1");
+    assert_eq!(tables, vec!["plugin_4_test_items"]);
 }
 
 #[test]
 fn extract_tables_from_update() {
-    let tables = extract_table_references("UPDATE plugin_test_items SET name = 'x'");
-    assert_eq!(tables, vec!["plugin_test_items"]);
+    let tables = extract_table_references("UPDATE plugin_4_test_items SET name = 'x'");
+    assert_eq!(tables, vec!["plugin_4_test_items"]);
 }
 
 // ── O-M48: row ceiling on plugin queries ───────────────────────────
 
-/// Insert `n` rows into `plugin_test_items` in ONE statement.
+/// Insert `n` rows into `plugin_4_test_items` in ONE statement.
 ///
 /// One `INSERT ... VALUES (..),(..),...` keeps the fixture cost in the
 /// engine rather than in N Rust calls; at the 10 000-row boundary a
 /// per-row `exec` loop would dominate the test's runtime.
 fn seed_rows(db: &PluginDb, n: usize) {
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY, name TEXT)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, name TEXT)")
         .unwrap();
     let mut values: Vec<String> = Vec::with_capacity(n);
     for i in 0..n {
         values.push(format!("({i}, 'row{i}')"));
     }
-    let sql = format!("INSERT INTO plugin_test_items VALUES {}", values.join(", "));
+    let sql = format!(
+        "INSERT INTO plugin_4_test_items VALUES {}",
+        values.join(", ")
+    );
     let inserted = db.exec(&sql).unwrap();
     assert_eq!(inserted, n, "fixture must insert exactly {n} rows");
 }
@@ -676,7 +689,7 @@ fn seed_rows(db: &PluginDb, n: usize) {
 fn query_cap_returns_every_row_one_below_the_ceiling() {
     let db = make_db("test");
     seed_rows(&db, MAX_QUERY_ROWS - 1);
-    let result = db.query("SELECT * FROM plugin_test_items").unwrap();
+    let result = db.query("SELECT * FROM plugin_4_test_items").unwrap();
     let parsed: Vec<serde_json::Value> = serde_json::from_str(&result).unwrap();
     assert_eq!(parsed.len(), MAX_QUERY_ROWS - 1);
     // First and last row intact — no rows dropped from either end.
@@ -691,7 +704,7 @@ fn query_cap_returns_every_row_one_below_the_ceiling() {
 fn query_cap_allows_exactly_the_ceiling() {
     let db = make_db("test");
     seed_rows(&db, MAX_QUERY_ROWS);
-    let result = db.query("SELECT * FROM plugin_test_items").unwrap();
+    let result = db.query("SELECT * FROM plugin_4_test_items").unwrap();
     let parsed: Vec<serde_json::Value> = serde_json::from_str(&result).unwrap();
     assert_eq!(parsed.len(), MAX_QUERY_ROWS);
 }
@@ -704,7 +717,7 @@ fn query_cap_allows_exactly_the_ceiling() {
 fn query_cap_rejects_one_row_above_the_ceiling() {
     let db = make_db("test");
     seed_rows(&db, MAX_QUERY_ROWS + 1);
-    let err = db.query("SELECT * FROM plugin_test_items").unwrap_err();
+    let err = db.query("SELECT * FROM plugin_4_test_items").unwrap_err();
     assert!(
         matches!(err, PluginError::PermissionDenied(_)),
         "over-cap query must be a permission error, got: {err:?}"
@@ -730,13 +743,13 @@ fn query_cap_counts_engine_rows_not_the_plugins_limit_clause() {
     // A plugin LIMIT larger than the cap still errors: the ceiling is
     // enforced while reading, not by trusting the statement.
     let err = db
-        .query("SELECT * FROM plugin_test_items LIMIT 999999")
+        .query("SELECT * FROM plugin_4_test_items LIMIT 999999")
         .unwrap_err();
     assert!(err.to_string().contains("LIMIT"), "got: {err}");
     // And the recommended shape — LIMIT exactly the ceiling — succeeds.
     let ok = db
         .query(&format!(
-            "SELECT * FROM plugin_test_items ORDER BY id LIMIT {MAX_QUERY_ROWS}"
+            "SELECT * FROM plugin_4_test_items ORDER BY id LIMIT {MAX_QUERY_ROWS}"
         ))
         .unwrap();
     let parsed: Vec<serde_json::Value> = serde_json::from_str(&ok).unwrap();
@@ -751,18 +764,18 @@ fn query_cap_counts_engine_rows_not_the_plugins_limit_clause() {
 fn query_output_is_unchanged_by_name_sharing() {
     let db = make_db("test");
     db.execute(
-        "CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY, name TEXT, price INTEGER, \
+        "CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, name TEXT, price INTEGER, \
          ratio REAL, blob_col BLOB, missing TEXT)",
     )
     .unwrap();
     db.exec(
-        "INSERT INTO plugin_test_items VALUES (1, 'a', 100, 0.5, X'0001FF', NULL), \
+        "INSERT INTO plugin_4_test_items VALUES (1, 'a', 100, 0.5, X'0001FF', NULL), \
          (2, NULL, -7, 2.25, NULL, 'set')",
     )
     .unwrap();
 
     let parsed: Vec<serde_json::Value> = serde_json::from_str(
-        &db.query("SELECT * FROM plugin_test_items ORDER BY id")
+        &db.query("SELECT * FROM plugin_4_test_items ORDER BY id")
             .unwrap(),
     )
     .unwrap();
@@ -795,11 +808,12 @@ fn query_output_is_unchanged_by_name_sharing() {
 #[test]
 fn query_expression_and_duplicate_column_names_are_unchanged() {
     let db = make_db("test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER)")
         .unwrap();
-    db.exec("INSERT INTO plugin_test_items VALUES (3)").unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (3)")
+        .unwrap();
     let parsed: Vec<serde_json::Value> = serde_json::from_str(
-        &db.query("SELECT id AS n, id + 1 AS n FROM plugin_test_items")
+        &db.query("SELECT id AS n, id + 1 AS n FROM plugin_4_test_items")
             .unwrap(),
     )
     .unwrap();
@@ -812,13 +826,13 @@ fn query_expression_and_duplicate_column_names_are_unchanged() {
 #[test]
 fn query_small_result_is_unaffected() {
     let db = make_db("test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER PRIMARY KEY, name TEXT)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, name TEXT)")
         .unwrap();
-    assert_eq!(db.query("SELECT * FROM plugin_test_items").unwrap(), "[]");
-    db.exec("INSERT INTO plugin_test_items VALUES (1, 'one')")
+    assert_eq!(db.query("SELECT * FROM plugin_4_test_items").unwrap(), "[]");
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1, 'one')")
         .unwrap();
     let one: Vec<serde_json::Value> =
-        serde_json::from_str(&db.query("SELECT * FROM plugin_test_items").unwrap()).unwrap();
+        serde_json::from_str(&db.query("SELECT * FROM plugin_4_test_items").unwrap()).unwrap();
     assert_eq!(one, vec![serde_json::json!({ "id": 1, "name": "one" })]);
 }
 
@@ -988,33 +1002,33 @@ fn keyword_regex_unknown_keyword_panics_naming_the_known_set() {
 
 // ── Comma-join extraction: aliases/parens must not hide later tables ──
 
-/// The bare form `FROM plugin_test_items, sales` was already captured by
+/// The bare form `FROM plugin_4_test_items, sales` was already captured by
 /// FROM_PATTERN's comma list. An alias (or INDEXED BY, a subquery alias, or
 /// parentheses) between the first table and the comma ends that capture, so
 /// every later comma-joined table went unnamed and unchecked.
 #[test]
 fn validate_sql_rejects_foreign_table_after_comma_join_variants() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "SELECT * FROM plugin_test_items, sales",
-        "SELECT * FROM plugin_test_items i, sales",
-        "SELECT * FROM plugin_test_items AS i, sales",
-        "SELECT * FROM plugin_test_items INDEXED BY plugin_test_idx, sales",
-        "SELECT * FROM plugin_test_items NOT INDEXED, sales",
-        "SELECT * FROM (SELECT id FROM plugin_test_items) sub, sales",
-        "SELECT * FROM plugin_test_items i, (sales)",
+        "SELECT * FROM plugin_4_test_items, sales",
+        "SELECT * FROM plugin_4_test_items i, sales",
+        "SELECT * FROM plugin_4_test_items AS i, sales",
+        "SELECT * FROM plugin_4_test_items INDEXED BY plugin_4_test_idx, sales",
+        "SELECT * FROM plugin_4_test_items NOT INDEXED, sales",
+        "SELECT * FROM (SELECT id FROM plugin_4_test_items) sub, sales",
+        "SELECT * FROM plugin_4_test_items i, (sales)",
         "SELECT * FROM (sales)",
-        "SELECT * FROM plugin_test_items JOIN (sales) ON 1 = 1",
-        "SELECT * FROM plugin_test_items JOIN plugin_test_tags t ON t.id = plugin_test_items.id, sales",
-        "SELECT * FROM plugin_test_items JOIN plugin_test_tags USING (id, name), sales",
-        "SELECT * FROM plugin_test_items i, plugin_test_main.sales",
-        "UPDATE plugin_test_items SET name = 'x' FROM plugin_test_tags t, sales",
-        "INSERT INTO plugin_test_items SELECT * FROM plugin_test_tags t, sales",
-        "SELECT * FROM plugin_test_items i WHERE i.id IN (SELECT id FROM plugin_test_tags t, sales)",
-        "SELECT * FROM (plugin_test_items i, sales)",
-        "SELECT * FROM plugin_test_items JOIN (plugin_test_tags t, sales) ON 1 = 1",
-        "SELECT * FROM plugin_test_items window, sales",
-        "WITH ranked AS (SELECT * FROM plugin_test_items) \
+        "SELECT * FROM plugin_4_test_items JOIN (sales) ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items JOIN plugin_4_test_tags t ON t.id = plugin_4_test_items.id, sales",
+        "SELECT * FROM plugin_4_test_items JOIN plugin_4_test_tags USING (id, name), sales",
+        "SELECT * FROM plugin_4_test_items i, plugin_4_test_main.sales",
+        "UPDATE plugin_4_test_items SET name = 'x' FROM plugin_4_test_tags t, sales",
+        "INSERT INTO plugin_4_test_items SELECT * FROM plugin_4_test_tags t, sales",
+        "SELECT * FROM plugin_4_test_items i WHERE i.id IN (SELECT id FROM plugin_4_test_tags t, sales)",
+        "SELECT * FROM (plugin_4_test_items i, sales)",
+        "SELECT * FROM plugin_4_test_items JOIN (plugin_4_test_tags t, sales) ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items window, sales",
+        "WITH ranked AS (SELECT * FROM plugin_4_test_items) \
          SELECT * FROM ranked r, sales",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
@@ -1036,13 +1050,13 @@ fn comma_join_foreign_rows_do_not_reach_plugin_query() {
     )
     .unwrap();
     let db = PluginDb::new(conn, "test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER, name TEXT)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER, name TEXT)")
         .unwrap();
-    db.exec("INSERT INTO plugin_test_items VALUES (1, 'mine')")
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1, 'mine')")
         .unwrap();
     for sql in [
-        "SELECT sales.secret FROM plugin_test_items i, sales",
-        "SELECT sales.secret FROM plugin_test_items i, (sales)",
+        "SELECT sales.secret FROM plugin_4_test_items i, sales",
+        "SELECT sales.secret FROM plugin_4_test_items i, (sales)",
         "SELECT secret FROM (sales)",
     ] {
         let result = db.query(sql);
@@ -1059,26 +1073,26 @@ fn comma_join_foreign_rows_do_not_reach_plugin_query() {
 /// read as table references.
 #[test]
 fn validate_sql_still_accepts_prefixed_comma_joins() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "SELECT * FROM plugin_test_items, plugin_test_tags",
-        "SELECT * FROM plugin_test_items i, plugin_test_tags t",
-        "SELECT * FROM plugin_test_items AS i, plugin_test_tags AS t",
-        "SELECT * FROM (SELECT id FROM plugin_test_items) sub, plugin_test_tags t",
-        "SELECT * FROM (plugin_test_items)",
-        "SELECT * FROM plugin_test_items JOIN (plugin_test_tags) ON 1 = 1",
-        "SELECT i.id, t.id FROM plugin_test_items i, plugin_test_tags t \
+        "SELECT * FROM plugin_4_test_items, plugin_4_test_tags",
+        "SELECT * FROM plugin_4_test_items i, plugin_4_test_tags t",
+        "SELECT * FROM plugin_4_test_items AS i, plugin_4_test_tags AS t",
+        "SELECT * FROM (SELECT id FROM plugin_4_test_items) sub, plugin_4_test_tags t",
+        "SELECT * FROM (plugin_4_test_items)",
+        "SELECT * FROM plugin_4_test_items JOIN (plugin_4_test_tags) ON 1 = 1",
+        "SELECT i.id, t.id FROM plugin_4_test_items i, plugin_4_test_tags t \
          WHERE i.id IN (1, 2) GROUP BY i.id, t.id ORDER BY i.id, t.id LIMIT 1, 2",
-        "SELECT * FROM plugin_test_items i WHERE i.name = 'x, sales'",
-        "SELECT * FROM plugin_test_items i JOIN plugin_test_tags t \
-         ON coalesce(i.id, t.id) = i.id, plugin_test_notes n",
-        "UPDATE plugin_test_items SET name = 'x' FROM plugin_test_tags t \
-         RETURNING plugin_test_items.id, plugin_test_tags.id",
-        "INSERT INTO plugin_test_items SELECT * FROM plugin_test_tags \
+        "SELECT * FROM plugin_4_test_items i WHERE i.name = 'x, sales'",
+        "SELECT * FROM plugin_4_test_items i JOIN plugin_4_test_tags t \
+         ON coalesce(i.id, t.id) = i.id, plugin_4_test_notes n",
+        "UPDATE plugin_4_test_items SET name = 'x' FROM plugin_4_test_tags t \
+         RETURNING plugin_4_test_items.id, plugin_4_test_tags.id",
+        "INSERT INTO plugin_4_test_items SELECT * FROM plugin_4_test_tags \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, id = excluded.id",
-        "SELECT * FROM (plugin_test_items i, plugin_test_tags t)",
-        "WITH ranked AS (SELECT * FROM plugin_test_items) \
-         SELECT * FROM ranked r, plugin_test_tags t",
+        "SELECT * FROM (plugin_4_test_items i, plugin_4_test_tags t)",
+        "WITH ranked AS (SELECT * FROM plugin_4_test_items) \
+         SELECT * FROM ranked r, plugin_4_test_tags t",
     ] {
         assert!(
             validate_sql(sql, prefix).is_ok(),
@@ -1092,7 +1106,7 @@ fn validate_sql_still_accepts_prefixed_comma_joins() {
 
 /// A REFERENCES clause names its parent table outside every FROM/JOIN/
 /// INTO/UPDATE/TABLE position the extraction regexes watch, so
-/// CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES sales(id))
+/// CREATE TABLE plugin_4_test_items (sale_id INTEGER REFERENCES sales(id))
 /// passed validation and bound the plugin namespace to a core table:
 /// with foreign-key enforcement on, insert success becomes an existence
 /// oracle over core ids, and the core table gains a dependent the host
@@ -1101,14 +1115,14 @@ fn validate_sql_still_accepts_prefixed_comma_joins() {
 /// schema-qualified and comment-separated shapes alike.
 #[test]
 fn validate_sql_rejects_foreign_table_in_references_clause() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES sales(id))",
-        "CREATE TABLE plugin_test_items (sale_id INTEGER, FOREIGN KEY (sale_id) REFERENCES sales(id))",
-        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES main.sales(id))",
-        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES plugin_test_main.sales(id))",
-        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES/**/sales(id))",
-        "CREATE TABLE plugin_test_items (a INTEGER REFERENCES plugin_test_tags(id), b INTEGER REFERENCES sales(id))",
+        "CREATE TABLE plugin_4_test_items (sale_id INTEGER REFERENCES sales(id))",
+        "CREATE TABLE plugin_4_test_items (sale_id INTEGER, FOREIGN KEY (sale_id) REFERENCES sales(id))",
+        "CREATE TABLE plugin_4_test_items (sale_id INTEGER REFERENCES main.sales(id))",
+        "CREATE TABLE plugin_4_test_items (sale_id INTEGER REFERENCES plugin_4_test_main.sales(id))",
+        "CREATE TABLE plugin_4_test_items (sale_id INTEGER REFERENCES/**/sales(id))",
+        "CREATE TABLE plugin_4_test_items (a INTEGER REFERENCES plugin_4_test_tags(id), b INTEGER REFERENCES sales(id))",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1127,15 +1141,15 @@ fn references_foreign_parent_does_not_bind_through_execute() {
         .unwrap();
     let db = PluginDb::new(conn, "test");
     let refused =
-        db.execute("CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES sales(id))");
+        db.execute("CREATE TABLE plugin_4_test_items (sale_id INTEGER REFERENCES sales(id))");
     assert!(
         refused.is_err(),
         "foreign REFERENCES parent must not bind: {refused:?}"
     );
-    db.execute("CREATE TABLE plugin_test_tags (id INTEGER PRIMARY KEY)")
+    db.execute("CREATE TABLE plugin_4_test_tags (id INTEGER PRIMARY KEY)")
         .unwrap();
     db.execute(
-        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id) ON DELETE CASCADE)",
+        "CREATE TABLE plugin_4_test_items (tag_id INTEGER REFERENCES plugin_4_test_tags(id) ON DELETE CASCADE)",
     )
     .unwrap();
 }
@@ -1144,13 +1158,13 @@ fn references_foreign_parent_does_not_bind_through_execute() {
 /// (data, not a clause) stay legitimate.
 #[test]
 fn validate_sql_still_accepts_prefixed_references() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id))",
-        "CREATE TABLE plugin_test_items (tag_id INTEGER, FOREIGN KEY (tag_id) REFERENCES plugin_test_tags(id) ON UPDATE CASCADE)",
-        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id) ON UPDATE SET NULL ON DELETE NO ACTION)",
-        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id) ON UPDATE RESTRICT)",
-        "INSERT INTO plugin_test_items (note) VALUES (\u{27}REFERENCES sales\u{27})",
+        "CREATE TABLE plugin_4_test_items (tag_id INTEGER REFERENCES plugin_4_test_tags(id))",
+        "CREATE TABLE plugin_4_test_items (tag_id INTEGER, FOREIGN KEY (tag_id) REFERENCES plugin_4_test_tags(id) ON UPDATE CASCADE)",
+        "CREATE TABLE plugin_4_test_items (tag_id INTEGER REFERENCES plugin_4_test_tags(id) ON UPDATE SET NULL ON DELETE NO ACTION)",
+        "CREATE TABLE plugin_4_test_items (tag_id INTEGER REFERENCES plugin_4_test_tags(id) ON UPDATE RESTRICT)",
+        "INSERT INTO plugin_4_test_items (note) VALUES (\u{27}REFERENCES sales\u{27})",
     ] {
         assert!(
             validate_sql(sql, prefix).is_ok(),
@@ -1172,11 +1186,11 @@ fn validate_sql_still_accepts_prefixed_references() {
 /// comment-separated shapes alike.
 #[test]
 fn validate_sql_rejects_analyze_maintenance_verb() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
         "ANALYZE",
         "ANALYZE sales",
-        "ANALYZE plugin_test_items",
+        "ANALYZE plugin_4_test_items",
         "ANALYZE/**/sales",
         "analyze main.sales",
     ] {
@@ -1199,9 +1213,9 @@ fn analyze_does_not_reach_the_engine_through_execute() {
     let db = PluginDb::new(conn, "test");
     assert!(db.execute("ANALYZE sales").is_err());
     assert!(db.execute("ANALYZE").is_err());
-    db.execute("CREATE TABLE plugin_test_items (analyze_notes TEXT)")
+    db.execute("CREATE TABLE plugin_4_test_items (analyze_notes TEXT)")
         .unwrap();
-    db.exec("INSERT INTO plugin_test_items (analyze_notes) VALUES ('x')")
+    db.exec("INSERT INTO plugin_4_test_items (analyze_notes) VALUES ('x')")
         .unwrap();
 }
 
@@ -1215,20 +1229,20 @@ fn analyze_does_not_reach_the_engine_through_execute() {
 #[test]
 fn extract_tables_update_prefix_discrimination() {
     let upsert = extract_table_references(
-        "INSERT INTO plugin_test_items (id) VALUES (1) \
+        "INSERT INTO plugin_4_test_items (id) VALUES (1) \
          ON CONFLICT(id) DO UPDATE SET name = excluded.name",
     );
-    assert_eq!(upsert, vec!["plugin_test_items"]);
+    assert_eq!(upsert, vec!["plugin_4_test_items"]);
     let fk = extract_table_references(
-        "CREATE TABLE plugin_test_items (tag_id INTEGER \
-         REFERENCES plugin_test_tags(id) ON UPDATE CASCADE)",
+        "CREATE TABLE plugin_4_test_items (tag_id INTEGER \
+         REFERENCES plugin_4_test_tags(id) ON UPDATE CASCADE)",
     );
     assert!(
         !fk.iter().any(|t| t.eq_ignore_ascii_case("cascade")),
         "{fk:?}"
     );
-    assert!(fk.contains(&"plugin_test_items".to_string()), "{fk:?}");
-    assert!(fk.contains(&"plugin_test_tags".to_string()), "{fk:?}");
+    assert!(fk.contains(&"plugin_4_test_items".to_string()), "{fk:?}");
+    assert!(fk.contains(&"plugin_4_test_tags".to_string()), "{fk:?}");
     let named_set = extract_table_references("UPDATE set SET name = 'x'");
     assert_eq!(named_set, vec!["set"]);
 }
@@ -1245,12 +1259,12 @@ fn extract_tables_update_prefix_discrimination() {
 /// through an ordinary FROM/JOIN.
 #[test]
 fn cte_exemption_cannot_launder_a_core_table() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
         // CTE shape inside a string literal registers nothing.
         "SELECT 'WITH sales AS (' AS x FROM sales",
-        "SELECT ', sales AS (' AS x FROM plugin_test_items JOIN sales ON 1 = 1",
-        "CREATE TABLE plugin_test_items (note TEXT DEFAULT 'WITH sales AS (', \
+        "SELECT ', sales AS (' AS x FROM plugin_4_test_items JOIN sales ON 1 = 1",
+        "CREATE TABLE plugin_4_test_items (note TEXT DEFAULT 'WITH sales AS (', \
          a INTEGER REFERENCES sales(id))",
         // A CTE defined in a subquery does not exempt the same name
         // outside that subquery.
@@ -1259,16 +1273,16 @@ fn cte_exemption_cannot_launder_a_core_table() {
         "SELECT * FROM (WITH sales AS (SELECT 1 AS id) SELECT * FROM sales) \
          UNION SELECT * FROM sales",
         // Nor in a later statement of a batch.
-        "WITH sales AS (SELECT * FROM plugin_test_items) SELECT * FROM sales; \
-         INSERT INTO plugin_test_items SELECT * FROM sales",
-        "WITH sales AS (SELECT * FROM plugin_test_items) SELECT * FROM sales; \
-         SELECT * FROM plugin_test_items JOIN sales ON 1 = 1",
+        "WITH sales AS (SELECT * FROM plugin_4_test_items) SELECT * FROM sales; \
+         INSERT INTO plugin_4_test_items SELECT * FROM sales",
+        "WITH sales AS (SELECT * FROM plugin_4_test_items) SELECT * FROM sales; \
+         SELECT * FROM plugin_4_test_items JOIN sales ON 1 = 1",
         // A reference before the definition is not the CTE, even when
         // it sits inside the defining scope's span.
-        "SELECT * FROM (SELECT * FROM sales) JOIN          (WITH sales AS (SELECT * FROM plugin_test_items) SELECT * FROM sales)          ON 1 = 1",
+        "SELECT * FROM (SELECT * FROM sales) JOIN          (WITH sales AS (SELECT * FROM plugin_4_test_items) SELECT * FROM sales)          ON 1 = 1",
         // A generated column reads `, name AS (` but defines no CTE.
-        "CREATE TABLE plugin_test_items (a INTEGER, sales AS (a + 1) STORED); \
-         INSERT INTO plugin_test_items SELECT * FROM sales",
+        "CREATE TABLE plugin_4_test_items (a INTEGER, sales AS (a + 1) STORED); \
+         INSERT INTO plugin_4_test_items SELECT * FROM sales",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1282,7 +1296,7 @@ fn cte_exemption_cannot_launder_a_core_table() {
     conn.execute_batch(
         "CREATE TABLE sales (id INTEGER PRIMARY KEY, total INTEGER); \
          INSERT INTO sales VALUES (1, 999); \
-         CREATE TABLE plugin_test_items (id INTEGER);",
+         CREATE TABLE plugin_4_test_items (id INTEGER);",
     )
     .unwrap();
     let db = PluginDb::new(conn, "test");
@@ -1301,22 +1315,22 @@ fn cte_exemption_cannot_launder_a_core_table() {
 /// CTE, and a CTE scoped inside a subquery.
 #[test]
 fn legitimate_cte_shapes_stay_allowed() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "WITH ranked AS (SELECT * FROM plugin_test_items) \
-         SELECT * FROM plugin_test_items JOIN ranked ON ranked.id = plugin_test_items.id",
-        "WITH ranked2 AS (SELECT * FROM plugin_test_items) SELECT * FROM ranked2",
-        "WITH _ranked AS (SELECT * FROM plugin_test_items) SELECT * FROM _ranked",
-        "WITH ranked(id) AS (SELECT id FROM plugin_test_items) SELECT * FROM ranked",
-        "WITH ranked AS MATERIALIZED (SELECT * FROM plugin_test_items) \
+        "WITH ranked AS (SELECT * FROM plugin_4_test_items) \
+         SELECT * FROM plugin_4_test_items JOIN ranked ON ranked.id = plugin_4_test_items.id",
+        "WITH ranked2 AS (SELECT * FROM plugin_4_test_items) SELECT * FROM ranked2",
+        "WITH _ranked AS (SELECT * FROM plugin_4_test_items) SELECT * FROM _ranked",
+        "WITH ranked(id) AS (SELECT id FROM plugin_4_test_items) SELECT * FROM ranked",
+        "WITH ranked AS MATERIALIZED (SELECT * FROM plugin_4_test_items) \
          SELECT * FROM ranked",
-        "WITH ranked AS NOT MATERIALIZED (SELECT * FROM plugin_test_items) \
+        "WITH ranked AS NOT MATERIALIZED (SELECT * FROM plugin_4_test_items) \
          SELECT * FROM ranked",
         "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) \
          SELECT * FROM cnt",
-        "SELECT * FROM (WITH ranked AS (SELECT * FROM plugin_test_items) \
+        "SELECT * FROM (WITH ranked AS (SELECT * FROM plugin_4_test_items) \
          SELECT * FROM ranked)",
-        "WITH a AS (SELECT * FROM plugin_test_items), \
+        "WITH a AS (SELECT * FROM plugin_4_test_items), \
          b AS (SELECT * FROM a) SELECT * FROM b",
     ] {
         validate_sql(sql, prefix)
@@ -1331,27 +1345,27 @@ fn legitimate_cte_shapes_stay_allowed() {
 /// wrongly refuse), while the intact validator decides it correctly.
 #[test]
 fn mutation_survivor_shapes_are_decided_correctly() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
         // A `*` inside a block comment does not end it; the quote
         // after it is comment text, not a string opener hiding the
         // comma-joined core table from the scan.
-        "/* * ' */ SELECT * FROM plugin_test_items i, sales          WHERE note = 'x' AND other = 'y' -- '",
+        "/* * ' */ SELECT * FROM plugin_4_test_items i, sales          WHERE note = 'x' AND other = 'y' -- '",
         // Bare GROUP/ORDER (alias-shaped) do not terminate the scan;
         // only GROUP BY / ORDER BY do, so the comma-joined core table
         // after the index hint is still named.
-        "SELECT * FROM plugin_test_items group INDEXED BY idx, sales",
-        "SELECT * FROM plugin_test_items order INDEXED BY idx, sales",
+        "SELECT * FROM plugin_4_test_items group INDEXED BY idx, sales",
+        "SELECT * FROM plugin_4_test_items order INDEXED BY idx, sales",
         // A qualified column named like a clause word is not a clause:
         // the scan continues to the comma-joined core table.
-        "SELECT * FROM plugin_test_items a \
-         JOIN plugin_test_items b ON a.limit = b.limit, sales",
+        "SELECT * FROM plugin_4_test_items a \
+         JOIN plugin_4_test_items b ON a.limit = b.limit, sales",
         // JOIN operands the JOIN regex cannot fully name: schema-
         // qualified and parenthesised core tables.
-        "SELECT * FROM plugin_test_items JOIN plugin_test_main.sales ON 1 = 1",
-        "SELECT * FROM plugin_test_items JOIN (sales) ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items JOIN plugin_4_test_main.sales ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items JOIN (sales) ON 1 = 1",
         // An underscore-led foreign parent is still a foreign parent.
-        "CREATE TABLE plugin_test_items (a INTEGER REFERENCES _sales(id))",
+        "CREATE TABLE plugin_4_test_items (a INTEGER REFERENCES _sales(id))",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1363,7 +1377,7 @@ fn mutation_survivor_shapes_are_decided_correctly() {
     // JOIN operand position alike.
     for sql in [
         "SELECT * FROM (VALUES (1), (2)) AS v(x)",
-        "SELECT * FROM plugin_test_items JOIN (VALUES (1)) AS v(x) ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items JOIN (VALUES (1)) AS v(x) ON 1 = 1",
     ] {
         validate_sql(sql, prefix)
             .unwrap_or_else(|e| panic!("VALUES subquery must pass: {sql} -> {e:?}"));
@@ -1385,30 +1399,30 @@ fn mutation_survivor_shapes_are_decided_correctly() {
 /// same core table as the uppercase form).
 #[test]
 fn mutation_survivor_lexical_shapes_are_decided_correctly() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
         // Lowercase/mixed-case DDL the token scan alone refuses.
         "drop index idx_sales_total",
         "DrOp ViEw sales_view",
         "drop trigger trg_sales_audit",
-        "create temp index plugin_test_idx on plugin_test_items (id)",
-        "CREATE TEMPORARY INDEX plugin_test_idx ON plugin_test_items (id)",
+        "create temp index plugin_4_test_idx on plugin_4_test_items (id)",
+        "CREATE TEMPORARY INDEX plugin_4_test_idx ON plugin_4_test_items (id)",
         // Multi-word blocked keywords across whitespace runs.
         "ALTER  SYSTEM SET x = 1",
         "ALTER\nROLE admin",
         "ALTER\tDATABASE main",
         // The prefix anchors at the start: a name merely CONTAINING
         // it is a different, unprefixed table.
-        "SELECT * FROM xplugin_test_items",
-        "SELECT * FROM aplugin_test_items",
-        "INSERT INTO xplugin_test_items VALUES (1)",
+        "SELECT * FROM xplugin_4_test_items",
+        "SELECT * FROM aplugin_4_test_items",
+        "INSERT INTO xplugin_4_test_items VALUES (1)",
         // Lowercase comma-join operands name core tables too.
-        "select * from plugin_test_items i, sales",
-        "select * from plugin_test_items join (sales) on 1 = 1",
-        "SeLeCt * FrOm plugin_test_items i, SaLeS",
+        "select * from plugin_4_test_items i, sales",
+        "select * from plugin_4_test_items join (sales) on 1 = 1",
+        "SeLeCt * FrOm plugin_4_test_items i, SaLeS",
         // Lowercase REFERENCES binds a foreign parent too.
-        "create table plugin_test_items (a integer references sales(id))",
-        "CREATE TABLE plugin_test_items (a INTEGER ReFeReNcEs sales(id))",
+        "create table plugin_4_test_items (a integer references sales(id))",
+        "CREATE TABLE plugin_4_test_items (a INTEGER ReFeReNcEs sales(id))",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1419,11 +1433,11 @@ fn mutation_survivor_lexical_shapes_are_decided_correctly() {
     for sql in [
         // A blocked keyword as the tail of a longer identifier is a
         // column name, not the keyword (leading word boundary).
-        "SELECT xpragma, xattach, xvacuum FROM plugin_test_items",
+        "SELECT xpragma, xattach, xvacuum FROM plugin_4_test_items",
         // Prefixed controls for the anchored-prefix shapes above.
-        "SELECT * FROM plugin_test_items",
-        "select * from plugin_test_items i, plugin_test_tags",
-        "create table plugin_test_items (a integer references plugin_test_tags(id))",
+        "SELECT * FROM plugin_4_test_items",
+        "select * from plugin_4_test_items i, plugin_4_test_tags",
+        "create table plugin_4_test_items (a integer references plugin_4_test_tags(id))",
     ] {
         validate_sql(sql, prefix)
             .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
@@ -1443,7 +1457,7 @@ fn mutation_survivor_lexical_shapes_are_decided_correctly() {
 /// legitimate.
 #[test]
 fn validate_sql_refuses_transaction_control_verbs() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
         "BEGIN",
         "begin immediate",
@@ -1458,9 +1472,9 @@ fn validate_sql_refuses_transaction_control_verbs() {
         "release savepoint sp1",
         "/* c */ BEGIN",
         "-- c\nROLLBACK",
-        "INSERT INTO plugin_test_items VALUES (1); ROLLBACK",
-        "INSERT INTO plugin_test_items VALUES (1); COMMIT",
-        "SELECT * FROM plugin_test_items; BEGIN",
+        "INSERT INTO plugin_4_test_items VALUES (1); ROLLBACK",
+        "INSERT INTO plugin_4_test_items VALUES (1); COMMIT",
+        "SELECT * FROM plugin_4_test_items; BEGIN",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1469,10 +1483,10 @@ fn validate_sql_refuses_transaction_control_verbs() {
         );
     }
     for sql in [
-        "SELECT begin, commit, rollback, savepoint FROM plugin_test_items",
-        "SELECT CASE WHEN id = 1 THEN 'a' ELSE 'b' END FROM plugin_test_items",
-        "INSERT INTO plugin_test_items VALUES ('BEGIN')",
-        "INSERT INTO plugin_test_items VALUES ('x; ROLLBACK')",
+        "SELECT begin, commit, rollback, savepoint FROM plugin_4_test_items",
+        "SELECT CASE WHEN id = 1 THEN 'a' ELSE 'b' END FROM plugin_4_test_items",
+        "INSERT INTO plugin_4_test_items VALUES ('BEGIN')",
+        "INSERT INTO plugin_4_test_items VALUES ('x; ROLLBACK')",
     ] {
         validate_sql(sql, prefix)
             .unwrap_or_else(|e| panic!("legitimate SQL must pass: {sql} -> {e:?}"));
@@ -1482,14 +1496,14 @@ fn validate_sql_refuses_transaction_control_verbs() {
     // either — validation refuses the batch before the engine.
     let conn = Connection::open_in_memory().unwrap();
     let db = PluginDb::new(conn, "test");
-    db.execute("CREATE TABLE plugin_test_items (id INTEGER)")
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER)")
         .unwrap();
     let err = db
-        .execute("INSERT INTO plugin_test_items VALUES (1); ROLLBACK")
+        .execute("INSERT INTO plugin_4_test_items VALUES (1); ROLLBACK")
         .unwrap_err();
     assert!(matches!(err, PluginError::PermissionDenied(_)));
     assert_eq!(
-        db.query("SELECT COUNT(*) AS n FROM plugin_test_items")
+        db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
             .unwrap(),
         "[{\"n\":0}]"
     );
@@ -1506,26 +1520,26 @@ fn validate_sql_refuses_transaction_control_verbs() {
 /// quote (`''`) must not end the literal early and expose its tail.
 #[test]
 fn validate_sql_treats_string_literal_content_as_data() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "INSERT INTO plugin_test_items VALUES ('PRAGMA')",
-        "INSERT INTO plugin_test_items VALUES ('create index')",
-        "INSERT INTO plugin_test_items VALUES ('alter table')",
-        "INSERT INTO plugin_test_items VALUES ('drop stuff')",
-        "INSERT INTO plugin_test_items VALUES ('FROM sales')",
-        "SELECT 'JOIN sales' FROM plugin_test_items",
-        "INSERT INTO plugin_test_items VALUES ('x; DROP TABLE sales')",
-        "INSERT INTO plugin_test_items VALUES ('it''s FROM sales')",
-        "INSERT INTO plugin_test_items VALUES ('ATTACH DATABASE x')",
+        "INSERT INTO plugin_4_test_items VALUES ('PRAGMA')",
+        "INSERT INTO plugin_4_test_items VALUES ('create index')",
+        "INSERT INTO plugin_4_test_items VALUES ('alter table')",
+        "INSERT INTO plugin_4_test_items VALUES ('drop stuff')",
+        "INSERT INTO plugin_4_test_items VALUES ('FROM sales')",
+        "SELECT 'JOIN sales' FROM plugin_4_test_items",
+        "INSERT INTO plugin_4_test_items VALUES ('x; DROP TABLE sales')",
+        "INSERT INTO plugin_4_test_items VALUES ('it''s FROM sales')",
+        "INSERT INTO plugin_4_test_items VALUES ('ATTACH DATABASE x')",
     ] {
         validate_sql(sql, prefix)
             .unwrap_or_else(|e| panic!("literal content is data, must pass: {sql} -> {e:?}"));
     }
     for sql in [
-        "INSERT INTO plugin_test_items VALUES ('x'); DROP TABLE sales",
-        "INSERT INTO plugin_test_items VALUES ('x'); PRAGMA user_version",
-        "SELECT * FROM plugin_test_items WHERE note = 'x' AND id IN (SELECT id FROM sales)",
-        "INSERT INTO plugin_test_items VALUES ('it''s'); DELETE FROM sales",
+        "INSERT INTO plugin_4_test_items VALUES ('x'); DROP TABLE sales",
+        "INSERT INTO plugin_4_test_items VALUES ('x'); PRAGMA user_version",
+        "SELECT * FROM plugin_4_test_items WHERE note = 'x' AND id IN (SELECT id FROM sales)",
+        "INSERT INTO plugin_4_test_items VALUES ('it''s'); DELETE FROM sales",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1537,31 +1551,31 @@ fn validate_sql_treats_string_literal_content_as_data() {
 
 // ── Table-name case is not namespace escape ────────────────────────
 
-/// SQLite identifiers are case-insensitive: `PLUGIN_TEST_ITEMS` is
+/// SQLite identifiers are case-insensitive: `PLUGIN_4_TEST_ITEMS` is
 /// the plugin's own table written loudly, not a foreign table, and
 /// must validate. The converse must hold too — an uppercase core
 /// table is still core, and a mixed-case name that only resembles
-/// the prefix (`Plugin_TestX_Items`) is still foreign.
+/// the prefix (`Plugin_4_TestX_Items`) is still foreign.
 #[test]
 fn validate_sql_prefix_check_is_case_insensitive() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for sql in [
-        "SELECT * FROM PLUGIN_TEST_ITEMS",
-        "Select * From Plugin_Test_Items",
-        "INSERT INTO PLUGIN_TEST_ITEMS VALUES (1)",
-        "CREATE TABLE PLUGIN_TEST_ITEMS (id INTEGER)",
-        "UPDATE PLUGIN_TEST_ITEMS SET id = 1",
-        "DELETE FROM PLUGIN_TEST_ITEMS",
-        "SELECT * FROM plugin_test_items JOIN PLUGIN_TEST_TAGS ON 1 = 1",
+        "SELECT * FROM PLUGIN_4_TEST_ITEMS",
+        "Select * From Plugin_4_Test_Items",
+        "INSERT INTO PLUGIN_4_TEST_ITEMS VALUES (1)",
+        "CREATE TABLE PLUGIN_4_TEST_ITEMS (id INTEGER)",
+        "UPDATE PLUGIN_4_TEST_ITEMS SET id = 1",
+        "DELETE FROM PLUGIN_4_TEST_ITEMS",
+        "SELECT * FROM plugin_4_test_items JOIN PLUGIN_4_TEST_TAGS ON 1 = 1",
     ] {
         validate_sql(sql, prefix)
             .unwrap_or_else(|e| panic!("own table in any case must pass: {sql} -> {e:?}"));
     }
     for sql in [
         "SELECT * FROM SALES",
-        "SELECT * FROM Plugin_TestX_Items",
-        "SELECT * FROM PLUGIN_TEST",
-        "INSERT INTO PLUGIN_TESTX_ITEMS VALUES (1)",
+        "SELECT * FROM Plugin_4_TestX_Items",
+        "SELECT * FROM PLUGIN_4_TEST",
+        "INSERT INTO PLUGIN_4_TESTX_ITEMS VALUES (1)",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1580,9 +1594,9 @@ fn validate_sql_prefix_check_is_case_insensitive() {
 /// extractor read `OR` as the table name and stopped there.
 #[test]
 fn validate_sql_update_or_conflict_clause_names_the_real_table() {
-    let prefix = "plugin_test_";
+    let prefix = "plugin_4_test_";
     for clause in ["IGNORE", "REPLACE", "ABORT", "FAIL", "ROLLBACK"] {
-        let sql = format!("UPDATE OR {clause} plugin_test_items SET id = 1");
+        let sql = format!("UPDATE OR {clause} plugin_4_test_items SET id = 1");
         validate_sql(&sql, prefix)
             .unwrap_or_else(|e| panic!("prefixed UPDATE OR {clause} must pass: {e:?}"));
         let sql = format!("update or {} sales set id = 1", clause.to_lowercase());
@@ -1595,4 +1609,66 @@ fn validate_sql_update_or_conflict_clause_names_the_real_table() {
     // A table actually named like a clause word stays prefix-checked.
     let err = validate_sql("UPDATE OR IGNORE ignore SET id = 1", prefix).unwrap_err();
     assert!(matches!(err, PluginError::PermissionDenied(_)));
+}
+
+// ── Namespace prefixes must be disjoint across plugin ids ─────────
+
+/// Plugin ids are kebab-case, so one id can be a hyphen-extension of
+/// another (`shop` beside `shop-pro`). Their table namespaces must
+/// still be disjoint: with a plain `plugin_<id>_` prefix the shorter
+/// plugin's prefix (`plugin_shop_`) is a prefix of every table the
+/// longer plugin owns (`plugin_shop_pro_items`), so `shop` could
+/// read, write, and drop `shop-pro`'s tables while naming only
+/// tables that pass its own prefix check. The prefix encoding must
+/// make that overlap impossible, in both directions, while each
+/// plugin keeps full access to its own tables.
+#[test]
+fn plugin_db_namespaces_are_disjoint_for_hyphen_extended_ids() {
+    for (short_id, long_id) in [("shop", "shop-pro"), ("a", "a-b"), ("pos", "pos-2")] {
+        let short = make_db(short_id);
+        let long = make_db(long_id);
+
+        assert!(
+            !long.prefix().starts_with(short.prefix()),
+            "{long_id} namespace {:?} must not sit inside {short_id} namespace {:?}",
+            long.prefix(),
+            short.prefix()
+        );
+        assert!(
+            !short.prefix().starts_with(long.prefix()),
+            "{short_id} namespace {:?} must not sit inside {long_id} namespace {:?}",
+            short.prefix(),
+            long.prefix()
+        );
+
+        // Cross-namespace access refuses as permission-denied at
+        // validation, before SQLite ever sees the statement.
+        let foreign = format!("SELECT * FROM {}items", long.prefix());
+        let err = short.query(&foreign).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "{short_id} must not reach {long_id} tables: {foreign} -> {err:?}"
+        );
+        let foreign = format!("DROP TABLE {}items", short.prefix());
+        let err = long.exec(&foreign).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "{long_id} must not reach {short_id} tables: {foreign} -> {err:?}"
+        );
+
+        // Each plugin still owns its namespace outright.
+        for db in [&short, &long] {
+            db.execute(&format!(
+                "CREATE TABLE {}items (id INTEGER PRIMARY KEY)",
+                db.prefix()
+            ))
+            .unwrap();
+            db.exec(&format!("INSERT INTO {}items VALUES (1)", db.prefix()))
+                .unwrap();
+            let result = db
+                .query(&format!("SELECT * FROM {}items", db.prefix()))
+                .unwrap();
+            assert!(result.contains('1'), "own table must answer: {result}");
+        }
+    }
 }
