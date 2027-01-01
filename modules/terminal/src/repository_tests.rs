@@ -835,3 +835,81 @@ fn get_terminal_exact_match_ignores_column_collation() {
     let exact = repo.get_terminal("t-3").unwrap().unwrap();
     assert_eq!(exact.terminal_secret.as_deref(), Some("exact-secret"));
 }
+
+/// The exact-id match must not loosen through column affinity
+/// either, the twin of the collation pin above: a rebuilt/restored
+/// table declaring `id NUMERIC` stores a minted `00123` as the
+/// integer 123, after which BOTH spellings match the row in SQL —
+/// `COLLATE BINARY` pins the comparison, not the affinity that
+/// converted the stored value or the bound spelling. What withholds
+/// the secret is the projection refusing a non-TEXT stored id
+/// naming the column; casting or stringifying the id projection
+/// would present the credential to the `123` spelling, a terminal
+/// the row never named. A text id on the same rebuilt schema still
+/// resolves, so the refusal is the stored type, not the schema. A
+/// no-affinity column storing the integer 123 resolves for no text
+/// spelling at all.
+#[test]
+fn get_terminal_exact_match_ignores_column_affinity() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id NUMERIC, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('00123', 'POS', 'dev-a', 'numeric-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-9', 'POS', 'dev-b', 'text-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    // Setup proof, so the pin cannot pass vacuously: affinity really
+    // converted the minted spelling to an integer at rest.
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(id) FROM terminals WHERE device_id = 'dev-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "integer");
+    let repo = TerminalRepository::new(&conn);
+
+    for spelling in ["123", "00123"] {
+        let err = repo.get_terminal(spelling).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Namespace(_) | TerminalError::Db(_))
+                && format!("{err}").contains("id"),
+            "{spelling}: numeric-stored id must refuse naming the column, got {err:?}"
+        );
+    }
+    let exact = repo.get_terminal("t-9").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("text-secret"));
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             (123, 'POS', 'dev-a', 'integer-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-9', 'POS', 'dev-b', 'text-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    assert!(
+        repo.get_terminal("123").unwrap().is_none(),
+        "an integer-stored id must resolve for no text spelling"
+    );
+    let exact = repo.get_terminal("t-9").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("text-secret"));
+}

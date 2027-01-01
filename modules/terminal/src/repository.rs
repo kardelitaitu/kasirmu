@@ -94,6 +94,18 @@ impl<'a> TerminalRepository<'a> {
     /// (`COLLATE RTRIM`) would resolve a terminal — secret included —
     /// that the exact spelling alone may name.
     ///
+    /// Column affinity is the same loosening in another spelling, and
+    /// the comparison alone cannot pin it: a rebuilt table declaring
+    /// `id NUMERIC` stores a minted `00123` as the integer 123, and
+    /// then both `123` and `00123` match that row in SQL despite
+    /// `COLLATE BINARY`. What withholds the secret there is the
+    /// projection: a non-TEXT stored id refuses naming the column,
+    /// like every other mistyped column, instead of being cast or
+    /// stringified into a spelling that would present the credential
+    /// to a caller who named a different terminal. A numeric-stored
+    /// row is rebuilt/restored material — writers land TEXT ids — so
+    /// refusal, never a cast, is the exact-match verdict.
+    ///
     /// More than one row carrying the id refuses as an ambiguous
     /// identity: the id column is the primary key, so duplicates mean the
     /// table was rebuilt/restored outside the writers, and the rows
