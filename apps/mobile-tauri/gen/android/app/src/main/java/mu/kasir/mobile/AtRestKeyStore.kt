@@ -34,6 +34,12 @@ object AtRestKeyStore {
 
   @Volatile private var appContext: Context? = null
 
+  // Serialises get/set/delete: the commit-failure restore in
+  // commitOrRestore must not clobber a concurrent successful write,
+  // and a read must not observe a value whose disk commit is still
+  // in flight (and may yet fail and be restored away).
+  private val lock = Any()
+
   @JvmStatic
   fun init(context: Context) {
     appContext = context.applicationContext
@@ -70,8 +76,8 @@ object AtRestKeyStore {
   }
 
   @JvmStatic
-  fun getSecret(name: String): String? {
-    val stored = prefs().getString(name, null) ?: return null
+  fun getSecret(name: String): String? = synchronized(lock) {
+    val stored = prefs().getString(name, null) ?: return@synchronized null
     val parts = splitWrapped(stored, name)
     val key = wrappingKey(create = false)
       ?: throw IllegalStateException("wrapping key missing for existing entry $name")
@@ -83,7 +89,7 @@ object AtRestKeyStore {
     )
     cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
     val plain = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
-    return String(plain, Charsets.UTF_8)
+    String(plain, Charsets.UTF_8)
   }
 
   /**
@@ -135,7 +141,7 @@ object AtRestKeyStore {
   }
 
   @JvmStatic
-  fun setSecret(name: String, value: String): Boolean {
+  fun setSecret(name: String, value: String): Boolean = synchronized(lock) {
     val key = wrappingKey(create = true)
       ?: throw IllegalStateException("could not create wrapping key")
     val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -146,20 +152,68 @@ object AtRestKeyStore {
       ":" + Base64.encodeToString(sealed, Base64.NO_WRAP)
     // commit(), not apply(): the caller generates the install key exactly
     // once and must know it survived before sealing rows under it.
-    return prefs().edit().putString(name, stored).commit()
+    val prefs = prefs()
+    commitOrRestore(
+      prefs, name, prefs.getAll()[name],
+      prefs.edit().putString(name, stored)
+    )
+  }
+
+  /**
+   * Commit [editor], restoring the durable value in memory when
+   * the disk write fails. `Editor.commit()` applies the edit to
+   * the in-memory map first and returns only the disk result, so
+   * a false return still leaves the new value readable in this
+   * process: a failed install-key write would read back as
+   * present and seal rows under a key that vanishes on restart,
+   * and a failed delete would read absent while its blob is
+   * still on disk, inviting a fresh key over it. Restoring
+   * [previous] (the value durable before the edit, null when
+   * absent) makes memory match disk again; the restore commit
+   * is best-effort on disk -- [previous] is already the durable
+   * state, and its memory write lands even if disk still fails.
+   */
+  internal fun commitOrRestore(
+    prefs: SharedPreferences,
+    name: String,
+    previous: Any?,
+    editor: SharedPreferences.Editor
+  ): Boolean {
+    if (editor.commit()) return true
+    val restore = prefs.edit()
+    when (previous) {
+      null -> restore.remove(name)
+      is String -> restore.putString(name, previous)
+      is Boolean -> restore.putBoolean(name, previous)
+      is Int -> restore.putInt(name, previous)
+      is Long -> restore.putLong(name, previous)
+      is Float -> restore.putFloat(name, previous)
+      is Set<*> -> restore.putStringSet(
+        name, previous.filterIsInstance<String>().toMutableSet()
+      )
+      else -> restore.remove(name)
+    }
+    restore.commit()
+    return false
   }
 
   @JvmStatic
-  fun deleteSecret(name: String): Boolean {
-    val existed = prefs().contains(name)
-    // A failed commit means the wrapped blob is still on disk.
-    // Returning `existed` anyway would claim a retired key is gone
-    // while it remains readable — install-key rotation retirement
-    // relies on a delete failure surfacing as an error, with both
-    // keys still present. Failures throw, per the class contract.
-    if (!prefs().edit().remove(name).commit()) {
+  fun deleteSecret(name: String): Boolean = synchronized(lock) {
+    val prefs = prefs()
+    val existed = prefs.contains(name)
+    // A failed commit means the wrapped blob is still on disk, and
+    // commitOrRestore puts it back in memory too (commit() alone
+    // would leave it reading absent in this process). Returning
+    // `existed` anyway would claim a retired key is gone while it
+    // remains readable — install-key rotation retirement relies on
+    // a delete failure surfacing as an error, with both keys still
+    // present. Failures throw, per the class contract.
+    if (!commitOrRestore(
+        prefs, name, prefs.getAll()[name], prefs.edit().remove(name)
+      )
+    ) {
       throw IllegalStateException("could not delete wrapped secret for $name")
     }
-    return existed
+    existed
   }
 }
