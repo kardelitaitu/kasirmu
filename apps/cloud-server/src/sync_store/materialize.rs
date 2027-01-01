@@ -1072,29 +1072,30 @@ pub(crate) fn parse_ledger_period_item(
     }
 }
 
-pub(crate) fn materialize_ledger_account_sqlite(
-    conn: &Connection,
-    tenant_id: &str,
-    p: &LedgerAccountPayload,
-) -> Result<(), rusqlite::Error> {
+fn validate_ledger_account(p: &LedgerAccountPayload) -> Result<String, &'static str> {
     if p.id.trim().is_empty()
         || p.code.trim().is_empty()
         || p.name.trim().is_empty()
         || p.currency.trim().is_empty()
     {
-        return Err(rusqlite::Error::InvalidParameterName(
-            "invalid ledger account".into(),
-        ));
+        return Err("invalid ledger account");
     }
     if !matches!(
         p.account_type.as_str(),
         "asset" | "liability" | "equity" | "revenue" | "cost_of_goods_sold" | "expense"
     ) {
-        return Err(rusqlite::Error::InvalidParameterName(
-            "invalid ledger account type".into(),
-        ));
+        return Err("invalid ledger account type");
     }
-    let currency = p.currency.trim().to_ascii_uppercase();
+    Ok(p.currency.trim().to_ascii_uppercase())
+}
+
+pub(crate) fn materialize_ledger_account_sqlite(
+    conn: &Connection,
+    tenant_id: &str,
+    p: &LedgerAccountPayload,
+) -> Result<(), rusqlite::Error> {
+    let currency =
+        validate_ledger_account(p).map_err(|e| rusqlite::Error::InvalidParameterName(e.into()))?;
     if let Some(parent_id) = &p.parent_id {
         let parent_ok: Option<i64> = conn
             .query_row(
@@ -1153,7 +1154,33 @@ pub(crate) async fn materialize_ledger_account_pg(
     tenant_id: &str,
     p: &LedgerAccountPayload,
 ) -> Result<(), tokio_postgres::Error> {
-    tx.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency,parent_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,account_type=EXCLUDED.account_type,currency=EXCLUDED.currency,parent_id=EXCLUDED.parent_id,active=EXCLUDED.active WHERE ledger_accounts.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.code,&p.name,&p.account_type,&p.currency,&p.parent_id,&p.active]).await.map(|_| ())
+    let currency = match validate_ledger_account(p) {
+        Ok(currency) => currency,
+        Err(message) => {
+            return tx
+                .execute("SELECT CAST($1 AS integer)", &[&message])
+                .await
+                .map(|_| ());
+        }
+    };
+    if let Some(parent_id) = &p.parent_id {
+        let parent = tx
+            .query_opt(
+                "SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3",
+                &[parent_id, &tenant_id, &currency],
+            )
+            .await?;
+        if parent.is_none() {
+            return tx
+                .execute(
+                    "SELECT CAST($1 AS integer)",
+                    &[&"ledger parent missing or mismatched"],
+                )
+                .await
+                .map(|_| ());
+        }
+    }
+    tx.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency,parent_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,account_type=EXCLUDED.account_type,currency=EXCLUDED.currency,parent_id=EXCLUDED.parent_id,active=EXCLUDED.active WHERE ledger_accounts.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.code,&p.name,&p.account_type,&currency,&p.parent_id,&p.active]).await.map(|_| ())
 }
 pub(crate) async fn materialize_ledger_mapping_pg(
     tx: &deadpool_postgres::Transaction<'_>,
