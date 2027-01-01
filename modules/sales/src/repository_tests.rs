@@ -1924,3 +1924,58 @@ fn create_sale_tx_refuses_line_total_that_does_not_divide_by_qty() {
         assert_eq!(fetched.lines[0].qty, 2, "{label}");
     }
 }
+
+/// Line-identity invariant: a sale line's `sku` is the cart
+/// producer's `Sku` spelling -- trimmed, non-empty, control-free
+/// (`Sku::try_new` refuses every other shape, and the preview door
+/// refuses a blank SKU rather than previewing it). Every downstream
+/// consumer matches the stored SKU verbatim: checkout stock
+/// deduction looks the product up by exact SKU, and report
+/// snapshots join `products.sku = sale_lines.sku`. A blank, padded
+/// or control-bearing SKU persisted here therefore sells goods
+/// whose stock never decrements and whose report row joins no
+/// product -- the line reads as free-text forever. Refuse
+/// pre-write; a SKU with an interior space is a spelling the
+/// producer can carry and must persist.
+#[test]
+fn create_sale_tx_refuses_sku_the_cart_producer_cannot_carry() {
+    for (label, sku) in [
+        ("empty sku", ""),
+        ("whitespace-only sku", "   "),
+        ("padded sku", " COFFEE "),
+        ("control-bearing sku", "COF\tFEE"),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].sku = sku.to_string();
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a sku the cart producer cannot carry must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(&err, SalesError::Validation { field: "sku", .. }),
+            "{label}: expected a Validation error on `sku`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: the plain catalog spelling and an interior-space
+    // spelling both roundtrip verbatim.
+    for sku in ["COFFEE", "COF FEE"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].sku = sku.to_string();
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("sku {sku:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.lines[0].sku, sku);
+    }
+}
