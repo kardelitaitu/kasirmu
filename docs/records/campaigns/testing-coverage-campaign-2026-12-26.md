@@ -21157,3 +21157,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/currencies.rs was id
 Added listener_settings_door_accepts_a_sales_process_session to apps/mobile-tauri/src/commands/qris_listener_tests.rs. The existing suite covered refusal and simulation paths; this proves the registered open-settings door accepts the valid sales:process grant.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/qris_listener.rs held 44 lines constant and improved 36/44 (81.82%) to 37/44 (84.09%). Focused suites passed 3 before and 4 after.
+
+## Round 512 — authenticated subscription verdict
+
+Added subscription_scoped_explain_reaches_the_authenticated_verdict to apps/mobile-tauri/src/commands/subscription_tests.rs. It seeds the provisioned baseline, grants an owner session, and exercises the registered explain_feature_availability_scoped door through its settings:read gate.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/subscription.rs held 66 lines constant and improved 46/66 (69.70%) to 54/66 (81.82%). Focused suites passed 11 before and 12 after.
