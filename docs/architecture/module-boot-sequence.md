@@ -125,7 +125,7 @@ already in `Loaded` or `Started` status, which keeps a retry idempotent and ensu
 
 Handler wiring does not use the raw bus. Each of the 12 subscription sites calls
 `Kernel::subscribe_gated`
-(`platform/kernel/src/kernel/lifecycle.rs:860`) with the module id, topic, and the
+(`platform/kernel/src/kernel/lifecycle.rs:911`) with the module id, topic, and the
 `subscribe:<event>` capability it needs:
 
 ```rust
