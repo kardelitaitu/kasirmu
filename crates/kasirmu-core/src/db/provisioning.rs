@@ -21,6 +21,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+use crate::ledger_mapping::{LedgerAccountMapping, LedgerMappingKey, upsert_ledger_account_mapping_in_tx};
+use crate::ledger_seed::seed_chart_of_accounts_in_tx;
 
 use super::Store;
 
@@ -797,6 +799,26 @@ fn provision_device_inner(
                 params![id, initial_stock, now],
             )?;
         }
+    }
+
+    // ── Step 5d: bootstrap the standard ledger and explicit tender rails ──
+    // Keep this inside the provisioning transaction so a failed account or
+    // mapping write cannot leave a merchant half-configured.
+    let ledger_tenant = args.tenant_id.as_deref().unwrap_or("default");
+    seed_chart_of_accounts_in_tx(tx, ledger_tenant, &args.currency)
+        .map_err(|e| CoreError::Internal(format!("ledger chart seed failed: {e}")))?;
+    for (method, code) in [("cash", "1000"), ("card", "1020"), ("qris", "1020"), ("bank_transfer", "1010"), ("credit", "1100"), ("open_bill", "1100")] {
+        let account_id = format!("coa:{ledger_tenant}:{}:{code}", args.currency);
+        let mapping = LedgerAccountMapping {
+            id: format!("map:{ledger_tenant}:{}:tender:{method}", args.currency),
+            tenant_id: ledger_tenant.to_string(),
+            currency: args.currency.clone(),
+            key: LedgerMappingKey::Tender(method.to_string()),
+            account_id,
+            active: true,
+        };
+        upsert_ledger_account_mapping_in_tx(tx, &mapping)
+            .map_err(|e| CoreError::Internal(format!("ledger tender mapping failed: {e}")))?;
     }
 
     // ── Step 6: the marker, LAST ─────────────────────────────────

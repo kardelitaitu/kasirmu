@@ -12,7 +12,7 @@
 //! (`coa:<tenant>:<currency>:<code>`), so two terminals seeding the same scope
 //! converge on the same rows instead of duplicating the chart.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 use crate::ledger::AccountType;
 use crate::ledger_store::LedgerStoreError;
@@ -138,6 +138,33 @@ pub fn seed_chart_of_accounts(
     }
 
     let tx = conn.unchecked_transaction()?;
+    let created = seed_chart_of_accounts_in_tx(&tx, tenant_id, &currency)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+/// Seed the standard chart inside a caller-owned transaction.
+///
+/// This is the atomic provisioning seam: the chart commits together with the
+/// location, owner, and provisioning marker instead of becoming visible during
+/// a partially failed first-run flow.
+pub fn seed_chart_of_accounts_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    currency: &str,
+) -> Result<usize, LedgerStoreError> {
+    let tenant_id = tenant_id.trim();
+    let currency = currency.trim().to_ascii_uppercase();
+    if tenant_id.is_empty() {
+        return Err(LedgerStoreError::InvalidJournal(
+            crate::ledger::LedgerError::EmptyAccountField { field: "tenant_id" },
+        ));
+    }
+    if currency.is_empty() {
+        return Err(LedgerStoreError::InvalidJournal(
+            crate::ledger::LedgerError::EmptyAccountField { field: "currency" },
+        ));
+    }
     let mut created = 0_usize;
     for account in STANDARD_CHART {
         let existing: Option<(String, String)> = tx
@@ -172,7 +199,6 @@ pub fn seed_chart_of_accounts(
         )?;
         created += 1;
     }
-    tx.commit()?;
     Ok(created)
 }
 
