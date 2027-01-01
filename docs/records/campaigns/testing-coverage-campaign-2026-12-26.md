@@ -21181,3 +21181,9 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lin
 Added pre_session_sync_connection_returns_the_disabled_probe_result to apps/mobile-tauri/src/commands/sync_tests.rs. It uses a migrated fresh database and exercises the registered pre-session test_sync_connection command, confirming it returns a structured probe result without a configured sync URL.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/sync.rs held 134 lines constant and improved 115/134 (85.82%) to 124/134 (92.54%). Focused suites passed 35 before and 36 after.
+
+## Round 517 — product cost permission gate
+
+Added create_product_with_cost_runs_the_edit_cost_gate to apps/mobile-tauri/src/commands/products_tests.rs. The owner fixture creates a product with a nonzero cost, exercising the conditional products:edit_cost permission check before the store write.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/products.rs held 581 lines constant and improved 537/581 (92.43%) to 538/581 (92.60%). Focused suites passed 45 before and 46 after.
