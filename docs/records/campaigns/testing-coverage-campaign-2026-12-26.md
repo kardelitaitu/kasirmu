@@ -21056,3 +21056,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/workspaces.rs rose
 Added tax_scoped_read_wrappers_reject_an_unknown_session to apps/mobile-tauri/src/commands/tax_tests.rs. The test drives dependency-count, category-rate, and rounding-mode scoped reads with a ghost token and verifies all three refuse before store access.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 67/118 = 56.78% to 99/118 = 83.90%, with identical denominators and 32 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/tax481-before.json and /Volumes/External/kasirmu-tmp/tax481-after.json.
+
+### Round 482 — tablet completed inventory count refusal
+
+Added updating_a_completed_count_is_refused_as_no_longer_editable to apps/mobile-tauri/src/commands/inventory_counts_tests.rs. The test completes a stock count, then verifies the status command refuses the now-immutable count with the explicit no-longer-editable error.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/inventory_counts.rs rose from 157/172 = 91.28% to 161/172 = 93.60%, with identical denominators and four newly covered lines. Reports: /Volumes/External/kasirmu-tmp/invcounts482-before.json and /Volumes/External/kasirmu-tmp/invcounts482-after.json.
