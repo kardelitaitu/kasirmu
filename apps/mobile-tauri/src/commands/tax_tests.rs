@@ -4,6 +4,27 @@ use kasirmu_test_support::tempdir;
 use platform_core::StoreDatabaseManager;
 use tauri::Manager as _;
 
+#[tokio::test]
+async fn tax_scoped_read_wrappers_reject_an_unknown_session() {
+    let app = tauri::test::mock_builder()
+        .manage(crate::state::AppState::for_test())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state: tauri::State<'_, crate::state::AppState> = app.state();
+    assert!(matches!(
+        get_tax_rate_dependency_counts_scoped("ghost".into(), "rate".into(), state.clone()).await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_category_tax_rates_scoped("ghost".into(), state.clone()).await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        list_tax_rate_rounding_modes_scoped("ghost".into(), vec!["rate".into()], state).await,
+        Err(crate::error::AppError::InvalidSession)
+    ));
+}
+
 // ── TaxRateDto ──────────────────────────────────────────────────────
 
 #[test]

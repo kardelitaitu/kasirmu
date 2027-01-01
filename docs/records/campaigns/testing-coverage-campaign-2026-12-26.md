@@ -21050,3 +21050,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose fro
 Added resolve_boot_store_with_a_valid_binding_but_no_keyring_secret_falls_back_to_primary to apps/mobile-tauri/src/commands/workspaces_tests.rs. The test exercises a valid binding whose keyring has no secret and verifies boot safely resolves to the primary store.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/workspaces.rs rose from 149/162 = 91.98% to 150/162 = 92.59%, with identical denominators and one newly covered line. Reports: /Volumes/External/kasirmu-tmp/work480-before.json and /Volumes/External/kasirmu-tmp/work480-after.json.
+
+### Round 481 — tablet tax read wrapper gates
+
+Added tax_scoped_read_wrappers_reject_an_unknown_session to apps/mobile-tauri/src/commands/tax_tests.rs. The test drives dependency-count, category-rate, and rounding-mode scoped reads with a ghost token and verifies all three refuse before store access.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 67/118 = 56.78% to 99/118 = 83.90%, with identical denominators and 32 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/tax481-before.json and /Volumes/External/kasirmu-tmp/tax481-after.json.
