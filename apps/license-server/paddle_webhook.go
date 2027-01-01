@@ -1180,7 +1180,17 @@ func subscriptionTimes(sub *paddleSubscription, tier string) (startsAt, expiresA
 			startsAt = t.UTC().Format(time.RFC3339)
 		}
 		if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.EndsAt); err == nil {
-			expiresAt = t.UTC().Format(time.RFC3339)
+			// Same ten-year house bound as the billing-cycle
+			// frequency below: a period end beyond it is a
+			// dashboard misconfiguration or provider anomaly, not
+			// a paid term, and honouring it would mint a signed
+			// licence expiring millennia out. Keep the tier
+			// default expiry and say so.
+			if t.After(now.AddDate(10, 0, 0)) {
+				log.Printf("paddle subscription %s: current_billing_period ends_at %s exceeds the 10-year term bound; using tier default expiry", sub.ID, sub.CurrentBillingPeriod.EndsAt)
+			} else {
+				expiresAt = t.UTC().Format(time.RFC3339)
+			}
 		}
 		return startsAt, expiresAt
 	}
