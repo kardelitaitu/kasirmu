@@ -1066,6 +1066,10 @@ fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
     let mut conflict = journal.clone();
     conflict.description = "Changed".into();
     assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &conflict).is_err());
+    let mut line_conflict = journal.clone();
+    line_conflict.lines[0].amount_minor = 99;
+    line_conflict.lines[1].amount_minor = 99;
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &line_conflict).is_err());
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM ledger_lines", [], |r| r
             .get::<_, i64>(0))
