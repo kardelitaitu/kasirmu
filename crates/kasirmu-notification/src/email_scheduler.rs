@@ -21,12 +21,35 @@ use tracing::{error, info, warn};
 /// determines it's time to send, generates a filtered report and
 /// delivers it via SMTP.
 pub async fn run_scheduler_loop(db: Arc<tokio::sync::Mutex<rusqlite::Connection>>) {
+    scheduler_loop(db, |db| async move { poll_once(&db).await }).await;
+}
+
+/// The scheduler loop over an injectable poll, so tests can drive a
+/// failing poll through the real loop instead of only calling
+/// `poll_once` directly. Production passes `poll_once` itself.
+async fn scheduler_loop<Poll, Fut>(
+    db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+    mut poll: Poll,
+) where
+    Poll: FnMut(Arc<tokio::sync::Mutex<rusqlite::Connection>>) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     let poll_interval = std::time::Duration::from_secs(60);
     info!("Email report scheduler started (poll interval: 60s)");
 
     loop {
         tokio::time::sleep(poll_interval).await;
-        poll_once(&db).await;
+        // Isolate each poll in its own task: `poll_once` swallows
+        // `Err`, but a panic inside a poll (a render/transport
+        // unwrap on poisoned report data) would otherwise unwind
+        // out of this loop and kill the scheduler for the rest of
+        // the process lifetime — the daemon watchdog reports a dead
+        // loop, it does not restart one. The next poll retries, and
+        // the per-recipient delivery ledger makes that retry send
+        // only to recipients still missing the report.
+        if let Err(e) = tokio::spawn(poll(db.clone())).await {
+            error!("Email report scheduler poll panicked, continuing: {e}");
+        }
     }
 }
 

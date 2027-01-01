@@ -1357,6 +1357,57 @@ async fn scheduler_loop_polls_every_sixty_seconds_and_repeats() {
     handle.abort();
 }
 
+/// Failure injection: a panic inside one poll (a render/transport
+/// unwrap on poisoned report data) must not kill the scheduler.
+/// `poll_once` swallows `Err`, but a panic unwinds straight through
+/// it and out of the loop, and the daemon watchdog only reports the
+/// dead loop — it never restarts it, so no scheduled report would
+/// send again until the app restarts. The loop must isolate each
+/// poll and keep its cadence: the poll after a panicking one still
+/// runs (the delivery ledger makes that retry safe).
+#[tokio::test(start_paused = true)]
+async fn scheduler_loop_survives_a_panicking_poll() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let poll_calls = Arc::clone(&calls);
+    let handle = tokio::spawn(scheduler_loop(test_db(), move |_db| {
+        let calls = Arc::clone(&poll_calls);
+        async move {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                panic!("injected poll panic");
+            }
+        }
+    }));
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "first poll ran (and panicked)"
+    );
+    assert!(
+        !handle.is_finished(),
+        "a panicking poll must not kill the scheduler loop"
+    );
+
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the poll after a panicking one still runs"
+    );
+    assert!(!handle.is_finished(), "loop keeps its cadence");
+    handle.abort();
+}
+
 /// Mutation pin (2026-12-29 slice): swapping the multipart parts
 /// (HTML before plain text) survived — the captured mail was only
 /// asserted to contain both bodies. In multipart/alternative the
