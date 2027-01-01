@@ -12,6 +12,14 @@ fn run_bootstrap_owner(
 
 use super::*;
 
+#[test]
+fn grants_json_encodes_permission_keys_for_role_authoring() {
+    assert_eq!(
+        grants_json(&["sales:view".into(), "staff:manage".into()]).unwrap(),
+        "[\"sales:view\",\"staff:manage\"]"
+    );
+}
+
 #[tokio::test]
 async fn staff_read_wrappers_reject_an_unknown_session_before_store_access() {
     let app = build_app(crate::state::AppState::for_test());

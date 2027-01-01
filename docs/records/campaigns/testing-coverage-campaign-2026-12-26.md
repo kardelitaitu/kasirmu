@@ -21104,3 +21104,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 9
 Added staff_read_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The test drives staff, role, permission-key, and trash read wrappers with a ghost token.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from 42/192 = 21.88% to 72/192 = 37.50%, with identical denominators and 30 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/staff494-before.json and /Volumes/External/kasirmu-tmp/staff494-after.json.
+
+### Round 495 — tablet staff grants JSON helper
+
+Added grants_json_encodes_permission_keys_for_role_authoring to apps/mobile-tauri/src/commands/staff_tests.rs. The test pins the shim’s permission-key serialization used by role create/update wrappers.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from 72/192 = 37.50% to 75/192 = 39.06%, with identical denominators and three newly covered lines. Reports: /Volumes/External/kasirmu-tmp/staff495-before.json and /Volumes/External/kasirmu-tmp/staff495-after.json.
