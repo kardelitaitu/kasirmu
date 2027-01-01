@@ -549,6 +549,67 @@ async fn a_duplicate_authorize_for_a_different_amount_stays_a_duplicate() {
     assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
 }
 
+#[tokio::test]
+async fn a_retried_authorize_resolves_the_landed_pending_charge() {
+    // Twin of the sale duplicate arm: the first charge landed but its
+    // reply was lost, and the customer has not scanned yet, so the
+    // landed transaction is still `pending` -- the normal state for a
+    // fresh authorize. authorize() resolved duplicates through
+    // capture()'s settlement poll instead: pending polled the full
+    // budget and then surfaced as a terminal Duplicate, telling the
+    // caller the authorize failed while a live QR existed at the
+    // gateway (inviting a second charge under a new key). A landed
+    // terminal state was likewise masked as Duplicate instead of the
+    // Declined/Expired the sale arm reports.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-13","order_id":"QRIS-qr-authorize-pending","transaction_status":"pending","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .authorize(&sale_request("qr-authorize-pending"))
+        .await
+        .expect("a duplicate authorize must resolve the landed charge, not fail");
+    assert!(result.success, "the landed QR is still live");
+    assert_eq!(result.phase, PaymentPhase::Issued);
+    assert_eq!(
+        result.transaction_id.as_deref(),
+        Some("QRIS-qr-authorize-pending")
+    );
+    assert_eq!(result.amount_charged.minor_units, 50_000);
+    // Same message shape a fresh authorize returns when it carries no
+    // QR payload: the bare status, never the sale arm's SCAN_QR form.
+    assert_eq!(result.message.as_deref(), Some("pending"));
+
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"denied by issuer","transaction_id":"tx-14","order_id":"QRIS-qr-authorize-denied","transaction_status":"deny","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .authorize(&sale_request("qr-authorize-denied"))
+        .await
+        .expect_err("a denied landed charge must not resolve as success");
+    assert!(
+        matches!(err, PaymentError::Declined(_)),
+        "terminal landed state must surface as Declined, not Duplicate: got {err:?}"
+    );
+
+    // Preserved capture-arm refusal: a settled landed body naming no
+    // transaction id is not a handle authorize can return, so the
+    // duplicate stands rather than booking Confirmed on order id alone.
+    let addr = spawn_gateway(
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"","order_id":"QRIS-qr-authorize-blank-tx","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let err = processor
+        .authorize(&sale_request("qr-authorize-blank-tx"))
+        .await
+        .expect_err("settled duplicate with no transaction id must not resolve");
+    assert!(matches!(err, PaymentError::Duplicate(_)), "got {err:?}");
+}
+
 fn sale_request(key: &str) -> PaymentRequest {
     PaymentRequest {
         amount: Money {
