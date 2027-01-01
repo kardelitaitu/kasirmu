@@ -206,26 +206,27 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
         store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
         PushOutcome::Rejected { .. }
     ));
-    let db = conn.lock().await;
-    assert_eq!(
-        db.query_row(
-            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = 'journal-a'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        2
-    );
-    drop(db);
+    {
+        let db = conn.lock().await;
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = 'journal-a'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            2
+        );
+    }
 
     // A different journal id cannot claim the same tenant/source identity.
     let mut source_collision = item;
@@ -2053,8 +2054,6 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    drop(client);
-    drop(pool);
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
