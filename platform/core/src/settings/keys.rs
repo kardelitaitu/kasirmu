@@ -412,12 +412,12 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] = &[
 ///
 /// Each name here is refused at the door AND is never a queue producer, so
 /// refusing it drops no working traffic. The five writers of `sync_server_url`
-/// are crates/kasirmu-bridge/src/sync.rs:230, apps/mobile-tauri/src/commands/sync.rs:106
+/// are crates/kasirmu-bridge/src/sync.rs:216, apps/mobile-tauri/src/commands/sync.rs:109
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:657 and
+/// crates/kasirmu-core/src/sync_auth.rs:697 and
 /// platform/sync/src/daemon_tick.rs:392 - none calls
 /// `Store::enqueue_settings_update_superseding`
-/// (crates/kasirmu-core/src/db/offline/enqueue.rs:326). Note that last one writes this row
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:373). Note that last one writes this row
 /// from a network RESPONSE, outside the ingest lane entirely (the ADR 11
 /// migration redirect), so this list does not reach that path either.
 ///
