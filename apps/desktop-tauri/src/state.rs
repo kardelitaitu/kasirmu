@@ -299,8 +299,8 @@ pub struct AppState {
     /// silent; the pending set is picked up on the next restart.
     pub plugin_change_refused: Arc<AtomicU64>,
 
-    /// True when the plugin watcher was attempted (a plugins
-    /// directory exists) but failed to start.
+    /// True when the plugin watcher was attempted (the plugins
+    /// root resolved) but failed to start.
     ///
     /// Without this, a dead watcher is indistinguishable from a
     /// healthy one with no refusals and from having no plugins
@@ -595,12 +595,8 @@ impl AppState {
         // Start the plugin change watcher (C2). It refuses rather than reloads:
         // a changed plugin set is never swapped into the live runtime.
         let plugin_change_refused = Arc::new(AtomicU64::new(0));
-        let (plugin_watcher, plugin_watcher_failed) = match plugins_dir.as_ref() {
-            Some(dir) if dir.exists() => {
-                start_plugin_watcher(plugin_change_refused.clone(), dir.clone())
-            }
-            _ => (None, false),
-        };
+        let (plugin_watcher, plugin_watcher_failed) =
+            start_plugin_watcher_at_boot(plugin_change_refused.clone(), plugins_dir.as_deref());
 
         // ── Kernel shutdown channel (M-2) ────────────────────────────
         // The receiver is dropped here — the infrastructure is in place for
@@ -1192,6 +1188,43 @@ fn record_plugin_watch_event(
              the running plugins are unchanged"
         ),
     }
+}
+
+/// Decide the boot-time plugin watcher for the resolved plugins dir.
+///
+/// `None` is a refused root: nothing is watched and nothing failed,
+/// because the degraded manager already carries that refusal. A
+/// resolved dir that does not exist yet is the fresh-install case.
+fn start_plugin_watcher_at_boot(
+    refused: Arc<AtomicU64>,
+    plugins_dir: Option<&Path>,
+) -> (Option<notify::RecommendedWatcher>, bool) {
+    let Some(dir) = plugins_dir else {
+        return (None, false);
+    };
+    // Create the directory before watching it. Watching only a
+    // directory that already exists left the fresh-install case
+    // unwatched for the whole session: a plugin dropped into a
+    // plugins/ created after boot was never counted as refused,
+    // so the operator got no signal that a restart is what loads
+    // it — the one install shape with no visibility at all. An
+    // empty directory on a fresh install is not a false alarm:
+    // the watcher starts healthy and the counter stays at zero
+    // until something actually changes. A creation failure (a
+    // regular file in its place, a read-only data dir) means
+    // changes there can never be observed, so it surfaces as a
+    // failed watcher rather than the healthy no-plugins state.
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        tracing::error!(
+            error = %e,
+            dir = %dir.display(),
+            "plugin watcher FAILED to start: the plugins directory could not be \
+             created, so plugin changes will go unobserved; the running plugins \
+             are unchanged"
+        );
+        return (None, true);
+    }
+    start_plugin_watcher(refused, dir.to_path_buf())
 }
 
 /// Watch `plugins_dir` for changes and REFUSE to apply them (C2).

@@ -974,6 +974,80 @@ fn plugin_watcher_on_existing_dir_starts_and_reports_not_failed() {
 }
 
 #[test]
+fn plugin_watcher_at_boot_creates_absent_dir_and_refuses_later_drop() {
+    // Fresh install: no plugins/ at boot, so the manager loads the
+    // healthy empty set. If the operator (or anything else) creates
+    // the directory and drops a plugin in mid-session, that change
+    // must be observed and refused like a change to a directory that
+    // existed at boot — otherwise the first plugin install is the
+    // one change that goes entirely uncounted, with no signal that
+    // a restart is what loads it. Nothing may load mid-session
+    // either way; this pins the visibility half of the contract.
+    let tmp = kasirmu_test_support::tempdir();
+    let plugins_dir = tmp.path().join("plugins");
+    assert!(!plugins_dir.exists());
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) =
+        start_plugin_watcher_at_boot(refused.clone(), Some(&plugins_dir));
+    assert!(
+        !watcher_failed,
+        "an absent plugins dir at boot is not a watcher failure"
+    );
+    let watcher = watcher.expect("boot must watch the plugins dir it will load from");
+    assert!(plugins_dir.is_dir(), "boot creates the plugins dir");
+
+    std::fs::write(
+        plugins_dir.join("dropped.lua"),
+        "oz.apply_discount(\"cart\", 99)\n",
+    )
+    .unwrap();
+    let mut observed = 0u64;
+    for _ in 0..100 {
+        observed = refused.load(Ordering::SeqCst);
+        if observed > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        observed > 0,
+        "a plugin dropped into a dir created after boot must be refused, not unobserved"
+    );
+    drop(watcher); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+#[test]
+fn plugin_watcher_at_boot_file_in_place_of_dir_surfaces_failure() {
+    // A regular file where plugins/ belongs can never be watched as
+    // a plugin set, and a plugin dropped "into" it later is
+    // impossible: that is a failed watcher, not the healthy
+    // no-plugins state, and it is not a refused change either.
+    let tmp = kasirmu_test_support::tempdir();
+    let plugins_dir = tmp.path().join("plugins");
+    std::fs::write(&plugins_dir, b"not a directory").unwrap();
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) =
+        start_plugin_watcher_at_boot(refused.clone(), Some(&plugins_dir));
+    assert!(watcher.is_none());
+    assert!(
+        watcher_failed,
+        "an unwatchable plugins path must surface as watcher failure"
+    );
+    assert_eq!(refused.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn plugin_watcher_at_boot_refused_root_watches_nothing_and_did_not_fail() {
+    // None is the refused-root case: the degraded manager already
+    // carries the refusal, so no watcher was attempted and none
+    // failed — the same distinction the field doc records.
+    let refused = Arc::new(AtomicU64::new(0));
+    let (watcher, watcher_failed) = start_plugin_watcher_at_boot(refused, None);
+    assert!(watcher.is_none());
+    assert!(!watcher_failed);
+}
+
+#[test]
 fn plugin_watch_errors_and_reads_are_not_refused_changes() {
     use notify::event::{
         AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind, RemoveKind,
