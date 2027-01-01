@@ -133,6 +133,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop claimed pairing answers the tenant trimmed as recorded**: a padded wire tenant id no longer reaches the wizard/provisioning verbatim.
 
+- **Tablet KDS announces only tickets that landed**: a plausible placed ticket refused for a board-resident line or lost at ingest, and a discovered snapshot in which no ticket landed, announce no board change.
+
+- **Tablet fresher cached terminal identity wins the device-id resolve race**: a MultiTerminal-stamped cache is returned, not overwritten, by a concurrent `get_device_id` resolve.
+
 - **Tablet KDS uplink frames normalise carried identities**: ready/recall and line-bump frames publish padded ticket, sale, and line ids trimmed, and publish nothing when any carried identity is blank or control-carrying, instead of emitting a frame no peer could match.
 
 - **Tablet table-status uplink normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
