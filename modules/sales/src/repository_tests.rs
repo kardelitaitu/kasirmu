@@ -1979,3 +1979,70 @@ fn create_sale_tx_refuses_sku_the_cart_producer_cannot_carry() {
         assert_eq!(fetched.lines[0].sku, sku);
     }
 }
+
+/// Serial-identity invariant: a serial number names ONE physical
+/// unit, so two lines carrying the same serial record that unit
+/// sold twice -- the second line's goods leave with no tracked
+/// identity of their own, and a later return/warranty claim on
+/// that serial matches a sale that never held a second unit.
+/// The checkout UI sends the serial exactly as typed (it filters
+/// blank entries but never trims), and the bridge stamps it
+/// verbatim, so a padded spelling is the same unit evading an
+/// exact-match duplicate check and every later exact-match
+/// lookup. A present serial must therefore be the canonical
+/// trimmed, non-empty, control-free spelling and unique across
+/// the sale's lines; `None` stays the no-capture shape.
+#[test]
+fn create_sale_tx_refuses_duplicate_or_noncanonical_serial_number() {
+    for (label, first, second) in [
+        ("duplicate serial", Some("SN-1"), Some("SN-1")),
+        ("padded duplicate serial", Some("SN-1"), Some(" SN-1 ")),
+        ("padded serial", Some(" SN-1 "), None),
+        ("blank serial", Some("   "), None),
+        ("empty serial", Some(""), None),
+        ("control-bearing serial", Some("SN\t1"), None),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].serial_number = first.map(str::to_string);
+        sale.lines[1].serial_number = second.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a duplicate or non-canonical serial must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "serial_number",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `serial_number`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: distinct serials (including an interior-space
+    // spelling) and a single captured serial beside an uncaptured
+    // line both persist verbatim.
+    for (first, second) in [(Some("SN-1"), Some("SN 2")), (Some("SN-1"), None)] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].serial_number = first.map(str::to_string);
+        sale.lines[1].serial_number = second.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("serials {first:?}/{second:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.lines[0].serial_number.as_deref(), first);
+        assert_eq!(fetched.lines[1].serial_number.as_deref(), second);
+    }
+}
