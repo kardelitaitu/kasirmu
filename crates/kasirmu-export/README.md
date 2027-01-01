@@ -44,8 +44,14 @@ custom-report SQL builder, and the `Store` inherent methods.
   as the completeness marker: a failed write leaves the previous bundle
   untouched, a re-export removes stale CSVs for now-empty sections,
   unrelated files in the destination survive, and a destination that is a
-  file — or holds a directory on a bundle file name — is refused before
-  anything is touched. A symlinked or `.` destination (or a writable
+  file — holds a directory on a bundle file name, or holds a case
+  variant of one (`Metadata.json`, including trailing-dot/space
+  spellings Windows conflates) — is refused before anything is
+  touched, on every filesystem, so a bundle directory stays safe to
+  copy onto a case-insensitive one; a destination that cannot be
+  listed refuses too. Pinned by
+  `bundle_csv_refuses_case_variant_of_bundle_file_name` and
+  `bundle_csv_symlinked_destination_refuses_case_variant`. A symlinked or `.` destination (or a writable
   destination under an unwritable parent) installs file by file instead,
   marker last. A blank or whitespace-only destination refuses `Validation` on `dir` before anything is touched — blank never means the working directory; an explicit `.` still installs in place, and a padded real path is not trimmed. No fsync is performed.
 
