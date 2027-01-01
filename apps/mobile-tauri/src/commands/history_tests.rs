@@ -354,7 +354,7 @@ fn history_state() -> (AppState, tempfile::TempDir) {
     conn.execute_batch(
         r#"INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
          VALUES ('role-nope', 'Nope', 'Nothing granted', '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
-            ('role-full', 'Full', 'Both doors granted', '["sales:view","reports:export"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+            ('role-full', 'Full', 'Both doors granted', '["sales:view","sales:process","reports:export"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
          INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
             ('user-nope', 'nope', 'hash-not-a-real-pin', 'Nope', 'role-nope', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
             ('user-full', 'full', 'hash-not-a-real-pin', 'Full', 'role-full', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#
@@ -926,6 +926,46 @@ fn unscoped_history_doors_are_not_registered() {
 // ledger (`effective_tier_for_connection`, MSL-36), so a clock
 // rollback could re-open a lapsed paid history window on the tablet
 // alone. Delegating the body closes both drifts at once.
+#[tokio::test]
+async fn faktur_wrappers_enforce_sales_process_and_reach_the_bridge() {
+    let (mut state, _dir) = history_state();
+    mint(&mut state, DENIED_TOKEN, "user-nope", "role-nope");
+    mint(&mut state, GRANTED_TOKEN, "user-full", "role-full");
+    let app = mock_app(state);
+    let args = StampFakturPajakArgs {
+        sale_id: HIST_SALE.into(),
+        nsfp: "2600000000123".into(),
+        kode_transaksi: None,
+    };
+
+    let denied_stamp = stamp_faktur_pajak_scoped(DENIED_TOKEN.into(), args, app.state()).await;
+    assert!(matches!(denied_stamp, Err(AppError::PermissionDenied(_))));
+    let denied_replacement =
+        create_faktur_pengganti_scoped(DENIED_TOKEN.into(), HIST_SALE.into(), app.state()).await;
+    assert!(matches!(
+        denied_replacement,
+        Err(AppError::PermissionDenied(_))
+    ));
+
+    let stamped = stamp_faktur_pajak_scoped(
+        GRANTED_TOKEN.into(),
+        StampFakturPajakArgs {
+            sale_id: HIST_SALE.into(),
+            nsfp: "2600000000123".into(),
+            kode_transaksi: None,
+        },
+        app.state(),
+    )
+    .await
+    .expect("authorized stamp reaches the bridge");
+    assert_eq!(stamped.nsfp, "2600000000123");
+    let replacement =
+        create_faktur_pengganti_scoped(GRANTED_TOKEN.into(), HIST_SALE.into(), app.state())
+            .await
+            .expect("authorized replacement reaches the bridge");
+    assert_eq!(replacement.nsfp, "2600000000123");
+}
+
 #[tokio::test]
 async fn list_sales_scoped_rows_carry_display_code_and_faktur_pajak() {
     let (mut state, _dir) = history_state();
