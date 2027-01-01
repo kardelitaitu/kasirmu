@@ -1123,7 +1123,7 @@ Answer 2xx within 10 s.
 15 m, 1 h, then every 6 h with per-delivery jitter, until the
 event is **7 days old** — the clock runs while the app is closed,
 because nothing sends while the desktop app is closed; the queue
-is durable and drains on boot. `429`/`503` honour `Retry-After`
+is durable and drains on boot. A stored window start that cannot prove age — unparseable, or in the future — is restamped to the sweep instant instead of exempting the delivery from the age cap forever: it keeps a full 7-day window from detection and dead-letters after it if still failing. `429`/`503` honour `Retry-After`
 capped at 1 h. `410 Gone` disables the endpoint immediately
 (audited) — only answer it when the subscription is truly over.
 Dead letters keep a stable-code error and can be manually
