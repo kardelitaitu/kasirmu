@@ -2201,3 +2201,39 @@ fn extract_to_creates_nothing_beneath_an_escaping_symlink() {
         b"-- inside"
     );
 }
+
+/// A pre-existing hard link at an entry's target is the symlink
+/// escape without a symlink: the target is a regular file inside
+/// dest by every lexical and canonical check, but truncating it in
+/// place rewrites the same inode under its outside name. Extraction
+/// must refuse a multi-link target and leave the outside file
+/// byte-identical, exactly as it refuses a file symlink.
+#[cfg(unix)]
+#[test]
+fn extract_to_refuses_preexisting_hardlink_at_entry_target() {
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+    // One root so outside/ and dest/ share a filesystem (hard links
+    // cannot cross devices); the victim lives outside dest.
+    let root = kasirmu_test_support::tempdir();
+    let outside = root.path().join("outside");
+    let dest = root.path().join("dest");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    let victim = outside.join("victim.lua");
+    std::fs::write(&victim, "-- original").unwrap();
+    std::fs::hard_link(&victim, dest.join("evil.lua")).unwrap();
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("evil.lua", b"-- overwritten")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let err = archive
+        .extract_to(&dest)
+        .expect_err("extract onto a hard link escaping dest must refuse");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "expected Archive refusal, got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"-- original",
+        "the outside file sharing the inode must be untouched"
+    );
+}

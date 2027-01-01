@@ -1026,10 +1026,30 @@ fn write_contained(
     })?;
     // Re-check on the opened handle before truncating: whatever
     // the path named by open time, only a regular file is written.
-    if !file.metadata()?.is_file() {
+    let opened = file.metadata()?;
+    if !opened.is_file() {
         return Err(PluginError::Archive(format!(
             "entry '{name}' would overwrite a non-regular file in the destination — rejected"
         )));
+    }
+    // A multi-link regular file is the symlink escape without a
+    // symlink: every lexical/canonical check sees a file inside
+    // the destination, but truncating it in place rewrites the
+    // same inode under any outside name it is hard-linked to.
+    // Judged on the opened handle, so a target swapped for a hard
+    // link after the pre-check above is refused before truncation
+    // too. Extraction creates single-link files, so a legitimate
+    // prior extraction never trips this. (Unix-only: std exposes
+    // no stable link count on Windows, where the pre-check plus
+    // `O_NOFOLLOW`-equivalent behaviour is the residual.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if opened.nlink() > 1 {
+            return Err(PluginError::Archive(format!(
+                "entry '{name}' would overwrite a hard-linked file in the destination — rejected"
+            )));
+        }
     }
     file.set_len(0)?;
     use std::io::Write as _;
