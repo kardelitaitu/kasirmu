@@ -887,6 +887,24 @@ pub(crate) fn parse_ledger_journal_item(
     Some(serde_json::from_str(payload).map_err(|e| format!("ledger journal payload rejected: {e}")))
 }
 
+fn validate_ledger_period(p: &LedgerPeriodPayload) -> Result<String, String> {
+    use chrono::NaiveDate;
+    let currency = p.currency.trim().to_ascii_uppercase();
+    let start = NaiveDate::parse_from_str(p.starts_on.trim(), "%Y-%m-%d")
+        .map_err(|_| "invalid ledger period start date")?;
+    let end = NaiveDate::parse_from_str(p.ends_on.trim(), "%Y-%m-%d")
+        .map_err(|_| "invalid ledger period end date")?;
+    if p.id.trim().is_empty() || currency.is_empty() || start > end {
+        return Err("invalid ledger period".into());
+    }
+    if p.closed_at.is_some() != p.closed_by.is_some()
+        || p.closed_by.as_ref().is_some_and(|v| v.trim().is_empty())
+    {
+        return Err("invalid ledger period close metadata".into());
+    }
+    Ok(currency)
+}
+
 fn validate_ledger_journal(journal: &LedgerJournalPayload) -> Result<String, String> {
     if journal.id.trim().is_empty()
         || journal.source_type.trim().is_empty()
@@ -1125,12 +1143,8 @@ pub(crate) fn materialize_ledger_period_sqlite(
     tenant_id: &str,
     p: &LedgerPeriodPayload,
 ) -> Result<(), rusqlite::Error> {
-    if p.id.trim().is_empty() || p.currency.trim().is_empty() || p.starts_on > p.ends_on {
-        return Err(rusqlite::Error::InvalidParameterName(
-            "invalid ledger period".into(),
-        ));
-    }
-    conn.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ends_on=excluded.ends_on,closed_at=excluded.closed_at,closed_by=excluded.closed_by WHERE ledger_periods.tenant_id=excluded.tenant_id", params![p.id, tenant_id, p.currency.trim().to_ascii_uppercase(), p.starts_on, p.ends_on, p.closed_at, p.closed_by])?;
+    let currency = validate_ledger_period(p).map_err(rusqlite::Error::InvalidParameterName)?;
+    conn.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ends_on=excluded.ends_on,closed_at=excluded.closed_at,closed_by=excluded.closed_by WHERE ledger_periods.tenant_id=excluded.tenant_id", params![p.id, tenant_id, currency, p.starts_on, p.ends_on, p.closed_at, p.closed_by])?;
     Ok(())
 }
 
@@ -1164,7 +1178,16 @@ pub(crate) async fn materialize_ledger_period_pg(
     tenant_id: &str,
     p: &LedgerPeriodPayload,
 ) -> Result<(), tokio_postgres::Error> {
-    tx.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET ends_on=EXCLUDED.ends_on,closed_at=EXCLUDED.closed_at,closed_by=EXCLUDED.closed_by WHERE ledger_periods.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.currency,&p.starts_on,&p.ends_on,&p.closed_at,&p.closed_by]).await.map(|_| ())
+    let currency = match validate_ledger_period(p) {
+        Ok(currency) => currency,
+        Err(_) => {
+            return tx
+                .execute("SELECT CAST($1 AS integer)", &[&"invalid ledger period"])
+                .await
+                .map(|_| ());
+        }
+    };
+    tx.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET ends_on=EXCLUDED.ends_on,closed_at=EXCLUDED.closed_at,closed_by=EXCLUDED.closed_by WHERE ledger_periods.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&currency,&p.starts_on,&p.ends_on,&p.closed_at,&p.closed_by]).await.map(|_| ())
 }
 
 /// Materialize a ledger journal inside a PostgreSQL push transaction.
