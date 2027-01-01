@@ -75,8 +75,12 @@ async fn print_kds_chit_with_printer(
 /// Print a kitchen chit for a single KDS order.
 ///
 /// Tries the "kitchen" printer first; falls back to the "default"
-/// receipt printer. Silently skips when no printer is registered
-/// (the kitchen may not have a dedicated printer).
+/// receipt printer when the kitchen printer is missing OR its print
+/// fails (registered but disconnected must not swallow the chit —
+/// auto-print is best-effort, so nobody would see the failure). The
+/// same device registered under both ids is attempted once, never
+/// retried as its own fallback. Silently skips when no printer is
+/// registered (the kitchen may not have a dedicated printer).
 ///
 /// Returns `true` when the chit was printed, `false` when skipped.
 pub async fn print_kds_chit_for_order(
@@ -84,12 +88,21 @@ pub async fn print_kds_chit_for_order(
     registry: &kasirmu_hal::DriverRegistry,
     on_printed: Option<&ChitPrintedCallback<'_>>,
 ) -> bool {
-    // Find the best available printer - try "kitchen" first, then "default".
-    let printer = match registry.printer("kitchen").await {
-        Some(p) => Some(p),
-        None => registry.printer("default").await,
-    };
-    let Some(printer) = printer else {
+    // Find the best available printer - try "kitchen" first, then
+    // "default" as the safety net for a missing or failing kitchen
+    // printer.
+    if let Some(kitchen) = registry.printer("kitchen").await {
+        if print_kds_chit_with_printer(order, kitchen.clone(), on_printed, None).await {
+            return true;
+        }
+        if let Some(fallback) = registry.printer("default").await
+            && !Arc::ptr_eq(&kitchen, &fallback)
+        {
+            return print_kds_chit_with_printer(order, fallback, on_printed, None).await;
+        }
+        return false;
+    }
+    let Some(printer) = registry.printer("default").await else {
         tracing::trace!(
             order_id = %order.id,
             "kitchen chit: no printer available, skipping"

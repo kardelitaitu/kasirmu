@@ -298,3 +298,67 @@ async fn auto_print_skips_terminal_tickets_but_manual_reprint_still_works() {
     );
     assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn failing_kitchen_printer_falls_back_to_default() {
+    // A kitchen printer that is registered but disconnected (off,
+    // unplugged) must not swallow the chit when the default receipt
+    // printer is healthy: auto-print is best-effort and nobody sees
+    // the false, so without the fallback the paid ticket never
+    // reaches paper. The fallback is the documented safety net for
+    // exactly this legacy path; routed jobs stay pinned to their
+    // topology-selected endpoint.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    kitchen.set_next_error(kasirmu_hal::HalError::Disconnected);
+    let fallback = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    registry.register_printer("kitchen", kitchen.clone()).await;
+    registry.register_printer("default", fallback.clone()).await;
+    let printed: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, target: Option<&str>| {
+        printed
+            .lock()
+            .unwrap()
+            .push((order.id.clone(), target.map(str::to_owned)));
+    };
+    assert!(
+        print_kds_chit_for_order(&order("order-1"), &registry, Some(&callback)).await,
+        "healthy default printer rescues the chit"
+    );
+    assert_eq!(kitchen.printed_raw.lock().unwrap().len(), 0);
+    assert_eq!(fallback.printed_raw.lock().unwrap().len(), 1);
+    assert_eq!(
+        printed.into_inner().unwrap(),
+        vec![("order-1".into(), None)],
+        "callback fires once, for the chit that reached paper"
+    );
+
+    // Both printers failing is still a clean false with no callback.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    kitchen.set_next_error(kasirmu_hal::HalError::Disconnected);
+    let fallback = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    fallback.set_next_error(kasirmu_hal::HalError::Disconnected);
+    registry.register_printer("kitchen", kitchen).await;
+    registry.register_printer("default", fallback).await;
+    let printed: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let callback = |order: &KdsOrder, _target: Option<&str>| {
+        printed.lock().unwrap().push(order.id.clone());
+    };
+    assert!(!print_kds_chit_for_order(&order("order-2"), &registry, Some(&callback)).await);
+    assert!(printed.into_inner().unwrap().is_empty());
+
+    // The same printer registered under both ids is not a fallback:
+    // retrying it could reprint a partially printed chit.
+    let registry = kasirmu_hal::DriverRegistry::default();
+    let shared = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
+    shared.set_next_error(kasirmu_hal::HalError::Disconnected);
+    registry.register_printer("kitchen", shared.clone()).await;
+    registry.register_printer("default", shared.clone()).await;
+    assert!(!print_kds_chit_for_order(&order("order-3"), &registry, None).await);
+    assert_eq!(
+        shared.printed_raw.lock().unwrap().len(),
+        0,
+        "same device under both ids is attempted once, not retried as its own fallback"
+    );
+}
