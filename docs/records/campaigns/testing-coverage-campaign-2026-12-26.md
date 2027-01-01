@@ -21145,3 +21145,9 @@ Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/comm
 Added get_default_currency_scoped_reads_the_store_default to apps/mobile-tauri/src/commands/currencies_shim_tests.rs. The settings-read session reaches the store-scoped getter and pins the fresh provisioned store default as absent.
 
 Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/currencies.rs rose from 16/53 (30.19%) to 26/53 (49.06%), identical denominator, +10 lines. Reports: /Volumes/External/kasirmu-tmp/currency503-before.json and currency503-after.json.
+
+## Round 504 — scoped currency setter writes the store default
+
+Added set_default_currency_scoped_writes_the_store_default to apps/mobile-tauri/src/commands/currencies_shim_tests.rs. The fixture now grants the settings session both settings:read and settings:edit; the test writes EUR through the registered setter and reads it back through the scoped getter.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/currencies.rs was identical in denominator: 26/53 (49.06%) before and 37/53 (69.81%) after, closing 11 counted lines. Both focused suites passed (2 before, 3 after).

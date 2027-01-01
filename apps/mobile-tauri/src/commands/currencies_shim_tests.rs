@@ -31,7 +31,7 @@ fn currency_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir)
         conn.execute_batch(
             "INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
                 ('role-currency-sales', 'Currency Sales', '[\"sales:process\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
-                ('role-currency-settings', 'Currency Settings', '[\"settings:read\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                ('role-currency-settings', 'Currency Settings', '[\"settings:read\",\"settings:edit\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
                 ('role-currency-neither', 'Currency Neither', '[\"products:read\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
              INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
                 ('user-currency-sales', 'currency-sales', 'hash', 'Sales', 'role-currency-sales', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
@@ -74,6 +74,24 @@ fn currency_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir)
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     (app, dir)
+}
+
+#[tokio::test]
+async fn set_default_currency_scoped_writes_the_store_default() {
+    let (app, _dir) = currency_state();
+    set_default_currency_scoped(
+        SETTINGS.to_string(),
+        SetDefaultCurrencyArgs { code: "EUR".into() },
+        app.state(),
+    )
+    .await
+    .expect("store default currency write");
+    assert_eq!(
+        get_default_currency_scoped(SETTINGS.to_string(), app.state())
+            .await
+            .unwrap(),
+        Some("EUR".into())
+    );
 }
 
 #[tokio::test]
