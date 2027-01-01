@@ -1781,7 +1781,7 @@ caller logs, and the app starts on the existing database either way.
 | `NothingPending` | No request file — the ordinary boot. | (nothing logged) |
 | `AlreadyClaimed` | A request is pending but another boot holds the lock; this boot leaves it alone. | `warn`: "a restore request is pending but another boot holds the lock; leaving it alone" |
 | `Restored` | The candidate was promoted before the database was opened. | `info`: "pending restore request consumed — the database was replaced before it was opened" |
-| `Refused` | The request exists but was not consumed; the app boots on the existing database and the request stays. | `error`: "a pending restore request was refused; booting on the existing database and leaving the request in place" |
+| `Refused` | The request exists but was not consumed; the app boots on the existing database. The request normally stays pending; the one exception is a desktop swap failure whose request could not be moved back, where the refusal reason names the archived `.done…` path it remains at. | `error`: "a pending restore request was refused; booting on the existing database and leaving the request in place" |
 
 > **Where these lines live:** in a log file on the device. Both shells
 > initialise logging in their `setup` closure via
@@ -1839,8 +1839,7 @@ boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
 `a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:276-290`).
 The request file is re-checked *under* the claim (`request_path.is_file()`), so a request
 consumed between the existence check and the lock is not consumed twice
-(`apps/desktop-tauri/src/recovery.rs:128-132`) <!-- dead-ref: ok: verified 2026-12-27; :128-132 IS the re-check-under-claim comment and is_file guard; the checker anchors on archive_request from the next sentence, whose call sits at :165 -->. After a successful swap the request is
-archived as **`<db>.restore-request.json.done`** by `archive_request` (`apps/desktop-tauri/src/recovery.rs:282-284`).
+(`apps/desktop-tauri/src/recovery.rs:128-132`) <!-- dead-ref: ok: verified 2026-12-27; :128-132 IS the re-check-under-claim comment and is_file guard; the checker anchors on archive_request from the next sentence, whose call sits at :172 -->. On desktop the request is archived **before** the swap (`archive_request`, `apps/desktop-tauri/src/recovery.rs:353`, called at `:172`): to `<db>.restore-request.json.done` while that name is free, otherwise to a unique `<db>.restore-request.json.done-<pid>-<nanos>` sibling — an earlier archived request is never overwritten or deleted. If it cannot be archived, the restore refuses before anything is swapped and the request stays pending; if the swap then fails, the request is moved back unless a fresh request occupies the path, in which case the refusal names the archived path. A non-regular candidate (FIFO/device/directory, or a symlink to one) refuses before hashing with `candidate … is not a regular file; refusing to open it`. The tablet still archives after the swap and has no non-regular pre-check.
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
 
@@ -1861,7 +1860,7 @@ cases, and they are not the same:
   `<db>.pre-restore.db` and returns an error (`:914-948`, rollback helper `:960-993`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
-  the request stays on disk for the next boot.
+  the request stays on disk for the next boot on the tablet; on desktop it is moved back to the pending path, or, if that path is occupied or the move fails, remains archived at the path the refusal names.
 
 ### 11.7 When a restore is refused
 
@@ -1925,8 +1924,7 @@ the swap directly, which is why the app must be closed.
   until the restored database has been verified in use: it is the only copy of the data the
   restore discarded. To undo a restore, restore `<db>.pre-restore.db` itself; the snapshot
   then holds the database the undo replaced.
-- `<db>.restore-request.json.done` is the consumed request. Safe to delete once you have read
-  it.
+- `<db>.restore-request.json.done` (or a `.done-<pid>-<nanos>` sibling when an earlier archive held the plain name) is the consumed request. Safe to delete once you have read it; later restores never overwrite it.
 - The tablet's copies sit beside its own `kasir.db` in app-private storage
   (`apps/mobile-tauri/src/state.rs:643`, `app_data_dir()`), which is not operator-browsable. **On that shell
   the in-app request path is not merely unavailable in the UI — none of the three IPC commands
