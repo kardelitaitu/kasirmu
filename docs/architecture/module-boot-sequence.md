@@ -45,16 +45,16 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │    Kernel::declare_capabilities          platform/kernel/src/kernel/lifecycle.rs:161
   │
   ├─ load_all                               platform/startup/src/lib.rs:185
-  │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:326
+  │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:338
   │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:617
-  │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:337
+  │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:349
   │    ├─ per module, in order:
   │    │    on_load                          platform/kernel/src/kernel/lifecycle.rs:366
-  │    │    on_context(KernelContext)        platform/kernel/src/kernel/lifecycle.rs:377
+  │    │    on_context(KernelContext)        platform/kernel/src/kernel/lifecycle.rs:389
   │    └─ finish
   │
   ├─ start_all                              platform/startup/src/lib.rs:186
-  │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:395
+  │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:407
   │    per module, in order: on_start
   │
   ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:911
@@ -88,7 +88,7 @@ must make the same declaration in its manifest `capabilities` list. Declaration 
 
 ## 4. Dependency sort and the capability check
 
-`Kernel::load_all` (`platform/kernel/src/kernel/lifecycle.rs:326`) first resolves
+`Kernel::load_all` (`platform/kernel/src/kernel/lifecycle.rs:338`) first resolves
 the dependency graph with `resolve_dependencies`
 (`platform/kernel/src/kernel/lifecycle.rs:617`) — a Kahn topological sort over the
 `dependencies` each module returns (`foundation/src/contracts.rs:64`). A missing
@@ -97,11 +97,11 @@ dependency is `KernelError::MissingDependency`; a cycle is
 before its dependents'. The order is deterministic: among modules whose dependencies are all satisfied, the smallest id resolves first, so load/start order never varies with hash-map iteration; errors are deterministic too — a missing dependency names the first module in id order and a cycle error lists the unresolved ids sorted.
 
 Immediately after the sort, and **before any `on_load` runs**, `load_all` calls
-`verify_capabilities` (`platform/kernel/src/kernel/lifecycle.rs:337`). This is the
+`verify_capabilities` (`platform/kernel/src/kernel/lifecycle.rs:349`). This is the
 fail-fast point: a module that declared a required capability it was not granted
 stops the boot with `KernelError::MissingCapability { module, missing }` naming
 both. Because the check runs before the loop
-(`KernelContext::new` at `platform/kernel/src/kernel/lifecycle.rs:376`), a half-loaded system never exists.
+(`KernelContext::new` at `platform/kernel/src/kernel/lifecycle.rs:388`), a half-loaded system never exists.
 An empty registry is not an error; a module that declares nothing is simply
 unconstrained (the legacy path, §7).
 
@@ -109,15 +109,15 @@ unconstrained (the legacy path, §7).
 
 For each module in dependency order, `load_all` calls `on_load`
 (`platform/kernel/src/kernel/lifecycle.rs:366`), then builds a `KernelContext` <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
-scoped to that module (`platform/kernel/src/kernel/lifecycle.rs:376`) and hands it
-over through `Module::on_context` (`platform/kernel/src/kernel/lifecycle.rs:377`).
+scoped to that module (`platform/kernel/src/kernel/lifecycle.rs:388`) and hands it
+over through `Module::on_context` (`platform/kernel/src/kernel/lifecycle.rs:389`).
 `on_context` is a default no-op on the `Module` trait
 (`foundation/src/contracts.rs:102`), so existing modules compile unchanged; a module
 that needs a platform service overrides it. The context is the `dyn`-compatible
 `ModuleContext` trait (`foundation/src/contracts.rs:35`); `load_all` skips a module
 already in `Loaded` or `Started` status, which keeps a retry idempotent and ensures a stray `load_all` after `start_all` neither re-runs `on_load` nor demotes a started module back to `Loaded`.
 
-`Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:395`) then calls
+`Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:407`) then calls
 `on_start` in the same order, auto-loading first if needed. `stop_all`
 (`platform/kernel/src/kernel/lifecycle.rs:475`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:738`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:769`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
 
