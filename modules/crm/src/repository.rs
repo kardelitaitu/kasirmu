@@ -205,10 +205,19 @@ impl<'a> CrmRepository<'a> {
     /// spelling (`COLLATE NOCASE`) or a padded spelling (`COLLATE
     /// RTRIM`) would resolve the row — loyalty points and lifetime
     /// spend included — that the exact spelling alone may name.
+    ///
+    /// More than one live row carrying the id refuses as an ambiguous
+    /// identity, the twin of the terminal lookup: the id column is
+    /// the primary key, so duplicates mean the table was
+    /// rebuilt/restored outside the writers, and the rows can
+    /// disagree on the loyalty points and lifetime spend — answering
+    /// with whichever row scans first would present one customer's
+    /// balance as the other's. The query reads at most two rows,
+    /// which is all the ambiguity verdict needs.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
         let rows = self.ns.own().query_try(
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
-             FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL",
+             FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 2",
             rusqlite::params![id],
             |row| -> Result<Customer, CrmError> {
                 // A non-text stored contact (a BLOB in a TEXT column)
@@ -369,6 +378,12 @@ impl<'a> CrmRepository<'a> {
                 })
             },
         )?;
+        if rows.len() > 1 {
+            return Err(CrmError::validation(
+                "id",
+                format!("customer id {id} matches more than one row; identity is ambiguous"),
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 
