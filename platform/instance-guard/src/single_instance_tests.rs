@@ -93,3 +93,16 @@ fn primary_instance_mutex_name_is_pinned() {
         "renaming the mutex breaks exclusion against already-shipped builds"
     );
 }
+
+#[test]
+fn handoff_timeout_millis_is_bounded_and_nonzero() {
+    assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 1);
+    assert_eq!(
+        handoff_timeout_millis(std::time::Duration::from_millis(37)),
+        37
+    );
+    assert_eq!(
+        handoff_timeout_millis(std::time::Duration::from_secs(u32::MAX as u64 + 1)),
+        u32::MAX
+    );
+}
