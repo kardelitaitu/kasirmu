@@ -595,6 +595,21 @@ mod doors {
                 "HTTP/1.1 200 OK",
                 r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu"}"#.to_string(),
             ),
+            // Attached is not issued: finishClaim attaches
+            // {issued:false, reason} when terminal registration failed
+            // server-side, and an issued payload missing a half stores
+            // nothing either. The wizard acts on exact "claimed" alone,
+            // so both must refuse here rather than toast a pairing
+            // whose credential was never stored (the tablet twin
+            // already refuses both).
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{"issued":false,"reason":"register exploded"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-desktop-1"}}"#.to_string(),
+            ),
         ]);
         // SAFETY: the process-wide env_lock guard above is held for the
         // whole case, and every case in this module that reads or mutates
@@ -606,7 +621,7 @@ mod doors {
         let state = app.state::<AppState>();
 
         let mut replies = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..5 {
             replies.push(poll_device_pairing("token-xyz".into(), state.clone()).await);
         }
         let _ = server.join().expect("server thread");
@@ -619,6 +634,8 @@ mod doors {
             ("tenantless", &replies[0]),
             ("blank-tenant", &replies[1]),
             ("terminalless", &replies[2]),
+            ("unissued-terminal", &replies[3]),
+            ("half-terminal", &replies[4]),
         ] {
             let err = reply.as_ref().expect_err(label);
             assert!(
