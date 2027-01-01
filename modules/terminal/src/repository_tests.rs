@@ -730,3 +730,49 @@ fn get_terminal_refuses_null_required_columns() {
     assert_eq!(optional.metadata, None);
     assert!(optional.is_active);
 }
+
+/// Two rows carrying one id is an ambiguous identity, never a
+/// first-row-wins lookup: the schema declares `id` the primary key,
+/// so duplicates mean the table was rebuilt/restored outside the
+/// writers, and the rows can disagree on exactly the fields a caller
+/// trusts — one active with one secret, its twin deactivated with
+/// another. Picking whichever row the scan returns first would
+/// present a deactivated register as active (secret included) or
+/// withhold a live one, nondeterministically. Identical duplicates
+/// refuse too: the identity is ambiguous even when today's rows
+/// happen to agree. A single row on the same rebuilt schema still
+/// resolves, so the refusal is the multiplicity, not the schema.
+#[test]
+fn get_terminal_refuses_duplicate_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-dup', 'POS', 'dev-a', 'live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-dup', 'POS', 'dev-b', 'dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-same', 'POS', 'dev-c', 'same-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-same', 'POS', 'dev-c', 'same-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-single', 'POS', 'dev-d', 'only-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["t-dup", "t-same"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "{id}: duplicate id rows must refuse as ambiguous identity, got {err:?}"
+        );
+    }
+
+    let single = repo.get_terminal("t-single").unwrap().unwrap();
+    assert!(single.is_active);
+    assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
+}

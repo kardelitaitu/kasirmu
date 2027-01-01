@@ -86,11 +86,19 @@ impl<'a> TerminalRepository<'a> {
     /// apart — answering it would present the secret for a terminal
     /// no report can attribute to a named register. Interior plain
     /// space stays allowed so a display name carrying one resolves.
+    ///
+    /// More than one row carrying the id refuses as an ambiguous
+    /// identity: the id column is the primary key, so duplicates mean the
+    /// table was rebuilt/restored outside the writers, and the rows
+    /// can disagree on the secret and active flag — answering with
+    /// whichever row scans first could present a deactivated
+    /// register as active, secret included. The query reads at most
+    /// two rows, which is all the ambiguity verdict needs.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
         validate_identity_exact("id", id).map_err(terminal_identity_error)?;
         let rows: Vec<(Terminal, i64)> = self.ns.own().query(
             "SELECT id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at
-             FROM terminals WHERE id = ?1",
+             FROM terminals WHERE id = ?1 LIMIT 2",
             rusqlite::params![id],
             |row| {
                 let is_active = row.get::<_, i64>(4)?;
@@ -112,6 +120,12 @@ impl<'a> TerminalRepository<'a> {
                 Ok((terminal, is_active))
             },
         )?;
+        if rows.len() > 1 {
+            return Err(TerminalError::validation(
+                "id",
+                format!("terminal id {id} matches more than one row; identity is ambiguous"),
+            ));
+        }
         let Some((terminal, is_active)) = rows.into_iter().next() else {
             return Ok(None);
         };
