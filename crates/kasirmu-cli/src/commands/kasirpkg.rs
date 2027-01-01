@@ -182,6 +182,41 @@ fn refuse_non_regular_output(output: &str) -> Result<()> {
     Ok(())
 }
 
+/// Write every byte, tolerating a non-blocking handle.
+///
+/// The package doors open with `O_NONBLOCK` so a FIFO swapped in
+/// after the stat refuses instead of hanging (see
+/// [`write_package_output`]), and that flag stays set for the I/O
+/// that follows — nothing clears it once the handle is proven
+/// regular. `write_all` retries `Interrupted` but not `WouldBlock`,
+/// so a non-blocking write that is not ready yet would abort the
+/// export, and a short write accepted as complete would leave a
+/// truncated package that later reads as "wrong password or
+/// corrupt data". Loop until every byte is out, pausing briefly on
+/// `WouldBlock` instead of spinning.
+fn write_all_tolerating_would_block<W: std::io::Write>(
+    writer: &mut W,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        match writer.write(bytes) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "failed to write the whole package",
+                ));
+            }
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 /// Write the encrypted package without ever blocking on a FIFO.
 ///
 /// [`refuse_non_regular_output`] runs before any data is collected,
@@ -190,11 +225,12 @@ fn refuse_non_regular_output(output: &str) -> Result<()> {
 /// for a reader. Opening with `O_NONBLOCK` (unix) makes that open
 /// fail immediately instead, and the opened handle is re-statted so
 /// a device swapped in is refused by name rather than written to.
-/// Regular files ignore `O_NONBLOCK`, so the normal
-/// create-or-truncate behaviour is unchanged.
+/// The flag stays set for the write itself, so the bytes go out
+/// through [`write_all_tolerating_would_block`], are synced, and
+/// the on-disk length is verified: an export must never report
+/// success over a short package that the next import can only
+/// describe as a wrong password.
 fn write_package_output(output: &str, bytes: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -235,8 +271,49 @@ fn write_package_output(output: &str, bytes: &[u8]) -> Result<()> {
             "export output '{output}' is not a regular file; choose a different --output path"
         );
     }
-    file.write_all(bytes)
-        .with_context(|| format!("writing {output}"))
+    write_all_tolerating_would_block(&mut file, bytes)
+        .with_context(|| format!("writing {output}"))?;
+    file.sync_all()
+        .with_context(|| format!("writing {output}"))?;
+    let written = file
+        .metadata()
+        .with_context(|| format!("writing {output}"))?
+        .len();
+    if written != bytes.len() as u64 {
+        anyhow::bail!(
+            "export output '{output}' holds {written} byte(s) after writing {} byte(s); refusing to report success over a truncated package",
+            bytes.len()
+        );
+    }
+    Ok(())
+}
+
+/// Encrypt a package and prove it reopens under the same password
+/// before anything is written to disk.
+///
+/// A package that cannot be decrypted with the password it was just
+/// encrypted under is a failed backup, however it got that way —
+/// and reporting `exported to ...` over it defers the discovery to
+/// restore time, where it reads as a wrong password. Verify the
+/// ciphertext in memory, re-encrypt once with a fresh salt/nonce
+/// if the first attempt does not reopen (a transient corruption
+/// must not become a silently unopenable backup), and refuse
+/// loudly — writing nothing — if the second attempt fails too.
+fn encrypt_package_verified<F>(password: &str, mut encrypt: F) -> Result<Vec<u8>>
+where
+    F: FnMut() -> Result<Vec<u8>>,
+{
+    let bytes = encrypt()?;
+    if kasirmu_core::kasirpkg::import_kasirpkg(&bytes, password).is_ok() {
+        return Ok(bytes);
+    }
+    let bytes = encrypt()?;
+    kasirmu_core::kasirpkg::import_kasirpkg(&bytes, password)
+        .map(|_verified| bytes)
+        .context(
+            "verifying the encrypted export reopens under its password; \
+             refusing to write a package that cannot be imported",
+        )
 }
 
 /// Export store data to an encrypted .kasirpkg file.
@@ -516,21 +593,23 @@ pub(crate) fn run_export_kasirpkg(
     // `data_types` moves into the header inside `export_kasirpkg`; the JSON
     // result below still needs the same list.
     let exported_types = data_types.clone();
-    let kasirpkg_bytes = export_kasirpkg(
-        password,
-        &store_name,
-        // CLI-KASIRPKG-APP-VERSION-01: this literal was frozen at `0.0.1`
-        // long after the workspace moved past it, so every `kasir export`
-        // package told whoever opened it that a `0.0.1` build produced it.
-        // The header's `app_version` is documented as "kasir.mu version
-        // that created this export"; the crate's own compile-time version is
-        // the only truthful source.
-        env!("CARGO_PKG_VERSION"),
-        data_types,
-        features,
-        &payload,
-    )
-    .context("encrypting export")?;
+    // CLI-KASIRPKG-APP-VERSION-01: the version literal was frozen at
+    // `0.0.1` long after the workspace moved past it, so every
+    // `kasir export` package told whoever opened it that a `0.0.1`
+    // build produced it. The header's `app_version` is documented
+    // as "kasir.mu version that created this export"; the crate's
+    // own compile-time version is the only truthful source.
+    let kasirpkg_bytes = encrypt_package_verified(password, || {
+        export_kasirpkg(
+            password,
+            &store_name,
+            env!("CARGO_PKG_VERSION"),
+            data_types.clone(),
+            features.clone(),
+            &payload,
+        )
+        .context("encrypting export")
+    })?;
 
     // CLI-BACKUP-EXPORT-OUTPUT-PARENT-01: the parent directory of the output
     // path may not exist yet; `std::fs::write` used to fail with a raw
