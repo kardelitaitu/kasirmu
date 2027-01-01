@@ -98,7 +98,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Sales mirror refuses KDS-unreadable `modifiers_json`**: a present non-empty line modifiers blob that does not decode as the KDS fanout's type refuses before any row is written, so a paid sale cannot persist a blob whose kitchen ticket cannot be created.
 
-- **Settings mirror write refuses manager-owned keys**: `local_api.*`, `lan_server.*` and the audit-sweep marker refuse on the mirror write door, as on the generic doors; reads are unchanged.
+- **Settings mirror write refuses manager-owned keys**: `local_api.*`, `lan_server.*`, `lan_client.*` and the audit-sweep marker refuse on the mirror write door, as on the generic doors; reads are unchanged except the deny-listed `lan_client.noise_static`, while `lan_client.server_addr` stays readable.
 
 - **CRM mirror canonicalises or refuses stored currency**: a lowercase/padded stored code reads back canonical, and a blank or garbage stored code refuses `Validation` instead of projecting beside the balance.
 

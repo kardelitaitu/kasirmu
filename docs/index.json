@@ -4198,7 +4198,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted apply apps back closed corrupt desktop device empty enrolment ephemeral error handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
+   "keywords": "accepted addr apply apps back cannot client closed corrupt desktop device handshake identity list logs loopback open pairing pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
    "audited": "2026-12-26"
   },
   {
