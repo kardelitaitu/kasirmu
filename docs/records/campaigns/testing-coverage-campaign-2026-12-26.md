@@ -21331,3 +21331,9 @@ Added require_bound_instance_surfaces_a_store_database_failure to apps/mobile-ta
 Focused terminal doors: 8/8 before and 9/9 after passed. Clean same-filter pair (commands::terminals::tests::doors) closed terminals.rs from 341/477 (71.49%) to 342/477 (71.70%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair118-term/{before,after}.json.
 
 Open objectives: continue improving test coverage.
+
+## Round 119 — cached image symlink-loop refusal (2027-01-02, mobile)
+
+Added `cached_image_verifies_propagates_a_symlink_loop_error` to `apps/mobile-tauri/src/image_download_tests.rs`. A self-referential symlink makes metadata return an I/O error other than NotFound; the cache verifier propagates that error.
+
+Clean pair `/Volumes/External/kasirmu-tmp/pair119-img`: 54 tests before, 55 after; `image_download.rs` 465/516 -> 466/516, identical denominator. Reports: `before.json`, `after.json`.
