@@ -65,12 +65,33 @@ pub fn parse_currency_or_usd(code: &str) -> Currency {
     code.parse::<Currency>().unwrap_or(Currency(*b"USD"))
 }
 
-/// Refuse when `currency` is supplied and differs from `card_currency`.
+/// Refuse a denomination that is not a canonical 3-letter code.
+///
+/// The issue door canonicalises before storing, so a non-canonical
+/// stored code (`""`, `"ID"`, `"garbage!"`, lower-case, padded) is a
+/// corrupt/synced row. Agreement on such a code is not validity:
+/// minor units in it have no defined exponent, so no money door may
+/// admit it merely because both sides carry the same string.
+fn refuse_noncanonical_denomination(code: &str) -> Result<(), GiftCardRefusal> {
+    match code.parse::<Currency>() {
+        Ok(parsed) if parsed.to_string() == code => Ok(()),
+        _ => Err(GiftCardRefusal::validation(
+            "currency",
+            format!("currency must be a 3-letter ISO-4217 code, got {code:?}"),
+        )),
+    }
+}
+
+/// Refuse when `currency` is supplied and differs from `card_currency`,
+/// or when the agreed (or unchallenged) denomination is non-canonical.
 ///
 /// `amount_minor` is a DENOMINATION, not a value: 5000 is Rp 5.000 on an
 /// IDR card and 5.000 KWD on a KWD one, so an amount quoted in one
 /// currency must never be applied to a balance stored in another. `None`
-/// means the caller could not know its currency (tests), and is allowed.
+/// means the caller could not know its currency (tests); the stored
+/// denomination must still be a real currency for value to move in it.
+/// Differing codes keep the exact-comparison mismatch refusal, even
+/// when one side is garbage: only agreement reaches the validity check.
 pub fn refuse_currency_mismatch(
     currency: Option<&str>,
     card_currency: &str,
@@ -79,7 +100,7 @@ pub fn refuse_currency_mismatch(
         Some(caller_currency) if caller_currency != card_currency => Err(
             GiftCardRefusal::CurrencyMismatch(card_currency.to_owned(), caller_currency.to_owned()),
         ),
-        _ => Ok(()),
+        _ => refuse_noncanonical_denomination(card_currency),
     }
 }
 
@@ -127,7 +148,8 @@ pub fn refuse_expired_card(expiry_date: Option<&str>) -> Result<(), GiftCardRefu
 /// Check order is the historical door order: positive amount, money
 /// ceiling, card number present, then the currency code — the
 /// denomination is fixed at issue and every later money door
-/// string-compares against the stored code, so a garbled code is
+/// string-compares against the stored code (and refuses a
+/// non-canonical one), so a garbled code is
 /// refused rather than minted, and a lower-case code is canonicalised
 /// before it is stored. Creator present and a redeemable expiry
 /// follow: a blank `created_by` mints stored value with no accountable
@@ -289,6 +311,7 @@ pub fn validate_replay_amount(
     card_currency: &str,
 ) -> Result<(), GiftCardRefusal> {
     validate_redeem_amount(amount_minor)?;
+    refuse_noncanonical_denomination(card_currency)?;
     // `checked_neg`, never `-existing_amount_minor`: a corrupt
     // `i64::MIN` ledger delta has no negation, and the plain form
     // panics under the release profile's overflow checks (and wraps
@@ -396,7 +419,9 @@ pub fn validate_sale_for_redemption(
             sale.currency.clone(),
         ));
     }
-    Ok(())
+    // Agreement is not validity: a sale and card agreeing on a
+    // non-canonical denomination still may not settle in it.
+    refuse_noncanonical_denomination(card_currency)
 }
 
 /// Re-derive the amount due on a sale and validate a redemption against
@@ -418,6 +443,7 @@ pub fn validate_redemption_due(
     already_tendered: i64,
 ) -> Result<i64, GiftCardRefusal> {
     validate_redeem_amount(amount_minor)?;
+    refuse_noncanonical_denomination(&sale.currency)?;
     let mut ceiling = sale.total_minor;
     if line_rows > 0 {
         let parts = line_sum

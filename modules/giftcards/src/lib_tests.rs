@@ -2249,56 +2249,60 @@ fn top_up_doors_never_bound_the_cumulative_balance_against_the_money_ceiling() {
 }
 
 #[test]
-fn money_doors_admit_garbage_denomination_when_both_sides_agree() {
-    // Hazard pin, denomination-validity twin of the exact-comparison
-    // pins: every money door checks denomination by string equality
-    // alone and never validates that the agreed code is a currency
-    // at all. The issue door refuses a garbage code, so a stored
-    // garbage denomination is a corrupt/synced row -- but once it
-    // exists, a caller (or sale) carrying the same garbage string
-    // passes the redemption door, the top-up door, and the sale
-    // door, and stored value moves in a denomination with no
-    // defined minor-unit exponent: 5_000 could be 5_000 units or
-    // 50.00 depending on the exponent nobody checked. The ledger
-    // note then invents one, rendering the debit as USD. The
-    // durable fix validates the stored code at the money doors
-    // (refuse when either side fails to parse as a currency, the
-    // same parse the issue door runs) rather than only comparing
-    // strings; when it lands, the Ok assertions below must flip
-    // deliberately.
+fn money_doors_refuse_garbage_denomination_when_both_sides_agree() {
+    // Flipped hazard pin: every money door used to check denomination
+    // by string equality alone, so a corrupt/synced stored row whose
+    // garbage denomination the caller (or sale) agreed with passed
+    // the redemption, top-up, and sale doors, and stored value moved
+    // in a denomination with no defined minor-unit exponent: 5_000
+    // could be 5_000 units or 50.00 depending on the exponent nobody
+    // checked. The doors now validate the agreed code itself, the
+    // same canonical-code rule the issue door mints under, and
+    // refuse on the currency field.
     for garbage in ["", "ID", "garbage!"] {
         let mut card = gift_card(5_000, "active", None);
         card.currency = garbage.into();
-        assert!(
-            models::validate_card_for_redemption(&card, 5_000, Some(garbage)).is_ok(),
-            "redemption door admits agreed garbage denomination {garbage:?}"
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(
+                &card,
+                5_000,
+                Some(garbage)
+            )),
+            "currency",
+            "redemption door refuses agreed garbage denomination {garbage:?}"
         );
-        assert!(
-            models::validate_card_for_top_up(&card, Some(garbage)).is_ok(),
-            "top-up door admits agreed garbage denomination {garbage:?}"
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&card, Some(garbage))),
+            "currency",
+            "top-up door refuses agreed garbage denomination {garbage:?}"
         );
         let mut sale = settlement_row(5_000);
         sale.currency = garbage.into();
-        assert!(
-            models::validate_sale_for_redemption(&sale, "sale-1", garbage, None).is_ok(),
-            "sale door admits agreed garbage denomination {garbage:?}"
+        assert_eq!(
+            refusal_field(models::validate_sale_for_redemption(
+                &sale, "sale-1", garbage, None
+            )),
+            "currency",
+            "sale door refuses agreed garbage denomination {garbage:?}"
         );
     }
 
-    // The audit record invents the missing exponent: the same
-    // 5_000 debit on a garbage-denominated card is written as USD
-    // 50.00, a denomination the card never held.
+    // The ledger-note helper still falls back to the USD exponent for
+    // a malformed code (a note must never fail to render), but the
+    // doors above now refuse before any debit can be recorded with
+    // such a note, so the invented denomination is unreachable on
+    // the money path.
     assert_eq!(
         models::redeem_ledger_note(5_000, "garbage!", "s1"),
         "Redeemed 50.00 on sale s1"
     );
 
     // Controls: the issue door refuses to mint this denomination,
-    // so the admission above needs a corrupt/synced stored row,
-    // not an operator typo at issuance; a garbage stored code
-    // against a real caller currency still refuses as a mismatch;
-    // and a valid agreed denomination passes, so the hazard is
-    // specifically the unvalidated agreement.
+    // so the refusal above needs a corrupt/synced stored row, not an
+    // operator typo at issuance; a garbage stored code against a
+    // real caller currency still refuses as a mismatch; and a valid
+    // agreed denomination passes, so the refusal is specifically
+    // the unvalidated agreement.
     let issue = IssueGiftCardInput {
         card_number: "GC-1".into(),
         initial_amount_minor: 5_000,
@@ -2310,7 +2314,7 @@ fn money_doors_admit_garbage_denomination_when_both_sides_agree() {
     assert_eq!(
         refusal_field(models::validate_issue_input(&issue)),
         "currency",
-        "issue door refuses the garbage denomination the money doors admit"
+        "issue door refuses the garbage denomination the money doors now refuse too"
     );
     assert_eq!(
         models::refuse_currency_mismatch(Some("IDR"), "garbage!").unwrap_err(),
