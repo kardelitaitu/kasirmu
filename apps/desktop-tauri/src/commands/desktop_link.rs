@@ -293,6 +293,13 @@ pub async fn poll_device_pairing(
         return Err(AppError::Internal(message.into()));
     }
     if resp.status == "claimed" {
+        // Spell the tenant as the store leg records it: the tenant
+        // judgement is foundation's tolerant discipline (padding is
+        // trimmed, tenant_binding_to_record), so a padded wire
+        // spelling must not reach the wizard verbatim -- it hands
+        // tenant_id to provisioning, where the padded spelling
+        // would never match the trimmed recorded binding.
+        resp.tenant_id = foundation::identity::trimmed_identity(resp.tenant_id.take());
         kasirmu_bridge::desktop_link_guard::store_earned_credential(
             &state.bridge_ctx(),
             resp.tenant_id.as_deref(),

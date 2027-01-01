@@ -308,6 +308,38 @@ mod doors {
         assert!(!printed.contains("sec-123"), "{printed}");
     }
 
+    #[tokio::test]
+    async fn a_claimed_poll_answers_the_tenant_trimmed_as_recorded() {
+        let _guard = env_lock().await;
+        let (origin, server) = multi_shot_server(vec![(
+            "HTTP/1.1 200 OK",
+            r#"{"status":"claimed","tenant_id":" tenant-99 ","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-desktop-1","deviceSecret":"sec-123"}}"#.to_string(),
+        )]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let claimed = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a claimed poll answers");
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        // The store leg records the binding trimmed (foundation's
+        // tolerant tenant discipline), so the reply the wizard acts
+        // on -- and hands to provisioning as tenant_id -- must spell
+        // the same tenant, not the padded wire spelling.
+        assert_eq!(claimed.tenant_id.as_deref(), Some("tenant-99"));
+    }
+
     fn seeded_app() -> tauri::App<tauri::test::MockRuntime> {
         let conn = migrations::fresh_db();
         // A pre-M3c plaintext row is still accepted by sealed_api_key (see
