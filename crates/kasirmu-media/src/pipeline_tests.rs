@@ -937,3 +937,81 @@ fn truncated_jpeg_is_refused_at_the_decode_door() {
         );
     }
 }
+
+#[test]
+fn trailing_payload_is_refused_for_every_format_at_the_decode_door() {
+    // The decode door refuses trailing payload after a JPEG EOI (a
+    // polyglot the re-encode would silently strip), but the check
+    // only looked at the last two bytes: PNG and WebP payloads were
+    // accepted outright, and a JPEG payload ending in a forged EOI
+    // marker passed too. The refusal must hold for every format the
+    // door decodes, wherever the real image ends.
+    let img = RgbImage::from_pixel(20, 10, image::Rgb([9, 9, 9]));
+    let encode = |format: image::ImageFormat| {
+        let mut buf = Vec::new();
+        img.write_to(&mut Cursor::new(&mut buf), format).unwrap();
+        buf
+    };
+    let limits = MediaLimits::default();
+    for (label, clean) in [
+        ("png", encode(image::ImageFormat::Png)),
+        ("webp", encode(image::ImageFormat::WebP)),
+        ("jpeg", encode(image::ImageFormat::Jpeg)),
+    ] {
+        assert!(
+            super::decode_within_limits(&clean, &limits).is_ok(),
+            "clean {label} must be accepted"
+        );
+        let mut padded = clean.clone();
+        padded.extend_from_slice(b"\r\n");
+        assert!(
+            super::decode_within_limits(&padded, &limits).is_ok(),
+            "whitespace-padded {label} must be accepted"
+        );
+        let mut payload = clean.clone();
+        payload.extend_from_slice(b"PK\x03\x04appended-payload");
+        assert!(
+            matches!(
+                super::decode_within_limits(&payload, &limits),
+                Err(MediaError::InvalidImage(_))
+            ),
+            "{label} with trailing payload must be refused"
+        );
+    }
+
+    // A forged terminator at the end of the payload does not make
+    // the payload part of the image.
+    let jpeg = encode(image::ImageFormat::Jpeg);
+    let mut forged = jpeg.clone();
+    forged.extend_from_slice(b"PK\x03\x04appended-payload\xff\xd9");
+    assert!(
+        matches!(
+            super::decode_within_limits(&forged, &limits),
+            Err(MediaError::InvalidImage(_))
+        ),
+        "jpeg payload ending in a forged EOI must be refused"
+    );
+    let png = encode(image::ImageFormat::Png);
+    let mut forged = png.clone();
+    forged.extend_from_slice(b"PK\x03\x04appended-payload");
+    forged.extend_from_slice(&png[png.len() - 12..]);
+    assert!(
+        matches!(
+            super::decode_within_limits(&forged, &limits),
+            Err(MediaError::InvalidImage(_))
+        ),
+        "png payload ending in a forged IEND must be refused"
+    );
+
+    // An EOI byte pair inside a length-delimited APP1 segment (the
+    // shape of an EXIF thumbnail) is segment data, not the end of
+    // the image: the walk must skip the segment, not stop at it.
+    let mut with_app1 = Vec::new();
+    with_app1.extend_from_slice(&jpeg[..2]);
+    with_app1.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x08, 0x45, 0x78, 0xFF, 0xD9, 0x69, 0x66]);
+    with_app1.extend_from_slice(&jpeg[2..]);
+    assert!(
+        super::decode_within_limits(&with_app1, &limits).is_ok(),
+        "jpeg with EOI bytes inside APP1 must be accepted"
+    );
+}

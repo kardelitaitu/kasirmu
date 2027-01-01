@@ -231,8 +231,10 @@ impl<S: MediaStorage> MediaPipeline<S> {
 ///
 /// [`MediaError::InvalidDimensions`] if the input exceeds any limit,
 /// or [`MediaError::InvalidImage`] if the format/dimensions cannot be
-/// read, a JPEG is truncated (no EOI marker — the decoder would fill
-/// the missing scan grey instead of erroring), or the decode fails.
+/// read, the image is truncated (a JPEG with no EOI marker — the
+/// decoder would fill the missing scan grey instead of erroring),
+/// non-whitespace payload trails the end of the image, or the decode
+/// fails.
 pub(crate) fn decode_within_limits(
     bytes: &[u8],
     limits: &MediaLimits,
@@ -242,27 +244,6 @@ pub(crate) fn decode_within_limits(
             "input exceeds {} bytes",
             limits.max_input_bytes
         )));
-    }
-    // JPEG completeness: the decoder fills missing scan data with grey
-    // instead of erroring, so a truncated upload (interrupted write or
-    // transfer) would otherwise be accepted and re-encoded as a valid
-    // image with a grey tail — silent corruption, where truncated
-    // PNG/WebP refuse in their decoders. A complete JPEG ends with the
-    // EOI marker (FF D9), allowing trailing ASCII whitespace padding
-    // some writers append; anything else after the marker is trailing
-    // payload the re-encode would silently strip, and a missing marker
-    // is truncation. This catches real truncation, not a forged EOI
-    // appended to a cut scan — the decoder still fills that grey.
-    if matches!(image::guess_format(bytes), Ok(image::ImageFormat::Jpeg)) {
-        let trimmed = match bytes.iter().rposition(|b| !b.is_ascii_whitespace()) {
-            Some(last) => &bytes[..=last],
-            None => bytes,
-        };
-        if !trimmed.ends_with(&[0xFF, 0xD9]) {
-            return Err(MediaError::InvalidImage(
-                "truncated JPEG: missing EOI marker".into(),
-            ));
-        }
     }
     let cursor = std::io::Cursor::new(bytes);
     let (width, height) = image::ImageReader::new(cursor)
@@ -283,6 +264,11 @@ pub(crate) fn decode_within_limits(
             limits.max_pixels
         )));
     }
+    // After the limits (a header over the caps refuses as
+    // InvalidDimensions even when the body is also truncated) and
+    // before the decode allocates: no trailing payload, no grey
+    // fill for a truncated scan.
+    refuse_trailing_payload(bytes)?;
     // Decode through the decoder directly, not `load_from_memory`:
     // neither that nor `ImageReader::decode` applies the EXIF
     // orientation tag, and every stage re-encodes (stripping EXIF),
@@ -308,6 +294,142 @@ pub(crate) fn decode_within_limits(
         .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
     img.apply_orientation(orientation);
     Ok(img)
+}
+
+/// Refuse bytes that do not end where the image ends.
+///
+/// Two silent-corruption shapes meet at this door. A truncated JPEG
+/// is filled with grey by the decoder instead of erroring, so a
+/// half-uploaded photo would be accepted and re-encoded with a grey
+/// tail. And payload appended after a complete image (a polyglot —
+/// PNG/ZIP, JPEG/ZIP) is silently stripped by the re-encode, so the
+/// stored variant would not be the file that was ingested. Both are
+/// refused by walking each format's own structure to the real end
+/// of the image — JPEG marker segments (an EOI pair inside an APP1
+/// EXIF thumbnail is segment data, not the end), PNG chunks to
+/// IEND, the WebP RIFF size — rather than trusting the last bytes,
+/// which a forged terminator at the end of the payload defeats.
+/// Trailing ASCII whitespace padding some writers append is allowed.
+/// A structure that never reaches its terminator is truncated or
+/// malformed and refuses here with the same variant the decoder
+/// would have produced. This catches real truncation, not a forged
+/// terminator spliced into a cut scan — the decoder still fills
+/// that grey.
+///
+/// Formats other than JPEG/PNG/WebP are not compiled into this
+/// crate; the probe below refuses them, so they need no walk.
+fn refuse_trailing_payload(bytes: &[u8]) -> Result<(), MediaError> {
+    let (label, end) = match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Jpeg) => ("JPEG", jpeg_image_end(bytes)),
+        Ok(image::ImageFormat::Png) => ("PNG", png_image_end(bytes)),
+        Ok(image::ImageFormat::WebP) => ("WebP", webp_image_end(bytes)),
+        _ => return Ok(()),
+    };
+    match end {
+        Some(end) if bytes[end..].iter().all(u8::is_ascii_whitespace) => Ok(()),
+        Some(_) => Err(MediaError::InvalidImage(format!(
+            "trailing payload after end of {label} image"
+        ))),
+        None => Err(MediaError::InvalidImage(format!(
+            "truncated {label}: missing end-of-image marker"
+        ))),
+    }
+}
+
+/// Offset just past a JPEG's EOI marker, walking marker segments
+/// and entropy-coded scans. `None` if the structure ends first.
+fn jpeg_image_end(bytes: &[u8]) -> Option<usize> {
+    // SOI is guaranteed by the format guess; start after it.
+    let mut pos = 2usize;
+    loop {
+        // A marker is FF, optional FF padding, then a non-zero byte.
+        if bytes.get(pos) != Some(&0xFF) {
+            return None;
+        }
+        while bytes.get(pos) == Some(&0xFF) {
+            pos += 1;
+        }
+        let marker = *bytes.get(pos)?;
+        pos += 1;
+        match marker {
+            // EOI: the image ends here.
+            0xD9 => return Some(pos),
+            // TEM and RSTn are standalone; RSTn belongs inside a
+            // scan, but tolerating it here costs nothing.
+            0x01 | 0xD0..=0xD7 => {}
+            // Every other marker carries a length that includes its
+            // own two bytes.
+            _ => {
+                let len = u16::from_be_bytes([*bytes.get(pos)?, *bytes.get(pos + 1)?]) as usize;
+                if len < 2 {
+                    return None;
+                }
+                let segment_end = pos.checked_add(len)?;
+                if segment_end > bytes.len() {
+                    return None;
+                }
+                pos = segment_end;
+                if marker == 0xDA {
+                    // SOS: entropy data follows until the next real
+                    // marker. FF00 is a stuffed data FF and FFD0-D7
+                    // are restart markers; anything else starts the
+                    // next marker (progressive scans interleave
+                    // table segments between SOS markers).
+                    loop {
+                        let ff = bytes[pos..].iter().position(|b| *b == 0xFF)? + pos;
+                        match bytes.get(ff + 1) {
+                            Some(0x00 | 0xD0..=0xD7) => pos = ff + 2,
+                            Some(0xFF) => pos = ff + 1,
+                            Some(_) => {
+                                pos = ff;
+                                break;
+                            }
+                            None => return None,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Offset just past a PNG's IEND chunk, walking chunk headers.
+/// `None` if the chunks end before IEND.
+fn png_image_end(bytes: &[u8]) -> Option<usize> {
+    // Skip the 8-byte signature the format guess verified.
+    let mut pos = 8usize;
+    loop {
+        let len = u32::from_be_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
+        let kind = bytes.get(pos + 4..pos + 8)?;
+        // Header (8) + data (len) + CRC (4), bounds-checked so a
+        // header claiming more than the file holds is truncation,
+        // not an overflow.
+        let chunk_end = pos.checked_add(12)?.checked_add(len)?;
+        if chunk_end > bytes.len() {
+            return None;
+        }
+        pos = chunk_end;
+        if kind == b"IEND" {
+            return Some(pos);
+        }
+    }
+}
+
+/// Offset just past a WebP's RIFF chunk (plus its pad byte when
+/// the declared size is odd). `None` if the file is shorter than
+/// the RIFF header declares.
+fn webp_image_end(bytes: &[u8]) -> Option<usize> {
+    let riff_size = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    let end = 8usize.checked_add(riff_size)?;
+    if end > bytes.len() {
+        return None;
+    }
+    // RIFF chunks are word-aligned: an odd declared size carries
+    // one pad byte the size does not count.
+    if riff_size % 2 == 1 && bytes.get(end) == Some(&0) {
+        return Some(end + 1);
+    }
+    Some(end)
 }
 
 /// Map a preset to its file-name suffix.
