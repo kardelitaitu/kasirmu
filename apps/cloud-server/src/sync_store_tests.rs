@@ -1250,6 +1250,89 @@ async fn sqlite_push_batch_commits_atomically_and_rejects_dups() {
     assert_eq!(ids, vec!["cs3-a", "cs3-b", "cs3-c", "cs3-d", "cs3-e"]);
 }
 
+/// PostgreSQL must apply the same balanced, idempotent ledger materializer contract
+/// as SQLite. The existing throwaway fixture makes this an opt-in integration test.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG ledger materializer test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let tenant = format!("ledger-tenant-{}", uuid::Uuid::now_v7());
+    let other = format!("ledger-other-{}", uuid::Uuid::now_v7());
+    let journal = crate::sync_store::materialize::LedgerJournalPayload {
+        id: format!("journal-{}", uuid::Uuid::now_v7()),
+        source_type: "sale".into(),
+        source_id: "sale-pg".into(),
+        description: "Sale".into(),
+        currency: "IDR".into(),
+        lines: vec![
+            crate::sync_store::materialize::LedgerJournalLinePayload {
+                id: "debit".into(),
+                account_id: "cash-pg".into(),
+                direction: "debit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+            crate::sync_store::materialize::LedgerJournalLinePayload {
+                id: "credit".into(),
+                account_id: "revenue-pg".into(),
+                direction: "credit".into(),
+                amount_minor: 100,
+                currency: "IDR".into(),
+            },
+        ],
+    };
+    let mut client = pool.get().await.unwrap();
+    client.batch_execute(&format!("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency) VALUES ('cash-pg','{tenant}','1000','Cash','asset','IDR'),('revenue-pg','{tenant}','4000','Revenue','revenue','IDR')")).await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_journal_pg(&tx, &tenant, &journal)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_journal_pg(&tx, &tenant, &journal)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 1);
+    let other_count: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = $1",
+            &[&other],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(other_count, 0);
+    drop(client);
+    drop(pool);
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let conn = admin.get().await.unwrap();
+    conn.batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await
+        .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // End-to-end conflict detection (sync-conflict work order)
 //
