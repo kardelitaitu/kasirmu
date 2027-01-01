@@ -36,9 +36,11 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
-/// any of them onto the wire (see [`product_dto`]), and a list
+/// any of them onto the wire (see [`product_dto`]), a list
 /// carrying two products under one id, one SKU, or one barcode
-/// rather than forwarding an ambiguous catalog identity.
+/// rather than forwarding an ambiguous catalog identity, and a
+/// product carrying one tax rate assigned twice rather than
+/// forwarding a catalog that would charge that tax twice.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -117,8 +119,9 @@ pub fn map_products_to_dtos(
 /// price currency, a blank or overlong name, a negative or
 /// over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
-/// popularity score, or an out-of-range /
-/// duplicate image slot the same way.
+/// popularity score, an out-of-range /
+/// duplicate image slot, or one tax rate assigned twice the
+/// same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -141,7 +144,9 @@ pub fn map_pwd_to_dto(
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
 /// `images` when an image slot is outside 1..=5 or claimed
-/// twice, and naming `currency` when the price currency bytes
+/// twice, naming `tax_rate_ids` when one tax rate is assigned
+/// more than once, and naming `currency` when the price
+/// currency bytes
 /// are not a valid currency code. The
 /// store read path parses currency fail-closed, so this shape
 /// arrives only through a caller-constructed
@@ -281,6 +286,26 @@ fn product_dto(
             });
         }
         seen_slots[image.slot as usize] = true;
+    }
+    // Duplicate tax-assignment guard, same fail-closed shape as
+    // the image-slot guard above: `product_taxes` carries
+    // `PRIMARY KEY (product_sku, tax_rate_id)`, so an intact table
+    // cannot assign one rate twice, but a restored/imported table
+    // rebuilt without the PK can. The sale-tax resolver pushes one
+    // resolved rate per junction row and the sale tax sums every
+    // rate, so a duplicated assignment charges that tax twice;
+    // forwarding it lets the double-taxed catalog reach the till
+    // unremarked. Distinct assigned rates stay legitimate.
+    let mut seen_tax_rate_ids = std::collections::HashSet::with_capacity(tax_rate_ids.len());
+    for tax_rate_id in &tax_rate_ids {
+        if !seen_tax_rate_ids.insert(tax_rate_id.as_str()) {
+            return Err(CoreError::Validation {
+                field: "tax_rate_ids",
+                message: format!(
+                    "tax rate {tax_rate_id} is assigned to this product more than once; refusing to forward a catalog that would charge it twice"
+                ),
+            });
+        }
     }
     let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
         .ok()
