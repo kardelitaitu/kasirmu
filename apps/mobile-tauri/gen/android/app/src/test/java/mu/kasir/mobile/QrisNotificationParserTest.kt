@@ -1227,6 +1227,51 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun colonAndDashGroupedAmountNeverTruncatesToFirstGroup() {
+        // The separator-grouped guard above spelled only -/_' : a
+        // colon, semicolon, en/em dash, unicode minus, middle dot
+        // or bullet grouping the thousands ("Rp 50:000" is 50.000)
+        // captured only the first group and read as a 50-rupiah
+        // payment, and the suffix form ("50:500 Rp") read as 500 --
+        // either could auto-confirm a small pending sale against a
+        // payment that was never for that amount. Like the other
+        // separator-grouped figures these refuse rather than
+        // guessing which group is the amount; a settled payment in
+        // that format falls back to manual confirmation.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50:000 berhasil diterima",
+            "Pembayaran QRIS Rp 50;000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2013000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2014000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2212000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u00B7000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2022000 berhasil diterima",
+            "Pembayaran QRIS 50:500 Rp berhasil diterima",
+            "Pembayaran QRIS 50;500 Rp berhasil diterima",
+            "Pembayaran QRIS 50\u2013500 Rp berhasil diterima",
+            "Pembayaran QRIS 50\u00B7500 Rp berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A colon-grouped labelled balance beside a real payment
+        // stays set aside, like a dash-grouped balance figure.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1:000:000. QRIS masuk Rp 50.000"))
+        // A time or a clause separator after a plain figure is not
+        // grouping and still parses.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 dari BUDI pukul 13:00"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 dari BUDI; ref 123456"))
+    }
+
+    @Test
     fun unicodeWhitespaceDoesNotHideRejectPhrases() {
         // Bank notifications carry NBSP and friends as word
         // separators (the amount guards and the bus normalize
