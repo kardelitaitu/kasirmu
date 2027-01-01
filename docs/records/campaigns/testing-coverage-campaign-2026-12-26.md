@@ -21151,3 +21151,9 @@ Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/comm
 Added set_default_currency_scoped_writes_the_store_default to apps/mobile-tauri/src/commands/currencies_shim_tests.rs. The fixture now grants the settings session both settings:read and settings:edit; the test writes EUR through the registered setter and reads it back through the scoped getter.
 
 A clean same-filter pair for apps/mobile-tauri/src/commands/currencies.rs was identical in denominator: 26/53 (49.06%) before and 37/53 (69.81%) after, closing 11 counted lines. Both focused suites passed (2 before, 3 after).
+
+## Round 506 — QRIS listener settings success gate
+
+Added listener_settings_door_accepts_a_sales_process_session to apps/mobile-tauri/src/commands/qris_listener_tests.rs. The existing suite covered refusal and simulation paths; this proves the registered open-settings door accepts the valid sales:process grant.
+
+A clean same-filter pair for apps/mobile-tauri/src/commands/qris_listener.rs held 44 lines constant and improved 36/44 (81.82%) to 37/44 (84.09%). Focused suites passed 3 before and 4 after.
