@@ -8,7 +8,9 @@
 
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_crdt::{CrdtDeltaOutcome, crdt_batch_belongs_or_refuse, run_crdt_delta};
-use crate::lan_discovery::{DiscoveredQueueOutcome, DiscoveredTablesOutcome};
+use crate::lan_discovery::{
+    DiscoveredQueueOutcome, DiscoveredTablesOutcome, applyable_discovered_tables,
+};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::lan_kds::KdsEventOutcome;
 use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
@@ -504,7 +506,15 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                     // LAN-01 follow-up (1): apply the snapshot
                                     // monotonically (unknown rows created, known
                                     // rows only when newer) instead of
-                                    // overwriting unconditionally.
+                                    // overwriting unconditionally. Rows
+                                    // carrying a garbled table id or sale
+                                    // link are refused per row first, in
+                                    // `lan_discovery`: core stores the link
+                                    // verbatim and mints a fresh UUID for a
+                                    // blank id, so such a row wedged the
+                                    // floor plan or spawned a phantom
+                                    // table on every reconnect.
+                                    let tables = applyable_discovered_tables(&tables);
                                     DiscoveredTablesOutcome::from_apply_result(
                                         store.apply_discovered_tables(&tables),
                                     )

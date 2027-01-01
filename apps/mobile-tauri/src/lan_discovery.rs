@@ -180,6 +180,39 @@ impl<E> DiscoveredTablesOutcome<E> {
     }
 }
 
+/// Whether one discovery-snapshot table row may reach the store.
+///
+/// Core's snapshot apply judges only name, capacity, geometry, and
+/// status: it stores `active_sale_id` verbatim and, for a blank `id`,
+/// mints a fresh UUID -- so a garbled row wedged the floor plan to a
+/// sale no terminal holds, and every reconnect snapshot carrying a
+/// blank id created another phantom table. The live table-status
+/// arm already refuses the garbled sale link whole
+/// (`table_status_may_apply`); the snapshot is the same wire from
+/// the same peer, so its rows are judged the same way here, before
+/// the store. An absent sale link (a free table) stays legitimate.
+pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
+    foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
+        && foundation::identity::validate_optional_identity_exact(
+            "active_sale_id",
+            table.active_sale_id.as_deref(),
+        )
+        .is_ok()
+}
+
+/// The snapshot rows that may reach the store, in snapshot order.
+/// Refusal is per row, like the KDS queue snapshot: one garbled
+/// row must not block the rest of the floor plan from landing.
+pub(crate) fn applyable_discovered_tables(
+    tables: &[kasirmu_core::Table],
+) -> Vec<kasirmu_core::Table> {
+    tables
+        .iter()
+        .filter(|table| discovered_table_may_apply(table))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "lan_discovery_tests.rs"]
 mod tests;

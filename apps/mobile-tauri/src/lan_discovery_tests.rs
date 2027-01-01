@@ -421,3 +421,81 @@ fn attempted_snapshot_that_landed_nothing_is_not_announced() {
         "a snapshot with a landed ticket must be announced to the UI"
     );
 }
+
+fn snapshot_table() -> kasirmu_core::Table {
+    kasirmu_core::Table {
+        id: "table-1".into(),
+        name: "Table 1".into(),
+        capacity: 4,
+        pos_x: 10.0,
+        pos_y: 20.0,
+        shape: "rectangle".into(),
+        width: 10.0,
+        height: 10.0,
+        status: "occupied".into(),
+        active_sale_id: Some("sale-1".into()),
+        section: "Indoor".into(),
+        active: true,
+        sort_order: 1,
+        created_at: "2027-01-01T00:00:00.000Z".into(),
+        updated_at: "2027-01-01T00:00:00.000Z".into(),
+    }
+}
+
+/// The discovery snapshot is the twin of the live table-status arm:
+/// core stores a snapshot row's `active_sale_id` verbatim and mints
+/// a fresh UUID for a blank `id`, so a garbled row wedged the floor
+/// plan to a sale no terminal holds -- occupied, yet unopenable --
+/// and a blank-id row created a new phantom table on every
+/// reconnect snapshot. Such rows must be refused before the store,
+/// per row, so the clean rows beside them still land; a free table
+/// (absent sale link) stays legitimate.
+#[test]
+fn garbled_snapshot_table_rows_are_refused_per_row() {
+    let poisons: Vec<(&str, Box<dyn Fn(&mut kasirmu_core::Table)>)> = vec![
+        ("blank table id", Box::new(|t| t.id = String::new())),
+        ("whitespace table id", Box::new(|t| t.id = "   ".into())),
+        ("padded table id", Box::new(|t| t.id = " table-1".into())),
+        (
+            "control table id",
+            Box::new(|t| t.id = "table\u{7}1".into()),
+        ),
+        (
+            "blank sale link",
+            Box::new(|t| t.active_sale_id = Some(String::new())),
+        ),
+        (
+            "padded sale link",
+            Box::new(|t| t.active_sale_id = Some("sale-1 ".into())),
+        ),
+        (
+            "control sale link",
+            Box::new(|t| t.active_sale_id = Some("sale\u{7}1".into())),
+        ),
+    ];
+    for (label, poison) in &poisons {
+        let mut garbled = snapshot_table();
+        poison(&mut garbled);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "{label} must be refused before the store"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "{label}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    assert!(discovered_table_may_apply(&snapshot_table()));
+    let mut free = snapshot_table();
+    free.status = "available".into();
+    free.active_sale_id = None;
+    assert!(
+        discovered_table_may_apply(&free),
+        "a free table carries no sale link and stays legitimate"
+    );
+}
