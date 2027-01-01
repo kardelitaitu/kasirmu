@@ -367,7 +367,24 @@ fn sweep(
             )?;
             continue;
         }
-        let aged = parse_ts(&window).is_some_and(|w| {
+        // A window that cannot prove age -- unparseable, or
+        // parseable but in the future -- would exempt the row from
+        // the age cap forever (a failing endpoint retries 6-hourly
+        // indefinitely, never dead-lettering). Restamp it to `now`
+        // instead of dead-lettering on suspicion: the row keeps a
+        // full window to deliver in, and the cap can fire after it.
+        // The old value is in the WHERE so a concurrent writer's
+        // fresher window is never clobbered.
+        let parsed_window = parse_ts(&window);
+        if parsed_window.is_none_or(|w| w > now) {
+            store.execute(
+                "UPDATE webhook_deliveries SET window_started_at=?2, updated_at=?2 \
+                 WHERE id=?1 AND status IN ('pending', 'delivering') \
+                   AND window_started_at=?3",
+                rusqlite::params![id, fmt_ts(now), window],
+            )?;
+        }
+        let aged = parsed_window.is_some_and(|w| {
             now.signed_duration_since(w) > chrono::Duration::from_std(MAX_AGE).unwrap_or_default()
         });
         if aged {

@@ -1174,6 +1174,76 @@ async fn unparseable_window_is_not_aged_and_still_delivers() {
 }
 
 #[tokio::test]
+async fn unusable_window_restamps_so_age_cap_eventually_dead_letters() {
+    // A window that cannot prove age -- unparseable, or parseable
+    // but far in the future -- must not exempt a failing delivery
+    // from the age cap forever: without a restamp it retries
+    // 6-hourly indefinitely and never dead-letters. The sweep
+    // restamps it to `now` (the row still gets its full window and
+    // still delivers if the endpoint recovers), so past the cap it
+    // dead-letters like any aged row.
+    for corrupt in [
+        "garbage".to_string(),
+        ts(now() + chrono::Duration::days(3650)),
+    ] {
+        let f = fixture();
+        insert_event(&f.store, "evt_1", "sale.completed", "s1", now());
+        let sender = Arc::new(RecordingSender::with(vec![SendOutcome::HttpFailure {
+            status: 500,
+            retry_after: None,
+        }]));
+        let mut paused = cfg();
+        paused.paused = true;
+        drain_store(&f.global, &f.store, "store-1", &sender, &paused, now())
+            .await
+            .unwrap();
+        f.store
+            .execute(
+                "UPDATE webhook_deliveries SET window_started_at=?1",
+                [&corrupt],
+            )
+            .unwrap();
+        let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+            .await
+            .unwrap();
+        assert_eq!(
+            report.failed, 1,
+            "corrupt window {corrupt:?} still attempts"
+        );
+        assert_eq!(report.dead_lettered, 0);
+        let window: String = f
+            .store
+            .query_row(
+                "SELECT window_started_at FROM webhook_deliveries",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            window,
+            ts(now()),
+            "unusable window {corrupt:?} restamps to now so the cap can fire"
+        );
+        let report = drain_store(
+            &f.global,
+            &f.store,
+            "store-1",
+            &sender,
+            &cfg(),
+            now() + chrono::Duration::days(8),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            report.dead_lettered, 1,
+            "past the restamped cap: {report:?}"
+        );
+        assert_eq!(status_of(&f.store, "evt_1").as_deref(), Some("dead_letter"));
+        assert_eq!(sender.sent().len(), 1, "no send past the age cap");
+    }
+}
+
+#[tokio::test]
 async fn claim_respects_busy_endpoint_and_concurrency_bounds() {
     let f = fixture();
     // Second endpoint on the same store.
