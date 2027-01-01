@@ -1008,6 +1008,32 @@ pub(crate) fn apply_uplink_kds_event(
                 );
                 return KdsStoreOutcome::NotApplied;
             }
+            // The stamp is the stale-recall guard's only input:
+            // core discards a recall no newer than `served_at`,
+            // and an unreadable stamp counts as not newer -- but
+            // a far-future stamp defeats the guard outright, so
+            // a recall generated before the ticket was served,
+            // buffered by a peer whose clock is broken far
+            // ahead, read as newer than any `served_at` and
+            // un-served the finished ticket. The pending ->
+            // preparing spelling has no core stamp check at all.
+            // Refuse an unbelievable stamp whole, like the
+            // placed-ticket and table-claim doors; the
+            // foundation default tolerance (24h) still admits a
+            // peer clock minutes fast, and the canonical
+            // spelling is what core compares.
+            let occurred_at = match foundation::timestamp::bounded_stamp(&recalled.occurred_at) {
+                Ok(stamp) => stamp,
+                Err(fault) => {
+                    tracing::warn!(
+                        order = %recalled.kds_order_id,
+                        occurred_at = %recalled.occurred_at,
+                        fault = %fault,
+                        "refusing a KDS recall with an unbelievable stamp"
+                    );
+                    return KdsStoreOutcome::NotApplied;
+                }
+            };
             // KDS-03: route a served ticket through the recall writer; the
             // forward-only writer silently rejected the backward move, so a
             // recall never reached a peer board. The writer also returns
@@ -1022,7 +1048,7 @@ pub(crate) fn apply_uplink_kds_event(
             match store.apply_remote_kds_recall_at(
                 &recalled.kds_order_id,
                 &recalled.recall_to,
-                Some(recalled.occurred_at.as_str()),
+                Some(occurred_at.as_str()),
             ) {
                 Ok(order) if before.as_deref() != Some(order.status.as_str()) => {
                     KdsStoreOutcome::Applied
