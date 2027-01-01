@@ -164,7 +164,7 @@ impl SyncQueue {
             // code, and BOTH are fixed by copying the live arm above rather than by
             // patching this one in place:
             //
-            // (a) `.ok().flatten().is_none()` on the probe below (line ~660) makes a
+            // (a) `.ok().flatten().is_none()` on the probe below (line 206) makes a
             //     FAILED read indistinguishable from a missing product, so a
             //     transient store fault falls into the create branch and then fails
             //     on `products.sku`'s UNIQUE constraint (`20260813_init.sql:441`) —

@@ -56,7 +56,7 @@ pub async fn simulate_qris_notification_scoped(
 
     // Routed through the injected EventSink, not a raw AppHandle: the seam is what
     // keeps a second shell bindable (R10 #3), and `bridge_ctx()` already builds the
-    // sink from the state's app handle (commands/authz.rs:215). A raw `app_handle.emit`
+    // sink from the state's app handle (commands/authz.rs:204). A raw `app_handle.emit`
     // here was a new blocking finding in verify-architecture-boundaries.
     //
     // `None` is the headless default and makes this a silent no-op -- a lost UI event

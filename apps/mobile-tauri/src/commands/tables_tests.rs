@@ -113,8 +113,8 @@ fn table(id: &str) -> Table {
         section: "Main".into(),
         active: true,
         sort_order: 0,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 

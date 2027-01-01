@@ -4,21 +4,22 @@
 //! account belongs to the tenant and currency, then inserts the journal header
 //! and lines in one transaction. The source key makes retries idempotent.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, HashSet};
 use thiserror::Error;
 
 use crate::ledger::{
-    payable_payment_journal, payout_journal, receivable_payment_journal, refund_journal,
-    refund_journal_with_cost, sale_journal, sale_journal_with_adjustments, validate_account,
-    Account, EntryDirection, Journal, JournalCost, JournalLine, JournalTax, LedgerError, SaleTender,
+    Account, EntryDirection, Journal, JournalCost, JournalLine, JournalTax, LedgerError,
+    RefundJournalParams, SaleJournalParams, SaleTender, refund_journal, refund_journal_with_cost,
+    sale_journal, sale_journal_with_adjustments, validate_account,
 };
-use crate::ledger_mapping::{resolve_ledger_account_mapping, LedgerMappingError, LedgerMappingKey};
+use crate::ledger_mapping::{LedgerMappingError, LedgerMappingKey, resolve_ledger_account_mapping};
 
 pub use crate::ledger_history::*;
 pub use crate::ledger_journals::*;
 pub use crate::ledger_periods::*;
 pub use crate::ledger_reports::*;
+pub use crate::ledger_settlement::*;
 
 /// Outcome of attempting to post a source journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -522,23 +523,9 @@ pub fn list_journals(
 /// valid balanced journal, or a persistence error when the ledger write is rejected.
 pub fn post_sale_journal_in_tx(
     tx: &rusqlite::Transaction<'_>,
-    tenant_id: &str,
-    sale_id: &str,
-    currency: &str,
-    sale_total_minor: i64,
-    tenders: &[SaleTender],
-    revenue_account_id: &str,
-    tender_accounts: &BTreeMap<String, String>,
+    params: SaleJournalParams<'_>,
 ) -> Result<PostStatus, LedgerStoreError> {
-    let journal = sale_journal(
-        tenant_id,
-        sale_id,
-        currency,
-        sale_total_minor,
-        tenders,
-        revenue_account_id,
-        tender_accounts,
-    )?;
+    let journal = sale_journal(params)?;
     post_journal_in_tx(tx, &journal)
 }
 
@@ -548,25 +535,9 @@ pub fn post_sale_journal_in_tx(
 /// commit or rollback so the posting can share the refund mutation transaction.
 pub fn post_refund_journal_in_tx(
     tx: &rusqlite::Transaction<'_>,
-    tenant_id: &str,
-    refund_id: &str,
-    sale_id: &str,
-    currency: &str,
-    refund_total_minor: i64,
-    tenders: &[SaleTender],
-    returns_account_id: &str,
-    tender_accounts: &BTreeMap<String, String>,
+    params: RefundJournalParams<'_>,
 ) -> Result<PostStatus, LedgerStoreError> {
-    let journal = refund_journal(
-        tenant_id,
-        refund_id,
-        sale_id,
-        currency,
-        refund_total_minor,
-        tenders,
-        returns_account_id,
-        tender_accounts,
-    )?;
+    let journal = refund_journal(params)?;
     post_journal_in_tx(tx, &journal)
 }
 
@@ -673,7 +644,7 @@ fn missing_pair_mapping(tenant_id: &str, currency: &str, purpose: &str) -> Ledge
         tenant_id: tenant_id.to_owned(),
         currency: currency.to_owned(),
         purpose: purpose.to_owned(),
-        method: String::new(),
+        method: String::default(),
     })
 }
 
@@ -901,267 +872,6 @@ pub fn post_refund_journal_from_mappings_in_tx(
     post_journal_in_tx(tx, &journal)
 }
 
-/// Post a sale journal when the tenant has configured ledger revenue.
-///
-/// Configuration is the enable switch: a tenant with no active revenue
-/// mapping has not opted into the ledger, so this returns Ok(None) and the
-/// sale completes exactly as before. Once a revenue mapping exists the posting
-/// is fail-closed: a missing tender mapping rolls the sale back instead of
-/// recording half a journal. Zero-total sales post nothing because a journal
-/// needs a positive amount on every line.
-///
-/// # Errors
-///
-/// Returns [LedgerStoreError::InvalidJournal] when the resolved mappings do
-/// not produce a valid balanced journal, a mapping error when a required
-/// mapping is missing or inactive, or a persistence error.
-pub fn post_sale_journal_if_configured_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    sale_id: &str,
-) -> Result<Option<PostStatus>, LedgerStoreError> {
-    let (tenant_id, currency, total_minor): (String, String, i64) = tx.query_row(
-        "SELECT tenant_id, currency, total_minor FROM sales WHERE id = ?1",
-        [sale_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    if total_minor <= 0 {
-        return Ok(None);
-    }
-    let configured: bool = tx.query_row(
-        "SELECT EXISTS(
-             SELECT 1 FROM ledger_account_mappings
-             WHERE tenant_id = ?1 AND currency = ?2 AND purpose = 'revenue' AND active = 1
-         )",
-        params![tenant_id.trim(), currency.trim().to_ascii_uppercase()],
-        |row| row.get(0),
-    )?;
-    if !configured {
-        return Ok(None);
-    }
-    post_sale_journal_from_mappings_in_tx(tx, sale_id).map(Some)
-}
-
-/// One settlement row read from either payment table.
-struct SettlementRow {
-    tenant_id: String,
-    currency: String,
-    method: String,
-    parent_id: String,
-    amount_minor: i64,
-}
-
-fn read_settlement_row(
-    tx: &rusqlite::Transaction<'_>,
-    table: &str,
-    parent_column: &str,
-    payment_id: &str,
-) -> Result<Option<SettlementRow>, LedgerStoreError> {
-    let sql = format!(
-        "SELECT tenant_id, currency, method, {parent_column}, amount_minor
-         FROM {table} WHERE id = ?1"
-    );
-    let row = tx
-        .query_row(&sql, [payment_id], |row| {
-            Ok(SettlementRow {
-                tenant_id: row.get(0)?,
-                currency: row.get(1)?,
-                method: row.get(2)?,
-                parent_id: row.get(3)?,
-                amount_minor: row.get(4)?,
-            })
-        })
-        .optional()?;
-    Ok(row)
-}
-
-/// Resolve the tender account for a settlement method, failing closed.
-fn settlement_tender_account(
-    tx: &rusqlite::Transaction<'_>,
-    row: &SettlementRow,
-) -> Result<String, LedgerStoreError> {
-    resolve_ledger_account_mapping(
-        tx,
-        &row.tenant_id,
-        &row.currency,
-        &LedgerMappingKey::Tender(row.method.clone()),
-    )
-    .map_err(LedgerStoreError::Mapping)
-}
-
-/// Post the journal for one receivable collection when the store is configured.
-///
-/// The enable switch is the receivable control mapping: a store without one has
-/// not opted into settlement accounting and this returns Ok(None). Once that
-/// mapping exists the posting is fail-closed — a settlement whose method has no
-/// tender mapping rolls the collection back instead of recording debt relief
-/// with no cash side.
-///
-/// # Errors
-///
-/// A mapping error when the tender mapping is missing or inactive, an invalid
-/// journal, or a persistence error.
-pub fn post_receivable_payment_journal_if_configured_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    payment_id: &str,
-) -> Result<Option<PostStatus>, LedgerStoreError> {
-    let Some(row) = read_settlement_row(tx, "receivable_payments", "receivable_id", payment_id)?
-    else {
-        return Ok(None);
-    };
-    if row.amount_minor <= 0 {
-        return Ok(None);
-    }
-    let receivable_account_id = match resolve_ledger_account_mapping(
-        tx,
-        &row.tenant_id,
-        &row.currency,
-        &LedgerMappingKey::ReceivableAccount,
-    ) {
-        Ok(account_id) => account_id,
-        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
-            return Ok(None);
-        }
-        Err(error) => return Err(LedgerStoreError::Mapping(error)),
-    };
-    let tender_account_id = settlement_tender_account(tx, &row)?;
-    let journal = receivable_payment_journal(
-        &row.tenant_id,
-        payment_id,
-        &row.parent_id,
-        &row.currency,
-        row.amount_minor,
-        &tender_account_id,
-        &receivable_account_id,
-    )?;
-    post_journal_in_tx(tx, &journal).map(Some)
-}
-
-/// Post the journal for one payable settlement when the store is configured.
-///
-/// The enable switch is the payable control mapping, and the tender mapping is
-/// fail-closed once that exists, exactly as on the receivable side.
-///
-/// # Errors
-///
-/// A mapping error when the tender mapping is missing or inactive, an invalid
-/// journal, or a persistence error.
-pub fn post_payable_payment_journal_if_configured_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    payment_id: &str,
-) -> Result<Option<PostStatus>, LedgerStoreError> {
-    let Some(row) = read_settlement_row(tx, "payable_payments", "payable_id", payment_id)? else {
-        return Ok(None);
-    };
-    if row.amount_minor <= 0 {
-        return Ok(None);
-    }
-    let payable_account_id = match resolve_ledger_account_mapping(
-        tx,
-        &row.tenant_id,
-        &row.currency,
-        &LedgerMappingKey::PayableAccount,
-    ) {
-        Ok(account_id) => account_id,
-        Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
-            return Ok(None);
-        }
-        Err(error) => return Err(LedgerStoreError::Mapping(error)),
-    };
-    let tender_account_id = settlement_tender_account(tx, &row)?;
-    let journal = payable_payment_journal(
-        &row.tenant_id,
-        payment_id,
-        &row.parent_id,
-        &row.currency,
-        row.amount_minor,
-        &payable_account_id,
-        &tender_account_id,
-    )?;
-    post_journal_in_tx(tx, &journal).map(Some)
-}
-
-/// Post the two-line journal for one cash payout when the store is configured.
-///
-/// Payout posting is an opt-in PAIR: it runs only when both the expense and the
-/// cash mapping resolve for the payout's tenant and the default currency. One
-/// mapping without the other is treated as "not configured yet" rather than an
-/// error, because payouts sit inside shift bookkeeping — refusing them would
-/// stop a cashier from dropping cash from a drawer that has not been set up for
-/// the ledger. A store that has configured both mappings always posts.
-///
-/// The tenant comes from the user who owns the shift, and the currency from the
-/// store's default currency setting; the payout row itself carries neither.
-///
-/// # Errors
-///
-/// Returns [LedgerStoreError::InvalidJournal] when the payout amount or
-/// accounts cannot form a valid balanced journal, a mapping error other than
-/// "missing" when configuration is inconsistent, or a persistence error.
-pub fn post_payout_journal_if_configured_in_tx(
-    tx: &rusqlite::Transaction<'_>,
-    payout_id: &str,
-) -> Result<Option<PostStatus>, LedgerStoreError> {
-    let payout: Option<(i64, String, String)> = tx
-        .query_row(
-            "SELECT p.amount_minor, p.reason, u.tenant_id
-             FROM cash_payouts p
-             JOIN shifts s ON s.id = p.shift_id
-             JOIN users u ON u.id = s.user_id
-             WHERE p.id = ?1",
-            [payout_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
-    let Some((amount_minor, reason, tenant_id)) = payout else {
-        return Ok(None);
-    };
-    if amount_minor <= 0 {
-        return Ok(None);
-    }
-    let stored_currency: Option<String> = tx
-        .query_row(
-            "SELECT value FROM settings
-             WHERE key IN ('currency.default', 'store.default_currency')
-             ORDER BY key = 'currency.default' DESC
-             LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let currency = stored_currency
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_uppercase();
-    if currency.is_empty() {
-        return Ok(None);
-    }
-    let resolve = |key: &LedgerMappingKey| -> Result<Option<String>, LedgerStoreError> {
-        match resolve_ledger_account_mapping(tx, &tenant_id, &currency, key) {
-            Ok(account_id) => Ok(Some(account_id)),
-            Err(LedgerMappingError::Missing { .. } | LedgerMappingError::AccountMismatch { .. }) => {
-                Ok(None)
-            }
-            Err(error) => Err(LedgerStoreError::Mapping(error)),
-        }
-    };
-    let (Some(expense_account_id), Some(cash_account_id)) = (
-        resolve(&LedgerMappingKey::PayoutExpense)?,
-        resolve(&LedgerMappingKey::PayoutCash)?,
-    ) else {
-        return Ok(None);
-    };
-    let journal = payout_journal(
-        &tenant_id,
-        payout_id,
-        &currency,
-        amount_minor,
-        &reason,
-        &expense_account_id,
-        &cash_account_id,
-    )?;
-    post_journal_in_tx(tx, &journal).map(Some)
-}
-
 /// Validate and atomically persist one general-ledger journal.
 /// Account checks and all inserts share one transaction; source keys are idempotent.
 pub fn post_journal(conn: &Connection, journal: &Journal) -> Result<PostStatus, LedgerStoreError> {
@@ -1182,70 +892,7 @@ pub fn post_journal_in_tx(
     journal.validate()?;
     let currency = journal.lines[0].currency.trim();
 
-    let existing_journal: Option<(String, String, String, String, String, String)> = tx.query_row(
-        "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
-        [journal.id.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
-    ).optional()?;
-    if let Some((
-        journal_id,
-        existing_tenant_id,
-        existing_source_type,
-        existing_source_id,
-        existing_description,
-        existing_currency,
-    )) = existing_journal
-    {
-        if existing_tenant_id != journal.tenant_id {
-            return Err(LedgerStoreError::ConflictingJournalTenant {
-                journal_id,
-                existing_tenant_id,
-            });
-        }
-        if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
-            return Err(LedgerStoreError::ConflictingJournal {
-                journal_id,
-                existing_source_type,
-                existing_source_id,
-            });
-        }
-        let stored_lines = {
-            let mut lines = Vec::new();
-            let mut statement = tx.prepare(
-                "SELECT account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY rowid",
-            )?;
-            let rows = statement.query_map([journal.id.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            })?;
-            for row in rows {
-                lines.push(row?);
-            }
-            lines
-        };
-        let payload_matches = existing_description == journal.description
-            && existing_currency == currency
-            && stored_lines.len() == journal.lines.len()
-            && stored_lines
-                .iter()
-                .zip(&journal.lines)
-                .all(|(stored, expected)| {
-                    let expected_direction = match expected.direction {
-                        EntryDirection::Debit => "debit",
-                        EntryDirection::Credit => "credit",
-                    };
-                    stored.0 == expected.account_id
-                        && stored.1 == expected_direction
-                        && stored.2 == expected.amount_minor
-                        && stored.3 == expected.currency.trim()
-                });
-        if !payload_matches {
-            return Err(LedgerStoreError::JournalPayloadMismatch { journal_id });
-        }
+    if check_existing_journal(tx, journal, currency)? {
         return Ok(PostStatus::AlreadyPosted);
     }
 
@@ -1258,6 +905,121 @@ pub fn post_journal_in_tx(
         &journal.id,
     )?;
 
+    if check_journal_source(tx, journal)? {
+        return Ok(PostStatus::AlreadyPosted);
+    }
+    ensure_journal_accounts_exist(tx, journal)?;
+    insert_journal(tx, journal, currency)?;
+    Ok(PostStatus::Posted)
+}
+
+/// One stored ledger line: `(account_id, direction, amount_minor, currency)`.
+type StoredJournalLine = (String, String, i64, String);
+
+/// Replay/conflict gate for a journal id that is already stored.
+/// `Ok(true)` is an exact replay (already posted); `Ok(false)`
+/// means no journal carries this id yet. Any other stored payload
+/// under the id is refused, never overwritten.
+fn check_existing_journal(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+    currency: &str,
+) -> Result<bool, LedgerStoreError> {
+    let existing_journal: Option<(String, String, String, String, String, String)> = tx.query_row(
+        "SELECT id, tenant_id, source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1",
+        [journal.id.as_str()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+    ).optional()?;
+    let Some((
+        journal_id,
+        existing_tenant_id,
+        existing_source_type,
+        existing_source_id,
+        existing_description,
+        existing_currency,
+    )) = existing_journal
+    else {
+        return Ok(false);
+    };
+    if existing_tenant_id != journal.tenant_id {
+        return Err(LedgerStoreError::ConflictingJournalTenant {
+            journal_id,
+            existing_tenant_id,
+        });
+    }
+    if existing_source_type != journal.source_type || existing_source_id != journal.source_id {
+        return Err(LedgerStoreError::ConflictingJournal {
+            journal_id,
+            existing_source_type,
+            existing_source_id,
+        });
+    }
+    let stored_lines = stored_journal_lines(tx, &journal.id)?;
+    if !stored_payload_matches(
+        &existing_description,
+        &existing_currency,
+        currency,
+        &stored_lines,
+        journal,
+    ) {
+        return Err(LedgerStoreError::JournalPayloadMismatch { journal_id });
+    }
+    Ok(true)
+}
+
+fn stored_journal_lines(
+    tx: &rusqlite::Transaction<'_>,
+    journal_id: &str,
+) -> Result<Vec<StoredJournalLine>, LedgerStoreError> {
+    let mut lines = Vec::new();
+    let mut statement = tx.prepare(
+        "SELECT account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY rowid",
+    )?;
+    let rows = statement.query_map([journal_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        lines.push(row?);
+    }
+    Ok(lines)
+}
+
+fn stored_payload_matches(
+    existing_description: &str,
+    existing_currency: &str,
+    currency: &str,
+    stored_lines: &[StoredJournalLine],
+    journal: &Journal,
+) -> bool {
+    existing_description == journal.description
+        && existing_currency == currency
+        && stored_lines.len() == journal.lines.len()
+        && stored_lines
+            .iter()
+            .zip(&journal.lines)
+            .all(|(stored, expected)| {
+                let expected_direction = match expected.direction {
+                    EntryDirection::Debit => "debit",
+                    EntryDirection::Credit => "credit",
+                };
+                stored.0 == expected.account_id
+                    && stored.1 == expected_direction
+                    && stored.2 == expected.amount_minor
+                    && stored.3 == expected.currency.trim()
+            })
+}
+
+/// Source-key gate: `Ok(true)` when this exact journal already
+/// owns the source key; a different journal owning it is refused.
+fn check_journal_source(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+) -> Result<bool, LedgerStoreError> {
     let existing_id: Option<String> = tx.query_row(
         "SELECT id FROM ledger_journals WHERE tenant_id = ?1 AND source_type = ?2 AND source_id = ?3",
         params![journal.tenant_id, journal.source_type, journal.source_id],
@@ -1265,7 +1027,7 @@ pub fn post_journal_in_tx(
     ).optional()?;
     if let Some(existing_id) = existing_id {
         if existing_id == journal.id {
-            return Ok(PostStatus::AlreadyPosted);
+            return Ok(true);
         }
         return Err(LedgerStoreError::ConflictingSource {
             source_type: journal.source_type.clone(),
@@ -1273,7 +1035,13 @@ pub fn post_journal_in_tx(
             existing_id,
         });
     }
+    Ok(false)
+}
 
+fn ensure_journal_accounts_exist(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+) -> Result<(), LedgerStoreError> {
     for line in &journal.lines {
         let account_exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1)",
@@ -1288,7 +1056,14 @@ pub fn post_journal_in_tx(
             });
         }
     }
+    Ok(())
+}
 
+fn insert_journal(
+    tx: &rusqlite::Transaction<'_>,
+    journal: &Journal,
+    currency: &str,
+) -> Result<(), LedgerStoreError> {
     tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, journal.tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
     for (index, line) in journal.lines.iter().enumerate() {
         let line_id = format!("{}:{index}", journal.id);
@@ -1298,7 +1073,7 @@ pub fn post_journal_in_tx(
         };
         tx.execute("INSERT INTO ledger_lines (id, journal_id, account_id, direction, amount_minor, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![line_id, journal.id, line.account_id, direction, line.amount_minor, line.currency.trim()])?;
     }
-    Ok(PostStatus::Posted)
+    Ok(())
 }
 
 #[cfg(test)]

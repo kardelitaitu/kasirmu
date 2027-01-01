@@ -114,6 +114,350 @@ export interface SyncSectionProps {
   addToast: (opts: { message: string; type: 'success' | 'error' | 'info' }) => void;
 }
 
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncApiKeyField({ sync, tokenExpiresAt, syncApiKey, setSyncApiKey, syncApiKeyVisible, setSyncApiKeyVisible, requesting, setRequesting, requestSyncToken, setTokenExpiresAt, cmInput, markDirty, l10n, addToast }:
+  Pick<SyncSectionProps, 'sync' | 'syncApiKey' | 'setSyncApiKey' | 'syncApiKeyVisible' | 'setSyncApiKeyVisible' | 'requesting' | 'setRequesting' | 'requestSyncToken' | 'setTokenExpiresAt' | 'cmInput' | 'markDirty' | 'l10n' | 'addToast'> & {
+    tokenExpiresAt: string | null;
+  }) {
+  return (
+  <div className="settings-field settings-field--horizontal">
+    <label htmlFor="settings-field-api-key" className="settings-label">
+      {l10n.getString('settings-sync-api-key')}
+    </label>
+    <span className="settings-field-input-wrap">
+      <div className="settings-input-wrap">
+        <Localized id={sync.hasApiKey ? 'settings-api-key-masked' : 'settings-api-key-placeholder'} attrs={{ placeholder: true }}>
+          <input
+            className="settings-input" {...cmInput}
+            type={syncApiKeyVisible ? 'text' : 'password'}
+            id="settings-field-api-key"
+            placeholder={sync.hasApiKey ? '••••••••' : 'Enter API key'}
+            value={syncApiKey}
+            onChange={(e) => { setSyncApiKey(e.target.value); markDirty(); }}
+          />
+        </Localized>
+        {/* Only show the eye toggle when there is text to reveal. */}
+        {syncApiKey && (
+        <button
+          type="button"
+          className="settings-input-toggle"
+          onClick={() => setSyncApiKeyVisible((v) => !v)}
+          aria-label={l10n.getString(syncApiKeyVisible ? 'settings-api-key-hide-aria' : 'settings-api-key-show-aria')}
+          tabIndex={-1}
+        >
+          {syncApiKeyVisible ? (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+              <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+              <line x1="1" y1="1" x2="23" y2="23" />
+            </svg>
+          ) : (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          )}
+        </button>
+        )}
+      </div>
+      <p className="settings-hint">
+        <Localized id="settings-sync-token-hint">
+          <span>Enter a JWT token from the cloud server. Generate one via POST /api/v1/tokens</span>
+        </Localized>
+      </p>
+      <div className="settings-sync-token-actions">
+        <Button
+          variant="ghost"
+          loading={requesting}
+          onClick={async () => {
+            setRequesting(true);
+            try {
+              const result = await requestSyncToken();
+              if (result.ok && result.token) {
+                setSyncApiKey(result.token);
+                setSyncApiKeyVisible(false);
+                setTokenExpiresAt(result.expiresAt ?? null);
+                markDirty();
+                addToast({ message: result.status, type: 'success' });
+              } else {
+                addToast({ message: result.status, type: 'error' });
+              }
+            } catch {
+              addToast({ message: l10n.getString('settings-sync-token-request-failed'), type: 'error' });
+            } finally {
+              setRequesting(false);
+            }
+          }}
+        >
+          <Localized id={requesting ? 'settings-sync-requesting' : 'settings-sync-request-token'}>
+            <span>{requesting ? 'Requesting…' : 'Request Token'}</span>
+          </Localized>
+        </Button>
+      </div>
+      {(() => {
+        const expiry = formatTokenExpiry(tokenExpiresAt);
+        if (!expiry) return null;
+        return (
+          <span className={`settings-sync-expiry-badge settings-sync-expiry-badge--${expiry.tone}`}>
+            {l10n.getString(expiry.fluentKey, expiry.fluentArgs)}
+          </span>
+        );
+      })()}
+    </span>
+  </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncStatusIndicator({ syncResult, pingResult, queueSummary, l10n }:
+  Pick<SyncSectionProps, 'syncResult' | 'pingResult' | 'queueSummary' | 'l10n'>) {
+  return (
+    <>
+      {/* ── Status indicator ──────────────────── */}
+      <div className="settings-sync-status">
+        <span
+          className={`settings-sync-dot${syncResult && !syncResult.error ? ' settings-sync-dot--ok' : ''}${syncResult?.error ? ' settings-sync-dot--err' : ''}`}
+          aria-hidden="true"
+        />
+        <span className="settings-sync-status-text">
+          {syncResult === null
+            ? (pingResult
+              ? pingResult.status
+              : l10n.getString('settings-sync-status-idle'))
+            : syncResult.error
+              ? syncResult.error
+              : l10n.getString('settings-sync-status-ok')}
+        </span>
+        {queueSummary && queueSummary.pendingCount > 0 && (
+          <span className="settings-sync-pending-badge">
+            {l10n.getString('settings-sync-pending-count', { count: queueSummary.pendingCount })}
+          </span>
+        )}
+      </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncPlanRow({ syncPlan }: Pick<SyncSectionProps, 'syncPlan'>) {
+  return (
+    <>
+    {/* ── Tenant plan (ADR sync-plan-gating) ── */}
+    {syncPlan?.ok && syncPlan.plan && (
+      <div
+        className={`settings-sync-plan-row${syncPlan.plan === 'free' ? ' settings-sync-plan-row--free' : ''}`}
+        data-testid="sync-plan-row"
+      >
+        <Localized id="settings-sync-plan-label"><span className="settings-sync-plan-label">Plan</span></Localized>
+        {syncPlan.plan === 'pro' ? (
+          <span className="settings-sync-plan-badge settings-sync-plan-badge--pro">
+            <Localized id="settings-sync-plan-pro"><span>Pro</span></Localized>
+          </span>
+        ) : (
+          <span className="settings-sync-plan-badge settings-sync-plan-badge--free">
+            <Localized id="settings-sync-plan-free"><span>Free</span></Localized>
+          </span>
+        )}
+        {syncPlan.plan === 'free' && (
+          <Localized id="settings-sync-plan-upgrade-hint">
+            <span className="settings-sync-plan-upgrade-hint">Upgrade to sync to the cloud</span>
+          </Localized>
+        )}
+      </div>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncQueueSummary({ queueSummary, l10n }: Pick<SyncSectionProps, 'queueSummary' | 'l10n'>) {
+  return (
+    <>
+    {/* ── Detailed queue status ──────────────── */}
+    {queueSummary && (
+      <div className="settings-sync-summary" data-testid="sync-queue-summary">
+        <div className="settings-sync-summary-grid">
+          <span className="settings-sync-summary-item">
+            <strong>{queueSummary.pendingCount}</strong>
+            <Localized id="settings-sync-summary-pending"><span>pending</span></Localized>
+          </span>
+          <span className="settings-sync-summary-item">
+            <strong>{queueSummary.syncedCount}</strong>
+            <Localized id="settings-sync-summary-synced"><span>synced</span></Localized>
+          </span>
+          <span className="settings-sync-summary-item">
+            <strong>{queueSummary.failedCount}</strong>
+            <Localized id="settings-sync-summary-failed"><span>failed</span></Localized>
+          </span>
+          <span className="settings-sync-summary-item">
+            <strong>{queueSummary.conflictCount}</strong>
+            <Localized id="settings-sync-summary-conflicts"><span>conflicts</span></Localized>
+          </span>
+        </div>
+        <div className="settings-sync-summary-meta">
+          <span className="settings-sync-summary-time">
+            {(() => {
+              const rel = formatRelativeTime(queueSummary.lastSyncedAt);
+              return rel
+                ? l10n.getString('settings-sync-last-synced', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
+                : l10n.getString('settings-sync-last-synced-never');
+            })()}
+          </span>
+          <span className="settings-sync-summary-time">
+            {(() => {
+              const rel = formatRelativeTime(queueSummary.oldestPendingAt);
+              return rel
+                ? l10n.getString('settings-sync-oldest-pending', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
+                : l10n.getString('settings-sync-oldest-pending-none');
+            })()}
+          </span>
+        </div>
+      </div>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SyncActionsResults({ testing, setTesting, testSyncConnection, setPingResult, syncing, setSyncing, syncRun, setSyncResult, pulling, syncResult, pullResult, refreshQueueSummary, l10n, addToast, setConfirmPullOpen }:
+  Pick<SyncSectionProps, 'testing' | 'setTesting' | 'testSyncConnection' | 'setPingResult' | 'syncing' | 'setSyncing' | 'syncRun' | 'setSyncResult' | 'pulling' | 'syncResult' | 'pullResult' | 'refreshQueueSummary' | 'l10n' | 'addToast'> & {
+    setConfirmPullOpen: (value: boolean) => void;
+  }) {
+  return (
+    <>
+    <div className="settings-actions">
+      <Button
+        variant="ghost"
+        loading={testing}
+        onClick={async () => {
+          setTesting(true);
+          setPingResult(null);
+          try {
+            const result = await testSyncConnection();
+            setPingResult(result);
+            if (result.ok) {
+              addToast({ message: result.status, type: 'success' });
+            } else {
+              addToast({ message: result.status, type: 'error' });
+            }
+          } catch {
+            setPingResult({ ok: false, status: l10n.getString('settings-sync-test-failed'), latencyMs: null });
+            addToast({ message: l10n.getString('settings-sync-test-failed'), type: 'error' });
+          } finally {
+            setTesting(false);
+          }
+        }}
+      >
+        <Localized id={testing ? 'settings-sync-testing' : 'settings-sync-test-connection'}>
+          <span>{testing ? 'Testing…' : 'Test Connection'}</span>
+        </Localized>
+      </Button>
+      <Button
+        variant="secondary"
+        loading={syncing}
+        onClick={async () => {
+          setSyncing(true);
+          setSyncResult(null);
+          try {
+            const result = await syncRun();
+            setSyncResult(result);
+            refreshQueueSummary();
+            if (result.plan_required) {
+              // ADR sync-plan-gating: surface the localized upgrade
+              // prompt, never the raw backend error string.
+              addToast({
+                message: l10n.getString('settings-sync-plan-required'),
+                type: 'error',
+              });
+            } else if (result.error) {
+              addToast({ message: result.error, type: 'error' });
+            } else if (result.synced > 0 || result.failed > 0) {
+              addToast({
+                message: l10n.getString('settings-sync-success', { synced: result.synced, failed: result.failed }),
+                type: 'success',
+              });
+            } else {
+              addToast({
+                message: l10n.getString('settings-sync-nothing'),
+                type: 'info',
+              });
+            }
+          } catch {
+            const errMsg = l10n.getString('settings-sync-error');
+            setSyncResult({ synced: 0, failed: 0, error: errMsg, plan_required: false });
+            addToast({ message: errMsg, type: 'error' });
+          } finally {
+            setSyncing(false);
+          }
+        }}
+      >
+        <Localized id={syncing ? 'settings-sync-syncing' : 'settings-sync-sync-now'}>
+          <span>{syncing ? 'Syncing…' : 'Sync Now'}</span>
+        </Localized>
+      </Button>
+      <Button
+        variant="ghost"
+        loading={pulling}
+        onClick={() => setConfirmPullOpen(true)}
+      >
+        <Localized id={pulling ? 'settings-sync-pulling' : 'settings-sync-pull'}>
+          <span>{pulling ? 'Pulling…' : 'Pull from Server'}</span>
+        </Localized>
+      </Button>
+    </div>
+
+    {syncResult && (
+      <div className="settings-sync-result-block">
+        <p className="settings-hint">
+          <Localized
+            id="settings-sync-result"
+            vars={{ synced: syncResult.synced, failed: syncResult.failed }}
+          >
+            <span>Last sync: {syncResult.synced} synced, {syncResult.failed} failed</span>
+          </Localized>
+        </p>
+        {syncResult.plan_required && (
+          <div className="settings-sync-plan-required" role="status">
+            <p className="settings-hint settings-hint--error">
+              <Localized id="settings-sync-plan-required">
+                <span>Cloud sync requires a paid plan</span>
+              </Localized>
+            </p>
+            <p className="settings-hint">
+              <Localized id="settings-sync-plan-required-hint">
+                <span>Your local sales keep working — upgrade to sync them to the cloud.</span>
+              </Localized>
+            </p>
+          </div>
+        )}
+        {syncResult.error && !syncResult.plan_required && (
+          <p className="settings-hint settings-hint--error">{syncResult.error}</p>
+        )}
+      </div>
+    )}
+
+    {pullResult && (
+      <div className="settings-sync-result-block">
+        <p className="settings-hint">
+          <Localized
+            id="settings-sync-pull-result"
+            vars={{ products: pullResult.products_pulled, tax_rates: pullResult.tax_rates_pulled, users: pullResult.users_pulled }}
+          >
+            <span>Last pull: {pullResult.products_pulled} products, {pullResult.tax_rates_pulled} tax rates, {pullResult.users_pulled} users</span>
+          </Localized>
+        </p>
+        {pullResult.error && (
+          <p className="settings-hint settings-hint--error">{pullResult.error}</p>
+        )}
+      </div>
+    )}
+
+    <SyncConflictsPanel onRequeueSuccess={refreshQueueSummary} />
+    </>
+  );
+}
+
 export default function SyncSection({
   sync,
   setSync,
@@ -240,91 +584,22 @@ export default function SyncSection({
           </p>
         )}
 
-        <div className="settings-field settings-field--horizontal">
-          <label htmlFor="settings-field-api-key" className="settings-label">
-            {l10n.getString('settings-sync-api-key')}
-          </label>
-          <span className="settings-field-input-wrap">
-            <div className="settings-input-wrap">
-              <Localized id={sync.hasApiKey ? 'settings-api-key-masked' : 'settings-api-key-placeholder'} attrs={{ placeholder: true }}>
-                <input
-                  className="settings-input" {...cmInput}
-                  type={syncApiKeyVisible ? 'text' : 'password'}
-                  id="settings-field-api-key"
-                  placeholder={sync.hasApiKey ? '••••••••' : 'Enter API key'}
-                  value={syncApiKey}
-                  onChange={(e) => { setSyncApiKey(e.target.value); markDirty(); }}
-                />
-              </Localized>
-              {/* Only show the eye toggle when there is text to reveal. */}
-              {syncApiKey && (
-              <button
-                type="button"
-                className="settings-input-toggle"
-                onClick={() => setSyncApiKeyVisible((v) => !v)}
-                aria-label={l10n.getString(syncApiKeyVisible ? 'settings-api-key-hide-aria' : 'settings-api-key-show-aria')}
-                tabIndex={-1}
-              >
-                {syncApiKeyVisible ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                    <line x1="1" y1="1" x2="23" y2="23" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                )}
-              </button>
-              )}
-            </div>
-            <p className="settings-hint">
-              <Localized id="settings-sync-token-hint">
-                <span>Enter a JWT token from the cloud server. Generate one via POST /api/v1/tokens</span>
-              </Localized>
-            </p>
-            <div className="settings-sync-token-actions">
-              <Button
-                variant="ghost"
-                loading={requesting}
-                onClick={async () => {
-                  setRequesting(true);
-                  try {
-                    const result = await requestSyncToken();
-                    if (result.ok && result.token) {
-                      setSyncApiKey(result.token);
-                      setSyncApiKeyVisible(false);
-                      setTokenExpiresAt(result.expiresAt ?? null);
-                      markDirty();
-                      addToast({ message: result.status, type: 'success' });
-                    } else {
-                      addToast({ message: result.status, type: 'error' });
-                    }
-                  } catch {
-                    addToast({ message: l10n.getString('settings-sync-token-request-failed'), type: 'error' });
-                  } finally {
-                    setRequesting(false);
-                  }
-                }}
-              >
-                <Localized id={requesting ? 'settings-sync-requesting' : 'settings-sync-request-token'}>
-                  <span>{requesting ? 'Requesting…' : 'Request Token'}</span>
-                </Localized>
-              </Button>
-            </div>
-            {(() => {
-              const expiry = formatTokenExpiry(tokenExpiresAt);
-              if (!expiry) return null;
-              return (
-                <span className={`settings-sync-expiry-badge settings-sync-expiry-badge--${expiry.tone}`}>
-                  {l10n.getString(expiry.fluentKey, expiry.fluentArgs)}
-                </span>
-              );
-            })()}
-          </span>
-        </div>
+        <SyncApiKeyField
+          sync={sync}
+          syncApiKey={syncApiKey}
+          setSyncApiKey={setSyncApiKey}
+          syncApiKeyVisible={syncApiKeyVisible}
+          setSyncApiKeyVisible={setSyncApiKeyVisible}
+          requesting={requesting}
+          setRequesting={setRequesting}
+          requestSyncToken={requestSyncToken}
+          setTokenExpiresAt={setTokenExpiresAt}
+          tokenExpiresAt={tokenExpiresAt}
+          cmInput={cmInput}
+          markDirty={markDirty}
+          l10n={l10n}
+          addToast={addToast}
+        />
 
         <div className="settings-field settings-field--horizontal">
           <span className="settings-label">
@@ -352,222 +627,34 @@ export default function SyncSection({
 
         {(sync.serverUrl !== null || sync.enabled) && (
           <>
-            {/* ── Status indicator ──────────────────── */}
-            <div className="settings-sync-status">
-              <span
-                className={`settings-sync-dot${syncResult && !syncResult.error ? ' settings-sync-dot--ok' : ''}${syncResult?.error ? ' settings-sync-dot--err' : ''}`}
-                aria-hidden="true"
-              />
-              <span className="settings-sync-status-text">
-                {syncResult === null
-                  ? (pingResult
-                    ? pingResult.status
-                    : l10n.getString('settings-sync-status-idle'))
-                  : syncResult.error
-                    ? syncResult.error
-                    : l10n.getString('settings-sync-status-ok')}
-              </span>
-              {queueSummary && queueSummary.pendingCount > 0 && (
-                <span className="settings-sync-pending-badge">
-                  {l10n.getString('settings-sync-pending-count', { count: queueSummary.pendingCount })}
-                </span>
-              )}
-            </div>
+            <SyncStatusIndicator
+              syncResult={syncResult}
+              pingResult={pingResult}
+              queueSummary={queueSummary}
+              l10n={l10n}
+            />
 
-            {/* ── Tenant plan (ADR sync-plan-gating) ── */}
-            {syncPlan?.ok && syncPlan.plan && (
-              <div
-                className={`settings-sync-plan-row${syncPlan.plan === 'free' ? ' settings-sync-plan-row--free' : ''}`}
-                data-testid="sync-plan-row"
-              >
-                <Localized id="settings-sync-plan-label"><span className="settings-sync-plan-label">Plan</span></Localized>
-                {syncPlan.plan === 'pro' ? (
-                  <span className="settings-sync-plan-badge settings-sync-plan-badge--pro">
-                    <Localized id="settings-sync-plan-pro"><span>Pro</span></Localized>
-                  </span>
-                ) : (
-                  <span className="settings-sync-plan-badge settings-sync-plan-badge--free">
-                    <Localized id="settings-sync-plan-free"><span>Free</span></Localized>
-                  </span>
-                )}
-                {syncPlan.plan === 'free' && (
-                  <Localized id="settings-sync-plan-upgrade-hint">
-                    <span className="settings-sync-plan-upgrade-hint">Upgrade to sync to the cloud</span>
-                  </Localized>
-                )}
-              </div>
-            )}
+            <SyncPlanRow syncPlan={syncPlan} />
 
-            {/* ── Detailed queue status ──────────────── */}
-            {queueSummary && (
-              <div className="settings-sync-summary" data-testid="sync-queue-summary">
-                <div className="settings-sync-summary-grid">
-                  <span className="settings-sync-summary-item">
-                    <strong>{queueSummary.pendingCount}</strong>
-                    <Localized id="settings-sync-summary-pending"><span>pending</span></Localized>
-                  </span>
-                  <span className="settings-sync-summary-item">
-                    <strong>{queueSummary.syncedCount}</strong>
-                    <Localized id="settings-sync-summary-synced"><span>synced</span></Localized>
-                  </span>
-                  <span className="settings-sync-summary-item">
-                    <strong>{queueSummary.failedCount}</strong>
-                    <Localized id="settings-sync-summary-failed"><span>failed</span></Localized>
-                  </span>
-                  <span className="settings-sync-summary-item">
-                    <strong>{queueSummary.conflictCount}</strong>
-                    <Localized id="settings-sync-summary-conflicts"><span>conflicts</span></Localized>
-                  </span>
-                </div>
-                <div className="settings-sync-summary-meta">
-                  <span className="settings-sync-summary-time">
-                    {(() => {
-                      const rel = formatRelativeTime(queueSummary.lastSyncedAt);
-                      return rel
-                        ? l10n.getString('settings-sync-last-synced', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
-                        : l10n.getString('settings-sync-last-synced-never');
-                    })()}
-                  </span>
-                  <span className="settings-sync-summary-time">
-                    {(() => {
-                      const rel = formatRelativeTime(queueSummary.oldestPendingAt);
-                      return rel
-                        ? l10n.getString('settings-sync-oldest-pending', { time: l10n.getString(rel.fluentKey, rel.fluentArgs) })
-                        : l10n.getString('settings-sync-oldest-pending-none');
-                    })()}
-                  </span>
-                </div>
-              </div>
-            )}
+            <SyncQueueSummary queueSummary={queueSummary} l10n={l10n} />
 
-            <div className="settings-actions">
-              <Button
-                variant="ghost"
-                loading={testing}
-                onClick={async () => {
-                  setTesting(true);
-                  setPingResult(null);
-                  try {
-                    const result = await testSyncConnection();
-                    setPingResult(result);
-                    if (result.ok) {
-                      addToast({ message: result.status, type: 'success' });
-                    } else {
-                      addToast({ message: result.status, type: 'error' });
-                    }
-                  } catch {
-                    setPingResult({ ok: false, status: l10n.getString('settings-sync-test-failed'), latencyMs: null });
-                    addToast({ message: l10n.getString('settings-sync-test-failed'), type: 'error' });
-                  } finally {
-                    setTesting(false);
-                  }
-                }}
-              >
-                <Localized id={testing ? 'settings-sync-testing' : 'settings-sync-test-connection'}>
-                  <span>{testing ? 'Testing…' : 'Test Connection'}</span>
-                </Localized>
-              </Button>
-              <Button
-                variant="secondary"
-                loading={syncing}
-                onClick={async () => {
-                  setSyncing(true);
-                  setSyncResult(null);
-                  try {
-                    const result = await syncRun();
-                    setSyncResult(result);
-                    refreshQueueSummary();
-                    if (result.plan_required) {
-                      // ADR sync-plan-gating: surface the localized upgrade
-                      // prompt, never the raw backend error string.
-                      addToast({
-                        message: l10n.getString('settings-sync-plan-required'),
-                        type: 'error',
-                      });
-                    } else if (result.error) {
-                      addToast({ message: result.error, type: 'error' });
-                    } else if (result.synced > 0 || result.failed > 0) {
-                      addToast({
-                        message: l10n.getString('settings-sync-success', { synced: result.synced, failed: result.failed }),
-                        type: 'success',
-                      });
-                    } else {
-                      addToast({
-                        message: l10n.getString('settings-sync-nothing'),
-                        type: 'info',
-                      });
-                    }
-                  } catch {
-                    const errMsg = l10n.getString('settings-sync-error');
-                    setSyncResult({ synced: 0, failed: 0, error: errMsg, plan_required: false });
-                    addToast({ message: errMsg, type: 'error' });
-                  } finally {
-                    setSyncing(false);
-                  }
-                }}
-              >
-                <Localized id={syncing ? 'settings-sync-syncing' : 'settings-sync-sync-now'}>
-                  <span>{syncing ? 'Syncing…' : 'Sync Now'}</span>
-                </Localized>
-              </Button>
-              <Button
-                variant="ghost"
-                loading={pulling}
-                onClick={() => setConfirmPullOpen(true)}
-              >
-                <Localized id={pulling ? 'settings-sync-pulling' : 'settings-sync-pull'}>
-                  <span>{pulling ? 'Pulling…' : 'Pull from Server'}</span>
-                </Localized>
-              </Button>
-            </div>
-
-            {syncResult && (
-              <div className="settings-sync-result-block">
-                <p className="settings-hint">
-                  <Localized
-                    id="settings-sync-result"
-                    vars={{ synced: syncResult.synced, failed: syncResult.failed }}
-                  >
-                    <span>Last sync: {syncResult.synced} synced, {syncResult.failed} failed</span>
-                  </Localized>
-                </p>
-                {syncResult.plan_required && (
-                  <div className="settings-sync-plan-required" role="status">
-                    <p className="settings-hint settings-hint--error">
-                      <Localized id="settings-sync-plan-required">
-                        <span>Cloud sync requires a paid plan</span>
-                      </Localized>
-                    </p>
-                    <p className="settings-hint">
-                      <Localized id="settings-sync-plan-required-hint">
-                        <span>Your local sales keep working — upgrade to sync them to the cloud.</span>
-                      </Localized>
-                    </p>
-                  </div>
-                )}
-                {syncResult.error && !syncResult.plan_required && (
-                  <p className="settings-hint settings-hint--error">{syncResult.error}</p>
-                )}
-              </div>
-            )}
-
-            {pullResult && (
-              <div className="settings-sync-result-block">
-                <p className="settings-hint">
-                  <Localized
-                    id="settings-sync-pull-result"
-                    vars={{ products: pullResult.products_pulled, tax_rates: pullResult.tax_rates_pulled, users: pullResult.users_pulled }}
-                  >
-                    <span>Last pull: {pullResult.products_pulled} products, {pullResult.tax_rates_pulled} tax rates, {pullResult.users_pulled} users</span>
-                  </Localized>
-                </p>
-                {pullResult.error && (
-                  <p className="settings-hint settings-hint--error">{pullResult.error}</p>
-                )}
-              </div>
-            )}
-
-            <SyncConflictsPanel onRequeueSuccess={refreshQueueSummary} />
+            <SyncActionsResults
+              testing={testing}
+              setTesting={setTesting}
+              testSyncConnection={testSyncConnection}
+              setPingResult={setPingResult}
+              syncing={syncing}
+              setSyncing={setSyncing}
+              syncRun={syncRun}
+              setSyncResult={setSyncResult}
+              pulling={pulling}
+              syncResult={syncResult}
+              pullResult={pullResult}
+              refreshQueueSummary={refreshQueueSummary}
+              l10n={l10n}
+              addToast={addToast}
+              setConfirmPullOpen={setConfirmPullOpen}
+            />
           </>
         )}
       </div>

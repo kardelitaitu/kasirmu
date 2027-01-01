@@ -83,6 +83,12 @@ mod doors {
     use std::sync::OnceLock;
     use tauri::Manager as _;
 
+    /// The licence-server override every pairing case below points at
+    /// its mock server. Aliases the production definition: a
+    /// misspelled literal at one set/remove pair would leak the
+    /// override into the next case instead of failing here.
+    const LICENSE_SERVER_URL_ENV: &str = kasirmu_core::server_origin::ORIGIN_ENV_OVERRIDE;
+
     /// Async because every caller holds the guard across the door
     /// calls' awaits: a std MutexGuard there is clippy's
     /// await_holding_lock, and acquiring it would block a runtime
@@ -191,7 +197,7 @@ mod doors {
         ]);
         // SAFETY: the process-wide lock above is held for the whole case, and the
         // variable is removed before it is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
 
         request_email_login_code("owner@kasir.mu".into())
             .await
@@ -210,7 +216,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert_eq!(seen.len(), 3);
         assert!(seen[0].contains("owner@kasir.mu"), "{}", seen[0]);
         assert!(
@@ -237,7 +243,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -261,7 +267,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert!(seen[0].contains("Counter tablet"), "{}", seen[0]);
         assert!(
             seen[1].contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
@@ -282,7 +288,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -293,7 +299,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         assert_eq!(claimed.status, "claimed");
         assert_eq!(claimed.tenant_id.as_deref(), Some("tenant-99"));
@@ -338,7 +344,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
@@ -363,7 +369,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert_eq!(seen.len(), 2);
         for request in &seen {
             assert!(
@@ -388,13 +394,13 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
         let consume = link_device_email_consume("expired-code".into(), state.clone()).await;
         let _ = server.join().expect("server thread");
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         let text = format!("{consume:?}");
         assert!(consume.is_err(), "an expired code must refuse");
@@ -415,7 +421,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
 
@@ -426,7 +432,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         assert_eq!(account.tenant_id, "t-2");
         assert!(
@@ -458,7 +464,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -468,7 +474,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         for (label, reply) in [("tenantless", tenantless), ("terminalless", terminalless)] {
             let err = reply.expect_err(label);
@@ -594,7 +600,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -606,7 +612,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         for (label, reply) in [
             ("unknown", &replies[0]),
@@ -785,7 +791,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -797,7 +803,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         for ((label, _), reply) in cases.iter().zip(replies.iter()) {
             let err = reply.as_ref().expect_err(label);
@@ -827,7 +833,7 @@ mod doors {
         // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
         // the variable while it is set; it is removed before the guard
         // is released.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -851,7 +857,7 @@ mod doors {
         // SAFETY: the env_lock guard is still held here (it is released
         // only when the case returns), so removing the variable cannot
         // race another case in this module reading or mutating it.
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         assert_eq!(seen.len(), 4);
         for request in &seen[..3] {

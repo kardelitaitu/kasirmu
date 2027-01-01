@@ -6,7 +6,7 @@
 //! minor-unit totals. Rows are ordered by account code, journal posting time,
 //! and line insertion, so repeated calls return deterministic output.
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use crate::ledger_store::LedgerStoreError;
 
@@ -148,15 +148,8 @@ pub fn account_balances(
     for row in mapped {
         let (account_id, account_code, account_name, account_type, row_currency, direction, amount) =
             row?;
-        let account_type = match account_type.as_str() {
-            "asset" => crate::ledger::AccountType::Asset,
-            "liability" => crate::ledger::AccountType::Liability,
-            "equity" => crate::ledger::AccountType::Equity,
-            "revenue" => crate::ledger::AccountType::Revenue,
-            "cost_of_goods_sold" => crate::ledger::AccountType::CostOfGoodsSold,
-            "expense" => crate::ledger::AccountType::Expense,
-            _ => return Err(LedgerStoreError::Database(rusqlite::Error::InvalidQuery)),
-        };
+        let account_type = crate::ledger::AccountType::from_stored(&account_type)
+            .ok_or(LedgerStoreError::Database(rusqlite::Error::InvalidQuery))?;
         let Some(direction) = direction else {
             result.push(AccountBalanceRow {
                 account_id,
@@ -169,12 +162,7 @@ pub fn account_balances(
             continue;
         };
         let amount = amount.ok_or(LedgerStoreError::Database(rusqlite::Error::InvalidQuery))?;
-        let debit_normal = matches!(
-            account_type,
-            crate::ledger::AccountType::Asset
-                | crate::ledger::AccountType::CostOfGoodsSold
-                | crate::ledger::AccountType::Expense
-        );
+        let debit_normal = account_type.normal_direction() == crate::ledger::EntryDirection::Debit;
         let increases_normal = (direction == "debit") == debit_normal;
         let change = if increases_normal { amount } else { -amount };
         let Some(existing) = result.iter_mut().find(|item| item.account_id == account_id) else {
@@ -620,6 +608,8 @@ pub fn cash_flow(
             .as_ref()
             .is_some_and(|item| item.journal_id != journal_id)
         {
+            // INVARIANT: the is_some_and guard above just proved current
+            // is Some, and nothing between the check and here takes it.
             rows.push(current.take().expect("checked current row"));
         }
         let item = current.get_or_insert_with(|| CashFlowRow {

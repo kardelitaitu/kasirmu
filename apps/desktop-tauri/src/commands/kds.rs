@@ -466,7 +466,7 @@ pub async fn create_kds_order_from_sale_scoped(
             let items = bridge_kds_lines(&ctx, &session_token, &order.id)
                 .await
                 .unwrap_or_default();
-            match kds_placed_event(&order, stations, items, chrono::Utc::now().to_rfc3339()) {
+            match kds_placed_event(order, stations, items, chrono::Utc::now().to_rfc3339()) {
                 Some(event) => publish_kds_sync(&state, event).await,
                 None => tracing::warn!(
                     kds_order_id = %order.id,

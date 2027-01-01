@@ -1,6 +1,6 @@
 // The refund command takes no total: the bridge sums the line claims and the core bounds
 // that sum by sales.total_minor, the amount the customer actually paid
-// (crates/kasirmu-bridge/src/refunds.rs:143-158, crates/kasirmu-core/src/db/refunds.rs:119-142).
+// (crates/kasirmu-bridge/src/refunds.rs:143-158, crates/kasirmu-core/src/db/refunds.rs:366-385).
 // These cases pin the module that makes a claim equal its paid share without ever
 // exceeding the line's own gross share (the core's per-line ceiling is share + 1).
 import { describe, expect, it } from 'vitest';
@@ -43,7 +43,7 @@ describe('prorateRefundClaims', () => {
 
   it('returns the gross shares when the paid total is the LARGER figure', () => {
     // A taxed sale: the charges cannot travel through this command, because the core
-    // accepts at most a line gross share per claim (refunds.rs:391-420).
+    // accepts at most a line gross share per claim (refunds.rs:598-665).
     expect(prorateRefundClaims([500], 550, 500)).toEqual([500]);
   });
 

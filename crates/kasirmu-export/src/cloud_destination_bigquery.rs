@@ -85,7 +85,7 @@ pub(super) fn bigquery_chunks(rows: &[serde_json::Value]) -> Vec<std::ops::Range
 /// messages byte-identical.
 pub(super) fn earlier_batches_note(exported: u64) -> String {
     if exported == 0 {
-        String::new()
+        String::default()
     } else {
         format!("; {exported} rows from earlier batches were already exported")
     }

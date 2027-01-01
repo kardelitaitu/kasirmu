@@ -18,8 +18,6 @@ terminal-device-id-placeholder =
 terminal-secret-label = Rahasia bersama opsional untuk otentikasi sinkronisasi
 terminal-metadata-label = Metadata JSON opsional
 # Save-handler validation (see terminals.ftl).
-terminal-error-name-required = Nama terminal wajib diisi
-terminal-error-device-id-required = ID perangkat wajib diisi
 terminal-is-active = Aktif
 terminal-is-inactive = Tidak Aktif
 terminal-status = Status

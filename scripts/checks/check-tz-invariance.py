@@ -429,6 +429,37 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_strict_argv(run, base, fake_runner_pass) -> bool:
+    """Rung 6: strict argv -- --self-test stands alone, nothing else accepted.
+
+    An unknown flag, a typo (--self-tset, which used to fall through to the
+    full vitest run exiting 0 on a clean tree -- the self-test silently
+    never ran), a positional and companions must each refuse rc 2 naming
+    the offender without grading or self-testing; rungs 2 and 5 are the
+    positive controls for the accepted shapes. The empty fixture root
+    distinguishes refusal from fall-through, which would report the UI
+    directory missing.
+    """
+    empty2 = base / "empty_root_strict_argv"
+    empty2.mkdir(parents=True, exist_ok=True)
+    for bad_argv in (("--bogus-flag",), ("--self-tset",),
+                     ("some-positional",),
+                     ("--self-test", "--bogus-flag"),
+                     ("--self-test", "--self-test")):
+        rc, text = run(*bad_argv, root=empty2, runner=fake_runner_pass)
+        unknown = [a for a in bad_argv if a != "--self-test"]
+        offender = unknown[0] if unknown else bad_argv[1]
+        if (rc != 2 or "unrecognised argument" not in text
+                or offender not in text
+                or "UI directory missing" in text
+                or "SELF-TEST OK" in text):
+            print("  x rung 6: argv %r must refuse rc 2 naming %r "
+                  "without grading (rc=%r text=%r)"
+                  % (bad_argv, offender, rc, text[-240:]), file=sys.stderr)
+            return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """Grade main()'s shell on fixture trees outside this repository."""
     import contextlib as _ctx
@@ -507,32 +538,10 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-        # rung 6 -- strict argv: --self-test stands alone and nothing else is
-        # accepted. An unknown flag, a typo (--self-tset, which used to fall
-        # through to the full vitest run exiting 0 on a clean tree -- the
-        # self-test silently never ran), a positional and companions must
-        # each refuse rc 2 naming the offender without grading or
-        # self-testing; rungs 2 and 5 are the positive controls for the
-        # accepted shapes. The empty fixture root distinguishes refusal
-        # from fall-through, which would report the UI directory missing.
+        # rung 6 -- strict argv (see _ladder_strict_argv)
         shell += 1
-        empty2 = base / "empty_root_strict_argv"
-        empty2.mkdir(parents=True, exist_ok=True)
-        for bad_argv in (("--bogus-flag",), ("--self-tset",),
-                         ("some-positional",),
-                         ("--self-test", "--bogus-flag"),
-                         ("--self-test", "--self-test")):
-            rc, text = run(*bad_argv, root=empty2, runner=fake_runner_pass)
-            unknown = [a for a in bad_argv if a != "--self-test"]
-            offender = unknown[0] if unknown else bad_argv[1]
-            if (rc != 2 or "unrecognised argument" not in text
-                    or offender not in text
-                    or "UI directory missing" in text
-                    or "SELF-TEST OK" in text):
-                print("  x rung 6: argv %r must refuse rc 2 naming %r "
-                      "without grading (rc=%r text=%r)"
-                      % (bad_argv, offender, rc, text[-240:]), file=sys.stderr)
-                return 1
+        if not _ladder_strict_argv(run, base, fake_runner_pass):
+            return 1
 
     print("LADDER OK (%d rungs: disagree-kill, identical-pass, identical-fail, missing-ui, nested-selftest, strict-argv)" % shell)
     return 0

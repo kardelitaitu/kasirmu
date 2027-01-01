@@ -139,11 +139,8 @@ def strip_line_comment(line: str) -> str:
     return line
 
 
-def scan_reads(root: Path):
-    """Return (findings, census) -- findings keyed for the baseline."""
-    findings = []          # dicts: path, kind, detail, line
-    census = {"eq1_sql": 0, "eq1_rust": 0, "neq0_nonboolean": 0,
-              "exact_bool_calls": 0}
+def _rust_corpus(root: Path):
+    """Production Rust files under the scanned bases (tests exempt)."""
     files = []
     for base in BASES:
         base_dir = root / base
@@ -156,82 +153,120 @@ def scan_reads(root: Path):
             if "tests" in f.parts or "benches" in f.parts:
                 continue
             files.append(f)
+    return files
+
+
+def _is_bool_context(line: str, window: str, field_name) -> bool:
+    """Whether a `!= 0` line projects a boolean (vs a count/mask/...)."""
+    lhs = re.sub(r"\b\w+\s*\(", "(", line.split("!=")[0])
+    bool_ctx = (
+        (field_name and BOOL_TOKEN_RE.fullmatch(field_name))
+        or ROW_GET_INT_RE.search(line)
+        or BOOL_TOKEN_RE.search(lhs)
+        or "pg_bool" in window
+        or "BoolOrInt" in window
+    )
+    # PRAGMA table_info notnull is computed by SQLite as 0/1.
+    if field_name == "not_null":
+        bool_ctx = False
+    return bool(bool_ctx)
+
+
+def _neq0_detail(line: str, window: str, field_name) -> str:
+    """Baseline detail key for one boolean `!= 0` projection site."""
+    if "pg_bool" in window and not field_name:
+        return "pg_bool"
+    if "BoolOrInt" in window and not field_name:
+        return "bool_or_int"
+    if field_name:
+        return field_name
+    tok = BOOL_TOKEN_RE.search(line)
+    return tok.group(1) if tok else "neq0"
+
+
+def _record_neq0(rel, lines, i, line, findings, census):
+    """Grade one `!= 0` line: finding if boolean, census count if not."""
+    window = "\n".join(strip_line_comment(x)
+                       for x in lines[max(0, i - 6):i + 1])
+    field = FIELD_RE.match(line)
+    field_name = field.group(1) if field else None
+    if not _is_bool_context(line, window, field_name):
+        census["neq0_nonboolean"] += 1
+        return
+    findings.append({"path": rel, "kind": "neq0",
+                     "detail": _neq0_detail(line, window, field_name),
+                     "line": i + 1})
+
+
+def _scan_rust_line(rel, lines, i, raw, findings, census):
+    """Grade one production Rust line for boolean-projection shapes."""
+    line = strip_line_comment(raw)
+    if not line.strip():
+        return
+    census["exact_bool_calls"] += line.count("exact_bool(")
+    if re.search(r"\b(is_active|active|enabled|is_enabled|is_default"
+                 r"|is_primary|track_serial|is_inclusive|pinned)"
+                 r"\s*=\s*1\b", line):
+        census["eq1_sql"] += 1
+    if BOOL_GET_RE.search(line):
+        m = re.search(r'get::<_,\s*(?:Option<)?bool>\(\s*"?(\w+)"?', line)
+        detail = m.group(1) if m else "bool"
+        findings.append({"path": rel, "kind": "bool-get",
+                         "detail": detail, "line": i + 1})
+        return
+    if NEQ0_RE.search(line):
+        _record_neq0(rel, lines, i, line, findings, census)
+
+
+def _scan_rust_file(root: Path, f: Path, findings, census):
+    rel = f.relative_to(root).as_posix()
+    lines = blank_cfg_test(f.read_text(errors="ignore")).splitlines()
+    for i, raw in enumerate(lines):
+        _scan_rust_line(rel, lines, i, raw, findings, census)
+
+
+def scan_reads(root: Path):
+    """Return (findings, census) -- findings keyed for the baseline."""
+    findings = []          # dicts: path, kind, detail, line
+    census = {"eq1_sql": 0, "eq1_rust": 0, "neq0_nonboolean": 0,
+              "exact_bool_calls": 0}
+    files = _rust_corpus(root)
     if not files:
         return None, census
     for f in files:
-        rel = f.relative_to(root).as_posix()
-        src = blank_cfg_test(f.read_text(errors="ignore"))
-        lines = src.splitlines()
-        for i, raw in enumerate(lines):
-            line = strip_line_comment(raw)
-            if not line.strip():
-                continue
-            census["exact_bool_calls"] += line.count("exact_bool(")
-            if re.search(r"\b(is_active|active|enabled|is_enabled|is_default"
-                         r"|is_primary|track_serial|is_inclusive|pinned)"
-                         r"\s*=\s*1\b", line):
-                census["eq1_sql"] += 1
-            if BOOL_GET_RE.search(line):
-                m = re.search(r'get::<_,\s*(?:Option<)?bool>\(\s*"?(\w+)"?', line)
-                detail = m.group(1) if m else "bool"
-                findings.append({"path": rel, "kind": "bool-get",
-                                 "detail": detail, "line": i + 1})
-                continue
-            if not NEQ0_RE.search(line):
-                continue
-            window = "\n".join(strip_line_comment(x)
-                               for x in lines[max(0, i - 6):i + 1])
-            field = FIELD_RE.match(line)
-            field_name = field.group(1) if field else None
-            lhs = re.sub(r"\b\w+\s*\(", "(", line.split("!=")[0])
-            bool_ctx = (
-                (field_name and BOOL_TOKEN_RE.fullmatch(field_name))
-                or ROW_GET_INT_RE.search(line)
-                or BOOL_TOKEN_RE.search(lhs)
-                or "pg_bool" in window
-                or "BoolOrInt" in window
-            )
-            # PRAGMA table_info notnull is computed by SQLite as 0/1.
-            if field_name == "not_null":
-                bool_ctx = False
-            if not bool_ctx:
-                census["neq0_nonboolean"] += 1
-                continue
-            if "pg_bool" in window and not field_name:
-                detail = "pg_bool"
-            elif "BoolOrInt" in window and not field_name:
-                detail = "bool_or_int"
-            elif field_name:
-                detail = field_name
-            else:
-                tok = BOOL_TOKEN_RE.search(line)
-                detail = tok.group(1) if tok else "neq0"
-            findings.append({"path": rel, "kind": "neq0",
-                             "detail": detail, "line": i + 1})
+        _scan_rust_file(root, f, findings, census)
     return findings, census
 
 
-def census_columns(root: Path):
-    """Apply SQLite migrations; return {(table,col): info} + PG twin map."""
+def _apply_migrations(root: Path):
+    """Apply the registry's SQLite migrations to an in-memory database.
+
+    Returns (connection, None) or (None, error message)."""
     try:
         reg = (root / MIGRATIONS_RS).read_text(errors="ignore")
     except OSError as e:
-        return None, None, f"migration registry {MIGRATIONS_RS} unreadable: {e}"
+        return None, f"migration registry {MIGRATIONS_RS} unreadable: {e}"
     files = [f for f in re.findall(
         r'include_str!\("\.\./migrations/([^"]+\.sql)"\)', reg)
         if not f.endswith(".pg.sql")]
     if not files:
-        return None, None, "no migrations parsed from registry"
+        return None, "no migrations parsed from registry"
     con = sqlite3.connect(":memory:")
     for name in files:
         try:
             sql = (root / MIGRATIONS_DIR / name).read_text(errors="ignore")
         except OSError as e:
-            return None, None, f"migration {name} unreadable: {e}"
+            return None, f"migration {name} unreadable: {e}"
         try:
             con.executescript(sql)
         except sqlite3.Error as e:
-            return None, None, f"migration {name} failed to apply: {e}"
+            return None, f"migration {name} failed to apply: {e}"
+    return con, None
+
+
+def _sqlite_bool_columns(con):
+    """Boolean-shaped columns of the final SQLite schema, keyed by
+    (table, column) with type/nullability/CHECK presence."""
     cols = {}
     tables = [r[0] for r in con.execute(
         "select name from sqlite_master where type='table'"
@@ -250,55 +285,85 @@ def census_columns(root: Path):
                 "not_null": bool(notnull), "default": dflt,
                 "check": name in checked,
             }
-    # PG twin: same columns, same CHECK presence. Missing or empty is a
-    # refusal, never a skipped parity check: an absent twin is exactly
-    # the tree shape where SQLite/PG drift would go unseen.
+    return cols
+
+
+def _balanced_body(sql: str, start: int) -> int:
+    """Index just past the `)` balancing the `(` before `start`."""
+    depth, j = 1, start
+    while j < len(sql) and depth:
+        if sql[j] == "(":
+            depth += 1
+        elif sql[j] == ")":
+            depth -= 1
+        j += 1
+    return j
+
+
+def _split_top_level_commas(body: str):
+    """Split a CREATE TABLE body on top-level commas: generated rebuild
+    tables put many columns on one line, line-based parsing misses them."""
+    parts, depth, cur = [], 0, ""
+    for ch in body:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def _pg_table_columns(table: str, body: str, pg: dict):
+    """Record one PG CREATE TABLE body's boolean columns into `pg`."""
+    checked = {c.group(1) for c in CHECK01_RE.finditer(body)}
+    for part in _split_top_level_commas(body):
+        cm = re.match(
+            r"\s*\"?(\w+)\"?\s+(BIGINT|INTEGER|BOOLEAN|TEXT)\b",
+            part)
+        if cm and BOOL_COL_RE.search(cm.group(1)):
+            pg[(table, cm.group(1))] = {
+                "type": cm.group(2),
+                "check": cm.group(1) in checked,
+            }
+
+
+def _pg_bool_columns(root: Path):
+    """Boolean-shaped columns of the PG twin DDL, same keying as SQLite."""
     pg = {}
     pg_path = root / PG_INIT
     if not pg_path.is_file():
-        return cols, pg, (f"PG twin {PG_INIT} missing -- parity unproven,"
+        return pg
+    pg_sql = pg_path.read_text(errors="ignore")
+    for m in re.finditer(
+            r"CREATE TABLE IF NOT EXISTS\s+\"?(\w+)\"?\s*\(", pg_sql):
+        j = _balanced_body(pg_sql, m.end())
+        body = re.sub(r"--[^\n]*", "", pg_sql[m.end():j])
+        _pg_table_columns(m.group(1), body, pg)
+    return pg
+
+
+def census_columns(root: Path):
+    """Apply SQLite migrations; return {(table,col): info} + PG twin map."""
+    con, err = _apply_migrations(root)
+    if err:
+        return None, None, err
+    cols = _sqlite_bool_columns(con)
+    # PG twin: same columns, same CHECK presence. Missing or empty is a
+    # refusal, never a skipped parity check: an absent twin is exactly
+    # the tree shape where SQLite/PG drift would go unseen.
+    if not (root / PG_INIT).is_file():
+        return cols, {}, (f"PG twin {PG_INIT} missing -- parity unproven,"
                           " refusing to report clean")
-    else:
-        pg_sql = pg_path.read_text(errors="ignore")
-        for m in re.finditer(
-                r"CREATE TABLE IF NOT EXISTS\s+\"?(\w+)\"?\s*\(", pg_sql):
-            table = m.group(1)
-            depth, j = 1, m.end()
-            while j < len(pg_sql) and depth:
-                if pg_sql[j] == "(":
-                    depth += 1
-                elif pg_sql[j] == ")":
-                    depth -= 1
-                j += 1
-            body = re.sub(r"--[^\n]*", "", pg_sql[m.end():j])
-            checked = {c.group(1) for c in CHECK01_RE.finditer(body)}
-            # Split top-level commas: generated rebuild tables put many
-            # columns on one line, line-based parsing misses them.
-            parts, depth2, cur = [], 0, ""
-            for ch in body:
-                if ch == "(":
-                    depth2 += 1
-                elif ch == ")":
-                    depth2 -= 1
-                if ch == "," and depth2 == 0:
-                    parts.append(cur)
-                    cur = ""
-                else:
-                    cur += ch
-            if cur:
-                parts.append(cur)
-            for line in parts:
-                cm = re.match(
-                    r"\s*\"?(\w+)\"?\s+(BIGINT|INTEGER|BOOLEAN|TEXT)\b",
-                    line)
-                if cm and BOOL_COL_RE.search(cm.group(1)):
-                    pg[(table, cm.group(1))] = {
-                        "type": cm.group(2),
-                        "check": cm.group(1) in checked,
-                    }
-        if cols and not pg:
-            return cols, pg, (f"PG twin {PG_INIT} parsed no boolean columns"
-                              " -- parity unproven, refusing to report clean")
+    pg = _pg_bool_columns(root)
+    if cols and not pg:
+        return cols, pg, (f"PG twin {PG_INIT} parsed no boolean columns"
+                          " -- parity unproven, refusing to report clean")
     return cols, pg, None
 
 
@@ -346,67 +411,75 @@ def validate_baseline(baseline) -> str | None:
     return None
 
 
-def grade(root: Path, baseline: dict):
-    problems = []
-    findings, census = scan_reads(root)
-    if findings is None:
-        return ["REFUSED: empty Rust corpus -- gate scanned nothing"], census
-    cols, pg, err = census_columns(root)
-    if err:
-        return [f"REFUSED: {err}"], census
-    if not cols:
-        return ["REFUSED: schema census found no boolean columns"], census
 
-    # --- columns ---
+def _check_column_class(label, cls, info, problems):
+    """Baseline class vs final-DDL CHECK presence for one column."""
+    if cls == "check" and not info["check"]:
+        problems.append(
+            f"column {label}: baseline says CHECK present, final DDL"
+            " has none -- the CHECK was dropped or never landed")
+    elif cls == "pending-check" and info["check"]:
+        problems.append(
+            f"column {label}: CHECK landed but baseline still says"
+            " pending-check -- flip it to check in the same change")
+    elif cls not in ("check", "pending-check", "exempt-ordering"):
+        problems.append(f"column {label}: unknown class {cls!r}")
+
+
+def _check_pg_parity(label, key, cls, info, pg, problems):
+    """PG twin must declare the column with the same CHECK presence."""
+    # census_columns refuses a missing/empty twin, so pg is non-empty
+    # here whenever cols is; a missing column is always a finding.
+    pg_info = pg.get(key)
+    if pg_info is None:
+        problems.append(f"column {label}: missing from PG twin DDL")
+    elif pg_info and cls != "exempt-ordering" \
+            and pg_info["check"] != info["check"]:
+        problems.append(
+            f"column {label}: PG twin CHECK presence"
+            f" ({pg_info['check']}) != SQLite ({info['check']})")
+
+
+def _grade_column(key, info, pg, base_cols, problems):
+    """Grade one censused boolean column against its baseline entry."""
+    label = f"{key[0]}.{key[1]}"
+    if "TEXT" in info["type"].upper() or "CHAR" in info["type"].upper():
+        problems.append(
+            f"column {label}: TEXT boolean-shaped column -- blanket"
+            " IN (0,1) would break TEXT semantics; needs a ruling")
+        return
+    if not info["not_null"]:
+        problems.append(
+            f"column {label}: nullable boolean-shaped column --"
+            " IN (0,1) admits NULL; needs a ruling on NULL semantics")
+        return
+    entry = base_cols.get(key)
+    if entry is None:
+        problems.append(
+            f"column {label}: boolean column not in baseline --"
+            " classify it (check / pending-check / exempt-ordering)")
+        return
+    cls = entry.get("class")
+    _check_column_class(label, cls, info, problems)
+    _check_pg_parity(label, key, cls, info, pg, problems)
+
+
+def _grade_columns(cols, pg, baseline, problems):
+    """Column census vs baseline, both directions (new and stale)."""
     base_cols = {}
     for entry in baseline.get("columns", []):
         base_cols[(entry["table"], entry["column"])] = entry
     for key, info in sorted(cols.items()):
-        label = f"{key[0]}.{key[1]}"
-        if "TEXT" in info["type"].upper() or "CHAR" in info["type"].upper():
-            problems.append(
-                f"column {label}: TEXT boolean-shaped column -- blanket"
-                " IN (0,1) would break TEXT semantics; needs a ruling")
-            continue
-        if not info["not_null"]:
-            problems.append(
-                f"column {label}: nullable boolean-shaped column --"
-                " IN (0,1) admits NULL; needs a ruling on NULL semantics")
-            continue
-        entry = base_cols.get(key)
-        if entry is None:
-            problems.append(
-                f"column {label}: boolean column not in baseline --"
-                " classify it (check / pending-check / exempt-ordering)")
-            continue
-        cls = entry.get("class")
-        if cls == "check" and not info["check"]:
-            problems.append(
-                f"column {label}: baseline says CHECK present, final DDL"
-                " has none -- the CHECK was dropped or never landed")
-        elif cls == "pending-check" and info["check"]:
-            problems.append(
-                f"column {label}: CHECK landed but baseline still says"
-                " pending-check -- flip it to check in the same change")
-        elif cls not in ("check", "pending-check", "exempt-ordering"):
-            problems.append(f"column {label}: unknown class {cls!r}")
-        # PG parity (census_columns refuses a missing/empty twin, so pg
-        # is non-empty here whenever cols is)
-        pg_info = pg.get(key)
-        if pg_info is None:
-            problems.append(f"column {label}: missing from PG twin DDL")
-        elif pg_info and cls != "exempt-ordering" \
-                and pg_info["check"] != info["check"]:
-            problems.append(
-                f"column {label}: PG twin CHECK presence"
-                f" ({pg_info['check']}) != SQLite ({info['check']})")
+        _grade_column(key, info, pg, base_cols, problems)
     for key in sorted(base_cols):
         if key not in cols:
             problems.append(
                 f"column {key[0]}.{key[1]}: stale baseline entry --"
                 " column no longer exists; delete the entry")
 
-    # --- reads (shrink-only) ---
+
+def _grade_reads(findings, baseline, problems):
+    """Read sites vs baseline, both directions (shrink-only)."""
     found = {}
     for f in findings:
         found.setdefault(key_of(f), []).append(f)
@@ -432,6 +505,21 @@ def grade(root: Path, baseline: dict):
             problems.append(
                 f"read {key[0]} [{key[1]}:{key[2]}]: stale baseline"
                 " entry -- site fixed or moved; delete the entry")
+
+
+def grade(root: Path, baseline: dict):
+    problems = []
+    findings, census = scan_reads(root)
+    if findings is None:
+        return ["REFUSED: empty Rust corpus -- gate scanned nothing"], census
+    cols, pg, err = census_columns(root)
+    if err:
+        return [f"REFUSED: {err}"], census
+    if not cols:
+        return ["REFUSED: schema census found no boolean columns"], census
+
+    _grade_columns(cols, pg, baseline, problems)
+    _grade_reads(findings, baseline, problems)
     census["columns"] = len(cols)
     census["columns_check"] = sum(1 for c in cols.values() if c["check"])
     census["read_sites"] = len(findings)

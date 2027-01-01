@@ -378,7 +378,7 @@ fn shift_list_empty_db() {
     let s = store(&conn);
 
     let shifts = s.list_shifts().unwrap();
-    assert!(shifts.is_empty());
+    assert_eq!(shifts, [] as [kasirmu_core::Shift; 0]);
 }
 
 // ── Get shift ─────────────────────────────────────────────────────────

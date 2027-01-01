@@ -74,6 +74,278 @@ const PANEL_SLIDE_CLASS: Record<'left' | 'right', string> = {
   left: 'staff-mgmt-tabpanel--from-left',
 };
 
+
+type StaffL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffGates(session: ReturnType<typeof useAuth>['session']) {
+const canImpersonate = hasGrantedPermission(session?.permissions, 'operator:impersonate');
+/**
+ * The Roles tab, and the header's "Add New Role" action with it, is shown
+ * under exactly the gate `#/roles` itself carries — `passesGate` with the
+ * same role and permission the page registration declares. Testing the raw
+ * permission instead would hide the tab for a session that carries no
+ * granted keys while the route still admits it by role, which is a tab and
+ * a route disagreeing about who may author roles.
+ */
+const canManageRoles = passesGate(
+  'manager',
+  'staff:manage_roles',
+  session?.role_name,
+  session?.permissions,
+);
+/**
+ * The Trash tab, gated the same way — `passesGate` with the role and
+ * permission the `trash` route registration declares. `staff:delete` is
+ * owner-only by preset, so in practice this is the Owner; a custom role that
+ * carries the key reaches it too, which is why the gate is a permission and
+ * not a role-name comparison.
+ */
+const canDeleteStaff = passesGate(
+  'manager',
+  'staff:delete',
+  session?.role_name,
+  session?.permissions,
+);
+  return { canImpersonate, canManageRoles, canDeleteStaff };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffScreenHeader({ l10n, handleBack, activeTab, selectTab, canManageRoles, canDeleteStaff, rolesPanelRef, openCreate }: {
+  l10n: StaffL10n;
+  handleBack: () => void;
+  activeTab: StaffTab;
+  selectTab: (tab: StaffTab) => void;
+  canManageRoles: boolean;
+  canDeleteStaff: boolean;
+  rolesPanelRef: { current: RoleAuthoringPanelHandle | null };
+  openCreate: () => void;
+}) {
+  return (
+  <div className="staff-mgmt-header" data-testid="staff-mgmt-header">
+    <div className="staff-mgmt-header-lead">
+      {/* This screen is registered `fullscreen`, so AppLayout — and with it
+          the sidebar and topbar — never renders around it. The back
+          button is the only in-page route to the workspace picker, and it
+          sits outside every load branch below so a failed or slow staff
+          load can never strand the operator on a sidebar-less page. */}
+      <Button
+        unstyled
+        className="staff-mgmt-back-btn"
+        onClick={handleBack}
+        aria-label={l10n.getString('staff-back-aria')}
+        data-testid="staff-back-btn"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18" aria-hidden="true">
+          <line x1="19" y1="12" x2="5" y2="12" />
+          <polyline points="12 19 5 12 12 5" />
+        </svg>
+      </Button>
+
+      <div className="staff-mgmt-header-title-group">
+        <span
+          className="staff-mgmt-header-icon"
+          data-testid="staff-management-icon"
+          aria-hidden="true"
+        >
+          <svg viewBox="0 0 16 16" fill="currentColor" width="18" height="18" aria-hidden="true">
+            <path d="M7 14s-1 0-1-1 1-4 5-4 5 3 5 4-1 1-1 1H7zm4-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
+            <path fillRule="evenodd" d="M5.216 14A2.238 2.238 0 0 1 5 13c0-1.355.68-2.75 1.936-3.72A6.325 6.325 0 0 0 5 9c-4 0-5 3-5 4s1 1 1 1h4.216z" />
+            <path d="M4.5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z" />
+          </svg>
+        </span>
+        <Localized id="staff-management-title">
+          <h1 className="staff-mgmt-header-title" data-testid="staff-management-title">
+            Staff Management
+          </h1>
+        </Localized>
+      </div>
+    </div>
+
+    {/* Centre column: tab strip for Staff, Roles, and Trash. */}
+    <StaffTabs
+      activeTab={activeTab}
+      onSelectTab={selectTab}
+      showRoles={canManageRoles}
+      showTrash={canDeleteStaff}
+    />
+
+    <div className="staff-mgmt-header-actions">
+      {/* One action slot, two jobs: the create affordance belongs to
+          whichever tab is showing. Roles is gated on the grant that gates
+          its route, so a staff-only manager never sees the button. */}
+      {activeTab === 'trash' ? null : activeTab === 'roles' && canManageRoles ? (
+        <Localized id="role-create">
+          <Button onClick={() => rolesPanelRef.current?.openCreate()} data-testid="staff-add-role-btn">Add New Role</Button>
+        </Localized>
+      ) : (
+        <Localized id="staff-add-button">
+          <Button onClick={openCreate} data-testid="staff-add-btn">Add Staff</Button>
+        </Localized>
+      )}
+    </div>
+  </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffTabPanel({ panelClass, activeTab, atProStaffCap, l10n, locale, quotaBlocked, loadError, load, loading, loadedAt, staff, roles, workspaceNameMap, workspacesUnavailable, openEdit, openCreate }: {
+  panelClass: string;
+  activeTab: StaffTab;
+  atProStaffCap: boolean;
+  l10n: StaffL10n;
+  locale: string;
+  quotaBlocked: boolean;
+  loadError: string | null;
+  load: () => Promise<void>;
+  loading: boolean;
+  loadedAt: number | null;
+  staff: StaffMemberDto[];
+  roles: RoleDto[];
+  workspaceNameMap: Map<string, string>;
+  workspacesUnavailable: boolean;
+  openEdit: (member: StaffMemberDto) => void;
+  openCreate: () => void;
+}) {
+  return (
+    <div
+      className={panelClass}
+      id={STAFF_TAB_IDS.staff.panel}
+      role="tabpanel"
+      aria-labelledby={STAFF_TAB_IDS.staff.tab}
+      hidden={activeTab !== 'staff'}
+    >
+      {/* C2.2: Pro tier near its 20-staff cap — upgrade nudge. */}
+      {atProStaffCap && (
+        <div className="staff-mgmt-approaching-banner" role="note">
+          <span>{l10n.getString('staff-limit-approaching-premium')}</span>
+          <Button variant="primary" size="sm" onClick={() => openUpgradePricingPage(locale, 'premium')} data-testid="staff-quota-upgrade-btn">
+            {l10n.getString('staff-limit-approaching-premium-cta')}
+          </Button>
+        </div>
+      )}
+
+      {/* C1.1: a REFUSED REACTIVATION — the same message and the same
+          escape route the drawer shows when a create hits the cap, because
+          it is the same fact. */}
+      {quotaBlocked && (
+        <div className="staff-mgmt-quota-banner" role="alert" data-testid="staff-quota-blocked-banner">
+          <span>{l10n.getString('staff-error-quota-limit')}</span>
+          <Button variant="primary" size="sm" onClick={() => openUpgradePricingPage(locale, 'plus')} data-testid="staff-quota-blocked-upgrade-btn">
+            {l10n.getString('staff-upgrade-cta')}
+          </Button>
+        </div>
+      )}
+
+      {loadError ? (
+        <Card shadow="sm">
+          <div className="staff-mgmt-load-error" role="alert">
+            <p className="staff-mgmt-load-error-message">{loadError}</p>
+            <Button onClick={() => load()} variant="secondary" data-testid="staff-retry-btn">
+              <Localized id="staff-retry"><span>Retry</span></Localized>
+            </Button>
+          </div>
+        </Card>
+      ) : loading && loadedAt === null ? (
+        <div className="staff-mgmt-loading-skeleton" aria-hidden="true">
+          {/* No header mimic here: the real header is rendered above for
+              every branch, so a second one would duplicate the tab strip
+              and the actions while the list loads. */}
+          {/* The shapes mirror the roster it stands in for — unified toolbar,
+              then the cards — so the swap from skeleton to data does not jump. */}
+          <div className="staff-mgmt-toolbar-skeleton" aria-hidden="true">
+            <Skeleton variant="block" width="18rem" height="2.25rem" style={{ borderRadius: 'var(--radius-lg)' }} />
+            <div className="staff-mgmt-toolbar-skeleton-right">
+              <Skeleton variant="block" width="14rem" height="2.25rem" style={{ borderRadius: 'var(--radius-md)' }} />
+              <Skeleton variant="block" width="7rem" height="2.25rem" style={{ borderRadius: 'var(--radius-md)' }} />
+            </div>
+          </div>
+          <div className="staff-mgmt-grid">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} variant="block" width="100%" height="11rem" style={{ borderRadius: 'var(--radius-xl)' }} />
+            ))}
+          </div>
+        </div>
+      ) : staff.length === 0 ? (
+        <Card shadow="sm">
+          <div className="staff-mgmt-empty">
+            <EmptyState
+              icon={<NoStaffIcon />}
+              title={requiredLocalized(l10n, 'staff-empty')}
+              action={{ label: requiredLocalized(l10n, 'staff-empty-cta'), onClick: openCreate, testId: 'staff-empty-cta' }}
+            />
+          </div>
+        </Card>
+      ) : (
+        <StaffRoster
+          staff={staff}
+          roleCount={roles.length}
+          workspaceNameMap={workspaceNameMap}
+          workspacesUnavailable={workspacesUnavailable}
+          onEdit={openEdit}
+        />
+      )}
+    </div>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffRolesTrashPanels({ panelClass, activeTab, canManageRoles, rolesPanelMounted, rolesPanelRef, refreshLiveLists, canDeleteStaff }: {
+  panelClass: string;
+  activeTab: StaffTab;
+  canManageRoles: boolean;
+  rolesPanelMounted: boolean;
+  rolesPanelRef: { current: RoleAuthoringPanelHandle | null };
+  refreshLiveLists: () => void;
+  canDeleteStaff: boolean;
+}) {
+  return (
+    <>
+    {/* Rendered whenever its tab exists, so the tab's aria-controls always
+        resolves; the PANEL inside mounts on first visit and is then kept
+        (see rolesPanelMounted). */}
+    {canManageRoles && (
+      <div
+        className={panelClass}
+        id={STAFF_TAB_IDS.roles.panel}
+        role="tabpanel"
+        aria-labelledby={STAFF_TAB_IDS.roles.tab}
+        hidden={activeTab !== 'roles'}
+      >
+        {(rolesPanelMounted || activeTab === 'roles') && (
+          <RoleAuthoringPanel
+            active={activeTab === 'roles'}
+            handleRef={rolesPanelRef}
+            // The panel owns its own role list, but the "Roles" stat tile
+            // reads the SHELL's — reloaded here so authoring a role cannot
+            // leave the tile counting the list as it was before the save.
+            onRolesChanged={refreshLiveLists}
+          />
+        )}
+      </div>
+    )}
+
+    {/* Rendered whenever its tab exists so aria-controls resolves. The
+        panel inside mounts only WHILE active: a trash list is worth showing
+        fresh, and this route's reads are the ones that run the retention
+        sweep, so entering the tab is what enforces the window. */}
+    {canDeleteStaff && (
+      <div
+        className={panelClass}
+        id={STAFF_TAB_IDS.trash.panel}
+        role="tabpanel"
+        aria-labelledby={STAFF_TAB_IDS.trash.tab}
+        hidden={activeTab !== 'trash'}
+      >
+        {activeTab === 'trash' && (
+          <StaffTrashPanel canManageRoles={canManageRoles} onRestored={refreshLiveLists} />
+        )}
+      </div>
+    )}
+    </>
+  );
+}
+
 /** Staff management screen — manage user accounts, roles, PIN codes, and workspace assignments. */
 export default function StaffManagementScreen() {
   const { l10n } = useLocalization();
@@ -114,34 +386,7 @@ export default function StaffManagementScreen() {
   const { session } = useAuth();
   const { addToast } = useToast();
   const { start: startImpersonation } = useImpersonation();
-  const canImpersonate = hasGrantedPermission(session?.permissions, 'operator:impersonate');
-  /**
-   * The Roles tab, and the header's "Add New Role" action with it, is shown
-   * under exactly the gate `#/roles` itself carries — `passesGate` with the
-   * same role and permission the page registration declares. Testing the raw
-   * permission instead would hide the tab for a session that carries no
-   * granted keys while the route still admits it by role, which is a tab and
-   * a route disagreeing about who may author roles.
-   */
-  const canManageRoles = passesGate(
-    'manager',
-    'staff:manage_roles',
-    session?.role_name,
-    session?.permissions,
-  );
-  /**
-   * The Trash tab, gated the same way — `passesGate` with the role and
-   * permission the `trash` route registration declares. `staff:delete` is
-   * owner-only by preset, so in practice this is the Owner; a custom role that
-   * carries the key reaches it too, which is why the gate is a permission and
-   * not a role-name comparison.
-   */
-  const canDeleteStaff = passesGate(
-    'manager',
-    'staff:delete',
-    session?.role_name,
-    session?.permissions,
-  );
+  const { canImpersonate, canManageRoles, canDeleteStaff } = staffGates(session);
   const [staff, setStaff] = useState<StaffMemberDto[]>([]);
   const [roles, setRoles] = useState<RoleDto[]>([]);
   /**
@@ -519,69 +764,16 @@ export default function StaffManagementScreen() {
       className={`staff-mgmt${isExiting ? ' staff-mgmt--exiting' : ''}`}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <div className="staff-mgmt-header" data-testid="staff-mgmt-header">
-        <div className="staff-mgmt-header-lead">
-          {/* This screen is registered `fullscreen`, so AppLayout — and with it
-              the sidebar and topbar — never renders around it. The back
-              button is the only in-page route to the workspace picker, and it
-              sits outside every load branch below so a failed or slow staff
-              load can never strand the operator on a sidebar-less page. */}
-          <Button
-            unstyled
-            className="staff-mgmt-back-btn"
-            onClick={handleBack}
-            aria-label={l10n.getString('staff-back-aria')}
-            data-testid="staff-back-btn"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18" aria-hidden="true">
-              <line x1="19" y1="12" x2="5" y2="12" />
-              <polyline points="12 19 5 12 12 5" />
-            </svg>
-          </Button>
-
-          <div className="staff-mgmt-header-title-group">
-            <span
-              className="staff-mgmt-header-icon"
-              data-testid="staff-management-icon"
-              aria-hidden="true"
-            >
-              <svg viewBox="0 0 16 16" fill="currentColor" width="18" height="18" aria-hidden="true">
-                <path d="M7 14s-1 0-1-1 1-4 5-4 5 3 5 4-1 1-1 1H7zm4-6a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
-                <path fillRule="evenodd" d="M5.216 14A2.238 2.238 0 0 1 5 13c0-1.355.68-2.75 1.936-3.72A6.325 6.325 0 0 0 5 9c-4 0-5 3-5 4s1 1 1 1h4.216z" />
-                <path d="M4.5 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z" />
-              </svg>
-            </span>
-            <Localized id="staff-management-title">
-              <h1 className="staff-mgmt-header-title" data-testid="staff-management-title">
-                Staff Management
-              </h1>
-            </Localized>
-          </div>
-        </div>
-
-        {/* Centre column: tab strip for Staff, Roles, and Trash. */}
-        <StaffTabs
-          activeTab={activeTab}
-          onSelectTab={selectTab}
-          showRoles={canManageRoles}
-          showTrash={canDeleteStaff}
-        />
-
-        <div className="staff-mgmt-header-actions">
-          {/* One action slot, two jobs: the create affordance belongs to
-              whichever tab is showing. Roles is gated on the grant that gates
-              its route, so a staff-only manager never sees the button. */}
-          {activeTab === 'trash' ? null : activeTab === 'roles' && canManageRoles ? (
-            <Localized id="role-create">
-              <Button onClick={() => rolesPanelRef.current?.openCreate()} data-testid="staff-add-role-btn">Add New Role</Button>
-            </Localized>
-          ) : (
-            <Localized id="staff-add-button">
-              <Button onClick={openCreate} data-testid="staff-add-btn">Add Staff</Button>
-            </Localized>
-          )}
-        </div>
-      </div>
+      <StaffScreenHeader
+        l10n={l10n}
+        handleBack={handleBack}
+        activeTab={activeTab}
+        selectTab={selectTab}
+        canManageRoles={canManageRoles}
+        canDeleteStaff={canDeleteStaff}
+        rolesPanelRef={rolesPanelRef}
+        openCreate={openCreate}
+      />
 
       {/* ── Main ──────────────────────────────────────────────────────
           The page root is a flex column that never scrolls: header and
@@ -591,126 +783,34 @@ export default function StaffManagementScreen() {
           stays outside the header so a failed load cannot take the back
           button with it. */}
       <div className="staff-mgmt-main">
-        <div
-          className={panelClass}
-          id={STAFF_TAB_IDS.staff.panel}
-          role="tabpanel"
-          aria-labelledby={STAFF_TAB_IDS.staff.tab}
-          hidden={activeTab !== 'staff'}
-        >
-          {/* C2.2: Pro tier near its 20-staff cap — upgrade nudge. */}
-          {atProStaffCap && (
-            <div className="staff-mgmt-approaching-banner" role="note">
-              <span>{l10n.getString('staff-limit-approaching-premium')}</span>
-              <Button variant="primary" size="sm" onClick={() => openUpgradePricingPage(locale, 'premium')} data-testid="staff-quota-upgrade-btn">
-                {l10n.getString('staff-limit-approaching-premium-cta')}
-              </Button>
-            </div>
-          )}
+        <StaffTabPanel
+          panelClass={panelClass}
+          activeTab={activeTab}
+          atProStaffCap={atProStaffCap}
+          l10n={l10n}
+          locale={locale}
+          quotaBlocked={quotaBlocked}
+          loadError={loadError}
+          load={load}
+          loading={loading}
+          loadedAt={loadedAt}
+          staff={staff}
+          roles={roles}
+          workspaceNameMap={workspaceNameMap}
+          workspacesUnavailable={workspacesUnavailable}
+          openEdit={openEdit}
+          openCreate={openCreate}
+        />
 
-          {/* C1.1: a REFUSED REACTIVATION — the same message and the same
-              escape route the drawer shows when a create hits the cap, because
-              it is the same fact. */}
-          {quotaBlocked && (
-            <div className="staff-mgmt-quota-banner" role="alert" data-testid="staff-quota-blocked-banner">
-              <span>{l10n.getString('staff-error-quota-limit')}</span>
-              <Button variant="primary" size="sm" onClick={() => openUpgradePricingPage(locale, 'plus')} data-testid="staff-quota-blocked-upgrade-btn">
-                {l10n.getString('staff-upgrade-cta')}
-              </Button>
-            </div>
-          )}
-
-          {loadError ? (
-            <Card shadow="sm">
-              <div className="staff-mgmt-load-error" role="alert">
-                <p className="staff-mgmt-load-error-message">{loadError}</p>
-                <Button onClick={() => load()} variant="secondary" data-testid="staff-retry-btn">
-                  <Localized id="staff-retry"><span>Retry</span></Localized>
-                </Button>
-              </div>
-            </Card>
-          ) : loading && loadedAt === null ? (
-            <div className="staff-mgmt-loading-skeleton" aria-hidden="true">
-              {/* No header mimic here: the real header is rendered above for
-                  every branch, so a second one would duplicate the tab strip
-                  and the actions while the list loads. */}
-              {/* The shapes mirror the roster it stands in for — unified toolbar,
-                  then the cards — so the swap from skeleton to data does not jump. */}
-              <div className="staff-mgmt-toolbar-skeleton" aria-hidden="true">
-                <Skeleton variant="block" width="18rem" height="2.25rem" style={{ borderRadius: 'var(--radius-lg)' }} />
-                <div className="staff-mgmt-toolbar-skeleton-right">
-                  <Skeleton variant="block" width="14rem" height="2.25rem" style={{ borderRadius: 'var(--radius-md)' }} />
-                  <Skeleton variant="block" width="7rem" height="2.25rem" style={{ borderRadius: 'var(--radius-md)' }} />
-                </div>
-              </div>
-              <div className="staff-mgmt-grid">
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <Skeleton key={i} variant="block" width="100%" height="11rem" style={{ borderRadius: 'var(--radius-xl)' }} />
-                ))}
-              </div>
-            </div>
-          ) : staff.length === 0 ? (
-            <Card shadow="sm">
-              <div className="staff-mgmt-empty">
-                <EmptyState
-                  icon={<NoStaffIcon />}
-                  title={requiredLocalized(l10n, 'staff-empty')}
-                  action={{ label: requiredLocalized(l10n, 'staff-empty-cta'), onClick: openCreate, testId: 'staff-empty-cta' }}
-                />
-              </div>
-            </Card>
-          ) : (
-            <StaffRoster
-              staff={staff}
-              roleCount={roles.length}
-              workspaceNameMap={workspaceNameMap}
-              workspacesUnavailable={workspacesUnavailable}
-              onEdit={openEdit}
-            />
-          )}
-        </div>
-
-        {/* Rendered whenever its tab exists, so the tab's aria-controls always
-            resolves; the PANEL inside mounts on first visit and is then kept
-            (see rolesPanelMounted). */}
-        {canManageRoles && (
-          <div
-            className={panelClass}
-            id={STAFF_TAB_IDS.roles.panel}
-            role="tabpanel"
-            aria-labelledby={STAFF_TAB_IDS.roles.tab}
-            hidden={activeTab !== 'roles'}
-          >
-            {(rolesPanelMounted || activeTab === 'roles') && (
-              <RoleAuthoringPanel
-                active={activeTab === 'roles'}
-                handleRef={rolesPanelRef}
-                // The panel owns its own role list, but the "Roles" stat tile
-                // reads the SHELL's — reloaded here so authoring a role cannot
-                // leave the tile counting the list as it was before the save.
-                onRolesChanged={refreshLiveLists}
-              />
-            )}
-          </div>
-        )}
-
-        {/* Rendered whenever its tab exists so aria-controls resolves. The
-            panel inside mounts only WHILE active: a trash list is worth showing
-            fresh, and this route's reads are the ones that run the retention
-            sweep, so entering the tab is what enforces the window. */}
-        {canDeleteStaff && (
-          <div
-            className={panelClass}
-            id={STAFF_TAB_IDS.trash.panel}
-            role="tabpanel"
-            aria-labelledby={STAFF_TAB_IDS.trash.tab}
-            hidden={activeTab !== 'trash'}
-          >
-            {activeTab === 'trash' && (
-              <StaffTrashPanel canManageRoles={canManageRoles} onRestored={refreshLiveLists} />
-            )}
-          </div>
-        )}
+        <StaffRolesTrashPanels
+          panelClass={panelClass}
+          activeTab={activeTab}
+          canManageRoles={canManageRoles}
+          rolesPanelMounted={rolesPanelMounted}
+          rolesPanelRef={rolesPanelRef}
+          refreshLiveLists={refreshLiveLists}
+          canDeleteStaff={canDeleteStaff}
+        />
       </div>
 
       {/* ── Status footer ───────────────────────────────────────────

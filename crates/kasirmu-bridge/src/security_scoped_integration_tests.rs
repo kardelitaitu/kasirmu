@@ -202,8 +202,8 @@ async fn categories_scoped_denies_staff_without_permission() {
         &categories::CreateCategoryArgs {
             id: "test".into(),
             name: "Test".into(),
-            colour: String::new(),
-            icon: String::new(),
+            colour: String::default(),
+            icon: String::default(),
         },
     )
     .await;
@@ -249,7 +249,7 @@ async fn refresh_picker_ticket_end_to_end() {
 
     // Step 2: Refresh the picker ticket (bridge-side: sync, no `.await`)
     let refresh = refresh_picker_ticket(&ctx, &login_result.session_token).unwrap();
-    assert!(!refresh.picker_ticket.is_empty());
+    assert_ne!(refresh.picker_ticket, "");
 
     // Step 3: Create a second session with the refreshed ticket
     let second = create_session(

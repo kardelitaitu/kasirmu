@@ -23,7 +23,7 @@ func seedLicenseKeyWithAddons(t *testing.T, app *tests.TestApp, key, tierKey, ad
 	rec.Set("max_pos_instances", 3)
 	rec.Set("allowed_types", `["restaurant-pos", "store-pos"]`)
 	rec.Set("status", "unused")
-	rec.Set("expires_at", "2099-12-31 23:59:59.000Z")
+	rec.Set("expires_at", futureTestExpiryRFC3339())
 	if addonsJSON != "" {
 		rec.Set("addons", addonsJSON)
 	}

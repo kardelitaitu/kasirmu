@@ -98,6 +98,168 @@ def _const_str(node: ast.AST) -> str | None:
     return None
 
 
+def _resolve_label(node: ast.AST, constants: dict[str, str]) -> str | None:
+    """A string constant, or a Name bound to a module-level string constant."""
+    value = _const_str(node)
+    if value is not None:
+        return value
+    if isinstance(node, ast.Name):
+        return constants.get(node.id)
+    return None
+
+
+def _module_surface(
+    tree: ast.Module,
+) -> tuple[dict[str, str], dict[str, ast.FunctionDef]]:
+    """Module-level string constants and function definitions, by name."""
+    constants: dict[str, str] = {}
+    functions: dict[str, ast.FunctionDef] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            name = node.targets[0]
+            value = _const_str(node.value)
+            if isinstance(name, ast.Name) and value is not None:
+                constants[name.id] = value
+        elif isinstance(node, ast.FunctionDef):
+            functions[node.name] = node
+    return constants, functions
+
+
+def _is_static_gates_assign(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "static_gates"
+    )
+
+
+def _static_gate_labels(
+    node: ast.Assign, constants: dict[str, str]
+) -> list[str]:
+    """Tier 0 labels from the `static_gates = [(label, cmd), ...]` assignment."""
+    if not isinstance(node.value, ast.List) or not node.value.elts:
+        raise SurfaceError(
+            "scripts/run-pre-push.py: static_gates is not a non-empty list"
+        )
+    labels: list[str] = []
+    for elt in node.value.elts:
+        if not isinstance(elt, ast.Tuple) or not elt.elts:
+            raise SurfaceError(
+                "scripts/run-pre-push.py: static_gates entry is not a "
+                f"(label, cmd) tuple at line {elt.lineno}"
+            )
+        label = _resolve_label(elt.elts[0], constants)
+        if label is None:
+            raise SurfaceError(
+                "scripts/run-pre-push.py: static_gates label at line "
+                f"{elt.lineno} is not a string constant"
+            )
+        labels.append(label)
+    return labels
+
+
+def _tier1_row(
+    node: ast.Tuple, constants: dict[str, str]
+) -> tuple[int, int, str, str] | None:
+    """(line, column, area, label) for a Tier 1 tuple, else None."""
+    if len(node.elts) < 2:
+        return None
+    tier = _const_str(node.elts[0])
+    if tier is None or not tier.startswith("Tier 1: "):
+        return None
+    label = _resolve_label(node.elts[1], constants)
+    if label is None:
+        raise SurfaceError(
+            "scripts/run-pre-push.py: Tier 1 label at line "
+            f"{node.lineno} is not a resolvable string constant"
+        )
+    return (node.lineno, node.col_offset, tier[8:], label)
+
+
+def _main_tiers(
+    main_fn: ast.FunctionDef, constants: dict[str, str]
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """Tier 0 labels and ordered Tier 1 (area, label) rows from main()."""
+    tier0: list[str] | None = None
+    tier1: list[tuple[int, int, str, str]] = []
+    for walked in ast.walk(main_fn):
+        if isinstance(walked, ast.Assign) and _is_static_gates_assign(walked):
+            tier0 = _static_gate_labels(walked, constants)
+        elif isinstance(walked, ast.Tuple):
+            row = _tier1_row(walked, constants)
+            if row is not None:
+                tier1.append(row)
+    if tier0 is None:
+        raise SurfaceError(
+            "scripts/run-pre-push.py: no static_gates assignment in main() -- "
+            "shape moved, refusing to guess the Tier 0 list"
+        )
+    if not tier1:
+        raise SurfaceError(
+            "scripts/run-pre-push.py: no Tier 1 task tuples in main() -- shape moved"
+        )
+    tier1_rows = [(area, label) for _l, _c, area, label in sorted(tier1)]
+    return tier0, tier1_rows
+
+
+def _is_label_assign(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "label"
+    )
+
+
+def _is_label_augassign(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.AugAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == "label"
+    )
+
+
+def _advisory_label(node: ast.AST, constants: dict[str, str]) -> str | None:
+    """The constant label of a Tier 1 tuple, else None.
+
+    The enforcing tuple's label is the local `label` variable
+    (unresolvable here by design); only the advisory tuple resolves
+    to a constant.
+    """
+    if not isinstance(node, ast.Tuple) or len(node.elts) < 2:
+        return None
+    tier = _const_str(node.elts[0])
+    if tier is None or not tier.startswith("Tier 1: "):
+        return None
+    return _resolve_label(node.elts[1], constants)
+
+
+def _fmt_rows(
+    fmt_fn: ast.FunctionDef, constants: dict[str, str]
+) -> list[tuple[str, str]]:
+    """The two Rust fmt rows plan_fmt_tasks() contributes, in hook order."""
+    prefix = suffix = None
+    advisory_label = None
+    for fmt_node in ast.walk(fmt_fn):
+        if isinstance(fmt_node, ast.Assign) and _is_label_assign(fmt_node):
+            prefix = _const_str(fmt_node.value)
+        elif isinstance(fmt_node, ast.AugAssign) and _is_label_augassign(fmt_node):
+            value = _const_str(fmt_node.value)
+            if value is not None:
+                suffix = value  # the closing ")" after the chunk f-string
+        else:
+            resolved = _advisory_label(fmt_node, constants)
+            if resolved is not None:
+                advisory_label = resolved
+    if prefix is None or suffix is None or advisory_label is None:
+        raise SurfaceError(
+            "scripts/run-pre-push.py: plan_fmt_tasks() label construction "
+            "not recognised (prefix/suffix/advisory) -- shape moved"
+        )
+    return [("Rust", prefix + suffix), ("Rust", advisory_label)]
+
+
 def parse_run_pre_push(text: str) -> tuple[list[str], list[tuple[str, str]]]:
     """(Tier 0 labels, [(Tier 1 area, label)]) from the AST.
 
@@ -119,114 +281,15 @@ def parse_run_pre_push(text: str) -> tuple[list[str], list[tuple[str, str]]]:
         tree = ast.parse(text)
     except SyntaxError as e:
         raise SurfaceError(f"scripts/run-pre-push.py does not parse: {e}")
-
-    constants: dict[str, str] = {}
-    functions: dict[str, ast.FunctionDef] = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            name = node.targets[0]
-            value = _const_str(node.value)
-            if isinstance(name, ast.Name) and value is not None:
-                constants[name.id] = value
-        elif isinstance(node, ast.FunctionDef):
-            functions[node.name] = node
-
-    def resolve(node: ast.AST) -> str | None:
-        value = _const_str(node)
-        if value is not None:
-            return value
-        if isinstance(node, ast.Name):
-            return constants.get(node.id)
-        return None
-
+    constants, functions = _module_surface(tree)
     main_fn = functions.get("main")
     if main_fn is None:
         raise SurfaceError("scripts/run-pre-push.py: no main() -- shape moved")
-
-    tier0: list[str] | None = None
-    tier1: list[tuple[int, int, str, str]] = []
-    for node in ast.walk(main_fn):
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == "static_gates"
-        ):
-            if not isinstance(node.value, ast.List) or not node.value.elts:
-                raise SurfaceError(
-                    "scripts/run-pre-push.py: static_gates is not a non-empty list"
-                )
-            tier0 = []
-            for elt in node.value.elts:
-                if not isinstance(elt, ast.Tuple) or not elt.elts:
-                    raise SurfaceError(
-                        "scripts/run-pre-push.py: static_gates entry is not a "
-                        f"(label, cmd) tuple at line {elt.lineno}"
-                    )
-                label = resolve(elt.elts[0])
-                if label is None:
-                    raise SurfaceError(
-                        "scripts/run-pre-push.py: static_gates label at line "
-                        f"{elt.lineno} is not a string constant"
-                    )
-                tier0.append(label)
-        elif isinstance(node, ast.Tuple) and len(node.elts) >= 2:
-            tier = _const_str(node.elts[0])
-            if tier is not None and tier.startswith("Tier 1: "):
-                label = resolve(node.elts[1])
-                if label is None:
-                    raise SurfaceError(
-                        "scripts/run-pre-push.py: Tier 1 label at line "
-                        f"{node.lineno} is not a resolvable string constant"
-                    )
-                tier1.append((node.lineno, node.col_offset, tier[8:], label))
-    if tier0 is None:
-        raise SurfaceError(
-            "scripts/run-pre-push.py: no static_gates assignment in main() -- "
-            "shape moved, refusing to guess the Tier 0 list"
-        )
-    if not tier1:
-        raise SurfaceError(
-            "scripts/run-pre-push.py: no Tier 1 task tuples in main() -- shape moved"
-        )
-    tier1_rows = [(area, label) for _l, _c, area, label in sorted(tier1)]
-
+    tier0, tier1_rows = _main_tiers(main_fn, constants)
     fmt_fn = functions.get("plan_fmt_tasks")
     if fmt_fn is None:
         raise SurfaceError("scripts/run-pre-push.py: no plan_fmt_tasks() -- shape moved")
-    prefix = suffix = None
-    advisory_label = None
-    for node in ast.walk(fmt_fn):
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == "label"
-        ):
-            prefix = _const_str(node.value)
-        elif (
-            isinstance(node, ast.AugAssign)
-            and isinstance(node.target, ast.Name)
-            and node.target.id == "label"
-        ):
-            value = _const_str(node.value)
-            if value is not None:
-                suffix = value  # the closing ")" after the chunk f-string
-        elif isinstance(node, ast.Tuple) and len(node.elts) >= 2:
-            tier = _const_str(node.elts[0])
-            if tier is not None and tier.startswith("Tier 1: "):
-                # The enforcing tuple's label is the local `label`
-                # variable (unresolvable here by design); only the
-                # advisory tuple resolves to a constant.
-                resolved = resolve(node.elts[1])
-                if resolved is not None:
-                    advisory_label = resolved
-    if prefix is None or suffix is None or advisory_label is None:
-        raise SurfaceError(
-            "scripts/run-pre-push.py: plan_fmt_tasks() label construction "
-            "not recognised (prefix/suffix/advisory) -- shape moved"
-        )
-    fmt_rows = [("Rust", prefix + suffix), ("Rust", advisory_label)]
+    fmt_rows = _fmt_rows(fmt_fn, constants)
     # Splice after the last main() Rust task: cargo check is created in
     # main(), the fmt tasks are planned immediately after it.
     last_rust = max(
@@ -244,17 +307,8 @@ NOTICE_GROUP_RE = re.compile(
 NOTICE_CONT_RE = re.compile(r"^pre-push:\s{10,}(\S.*)$")
 
 
-def parse_skip_notice(
-    text: str, vocabulary: dict[tuple[int, str], list[str]]
-) -> list[tuple[int, str, list[str]]]:
-    """[(tier, area, [names])] from skip_notice() in .githooks/pre-push.
-
-    Names are matched greedily against the expected vocabulary for the
-    group because a legitimate name can contain ", " itself
-    (`cargo fmt --all --check (workspace, advisory)`); a fragment that
-    matches no expected name is returned as-is so the comparison names
-    it as drift instead of silently absorbing it.
-    """
+def _echoed_notice_lines(text: str) -> list[str]:
+    """The `echo "pre-push: ..."` lines inside skip_notice()."""
     lines = text.splitlines()
     start = next(
         (i for i, line in enumerate(lines) if line.startswith("skip_notice()")),
@@ -271,7 +325,11 @@ def parse_skip_notice(
             echoed.append(match.group(1))
     if not echoed:
         raise SurfaceError(".githooks/pre-push: skip_notice() echoes nothing")
+    return echoed
 
+
+def _notice_groups(echoed: list[str]) -> list[tuple[int, str, str]]:
+    """[(tier, area, body)] with continuation lines folded into their group."""
     groups: list[tuple[int, str, str]] = []
     for line in echoed:
         group = NOTICE_GROUP_RE.match(line)
@@ -286,24 +344,42 @@ def parse_skip_notice(
         raise SurfaceError(
             ".githooks/pre-push: skip_notice() names no Tier 0/Tier 1 lists"
         )
+    return groups
 
+
+def _split_notice_names(body: str, expected: list[str]) -> list[str]:
+    """Names in one notice group, matched greedily against the vocabulary."""
+    fragments = [f.strip() for f in body.split(", ")] if body.strip() else []
+    names: list[str] = []
+    i = 0
+    while i < len(fragments):
+        for k in range(len(fragments) - i, 0, -1):
+            candidate = ", ".join(fragments[i:i + k])
+            if candidate in expected:
+                names.append(candidate)
+                i += k
+                break
+        else:
+            names.append(fragments[i])
+            i += 1
+    return names
+
+
+def parse_skip_notice(
+    text: str, vocabulary: dict[tuple[int, str], list[str]]
+) -> list[tuple[int, str, list[str]]]:
+    """[(tier, area, [names])] from skip_notice() in .githooks/pre-push.
+
+    Names are matched greedily against the expected vocabulary for the
+    group because a legitimate name can contain ", " itself
+    (`cargo fmt --all --check (workspace, advisory)`); a fragment that
+    matches no expected name is returned as-is so the comparison names
+    it as drift instead of silently absorbing it.
+    """
     parsed: list[tuple[int, str, list[str]]] = []
-    for tier, area, body in groups:
+    for tier, area, body in _notice_groups(_echoed_notice_lines(text)):
         expected = vocabulary.get((tier, area), [])
-        fragments = [f.strip() for f in body.split(", ")] if body.strip() else []
-        names: list[str] = []
-        i = 0
-        while i < len(fragments):
-            for k in range(len(fragments) - i, 0, -1):
-                candidate = ", ".join(fragments[i:i + k])
-                if candidate in expected:
-                    names.append(candidate)
-                    i += k
-                    break
-            else:
-                names.append(fragments[i])
-                i += 1
-        parsed.append((tier, area, names))
+        parsed.append((tier, area, _split_notice_names(body, expected)))
     return parsed
 
 
@@ -327,43 +403,37 @@ def compare_list(surface: str, expected: list[str], actual: list[str]) -> list[s
     return drift
 
 
-def check(root: Path) -> list[str]:
-    """All drift between the manifest and the hook surfaces under root."""
-    generator = _load_generator()
-    gates_path = root / "scripts" / "gates.json"
-    try:
-        gates = generator.load_gates(gates_path)
-    except generator.ManifestError as e:
-        raise SurfaceError(str(e))
-    expected = generator.render(gates)
-    drift: list[str] = []
-
+def _generated_drift(root: Path, expected: dict) -> list[str]:
+    """Drift between the generated file on disk and the manifest rendering."""
     generated_path = root / "scripts" / "hook-gates.generated.json"
     if not generated_path.is_file():
-        drift.append(
+        return [
             "generated: scripts/hook-gates.generated.json is missing -- "
             "run scripts/dev/generate-hook-gates.py"
-        )
-    else:
-        try:
-            actual_generated = json.loads(generated_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as e:
-            raise SurfaceError(f"scripts/hook-gates.generated.json invalid JSON: {e}")
-        if actual_generated != expected:
-            drift.append(
-                "generated: scripts/hook-gates.generated.json does not match "
-                "the hooks metadata in scripts/gates.json -- run "
-                "scripts/dev/generate-hook-gates.py"
-            )
+        ]
+    try:
+        actual_generated = json.loads(generated_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        raise SurfaceError(f"scripts/hook-gates.generated.json invalid JSON: {e}")
+    if actual_generated == expected:
+        return []
+    return [
+        "generated: scripts/hook-gates.generated.json does not match "
+        "the hooks metadata in scripts/gates.json -- run "
+        "scripts/dev/generate-hook-gates.py"
+    ]
 
-    def read_surface(rel: str) -> str:
-        path = root / rel
-        if not path.is_file():
-            raise SurfaceError(f"{rel} not found under {root}")
-        return path.read_text(encoding="utf-8")
 
-    sections, folded = parse_pre_commit(read_surface(".githooks/pre-commit"))
-    drift += compare_list(
+def _read_surface(root: Path, rel: str) -> str:
+    path = root / rel
+    if not path.is_file():
+        raise SurfaceError(f"{rel} not found under {root}")
+    return path.read_text(encoding="utf-8")
+
+
+def _pre_commit_drift(root: Path, expected: dict) -> list[str]:
+    sections, folded = parse_pre_commit(_read_surface(root, ".githooks/pre-commit"))
+    drift = compare_list(
         "pre-commit sections",
         [s["section"] for s in expected["pre_commit"]["sections"]],
         sections,
@@ -378,11 +448,14 @@ def check(root: Path) -> list[str]:
         ],
         folded,
     )
+    return drift
 
+
+def _pre_push_drift(root: Path, expected: dict) -> list[str]:
     tier0_actual, tier1_actual = parse_run_pre_push(
-        read_surface("scripts/run-pre-push.py")
+        _read_surface(root, "scripts/run-pre-push.py")
     )
-    drift += compare_list(
+    drift = compare_list(
         "pre-push tier 0 (run-pre-push.py)",
         [row["label"] for row in expected["pre_push"]["tier0"]],
         tier0_actual,
@@ -392,7 +465,13 @@ def check(root: Path) -> list[str]:
         [f"{row['area']}: {row['label']}" for row in expected["pre_push"]["tier1"]],
         [f"{area}: {label}" for area, label in tier1_actual],
     )
+    return drift
 
+
+def _notice_vocabulary(
+    expected: dict,
+) -> tuple[dict[tuple[int, str], list[str]], list[tuple[int, str]]]:
+    """Skip-label vocabulary per (tier, area), and the groups in hook order."""
     vocabulary: dict[tuple[int, str], list[str]] = {
         (0, "static"): [row["skip_label"] for row in expected["pre_push"]["tier0"]]
     }
@@ -403,9 +482,13 @@ def check(root: Path) -> list[str]:
             vocabulary[key] = []
             expected_groups.append(key)
         vocabulary[key].append(row["skip_label"])
+    return vocabulary, expected_groups
 
-    notice = parse_skip_notice(read_surface(".githooks/pre-push"), vocabulary)
-    drift += compare_list(
+
+def _skip_notice_drift(root: Path, expected: dict) -> list[str]:
+    vocabulary, expected_groups = _notice_vocabulary(expected)
+    notice = parse_skip_notice(_read_surface(root, ".githooks/pre-push"), vocabulary)
+    drift = compare_list(
         "pre-push skip-notice groups",
         [f"Tier {tier}: {area}" for tier, area in expected_groups],
         [f"Tier {tier}: {area}" for tier, area, _names in notice],
@@ -416,6 +499,22 @@ def check(root: Path) -> list[str]:
             vocabulary.get((tier, area), []),
             names,
         )
+    return drift
+
+
+def check(root: Path) -> list[str]:
+    """All drift between the manifest and the hook surfaces under root."""
+    generator = _load_generator()
+    gates_path = root / "scripts" / "gates.json"
+    try:
+        gates = generator.load_gates(gates_path)
+    except generator.ManifestError as e:
+        raise SurfaceError(str(e))
+    expected = generator.render(gates)
+    drift = _generated_drift(root, expected)
+    drift += _pre_commit_drift(root, expected)
+    drift += _pre_push_drift(root, expected)
+    drift += _skip_notice_drift(root, expected)
     return drift
 
 
@@ -522,35 +621,33 @@ def _fixture_tree() -> Path:
     return root
 
 
-def self_test() -> int:
-    failures: list[str] = []
+def _expect_drift(
+    failures: list[str], label: str, root: Path, want_drift: bool, needle: str = ""
+) -> None:
+    try:
+        drift = check(root)
+    except SurfaceError as e:
+        failures.append(f"{label}: unexpected SurfaceError: {e}")
+        return
+    if want_drift and not drift:
+        failures.append(f"{label}: planted drift was not caught")
+    elif want_drift and needle and not any(needle in d for d in drift):
+        failures.append(f"{label}: drift does not name {needle!r}: {drift}")
+    elif not want_drift and drift:
+        failures.append(f"{label}: expected parity, got drift: {drift}")
 
-    def expect(label: str, root: Path, want_drift: bool, needle: str = "") -> None:
-        try:
-            drift = check(root)
-        except SurfaceError as e:
-            failures.append(f"{label}: unexpected SurfaceError: {e}")
-            return
-        if want_drift and not drift:
-            failures.append(f"{label}: planted drift was not caught")
-        elif want_drift and needle and not any(needle in d for d in drift):
-            failures.append(f"{label}: drift does not name {needle!r}: {drift}")
-        elif not want_drift and drift:
-            failures.append(f"{label}: expected parity, got drift: {drift}")
 
-    def mutate(root: Path, rel: str, old: str, new: str) -> None:
-        path = root / rel
-        text = path.read_text(encoding="utf-8")
-        if old not in text:
-            raise AssertionError(f"fixture mutation anchor missing: {old!r} in {rel}")
-        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+def _mutate_fixture(root: Path, rel: str, old: str, new: str) -> None:
+    path = root / rel
+    text = path.read_text(encoding="utf-8")
+    if old not in text:
+        raise AssertionError(f"fixture mutation anchor missing: {old!r} in {rel}")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
-    # Corrected fixture passes.
-    expect("clean fixture", _fixture_tree(), False)
 
-    # Each planted mutation must go red naming the drift; a fresh clean
-    # tree (the restore) is green again.
-    cases = [
+def _mutation_cases() -> list[tuple[str, str, str, str, str]]:
+    """(label, file, old, new, needle) planted drifts, each must go red."""
+    return [
         ("renamed tier 0 label in run-pre-push.py",
          "scripts/run-pre-push.py", '"verify-alpha"', '"verify-alpah"',
          "verify-alpah"),
@@ -588,13 +685,9 @@ def self_test() -> int:
          "scripts/run-pre-push.py", '"ui typecheck"', '"ui type-check"',
          "ui type-check"),
     ]
-    for label, rel, old, new, needle in cases:
-        root = _fixture_tree()
-        mutate(root, rel, old, new)
-        expect(label, root, True, needle)
-        expect(label + " (restored)", _fixture_tree(), False)
 
-    # Fail-closed shapes: exit-2 class, never a vacuous green.
+def _refusal_cases(failures: list[str]) -> None:
+    """Fail-closed shapes: exit-2 class, never a vacuous green."""
     root = _fixture_tree()
     (root / ".githooks" / "pre-commit").write_text("#!/bin/bash\ntrue\n", encoding="utf-8")
     try:
@@ -604,12 +697,30 @@ def self_test() -> int:
         pass
 
     root = _fixture_tree()
-    mutate(root, "scripts/run-pre-push.py", "static_gates = [", "gates = [")
+    _mutate_fixture(root, "scripts/run-pre-push.py", "static_gates = [", "gates = [")
     try:
         check(root)
         failures.append("missing static_gates: check did not refuse")
     except SurfaceError:
         pass
+
+
+def self_test() -> int:
+    failures: list[str] = []
+
+    # Corrected fixture passes.
+    _expect_drift(failures, "clean fixture", _fixture_tree(), False)
+
+    # Each planted mutation must go red naming the drift; a fresh clean
+    # tree (the restore) is green again.
+    cases = _mutation_cases()
+    for label, rel, old, new, needle in cases:
+        root = _fixture_tree()
+        _mutate_fixture(root, rel, old, new)
+        _expect_drift(failures, label, root, True, needle)
+        _expect_drift(failures, label + " (restored)", _fixture_tree(), False)
+
+    _refusal_cases(failures)
 
     if failures:
         for f in failures:

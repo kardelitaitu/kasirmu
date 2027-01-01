@@ -510,7 +510,7 @@ describe('NodeTopologyEditor — validation panel stock-wire action', () => {
   };
 
   const openPanel = async () => {
-    fireEvent.click(screen.getByText(/Issues \(1\)/));
+    fireEvent.click(await screen.findByText(/Issues \(1\)/));
     return document.querySelector('.topology-validation-panel') as HTMLElement;
   };
 
@@ -534,7 +534,7 @@ describe('NodeTopologyEditor — validation panel stock-wire action', () => {
     renderEditor();
     await waitFor(() => expect(document.querySelectorAll('.topology-node')).toHaveLength(2));
 
-    fireEvent.click(screen.getByText(/Issues \(1\)/));
+    fireEvent.click(await screen.findByText(/Issues \(1\)/));
     expect(document.querySelector('.topology-validation-item-action')).toBeNull();
   });
 
@@ -1626,6 +1626,13 @@ describe('NodeTopologyEditor — zoom to selection & zoom shortcuts', () => {
     } as never);
     renderEditor();
     await waitFor(() => expect(getNodeCount()).toBe(2));
+    // waitFor observes the DOM commit, not the passive-effect flush: the
+    // window keydown listener is re-registered by an effect closing over
+    // zoomToFit -> nodes, so dispatching before that flush fits the
+    // pre-load retail seed (1080 / 840 = 1.28571) instead of this diagram.
+    // Flush BEFORE mocking the canvas size so the load auto-fit still sees
+    // a zero-sized canvas and Ctrl+0 remains the only fit under test.
+    await act(async () => { await Promise.resolve(); });
     mockCanvasSize(1200, 800);
 
     fireEvent.keyDown(document, { key: '0', ctrlKey: true });
@@ -1690,7 +1697,7 @@ describe('NodeTopologyEditor — validation panel & view prefs', () => {
     renderEditor();
     await waitFor(() => expect(document.querySelectorAll('.topology-node')).toHaveLength(2));
 
-    fireEvent.click(screen.getByText(/Issues \(1\)/));
+    fireEvent.click(await screen.findByText(/Issues \(1\)/));
     const panel = document.querySelector('.topology-validation-panel') as HTMLElement;
     expect(panel).not.toBeNull();
     expect(within(panel).getByText('Connect this workspace to a Branch Location using Location In.')).toBeInTheDocument();
@@ -1716,7 +1723,7 @@ describe('NodeTopologyEditor — validation panel & view prefs', () => {
       wires: [],
     };
     const openPanel = async () => {
-      fireEvent.click(screen.getByText(/Issues \(2\)/));
+      fireEvent.click(await screen.findByText(/Issues \(2\)/));
       return document.querySelector('.topology-validation-panel') as HTMLElement;
     };
     // The parent describe still clears localStorage for the viewport tests;
@@ -1767,7 +1774,7 @@ describe('NodeTopologyEditor — validation panel & view prefs', () => {
       unmount();
       renderEditor();
       await waitFor(() => expect(document.querySelectorAll('.topology-node')).toHaveLength(3));
-      expect(screen.getByText(/Issues \(1\)/)).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByText(/Issues \(1\)/)).toBeInTheDocument());
     });
 
     it('scopes dismissals per branch', async () => {
@@ -1782,7 +1789,7 @@ describe('NodeTopologyEditor — validation panel & view prefs', () => {
       unmount();
       renderEditor({ branchId: 'branch-b' });
       await waitFor(() => expect(document.querySelectorAll('.topology-node')).toHaveLength(3));
-      expect(screen.getByText(/Issues \(2\)/)).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByText(/Issues \(2\)/)).toBeInTheDocument());
     });
 
     it('forgets a dismissal once the underlying problem is fixed', async () => {
@@ -1808,7 +1815,7 @@ describe('NodeTopologyEditor — validation panel & view prefs', () => {
       });
       renderEditor();
       await waitFor(() => expect(document.querySelectorAll('.topology-node')).toHaveLength(3));
-      expect(screen.getByText(/Issues \(2\)/)).toBeInTheDocument();
+      await waitFor(() => expect(screen.getByText(/Issues \(2\)/)).toBeInTheDocument());
     });
 
     describe('settled issues-count readout', () => {
@@ -1841,7 +1848,7 @@ describe('NodeTopologyEditor — validation panel & view prefs', () => {
         renderEditor();
         await waitFor(() => expect(document.querySelectorAll('.topology-node')).toHaveLength(4));
 
-        fireEvent.click(screen.getByText(/Issues \(3\)/));
+        fireEvent.click(await screen.findByText(/Issues \(3\)/));
         const panel = document.querySelector('.topology-validation-panel') as HTMLElement;
         const dismiss = panel.querySelectorAll('.topology-validation-item-dismiss');
         fireEvent.click(dismiss[0] as HTMLElement);

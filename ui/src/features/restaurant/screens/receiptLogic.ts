@@ -73,8 +73,8 @@ export type DecimalSeparator = 'dot' | 'comma' | 'none';
  *
  * | knob            | ReceiptConfig field            | this fn arg            |
  * |-----------------|-------------------------------|------------------------|
- * | grouping        | :193 `grouping` (since D6)     | `showThousandsSeparator` |
- * | decimal sep     | :181 `decimal_separator`       | `decimalSeparator`    |
+ * | grouping        | receipt.rs:236 `grouping` (since D6)     | `showThousandsSeparator` |
+ * | decimal sep     | receipt.rs:224 `decimal_separator`       | `decimalSeparator`    |
  * | fraction digits | **NONE — the printer cannot**  | `fractionDigits`       |
  *
  * So grouping and the separator ARE the printer's settings, and the master toggle
@@ -93,7 +93,7 @@ export type DecimalSeparator = 'dot' | 'comma' | 'none';
  * store previewed `SGD 35000.00` while the paper prints `$35.00`. This mirrors
  * `currency_symbol` (kasirmu-hal/src/drivers/receipt.rs:403-421) arm for arm — the
  * test `receiptPreviewPrintAgreement` reads that function's source and fails if the
- * two tables drift. Note it is deliberately NOT `formatMoney`'s table (domain.ts:594):
+ * two tables drift. Note it is deliberately NOT `formatMoney`'s table (domain.ts:629):
  * the printer maps SGD and HKD to `$`, and the preview's job is to match the paper.
  *
  * An unknown code falls back to the code itself, exactly as the printer does.
@@ -227,7 +227,7 @@ export interface ReceiptPreviewResult {
  *
  * The three sample unit prices (35.000 / 16.000 / 42.000) carry quantities
  * (1 / 2 / 1), so `itemPrices` holds LINE TOTALS — the convention the real
- * receipt uses (`completedSale.ts:132`, `:221` both compute
+ * receipt uses (`completedSale.ts:265`, `:644` both compute
  * `unit_price.minor_units * qty`).
  *
  * With tax shown, each line's tax is extracted with the DB's own inclusive
@@ -354,6 +354,22 @@ export function formatTestPrintResult(
   code: TestPrintCode,
   customDetail?: string,
 ): { code: TestPrintCode; messageId: string; detail?: string; type: 'success' | 'error' } {
+  if (code === TEST_PRINT_CODES.ERR_COMMUNICATION) {
+    return customDetail
+      ? { code, type: 'error', messageId: 'restaurant-test-print-msg-communication-detail', detail: customDetail }
+      : { code, type: 'error', messageId: 'restaurant-test-print-msg-communication' };
+  }
+  const simple = simpleTestPrintResult(code);
+  if (simple) return simple;
+  return customDetail
+    ? { code: TEST_PRINT_CODES.ERR_GENERAL, type: 'error', messageId: 'restaurant-test-print-msg-general-detail', detail: customDetail }
+    : { code: TEST_PRINT_CODES.ERR_GENERAL, type: 'error', messageId: 'restaurant-test-print-msg-general' };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function simpleTestPrintResult(
+  code: TestPrintCode,
+): { code: TestPrintCode; messageId: string; type: 'success' | 'error' } | null {
   switch (code) {
     case TEST_PRINT_CODES.SUCCESS:
       return { code, type: 'success', messageId: 'restaurant-test-print-msg-success' };
@@ -375,93 +391,90 @@ export function formatTestPrintResult(
       return { code, type: 'error', messageId: 'restaurant-test-print-msg-busy' };
     case TEST_PRINT_CODES.ERR_PERMISSION_DENIED:
       return { code, type: 'error', messageId: 'restaurant-test-print-msg-permission-denied' };
-    case TEST_PRINT_CODES.ERR_COMMUNICATION:
-      return customDetail
-        ? { code, type: 'error', messageId: 'restaurant-test-print-msg-communication-detail', detail: customDetail }
-        : { code, type: 'error', messageId: 'restaurant-test-print-msg-communication' };
     case TEST_PRINT_CODES.ERR_UNCONFIRMED:
       return { code, type: 'error', messageId: 'restaurant-test-print-msg-unconfirmed' };
-    case TEST_PRINT_CODES.ERR_GENERAL:
     default:
-      return customDetail
-        ? { code: TEST_PRINT_CODES.ERR_GENERAL, type: 'error', messageId: 'restaurant-test-print-msg-general-detail', detail: customDetail }
-        : { code: TEST_PRINT_CODES.ERR_GENERAL, type: 'error', messageId: 'restaurant-test-print-msg-general' };
+      return null;
   }
 }
 
 /** Classify an unknown error thrown during test printing into a canonical code. */
 export function classifyTestPrintError(err: unknown): { code: TestPrintCode; detail?: string } {
-  let raw = '';
-  if (typeof err === 'string') {
-    raw = err;
-  } else if (err instanceof Error) {
-    raw = err.message;
-  } else if (typeof err === 'object' && err !== null) {
-    if ('message' in err && typeof (err as { message: unknown }).message === 'string') {
-      raw = (err as { message: string }).message;
-    } else {
-      raw = JSON.stringify(err);
+  const raw = rawTestPrintError(err);
+  const lower = raw.toLowerCase();
+  for (const rule of TEST_PRINT_ERROR_RULES) {
+    if (rule.keywords.some((keyword) => lower.includes(keyword))) {
+      return rule.withDetail ? { code: rule.code, detail: raw } : { code: rule.code };
     }
   }
-
-  const lower = raw.toLowerCase();
-
-  if (
-    lower.includes('no receipt printer registered') ||
-    lower.includes('no printer registered') ||
-    lower.includes('printer not registered') ||
-    lower.includes('printer not found') ||
-    lower.includes('device not found')
-  ) {
-    return { code: TEST_PRINT_CODES.ERR_PRINTER_NOT_FOUND };
-  }
-  if (
-    lower.includes('paper supply') ||
-    lower.includes('cover') ||
-    lower.includes('out of paper') ||
-    lower.includes('paper jam') ||
-    lower.includes('not ready') ||
-    lower.includes('check paper')
-  ) {
-    return { code: TEST_PRINT_CODES.ERR_PAPER_FAULT };
-  }
-  if (
-    lower.includes('timed out') ||
-    lower.includes('timeout') ||
-    lower.includes('connection refused') ||
-    lower.includes('unreachable') ||
-    lower.includes('econnrefused') ||
-    lower.includes('etimedout') ||
-    lower.includes('host unreachable')
-  ) {
-    return { code: TEST_PRINT_CODES.ERR_TIMEOUT };
-  }
-  if (
-    lower.includes('busy') ||
-    lower.includes('in use') ||
-    lower.includes('conflict') ||
-    lower.includes('device locked')
-  ) {
-    return { code: TEST_PRINT_CODES.ERR_BUSY };
-  }
-  if (
-    lower.includes('permission') ||
-    lower.includes('access denied') ||
-    lower.includes('forbidden') ||
-    lower.includes('unauthorized')
-  ) {
-    return { code: TEST_PRINT_CODES.ERR_PERMISSION_DENIED };
-  }
-  if (
-    lower.includes('io error') ||
-    lower.includes('serial') ||
-    lower.includes('usb') ||
-    lower.includes('socket') ||
-    lower.includes('pipe') ||
-    lower.includes('broken')
-  ) {
-    return { code: TEST_PRINT_CODES.ERR_COMMUNICATION, detail: raw };
-  }
-
   return { code: TEST_PRINT_CODES.ERR_GENERAL, detail: raw };
 }
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function rawTestPrintError(err: unknown): string {
+  if (typeof err === 'string') {
+    return err;
+  } else if (err instanceof Error) {
+    return err.message;
+  } else if (typeof err === 'object' && err !== null) {
+    if ('message' in err && typeof (err as { message: unknown }).message === 'string') {
+      return (err as { message: string }).message;
+    } else {
+      return JSON.stringify(err);
+    }
+  }
+  return '';
+}
+
+const TEST_PRINT_ERROR_RULES: Array<{
+  keywords: readonly string[];
+  code: TestPrintCode;
+  withDetail?: boolean;
+}> = [
+  {
+    keywords: [
+      'no receipt printer registered',
+      'no printer registered',
+      'printer not registered',
+      'printer not found',
+      'device not found',
+    ],
+    code: TEST_PRINT_CODES.ERR_PRINTER_NOT_FOUND,
+  },
+  {
+    keywords: [
+      'paper supply',
+      'cover',
+      'out of paper',
+      'paper jam',
+      'not ready',
+      'check paper',
+    ],
+    code: TEST_PRINT_CODES.ERR_PAPER_FAULT,
+  },
+  {
+    keywords: [
+      'timed out',
+      'timeout',
+      'connection refused',
+      'unreachable',
+      'econnrefused',
+      'etimedout',
+      'host unreachable',
+    ],
+    code: TEST_PRINT_CODES.ERR_TIMEOUT,
+  },
+  {
+    keywords: ['busy', 'in use', 'conflict', 'device locked'],
+    code: TEST_PRINT_CODES.ERR_BUSY,
+  },
+  {
+    keywords: ['permission', 'access denied', 'forbidden', 'unauthorized'],
+    code: TEST_PRINT_CODES.ERR_PERMISSION_DENIED,
+  },
+  {
+    keywords: ['io error', 'serial', 'usb', 'socket', 'pipe', 'broken'],
+    code: TEST_PRINT_CODES.ERR_COMMUNICATION,
+    withDetail: true,
+  },
+];

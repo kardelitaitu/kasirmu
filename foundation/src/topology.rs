@@ -180,7 +180,7 @@ pub fn node_kind_token(node: &Value) -> String {
         Some("store") => "branch-location".to_string(),
         Some("workspace") => format!("workspace:{}", semantic_type_key(node)),
         Some(other) => other.to_string(),
-        None => String::new(),
+        None => String::default(),
     }
 }
 

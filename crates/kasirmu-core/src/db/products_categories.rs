@@ -109,7 +109,7 @@ impl Store<'_> {
             Err(rusqlite::Error::SqliteFailure(e, _))
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                let field = if e.extended_code == SQLITE_CONSTRAINT_PRIMARYKEY {
+                let field = if e.extended_code.get() == SQLITE_CONSTRAINT_PRIMARYKEY {
                     "id"
                 } else {
                     "name"
@@ -223,10 +223,8 @@ impl Store<'_> {
         let tx = self.conn.unchecked_transaction()?;
         let unlinked_skus: Vec<String> = {
             let mut stmt = tx.prepare("SELECT sku FROM products WHERE category_id = ?1")?;
-            let skus = stmt
-                .query_map(params![id], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            skus
+            stmt.query_map(params![id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
         };
         let unlinked = tx.execute(
             "UPDATE products SET category_id = NULL WHERE category_id = ?1",

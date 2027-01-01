@@ -52,11 +52,11 @@ pub fn parse_ledger_stamp(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 fn has_canonical_field_date(raw: &str) -> bool {
     let b = raw.as_bytes();
     b.len() >= 10
-        && b[..4].iter().all(|c| c.is_ascii_digit())
+        && b[..4].iter().all(u8::is_ascii_digit)
         && b[4] == b"-"[0]
-        && b[5..7].iter().all(|c| c.is_ascii_digit())
+        && b[5..7].iter().all(u8::is_ascii_digit)
         && b[7] == b"-"[0]
-        && b[8..10].iter().all(|c| c.is_ascii_digit())
+        && b[8..10].iter().all(u8::is_ascii_digit)
 }
 
 /// Render a ledger instant canonically without ever understating
@@ -65,7 +65,7 @@ fn has_canonical_field_date(raw: &str) -> bool {
 /// instant carries sub-millisecond precision a `Millis` render
 /// would truncate away.
 fn render_ledger_instant(instant: chrono::DateTime<chrono::Utc>) -> String {
-    if instant.timestamp_subsec_nanos() % 1_000_000 == 0 {
+    if instant.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
         instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     } else {
         instant.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)

@@ -264,13 +264,13 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
     // instead of refusing. Metadata follows symlinks, so a link to a
     // regular backup still passes; a missing candidate keeps the
     // hash path's error below.
-    if let Ok(meta) = std::fs::metadata(candidate) {
-        if !meta.is_file() {
-            return Err(format!(
-                "candidate {} is not a regular file; refusing to open it",
-                candidate.display()
-            ));
-        }
+    if let Ok(meta) = std::fs::metadata(candidate)
+        && !meta.is_file()
+    {
+        return Err(format!(
+            "candidate {} is not a regular file; refusing to open it",
+            candidate.display()
+        ));
     }
     // The pin hashes only the main file, but validation, the name check
     // below and the staged copy all read through a `-wal` sidecar, so a

@@ -128,7 +128,7 @@ impl ResilientProcessorConfig {
 
     /// The retry budget actually in force, clamped to [`MAX_RETRIES`].
     ///
-    /// A config built by struct literal or by `..Default::default()` can still
+    /// A config built by struct literal or by `..ResilientProcessorConfig::default()` can still
     /// carry a raw `max_retries` (the field is public and a `Debug`/`Clone`
     /// config can round-trip through serde or a caller's own struct), so the
     /// retry loop reads its budget through here rather than through the field.
@@ -551,7 +551,7 @@ impl ResilientProcessor {
     /// The reason is that a `Transient` error is precisely the class where the
     /// request *may have reached the gateway* — a timeout, a dropped connection, a
     /// 502 after the gateway committed. Without a key the driver mints a fresh one
-    /// per call (`drivers/qris.rs:338-352`, `drivers/square.rs:341`), so the second
+    /// per call (`drivers/qris.rs:336-343`, `drivers/square.rs:437-445`), so the second
     /// attempt is a SECOND CHARGE rather than a repeat of the first. Retrying it is
     /// not resilience; it is double-billing with a retry's reputation.
     ///

@@ -113,21 +113,8 @@ def npm_findings(dirs: list[str]) -> set[str]:
     return found
 
 
-def parse_npm_audit(data: object, where: str) -> set[str]:
-    """GHSA ids of high/critical advisories in one npm audit payload.
-
-    Fail CLOSED on every shape that is not a completed audit. npm reports
-    its own failures (no lockfile, unreachable registry) as a JSON
-    {"error": {...}} payload with no "vulnerabilities" key and a nonzero
-    exit; grading that as an empty finding set made a broken audit leg
-    indistinguishable from a clean one (measured 2026-12-28, ENOLOCK
-    directory exited 0). A blocking advisory that carries no GHSA url
-    likewise cannot be allowlist-graded, so it refuses instead of
-    vanishing. String "via" entries are transitive pointers whose
-    advisory object rides on the root package entry; a payload with
-    blocking entries but no advisory id anywhere is therefore also a
-    shape this parser cannot grade, and refuses.
-    """
+def _npm_vulnerabilities_or_refuse(data: object, where: str) -> dict:
+    """The vulnerabilities object of a completed audit, or refuse."""
     if not isinstance(data, dict):
         raise SystemExit(f"npm audit in {where}: payload is not an object")
     error = data.get("error")
@@ -144,29 +131,58 @@ def parse_npm_audit(data: object, where: str) -> set[str]:
         raise SystemExit(
             f"npm audit in {where}: payload has no vulnerabilities object; "
             "refusing to grade it as a clean audit")
+    return vulns
+
+
+def _npm_blocking_ids(name: str, vuln: object, where: str) -> set[str] | None:
+    """GHSA ids for one blocking entry; None when the entry does not block."""
+    if not isinstance(vuln, dict):
+        raise SystemExit(
+            f"npm audit in {where}: vulnerability entry {name!r} is "
+            "not an object")
+    if vuln.get("severity") not in ("high", "critical"):
+        return None
+    via = vuln.get("via")
+    if not isinstance(via, list):
+        raise SystemExit(
+            f"npm audit in {where}: blocking entry {name!r} has no "
+            "via list to grade")
+    found: set[str] = set()
+    for item in via:
+        if isinstance(item, str):
+            continue
+        if not isinstance(item, dict) or not item.get("url"):
+            raise SystemExit(
+                f"npm audit in {where}: blocking advisory on {name!r} "
+                "carries no GHSA url, so it cannot be allowlist-graded")
+        found.add(item["url"].rstrip("/").rsplit("/", 1)[-1])
+    return found
+
+
+def parse_npm_audit(data: object, where: str) -> set[str]:
+    """GHSA ids of high/critical advisories in one npm audit payload.
+
+    Fail CLOSED on every shape that is not a completed audit. npm reports
+    its own failures (no lockfile, unreachable registry) as a JSON
+    {"error": {...}} payload with no "vulnerabilities" key and a nonzero
+    exit; grading that as an empty finding set made a broken audit leg
+    indistinguishable from a clean one (measured 2026-12-28, ENOLOCK
+    directory exited 0). A blocking advisory that carries no GHSA url
+    likewise cannot be allowlist-graded, so it refuses instead of
+    vanishing. String "via" entries are transitive pointers whose
+    advisory object rides on the root package entry; a payload with
+    blocking entries but no advisory id anywhere is therefore also a
+    shape this parser cannot grade, and refuses.
+    """
+    vulns = _npm_vulnerabilities_or_refuse(data, where)
     found: set[str] = set()
     blocking = 0
     for name, vuln in vulns.items():
-        if not isinstance(vuln, dict):
-            raise SystemExit(
-                f"npm audit in {where}: vulnerability entry {name!r} is "
-                "not an object")
-        if vuln.get("severity") not in ("high", "critical"):
+        ids = _npm_blocking_ids(name, vuln, where)
+        if ids is None:
             continue
         blocking += 1
-        via = vuln.get("via")
-        if not isinstance(via, list):
-            raise SystemExit(
-                f"npm audit in {where}: blocking entry {name!r} has no "
-                "via list to grade")
-        for item in via:
-            if isinstance(item, str):
-                continue
-            if not isinstance(item, dict) or not item.get("url"):
-                raise SystemExit(
-                    f"npm audit in {where}: blocking advisory on {name!r} "
-                    "carries no GHSA url, so it cannot be allowlist-graded")
-            found.add(item["url"].rstrip("/").rsplit("/", 1)[-1])
+        found |= ids
     if blocking and not found:
         raise SystemExit(
             f"npm audit in {where}: blocking entries present ({blocking}) "
@@ -178,6 +194,58 @@ def parse_npm_audit(data: object, where: str) -> set[str]:
 # scanner's Message struct. Anything else is a shape this parser cannot
 # grade -- a renamed "finding" key would otherwise skip every finding.
 _GOVULNCHECK_MESSAGES = {"config", "progress", "SBOM", "osv", "finding"}
+
+
+def _govulncheck_messages(text: str) -> list[dict]:
+    """Every message object in a govulncheck JSON stream, or refuse."""
+    docs: list[dict] = []
+    decoder = json.JSONDecoder()
+    idx = 0
+    while idx < len(text):
+        while idx < len(text) and text[idx].isspace():
+            idx += 1
+        if idx >= len(text):
+            break
+        try:
+            doc, idx = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError as exc:
+            raise SystemExit(
+                f"govulncheck stream is not parseable JSON at offset "
+                f"{idx}: {exc}; refusing to grade a partial stream"
+            ) from exc
+        if not isinstance(doc, dict) or not doc:
+            raise SystemExit("govulncheck stream: message is not an object")
+        unknown = set(doc) - _GOVULNCHECK_MESSAGES
+        if unknown:
+            raise SystemExit(
+                f"govulncheck stream: unknown message key(s) "
+                f"{sorted(unknown)}; refusing to skip messages this "
+                "parser cannot grade")
+        docs.append(doc)
+    return docs
+
+
+def _govulncheck_symbol_finding(doc: dict) -> str | None:
+    """The osv id when a message is a symbol-called finding, else None."""
+    finding = doc.get("finding")
+    if finding is None:
+        return None
+    if not isinstance(finding, dict):
+        raise SystemExit("govulncheck stream: finding is not an object")
+    osv = finding.get("osv")
+    if not isinstance(osv, str) or not osv:
+        raise SystemExit(
+            "govulncheck stream: finding carries no osv id, so it "
+            "cannot be allowlist-graded")
+    trace = finding.get("trace")
+    if (not isinstance(trace, list) or not trace
+            or not all(isinstance(frame, dict) for frame in trace)):
+        raise SystemExit(
+            f"govulncheck stream: finding {osv} has no usable trace "
+            "to classify")
+    if len(trace) > 1 and any(frame.get("function") for frame in trace):
+        return osv
+    return None
 
 
 def parse_govulncheck_stream(text: str, returncode: int,
@@ -206,49 +274,10 @@ def parse_govulncheck_stream(text: str, returncode: int,
         raise SystemExit(
             "govulncheck produced no output (exit 0); refusing to grade "
             "it as a clean scan")
-    found: set[str] = set()
-    saw_config = False
-    decoder = json.JSONDecoder()
-    idx = 0
-    while idx < len(text):
-        while idx < len(text) and text[idx].isspace():
-            idx += 1
-        if idx >= len(text):
-            break
-        try:
-            doc, idx = decoder.raw_decode(text, idx)
-        except json.JSONDecodeError as exc:
-            raise SystemExit(
-                f"govulncheck stream is not parseable JSON at offset "
-                f"{idx}: {exc}; refusing to grade a partial stream"
-            ) from exc
-        if not isinstance(doc, dict) or not doc:
-            raise SystemExit("govulncheck stream: message is not an object")
-        unknown = set(doc) - _GOVULNCHECK_MESSAGES
-        if unknown:
-            raise SystemExit(
-                f"govulncheck stream: unknown message key(s) "
-                f"{sorted(unknown)}; refusing to skip messages this "
-                "parser cannot grade")
-        saw_config = saw_config or "config" in doc
-        finding = doc.get("finding")
-        if finding is None:
-            continue
-        if not isinstance(finding, dict):
-            raise SystemExit("govulncheck stream: finding is not an object")
-        osv = finding.get("osv")
-        if not isinstance(osv, str) or not osv:
-            raise SystemExit(
-                "govulncheck stream: finding carries no osv id, so it "
-                "cannot be allowlist-graded")
-        trace = finding.get("trace")
-        if (not isinstance(trace, list) or not trace
-                or not all(isinstance(frame, dict) for frame in trace)):
-            raise SystemExit(
-                f"govulncheck stream: finding {osv} has no usable trace "
-                "to classify")
-        if len(trace) > 1 and any(frame.get("function") for frame in trace):
-            found.add(osv)
+    docs = _govulncheck_messages(text)
+    saw_config = any("config" in doc for doc in docs)
+    found = {osv for doc in docs
+             if (osv := _govulncheck_symbol_finding(doc)) is not None}
     if not saw_config:
         raise SystemExit(
             "govulncheck stream: no config message; refusing to grade "
@@ -271,75 +300,35 @@ def govulncheck_findings(module_dir: str, binary: str) -> set[str]:
                                     proc.stderr)
 
 
-def self_test() -> int:
-    entries = [
-        {"tool": "npm", "id": "GHSA-aaaa", "expires": "2027-01-25",
-         "reason": "fixture"},
-        {"tool": "npm", "id": "GHSA-expired", "expires": "2026-01-01",
-         "reason": "fixture"},
-        {"tool": "govulncheck", "id": "GO-2026-0001",
-         "expires": "2027-01-25", "reason": "fixture"},
-    ]
-    today = datetime.date(2026, 12, 26)
-    bad = []
-    failures, _ = verdict("npm", {"GHSA-aaaa"},
-                          [e for e in entries if e["id"] != "GHSA-expired"], today)
-    if failures:
-        bad.append(f"allowlisted unexpired finding must pass: {failures}")
-    failures, _ = verdict("npm", {"GHSA-new"},
-                          [e for e in entries if e["id"] != "GHSA-expired"], today)
-    if not failures:
-        bad.append("unallowlisted finding must fail")
-    failures, _ = verdict("npm", {"GHSA-expired"}, entries, today)
-    if not failures:
-        bad.append("expired allowlist entry must fail")
-    failures, warnings = verdict("npm", set(), entries, today)
-    if not any("stale" in f for f in failures):
-        bad.append("expired stale entry must fail so the list is pruned")
-    if not any("no longer found" in w for w in warnings):
-        bad.append("unexpired stale entry must warn")
-    failures, _ = verdict("govulncheck", {"GO-2026-0001"}, entries, today)
-    if failures:
-        bad.append("tool scoping: govulncheck entry must apply to govulncheck")
-    failures, _ = verdict("npm", {"GO-2026-0001"}, entries, today)
-    if not failures:
-        bad.append("tool scoping: govulncheck entry must not cover npm")
-    # npm payload parsing: an audit that ERRORED must never read as an audit
-    # that found nothing. Measured 2026-12-28: pointing the npm leg at a
-    # directory with no lockfile made npm emit {"error": {"code": "ENOLOCK"}}
-    # with no "vulnerabilities" key, and the gate exited 0 reporting no
-    # blocking findings -- the self-test graded verdict() only, so the
-    # parser fail-open had no negative case. These are that case.
-    def refused(label, payload):
+def _self_test_allowlist(bad: list[str]) -> None:
+    # Allowlist duplicates: verdict() keys entries by id per tool, so a
+    # duplicated (tool, id) silently shadows one entry -- an expired
+    # entry hidden behind a fresh duplicate would never fail. Loading
+    # must refuse; the same id under different tools is not a duplicate.
+    with tempfile.TemporaryDirectory() as td:
+        dup = Path(td) / "allowlist.json"
+        dup.write_text(json.dumps({"entries": [
+            {"tool": "npm", "id": "GHSA-dup", "expires": "2026-01-01",
+             "reason": "expired"},
+            {"tool": "npm", "id": "GHSA-dup", "expires": "2027-01-25",
+             "reason": "shadow"},
+        ]}), encoding="utf-8")
         try:
-            parse_npm_audit(payload, "fixture")
+            load_allowlist(dup)
+            bad.append("duplicate allowlist (tool, id) must be refused")
         except SystemExit:
-            return
-        bad.append(f"npm payload must be refused: {label}")
+            pass
+        dup.write_text(json.dumps({"entries": [
+            {"tool": "npm", "id": "SAME-ID", "expires": "2027-01-25",
+             "reason": "a"},
+            {"tool": "govulncheck", "id": "SAME-ID", "expires": "2027-01-25",
+             "reason": "b"},
+        ]}), encoding="utf-8")
+        if len(load_allowlist(dup)) != 2:
+            bad.append("same id under different tools is not a duplicate")
 
-    refused("error payload (ENOLOCK shape)",
-            {"error": {"code": "ENOLOCK",
-                       "summary": "This command requires an existing lockfile."}})
-    refused("payload with no vulnerabilities key", {})
-    refused("high advisory with no GHSA url to grade",
-            {"vulnerabilities": {"pkg": {"severity": "high", "via": [
-                {"name": "pkg", "severity": "high"}]}}})
-    refused("high entry whose only via is a transitive pointer",
-            {"vulnerabilities": {"pkg": {"severity": "high",
-                                         "via": ["other-pkg"]}}})
-    good = parse_npm_audit({"vulnerabilities": {
-        "pkg": {"severity": "high", "via": [
-            {"name": "pkg", "severity": "high",
-             "url": "https://github.com/advisories/GHSA-xxxx"}]},
-        "dependent": {"severity": "high", "via": ["pkg"]},
-        "mild": {"severity": "moderate", "via": [
-            {"name": "mild", "severity": "moderate",
-             "url": "https://github.com/advisories/GHSA-yyyy"}]},
-    }}, "fixture")
-    if good != {"GHSA-xxxx"}:
-        bad.append(f"npm payload: high GHSA extracted, moderate ignored: {good}")
-    if parse_npm_audit({"vulnerabilities": {}}, "fixture") != set():
-        bad.append("npm payload: empty vulnerabilities is a clean audit")
+
+def _self_test_govulncheck(bad: list[str]) -> None:
     # govulncheck payload parsing: the npm fail-open twin. With
     # -format json govulncheck exits 0 on a COMPLETED scan regardless of
     # findings (v1.11.0 doc.go; exit 3 is text-mode only), so a nonzero
@@ -396,31 +385,90 @@ def self_test() -> int:
         bad.append("govulncheck symbol-called finding must be extracted")
     if parse_govulncheck_stream(stream(config, package_level), 0) != set():
         bad.append("govulncheck package-level finding stays advisory")
-    # Allowlist duplicates: verdict() keys entries by id per tool, so a
-    # duplicated (tool, id) silently shadows one entry -- an expired
-    # entry hidden behind a fresh duplicate would never fail. Loading
-    # must refuse; the same id under different tools is not a duplicate.
-    with tempfile.TemporaryDirectory() as td:
-        dup = Path(td) / "allowlist.json"
-        dup.write_text(json.dumps({"entries": [
-            {"tool": "npm", "id": "GHSA-dup", "expires": "2026-01-01",
-             "reason": "expired"},
-            {"tool": "npm", "id": "GHSA-dup", "expires": "2027-01-25",
-             "reason": "shadow"},
-        ]}), encoding="utf-8")
+
+
+def _self_test_npm(bad: list[str]) -> None:
+    # npm payload parsing: an audit that ERRORED must never read as an audit
+    # that found nothing. Measured 2026-12-28: pointing the npm leg at a
+    # directory with no lockfile made npm emit {"error": {"code": "ENOLOCK"}}
+    # with no "vulnerabilities" key, and the gate exited 0 reporting no
+    # blocking findings -- the self-test graded verdict() only, so the
+    # parser fail-open had no negative case. These are that case.
+    def refused(label, payload):
         try:
-            load_allowlist(dup)
-            bad.append("duplicate allowlist (tool, id) must be refused")
+            parse_npm_audit(payload, "fixture")
         except SystemExit:
-            pass
-        dup.write_text(json.dumps({"entries": [
-            {"tool": "npm", "id": "SAME-ID", "expires": "2027-01-25",
-             "reason": "a"},
-            {"tool": "govulncheck", "id": "SAME-ID", "expires": "2027-01-25",
-             "reason": "b"},
-        ]}), encoding="utf-8")
-        if len(load_allowlist(dup)) != 2:
-            bad.append("same id under different tools is not a duplicate")
+            return
+        bad.append(f"npm payload must be refused: {label}")
+
+    refused("error payload (ENOLOCK shape)",
+            {"error": {"code": "ENOLOCK",
+                       "summary": "This command requires an existing lockfile."}})
+    refused("payload with no vulnerabilities key", {})
+    refused("high advisory with no GHSA url to grade",
+            {"vulnerabilities": {"pkg": {"severity": "high", "via": [
+                {"name": "pkg", "severity": "high"}]}}})
+    refused("high entry whose only via is a transitive pointer",
+            {"vulnerabilities": {"pkg": {"severity": "high",
+                                         "via": ["other-pkg"]}}})
+    good = parse_npm_audit({"vulnerabilities": {
+        "pkg": {"severity": "high", "via": [
+            {"name": "pkg", "severity": "high",
+             "url": "https://github.com/advisories/GHSA-xxxx"}]},
+        "dependent": {"severity": "high", "via": ["pkg"]},
+        "mild": {"severity": "moderate", "via": [
+            {"name": "mild", "severity": "moderate",
+             "url": "https://github.com/advisories/GHSA-yyyy"}]},
+    }}, "fixture")
+    if good != {"GHSA-xxxx"}:
+        bad.append(f"npm payload: high GHSA extracted, moderate ignored: {good}")
+    if parse_npm_audit({"vulnerabilities": {}}, "fixture") != set():
+        bad.append("npm payload: empty vulnerabilities is a clean audit")
+
+
+def _self_test_verdict(entries: list[dict], unexpired: list[dict],
+                       today: datetime.date,
+                       bad: list[str]) -> None:
+    failures, _ = verdict("npm", {"GHSA-aaaa"},
+                          unexpired, today)
+    if failures:
+        bad.append(f"allowlisted unexpired finding must pass: {failures}")
+    failures, _ = verdict("npm", {"GHSA-new"},
+                          unexpired, today)
+    if not failures:
+        bad.append("unallowlisted finding must fail")
+    failures, _ = verdict("npm", {"GHSA-expired"}, entries, today)
+    if not failures:
+        bad.append("expired allowlist entry must fail")
+    failures, warnings = verdict("npm", set(), entries, today)
+    if not any("stale" in f for f in failures):
+        bad.append("expired stale entry must fail so the list is pruned")
+    if not any("no longer found" in w for w in warnings):
+        bad.append("unexpired stale entry must warn")
+    failures, _ = verdict("govulncheck", {"GO-2026-0001"}, entries, today)
+    if failures:
+        bad.append("tool scoping: govulncheck entry must apply to govulncheck")
+    failures, _ = verdict("npm", {"GO-2026-0001"}, entries, today)
+    if not failures:
+        bad.append("tool scoping: govulncheck entry must not cover npm")
+
+
+def self_test() -> int:
+    entries = [
+        {"tool": "npm", "id": "GHSA-aaaa", "expires": "2027-01-25",
+         "reason": "fixture"},
+        {"tool": "npm", "id": "GHSA-expired", "expires": "2026-01-01",
+         "reason": "fixture"},
+        {"tool": "govulncheck", "id": "GO-2026-0001",
+         "expires": "2027-01-25", "reason": "fixture"},
+    ]
+    today = datetime.date(2026, 12, 26)
+    bad = []
+    unexpired = [e for e in entries if e["id"] != "GHSA-expired"]
+    _self_test_verdict(entries, unexpired, today, bad)
+    _self_test_npm(bad)
+    _self_test_govulncheck(bad)
+    _self_test_allowlist(bad)
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2

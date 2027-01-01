@@ -333,7 +333,7 @@ fn redact_json_string_values(clean: &mut String, key: &str) {
 /// LF, and a final newline is added when the input lacked one.
 pub fn sanitize_log_text(input: &str) -> String {
     if input.is_empty() {
-        return String::new();
+        return String::default();
     }
     let mut clean = input.replace("\r\n", "\n");
     redact_bearer_tokens(&mut clean);

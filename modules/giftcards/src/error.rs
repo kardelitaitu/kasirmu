@@ -8,7 +8,9 @@ next: none | perf: N/A
 //!
 //! Mirrors the shape used by the other module crates (`Db`, `NotFound`,
 //! `Validation`) so that promoting this stub to an owning module does not
-//! change the error surface its callers already match on.
+//! change the error surface its callers already match on. The command
+//! bodies in [`commands`](crate::commands) return core failures typed
+//! as `CoreError` directly, so they add no variant here.
 
 use thiserror::Error;
 

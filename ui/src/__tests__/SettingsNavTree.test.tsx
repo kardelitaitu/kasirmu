@@ -259,6 +259,9 @@ describe('SettingsNavTree (flat IA)', () => {
       'appearance',
       // Round 159: the Local API section, dropped by the same rebuild and now restored.
       'local-api',
+      // General Ledger: the ledger foundation screen, appended at the end
+      // like the restored sections above so existing positions do not move.
+      'general-ledger',
     ]);
     expect(visibleNavKeys()).toEqual(NAV_ITEMS.map((n) => n.key));
 
@@ -487,8 +490,9 @@ describe('SettingsNavTree (flat IA)', () => {
     render(<SettingsNavTree {...defaultProps} searchQuery="general" />);
 
     expect(document.querySelector('.settings-sidebar-pinned')).toBeNull();
-    // The flat search result itself still renders.
-    expect(getNavItems()).toHaveLength(1);
+    // The flat search result itself still renders. "general" matches both
+    // General and General Ledger, in NAV order.
+    expect(visibleNavKeys()).toEqual(['general', 'general-ledger']);
   });
 
   it('drops stale pinned keys that no longer exist in the flat IA', async () => {
@@ -522,7 +526,8 @@ describe('SettingsNavTree (flat IA)', () => {
 
   it('filters case-insensitively', () => {
     render(<SettingsNavTree {...defaultProps} searchQuery="GENERAL" />);
-    expect(visibleNavKeys()).toEqual(['general']);
+    // Uppercase query, lowercase labels: both General pages match.
+    expect(visibleNavKeys()).toEqual(['general', 'general-ledger']);
   });
 
   it('returns flat results in NAV order, never relevance order', () => {

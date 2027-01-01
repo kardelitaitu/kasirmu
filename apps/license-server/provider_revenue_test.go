@@ -494,3 +494,35 @@ func TestAdminStats_RevenueCachedAtAndRefresh(t *testing.T) {
 		t.Errorf("refreshed lifetimeUsd = %v, want 19.30", body3.KPIs.LifetimeUsd)
 	}
 }
+
+// ── UTC month-bucket boundary ────────────────────────────────────────
+
+// Ledger rows bucket by their PocketBase created datetime, which is UTC.
+// monthBucketKey must therefore answer the UTC month for any input zone:
+// on a WIB (UTC+7) server the local month rolls over 7 hours before the
+// UTC month, and a local-time key in that window looked up a bucket the
+// ledger never wrote (monthly gross read 0 for the first 7 hours of
+// every month).
+func TestMonthBucketKeyUTCBoundary(t *testing.T) {
+	wib := time.FixedZone("WIB", 7*60*60)
+	minusFive := time.FixedZone("UTC-5", -5*60*60)
+	cases := []struct {
+		name string
+		in   time.Time
+		want string
+	}{
+		// 2027-01-01 03:00 WIB is still 2026-12-31 20:00 UTC.
+		{"wib new year, utc still december", time.Date(2027, 1, 1, 3, 0, 0, 0, wib), "2026-12"}, // fixed-date: timezone month-boundary input
+		// 2027-01-01 07:00 WIB is exactly UTC midnight.
+		{"wib at utc midnight", time.Date(2027, 1, 1, 7, 0, 0, 0, wib), "2027-01"}, // fixed-date: timezone month-boundary input
+		// Behind UTC the local month lags instead: 2026-12-31 20:00
+		// at UTC-5 is already 2027-01-01 01:00 UTC.
+		{"behind utc, utc already january", time.Date(2026, 12, 31, 20, 0, 0, 0, minusFive), "2027-01"},
+		{"utc mid-month", time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC), "2026-06"},
+	}
+	for _, tc := range cases {
+		if got := monthBucketKey(tc.in); got != tc.want {
+			t.Errorf("%s: monthBucketKey(%v) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
+	}
+}

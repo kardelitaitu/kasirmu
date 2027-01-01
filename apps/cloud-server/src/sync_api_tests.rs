@@ -2663,7 +2663,7 @@ async fn pull_response_uses_transport_types() {
     let resp = app.oneshot(req).await.unwrap();
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let pull_resp: PullResponse = serde_json::from_slice(&body_bytes).unwrap();
-    assert!(pull_resp.items.is_empty());
+    assert_eq!(pull_resp.items, []);
 }
 
 // ── Validation ──────────────────────────────────────────────────
@@ -2760,7 +2760,7 @@ async fn pull_succeeds_when_anchor_is_fresh() {
 
     let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let pull_resp: PullResponse = serde_json::from_slice(&body_bytes).unwrap();
-    assert!(pull_resp.items.is_empty()); // since is after the only row
+    assert_eq!(pull_resp.items, []); // since is after the only row
 }
 
 #[tokio::test]
@@ -3315,7 +3315,7 @@ fn metric_classifier_shares_the_client_predicate() {
     for (name, producer) in [
         ("sync_store/sqlite.rs", include_str!("sync_store/sqlite.rs")),
         ("sync_store/pg.rs", include_str!("sync_store/pg.rs")),
-        ("sync_store.rs", include_str!("sync_store.rs")),
+        ("sync_store/push.rs", include_str!("sync_store/push.rs")),
     ] {
         assert!(
             producer.contains("DUPLICATE_ID_REJECTION_PREFIX")
@@ -3340,13 +3340,14 @@ fn metric_classifier_shares_the_client_predicate() {
 /// assertion on the OUTPUT can distinguish the shapes this test must tell apart.
 #[test]
 fn every_duplicate_id_producer_calls_the_shared_constant() {
-    // Every site that builds a duplicate-id reason, by file. `sync_store.rs` was
-    // missed by the original item, which named only the two backend modules --
-    // it holds two more arms of the same shape.
+    // Every site that builds a duplicate-id reason, by file. The fallback
+    // arms were missed by the original item, which named only the two
+    // backend modules -- they now share `duplicate_outcome` in
+    // `sync_store/push.rs`.
     for (name, producer) in [
         ("sync_store/sqlite.rs", include_str!("sync_store/sqlite.rs")),
         ("sync_store/pg.rs", include_str!("sync_store/pg.rs")),
-        ("sync_store.rs", include_str!("sync_store.rs")),
+        ("sync_store/push.rs", include_str!("sync_store/push.rs")),
     ] {
         assert!(
             producer.contains("DUPLICATE_ID_REJECTION_PREFIX"),

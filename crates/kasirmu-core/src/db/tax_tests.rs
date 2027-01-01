@@ -17,7 +17,7 @@ fn list_tax_rates_empty() {
     let conn = fresh();
     let s = store(&conn);
     let rates = s.list_tax_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, []);
 }
 
 #[test]
@@ -272,7 +272,7 @@ fn get_product_tax_rates_none() {
     let conn = fresh();
     let s = store(&conn);
     let ids = s.get_product_tax_rates("NO-SKU").unwrap();
-    assert!(ids.is_empty());
+    assert_eq!(ids, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn get_category_tax_rates_none() {
     let conn = fresh();
     let s = store(&conn);
     let ids = s.get_category_tax_rates("no-cat").unwrap();
-    assert!(ids.is_empty());
+    assert_eq!(ids, [] as [std::string::String; 0]);
 }
 
 // ── Extended edge cases (coverage 19→25) ──────────────────────────
@@ -451,7 +451,7 @@ fn delete_tax_rate_archives_instead_of_hard_delete() {
     // Hidden from listing and lookup, but the row still exists with
     // is_active = 0 (so historical sale_lines references resolve).
     assert!(s.get_tax_rate(&created.id).unwrap().is_none());
-    assert!(s.list_tax_rates().unwrap().is_empty());
+    assert_eq!(s.list_tax_rates().unwrap(), []);
     let raw_active: i64 = conn
         .query_row(
             "SELECT is_active FROM tax_rates WHERE id = ?1",
@@ -490,8 +490,14 @@ fn delete_tax_rate_clears_product_and_category_junctions() {
 
     // Junction rows are configuration, not history — they must be
     // cleaned so no product/category points at an archived rate.
-    assert!(s.get_product_tax_rates("SKU-TAX3").unwrap().is_empty());
-    assert!(s.get_category_tax_rates("cat-tax3").unwrap().is_empty());
+    assert_eq!(
+        s.get_product_tax_rates("SKU-TAX3").unwrap(),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        s.get_category_tax_rates("cat-tax3").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -597,7 +603,10 @@ fn set_product_tax_rates_rejects_archived_rate_id() {
         }
     ));
     // Junction rows must be untouched by the rejected assignment.
-    assert!(s.get_product_tax_rates("SKU-ARCH").unwrap().is_empty());
+    assert_eq!(
+        s.get_product_tax_rates("SKU-ARCH").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -619,7 +628,10 @@ fn set_category_tax_rates_rejects_archived_rate_id() {
             ..
         }
     ));
-    assert!(s.get_category_tax_rates("cat-arch").unwrap().is_empty());
+    assert_eq!(
+        s.get_category_tax_rates("cat-arch").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -649,7 +661,10 @@ fn set_product_tax_rates_rejects_mixed_list_without_partial_write() {
             ..
         }
     ));
-    assert!(s.get_product_tax_rates("SKU-MIX").unwrap().is_empty());
+    assert_eq!(
+        s.get_product_tax_rates("SKU-MIX").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -669,7 +684,10 @@ fn set_category_tax_rates_rejects_unknown_rate_id() {
             ..
         }
     ));
-    assert!(s.get_category_tax_rates("cat-unk").unwrap().is_empty());
+    assert_eq!(
+        s.get_category_tax_rates("cat-unk").unwrap(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── Scoped resolution (tax-separation P1, slice 1) ──────────────────
@@ -1494,7 +1512,7 @@ fn create_tax_rate_scoped_refuses_a_malformed_or_inverted_window() {
         );
     }
     // Every refusal happened before the transaction opened.
-    assert!(s.list_tax_rates().unwrap().is_empty());
+    assert_eq!(s.list_tax_rates().unwrap(), []);
 }
 
 #[test]

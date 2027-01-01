@@ -353,7 +353,7 @@ fn restore_role_returns_it_to_the_live_list() {
             .iter()
             .any(|r| r.id == AUTHORED)
     );
-    assert!(store(&conn).list_trashed_roles().unwrap().is_empty());
+    assert_eq!(store(&conn).list_trashed_roles().unwrap(), []);
     // Restoring something that is not in the trash is NotFound, not a silent
     // success: the trash is not a way to prove a role exists.
     assert!(matches!(
@@ -431,7 +431,7 @@ fn purge_expired_roles_removes_only_past_the_window() {
     // Unlike the staff purge, this one really deletes: a role carries no
     // personal data, and the delete guard proved nothing references it.
     assert!(store(&conn).get_role(AUTHORED).unwrap().is_none());
-    assert!(store(&conn).list_trashed_roles().unwrap().is_empty());
+    assert_eq!(store(&conn).list_trashed_roles().unwrap(), []);
 }
 
 #[test]
@@ -612,7 +612,7 @@ fn reference_counts_agree_with_the_delete_decision() {
 
     let s = store(&conn);
     // Referenced: the numbers say so, and the delete agrees.
-    assert!(!s.role_reference_counts(AUTHORED).unwrap().is_empty());
+    assert_ne!(s.role_reference_counts(AUTHORED).unwrap(), []);
     assert!(
         s.soft_delete_role(AUTHORED).is_err(),
         "referrers present, so the delete is refused"
@@ -624,7 +624,7 @@ fn reference_counts_agree_with_the_delete_decision() {
     // reversed. Both directions of the pairing are still covered.
     conn.execute("DELETE FROM users WHERE id = 'holder'", [])
         .unwrap();
-    assert!(s.role_reference_counts(AUTHORED).unwrap().is_empty());
+    assert_eq!(s.role_reference_counts(AUTHORED).unwrap(), []);
     s.soft_delete_role(AUTHORED)
         .expect("no referrers, so the delete succeeds");
 }
@@ -1370,7 +1370,7 @@ fn the_purge_leaves_a_role_whose_only_referrer_is_a_trashed_member() {
         .unwrap();
     assert_eq!(still_there, 1, "the row is left trashed, not deleted");
     // And the trash read does not offer it back: the window has closed.
-    assert!(s.list_trashed_roles().unwrap().is_empty());
+    assert_eq!(s.list_trashed_roles().unwrap(), []);
 }
 
 /// The sweep still collects what it can, in the same pass as what it cannot:

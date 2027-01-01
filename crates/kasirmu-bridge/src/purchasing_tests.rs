@@ -1,5 +1,6 @@
 use super::*;
 use kasirmu_core::{PurchaseOrder, PurchaseOrderLine, PurchaseOrderWithLines, Supplier};
+use modules_purchasing::commands::status_for_update;
 
 fn make_supplier() -> Supplier {
     Supplier {
@@ -255,7 +256,10 @@ fn purchase_order_dto_serialize() {
     let json = serde_json::to_value(&dto).unwrap();
     assert_eq!(json["po_number"], "PO-2025-002");
     assert_eq!(json["total_minor"], 110000);
-    assert!(json["lines"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["lines"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── CreateSupplierArgs ──────────────────────────────────────────────

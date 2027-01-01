@@ -248,19 +248,16 @@ func TestAdminRenew_ExactDateResigns(t *testing.T) {
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "renewdate@test.com")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	exactDate := time.Now().UTC().AddDate(2, 0, 0).Format("2006-01-02")
+	wantExpiry := exactDate + "T23:59:59Z"
 
-	// Exact-date target two months past the seeded expiry, so the
-	// fixture stays a future date whenever the suite runs.
-	target := futureSeedExpiry().AddDate(0, 2, 0)
-	wantExpiry := target.Add(24*time.Hour - time.Second).Format(time.RFC3339)
-	rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", lifecycleAdminKey,
-		`{"expires_at":"`+target.Format("2006-01-02")+`"}`)
+	rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", lifecycleAdminKey, `{"expires_at":"`+exactDate+`"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	sub := findSubFor(t, app, tenantID)
 	if got := sub.GetDateTime("expires_at").Time().UTC().Format(time.RFC3339); got != wantExpiry {
-		t.Errorf("expires_at = %s, want end-of-day %s", got, wantExpiry)
+		t.Errorf("expires_at = %s, want end-of-day %s", got, exactDate)
 	}
 	if sub.GetString("signature") == "test" || sub.GetString("signed_payload") == "{}" {
 		t.Fatal("renew must re-sign the subscription (row/payload agreement)")
@@ -289,10 +286,10 @@ func TestAdminRenew_DaysBehaviorUnchanged(t *testing.T) {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	sub := findSubFor(t, app, tenantID)
-	// Seeded sub expires a year out (future vs now) → B29 anchor keeps it.
-	wantExpiry := seededExpiry.Add(30 * 24 * time.Hour).Format(time.RFC3339)
-	if got := sub.GetDateTime("expires_at").Time().UTC().Format(time.RFC3339); got != wantExpiry {
-		t.Errorf("days=30 renewal = %s, want %s anchored at the live expiry", got, wantExpiry)
+	// Seeded sub expires one year out (future vs now) → B29 anchor keeps it.
+	want := seededExpiry.Add(30 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	if got := sub.GetDateTime("expires_at").Time().UTC().Format(time.RFC3339); got != want {
+		t.Errorf("days=30 renewal = %s, want %s anchored at the live expiry", got, want)
 	}
 	if sub.GetString("signature") == "test" {
 		t.Error("days renewal must also re-sign")
@@ -304,12 +301,13 @@ func TestAdminRenew_BadInput(t *testing.T) {
 	defer app.Cleanup()
 	tenantID, _ := seedDashboardTenant(t, app, "renewbad@test.com")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	futureDate := time.Now().UTC().AddDate(0, 3, 0).Format("2006-01-02")
 
 	for _, tc := range []struct {
 		body string
 		want int
 	}{
-		{`{"days":30,"expires_at":"2027-03-15"}`, http.StatusBadRequest},
+		{`{"days":30,"expires_at":"` + futureDate + `"}`, http.StatusBadRequest},
 		{`{"expires_at":"2020-01-01"}`, http.StatusBadRequest}, // past
 		{`{"expires_at":"not-a-date"}`, http.StatusBadRequest},
 	} {
@@ -432,17 +430,16 @@ func TestAdminGrantSubscription_ExpiresAt(t *testing.T) {
 	defer app.Cleanup()
 	tenant := seedLifecycleTenant(t, app, "grantdate@test.com", "active")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	exactDate := time.Now().UTC().AddDate(0, 7, 0).Format("2006-01-02")
 
-	target := futureSeedExpiry()
-	wantExpiry := target.Add(24*time.Hour - time.Second).Format(time.RFC3339)
 	rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenant.Id+"/grant-subscription", lifecycleAdminKey,
-		`{"tier_key":"plus","expires_at":"`+target.Format("2006-01-02")+`","reason":"cash payment"}`)
+		`{"tier_key":"plus","expires_at":"`+exactDate+`","reason":"cash payment"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	sub := findSubFor(t, app, tenant.Id)
-	if got := sub.GetDateTime("expires_at").Time().UTC().Format(time.RFC3339); got != wantExpiry {
-		t.Errorf("expires_at = %s, want inclusive %s", got, wantExpiry)
+	if got := sub.GetDateTime("expires_at").Time().UTC().Format(time.RFC3339); got != exactDate+"T23:59:59Z" {
+		t.Errorf("expires_at = %s, want inclusive %s", got, exactDate)
 	}
 	if sub.GetInt("max_stores") != 1 {
 		t.Errorf("plus stores = %d, want 1", sub.GetInt("max_stores"))
@@ -465,6 +462,7 @@ func TestAdminGrantSubscription_Rejections(t *testing.T) {
 	// No subscription.
 	free := seedLifecycleTenant(t, app, "grantfree@test.com", "active")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	futureDate := time.Now().UTC().AddDate(0, 3, 0).Format("2006-01-02")
 
 	for _, tc := range []struct {
 		id   string
@@ -475,7 +473,7 @@ func TestAdminGrantSubscription_Rejections(t *testing.T) {
 		{free.Id, `{"tier_key":"unknown","months":6,"reason":"x"}`, http.StatusBadRequest},
 		{free.Id, `{"tier_key":"pro","months":6}`, http.StatusBadRequest}, // no reason
 		{free.Id, `{"tier_key":"pro","reason":"x"}`, http.StatusOK},       // months default 12
-		{free.Id, `{"tier_key":"pro","months":6,"expires_at":"2027-01-01","reason":"x"}`, http.StatusBadRequest},
+		{free.Id, `{"tier_key":"pro","months":6,"expires_at":"` + futureDate + `","reason":"x"}`, http.StatusBadRequest},
 		{free.Id, `{"tier_key":"pro","expires_at":"2020-01-01","reason":"x"}`, http.StatusBadRequest},
 	} {
 		rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tc.id+"/grant-subscription", lifecycleAdminKey, tc.body)
@@ -500,7 +498,7 @@ func TestAdminDeleteTenant_Cascade(t *testing.T) {
 	key.Set("key", "OZ-PRO-TEST-TEST-TEST-TEST")
 	key.Set("tier_key", "pro")
 	key.Set("status", "activated")
-	key.Set("expires_at", futureSeedExpiryString())
+	key.Set("expires_at", futureTestExpiryRFC3339())
 	key.Set("activated_by", tenantID)
 	if err := app.Save(key); err != nil {
 		t.Fatalf("save key: %v", err)
@@ -830,11 +828,11 @@ func TestParseAllowedTypesJSON(t *testing.T) {
 
 // parseInclusiveDate lands on the end of the UTC day.
 func TestParseInclusiveDate(t *testing.T) {
-	got, err := parseInclusiveDate("2027-03-15")
+	got, err := parseInclusiveDate("2027-03-15") // fixed-date: parser input, not a validity window
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got.Format(time.RFC3339) != "2027-03-15T23:59:59Z" {
+	if got.Format(time.RFC3339) != "2027-03-15T23:59:59Z" { // fixed-date: parser expected output
 		t.Errorf("got %s", got.Format(time.RFC3339))
 	}
 	if _, err := parseInclusiveDate("15/03/2027"); err == nil {
@@ -859,8 +857,8 @@ func seedHealthFixture(t *testing.T, app core.App, email string) *core.Record {
 	sub.Set("status", "active")
 	sub.Set("max_stores", 3)
 	sub.Set("max_pos_instances", 5)
-	sub.Set("starts_at", "2026-01-01T00:00:00Z")
-	sub.Set("expires_at", futureSeedExpiryString())
+	sub.Set("starts_at", pastTestStartRFC3339())
+	sub.Set("expires_at", futureTestExpiryRFC3339())
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")
 	if err := app.Save(sub); err != nil {
@@ -873,7 +871,7 @@ func seedHealthFixture(t *testing.T, app core.App, email string) *core.Record {
 	key.Set("tier_key", "pro")
 	key.Set("status", "activated")
 	key.Set("activated_by", tenant.Id)
-	key.Set("expires_at", futureSeedExpiryString())
+	key.Set("expires_at", futureTestExpiryRFC3339())
 	if err := app.Save(key); err != nil {
 		t.Fatalf("save license key: %v", err)
 	}

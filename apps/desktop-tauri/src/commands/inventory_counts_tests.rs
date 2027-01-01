@@ -352,7 +352,7 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
             UpdateCountLineArgs {
                 line_id: exact.id,
                 counted_qty: Some(2),
-                notes: String::new(),
+                notes: String::default(),
             },
             state.clone(),
         )
@@ -461,7 +461,7 @@ async fn completing_refuses_two_counted_lines_for_one_sku_and_leaves_the_count_o
                 UpdateCountLineArgs {
                     line_id: line.id,
                     counted_qty: Some(expected),
-                    notes: String::new(),
+                    notes: String::default(),
                 },
                 state.clone(),
             )

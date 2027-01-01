@@ -251,6 +251,18 @@ impl Store<'_> {
         if items.is_empty() {
             return Ok(vec![]);
         }
+        // Same qty contract derive_kds_summary enforces for the count:
+        // refuse by name here so the create door never answers a bad
+        // quantity with the schema CHECK as a raw Db error, and no
+        // partial batch lands before the bad line.
+        for item in items {
+            if item.qty <= 0 {
+                return Err(CoreError::Validation {
+                    field: "qty",
+                    message: format!("kds line quantity must be positive, got {}", item.qty),
+                });
+            }
+        }
         let now = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3fZ")
             .to_string();

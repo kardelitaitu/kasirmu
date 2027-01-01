@@ -148,6 +148,20 @@ type tenantUpdateRequest struct {
 // handleAdminUpdateTenant edits a tenant's contact details.
 // Email changes are normalized, validated, and uniqueness-checked (409 on
 // collision). The admin tenant's email is immutable (adminAuth maps to it).
+// lockAndRefetchTenant takes the per-tenant lock and re-fetches the
+// tenant row under it, so a handler that saves the whole record edits
+// the fresh row rather than a snapshot fetched before the lock. The
+// caller defers unlock only when handled is false.
+func lockAndRefetchTenant(app core.App, e *core.RequestEvent, tenantID string) (*core.Record, func(), error, bool) {
+	unlock := tenantLocks.lock(tenantID)
+	fresh, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		unlock()
+		return nil, nil, e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"}), true
+	}
+	return fresh, unlock, nil, false
+}
+
 func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		if !adminAuth(app, e) {
@@ -235,12 +249,11 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		// below is the one re-fetched here, so oldEmail and the
 		// admin-tenant guard also read the fresh row. Mirrors
 		// handleAdminGrantSubscription below.
-		unlock := tenantLocks.lock(tenant.Id)
-		defer unlock()
-		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
-		if freshErr != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
 		}
+		defer unlock()
 		tenant = fresh
 
 		oldEmail := normalizeEmail(tenant.GetString("email"))
@@ -393,80 +406,9 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		if e.Request.Body == nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "JSON body required"})
 		}
-		var req regionUpdateRequest
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		raw, readErr := io.ReadAll(e.Request.Body)
-		if readErr != nil || strings.TrimSpace(string(raw)) == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-		// Region and reason are both required, so a body carrying
-		// an instruction the struct cannot see must refuse instead
-		// of moving anyway: an unknown field (e.g. residency) was
-		// ignored while the operator believed it constrained the
-		// move, a case-variant "Region" key matched only by
-		// encoding/json's case-insensitive fallback, and null
-		// region/reason decoded to "" and refused only by accident
-		// of the downstream checks. Presence is checked on the raw
-		// object because null and absent decode identically into
-		// the struct, and unmarshalling the whole body also
-		// refuses a second trailing JSON object. Mirrors the admin
-		// update-tenant / grant-subscription field refusals in
-		// this file.
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-		names := make([]string, 0, len(fields))
-		for name := range fields {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			switch name {
-			case "region", "reason":
-			default:
-				return e.JSON(http.StatusBadRequest, map[string]any{
-					"error": "unknown field " + name + " in set-region body (use region or reason)",
-				})
-			}
-			if string(fields[name]) == "null" {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
-			}
-			var value string
-			if err := json.Unmarshal(fields[name], &value); err != nil {
-				return e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
-			}
-		}
-		if dup := duplicateJSONKey(raw); dup != "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "duplicate field " + dup + " in set-region body",
-			})
-		}
-		dec := json.NewDecoder(strings.NewReader(string(raw)))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-
-		// Validate against the closed set up front so an unknown region is bad
-		// input (400), not a schema failure surfacing as a 500. The set is
-		// closed by ADR #59 §Q2: an unvalidated string must never silently open
-		// a second spelling of one region, which would be a routing bug that
-		// looks like a data bug.
-		target := strings.ToLower(strings.TrimSpace(req.Region))
-		if !isKnownRegion(target) {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "unknown region — must be one of " + strings.Join(knownRegions(), ", "),
-			})
-		}
-		if strings.TrimSpace(req.Reason) == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
-		}
-		if len([]rune(req.Reason)) > 1024 {
-			// tenant_region_events.reason is Max:1024; a longer reason
-			// would fail the audit Save (best-effort) while the move
-			// still lands — an unaudited residency change.
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+		req, target, handled, err := parseRegionUpdateRequest(e)
+		if handled {
+			return err
 		}
 
 		// Serialize on the per-tenant lock the tenant-facing
@@ -482,12 +424,11 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		// above only proves existence for the 404/body-validation
 		// order; the row checked, audited and saved below is the one
 		// re-fetched here. Mirrors handleAdminUpdateTenant above.
-		unlock := tenantLocks.lock(tenant.Id)
-		defer unlock()
-		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
-		if freshErr != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
 		}
+		defer unlock()
 		tenant = fresh
 
 		// An EMPTY stored region is "not yet set", not "already global". Those
@@ -535,6 +476,101 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 			"from":   from,
 		})
 	}
+}
+
+// parseRegionUpdateRequest decodes and validates the set-region
+// body and canonicalises the target region, mirroring
+// parseTierOverrideRequest: a body carrying an instruction the
+// struct cannot see refuses instead of moving anyway. The caller
+// has already refused a nil body. When handled is true the
+// refusal response has already been written.
+func parseRegionUpdateRequest(e *core.RequestEvent) (req regionUpdateRequest, target string, handled bool, err error) {
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	// Region and reason are both required, so a body carrying
+	// an instruction the struct cannot see must refuse instead
+	// of moving anyway: an unknown field (e.g. residency) was
+	// ignored while the operator believed it constrained the
+	// move, a case-variant "Region" key matched only by
+	// encoding/json's case-insensitive fallback, and null
+	// region/reason decoded to "" and refused only by accident
+	// of the downstream checks. Presence is checked on the raw
+	// object because null and absent decode identically into
+	// the struct, and unmarshalling the whole body also
+	// refuses a second trailing JSON object. Mirrors the admin
+	// update-tenant / grant-subscription field refusals in
+	// this file.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	if handled, err := validateRegionUpdateFields(e, fields); handled {
+		return req, "", true, err
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "duplicate field " + dup + " in set-region body",
+		})
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+
+	// Validate against the closed set up front so an unknown region is bad
+	// input (400), not a schema failure surfacing as a 500. The set is
+	// closed by ADR #59 §Q2: an unvalidated string must never silently open
+	// a second spelling of one region, which would be a routing bug that
+	// looks like a data bug.
+	target = strings.ToLower(strings.TrimSpace(req.Region))
+	if !isKnownRegion(target) {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "unknown region — must be one of " + strings.Join(knownRegions(), ", "),
+		})
+	}
+	if strings.TrimSpace(req.Reason) == "" {
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
+	}
+	if len([]rune(req.Reason)) > 1024 {
+		// tenant_region_events.reason is Max:1024; a longer reason
+		// would fail the audit Save (best-effort) while the move
+		// still lands — an unaudited residency change.
+		return req, "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+	}
+	return req, target, false, nil
+}
+
+// validateRegionUpdateFields refuses unknown, null or non-string
+// fields in the set-region body, in sorted name order so the
+// refusal names a deterministic field. When handled is true the
+// refusal response has already been written.
+func validateRegionUpdateFields(e *core.RequestEvent, fields map[string]json.RawMessage) (handled bool, err error) {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "region", "reason":
+		default:
+			return true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "unknown field " + name + " in set-region body (use region or reason)",
+			})
+		}
+		if string(fields[name]) == "null" {
+			return true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must not be null"})
+		}
+		var value string
+		if err := json.Unmarshal(fields[name], &value); err != nil {
+			return true, e.JSON(http.StatusBadRequest, map[string]any{"error": name + " must be a string"})
+		}
+	}
+	return false, nil
 }
 
 // knownRegions returns the closed residency set, in presentation order.
@@ -785,12 +821,11 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		// proves existence for the 404/body-validation order; the
 		// row saved below is the one re-fetched here. Mirrors
 		// handleAdminRenew (admin_dashboard.go).
-		unlock := tenantLocks.lock(tenant.Id)
-		defer unlock()
-		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
-		if freshErr != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		fresh, unlock, handledErr, handled := lockAndRefetchTenant(app, e, tenant.Id)
+		if handled {
+			return handledErr
 		}
+		defer unlock()
 		tenant = fresh
 
 		// Conflict: stacking a manual grant on an active subscription
@@ -1038,44 +1073,9 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		if err != nil {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
 		}
-		var req deleteTenantRequest
-		if e.Request.Body != nil {
-			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-			raw, readErr := io.ReadAll(e.Request.Body)
-			if readErr == nil && strings.TrimSpace(string(raw)) != "" {
-				// Erasure is irreversible, so the body must say
-				// exactly one thing: duplicate keys resolved
-				// last-wins (a confirm_email naming another
-				// tenant, then this one, satisfied the gate), an
-				// unknown field was ignored, and a trailing
-				// object was never read. Malformed/empty still
-				// falls through to the confirm mismatch below.
-				var fields map[string]json.RawMessage
-				if err := json.Unmarshal(raw, &fields); err == nil && fields != nil {
-					names := make([]string, 0, len(fields))
-					for name := range fields {
-						names = append(names, name)
-					}
-					sort.Strings(names)
-					for _, name := range names {
-						switch name {
-						case "confirm_email", "reason":
-						default:
-							return e.JSON(http.StatusBadRequest, map[string]any{
-								"error": "unknown field " + name + " in delete-tenant body (use confirm_email or reason)",
-							})
-						}
-					}
-					if dup := duplicateJSONKey(raw); dup != "" {
-						return e.JSON(http.StatusBadRequest, map[string]any{
-							"error": "duplicate field " + dup + " in delete-tenant body",
-						})
-					}
-					dec := json.NewDecoder(strings.NewReader(string(raw)))
-					dec.DisallowUnknownFields()
-					_ = dec.Decode(&req)
-				}
-			}
+		req, handled, reqErr := parseDeleteTenantRequest(e)
+		if handled {
+			return reqErr
 		}
 
 		// Serialize on the per-tenant lock every other admin tenant
@@ -1111,259 +1111,7 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 		}
 		email := normalizeEmail(tenant.GetString("email"))
 
-		// The whole cascade runs in ONE transaction, and every read and write
-		// error aborts it. Before this, three FindRecordsByFilter errors were
-		// discarded and per-row Delete/Save failures were counted past, so a
-		// failed read looked like "this tenant has no devices/subscriptions/
-		// keys": those rows were left attached to a deleted tenant (the schema
-		// sets cascadeDelete:false on all three), and the response still said
-		// deleted. Rolling the transaction back leaves the tenant and its
-		// rows consistent, and the operator can retry.
-		var counts tenantErasureCounts
-		txErr := app.RunInTransaction(func(txApp core.App) error {
-			byTenant := map[string]any{"tid": tenant.Id}
-			byTenantOrEmail := map[string]any{"tid": tenant.Id, "email": email}
-
-			// Identity subjects first: identity_events rows can name the
-			// subject (or the provider email) without a tenant link, so the
-			// subjects must be captured before the identity rows go.
-			var identitySubjects [][2]string
-			if exists, err := erasureCollectionExists(txApp, identityCollection); err != nil {
-				return err
-			} else if exists {
-				identities, err := txApp.FindRecordsByFilter(identityCollection, "tenant = {:tid}", "", 0, 0, byTenant)
-				if err != nil {
-					return fmt.Errorf("reading %s: %w", identityCollection, err)
-				}
-				for _, identity := range identities {
-					identitySubjects = append(identitySubjects,
-						[2]string{identity.GetString("provider"), identity.GetString("subject")})
-					if err := txApp.Delete(identity); err != nil {
-						return fmt.Errorf("deleting %s row %s: %w", identityCollection, identity.Id, err)
-					}
-					counts.identities++
-				}
-			}
-			eventFilter := "tenant = {:tid} || email_at_provider = {:email}"
-			eventParams := map[string]any{"tid": tenant.Id, "email": email}
-			for i, pair := range identitySubjects {
-				eventFilter += fmt.Sprintf(" || (provider = {:p%d} && subject = {:s%d})", i, i)
-				eventParams[fmt.Sprintf("p%d", i)] = pair[0]
-				eventParams[fmt.Sprintf("s%d", i)] = pair[1]
-			}
-			if counts.identityEvents, err = deleteErasureRows(txApp, identityEventCollection, eventFilter, eventParams); err != nil {
-				return err
-			}
-			// Identity links naming the erased email at the provider
-			// but never linked to this tenant (or linked elsewhere)
-			// are still the erased person's identity rows.
-			if n, err := deleteErasureRows(txApp, identityCollection,
-				"email_at_provider = {:email}", map[string]any{"email": email}); err != nil {
-				return err
-			} else {
-				counts.identities += n
-			}
-
-			// Subscriptions before their trial-email log rows (the log keys
-			// on the subscription id as plain text, so the ids are captured
-			// before the rows go). Signed payloads die with the tenant.
-			subs, err := txApp.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0, byTenant)
-			if err != nil {
-				return fmt.Errorf("reading subscriptions: %w", err)
-			}
-			// Provider linkage of the doomed subscriptions, captured
-			// before deletion: license keys minted by a webhook carry
-			// paddle/midtrans ids but may never have been activated,
-			// so activated_by alone misses them and an unused paid key
-			// would survive erasure still activatable.
-			var providerIDs []string
-			for _, sub := range subs {
-				for _, f := range []string{"paddle_sub_id", "midtrans_sub_id", "midtrans_order_id"} {
-					if v := sub.GetString(f); v != "" {
-						providerIDs = append(providerIDs, v)
-					}
-				}
-			}
-			for _, sub := range subs {
-				n, err := deleteErasureRows(txApp, "trial_email_log", "subscription = {:sid}",
-					map[string]any{"sid": sub.Id})
-				if err != nil {
-					return err
-				}
-				counts.trialEmailLogs += n
-				if err := txApp.Delete(sub); err != nil {
-					return fmt.Errorf("deleting subscription %s: %w", sub.Id, err)
-				}
-				counts.subscriptions++
-			}
-
-			// Trial-abuse retention (owner ruling 2026-12-26): capture
-			// the claimed device fingerprints and retain salted
-			// email/device/pair hashes BEFORE the trial rows below are
-			// deleted, so erasure cannot reset the trial lock. No
-			// readable PII is retained (trial_fraud.go).
-			var trialDevices []string
-			if exists, err := erasureCollectionExists(txApp, "trial_registrations"); err != nil {
-				return err
-			} else if exists {
-				regs, err := txApp.FindRecordsByFilter("trial_registrations", "tenant_id = {:tid}", "", 0, 0, byTenant)
-				if err != nil {
-					return fmt.Errorf("reading trial_registrations: %w", err)
-				}
-				for _, reg := range regs {
-					trialDevices = append(trialDevices, reg.GetString("hardware_fingerprint"))
-				}
-			}
-			if exists, err := erasureCollectionExists(txApp, "trial_claims"); err != nil {
-				return err
-			} else if exists {
-				claims, err := txApp.FindRecordsByFilter("trial_claims", "tenant_id = {:tid} || email = {:email}", "", 0, 0, byTenantOrEmail)
-				if err != nil {
-					return fmt.Errorf("reading trial_claims: %w", err)
-				}
-				for _, claim := range claims {
-					trialDevices = append(trialDevices, claim.GetString("device_id"))
-				}
-			}
-			if counts.trialFraudHashesRetained, err = retainTrialFraudHashes(txApp, email, trialDevices); err != nil {
-				return err
-			}
-
-			// Every remaining tenant/email-referencing collection.
-			for _, step := range []struct {
-				collection, filter string
-				params             map[string]any
-				count              *int
-			}{
-				{"tenant_machines", "tenant_id = {:tid}", byTenant, &counts.machines},
-				{"trial_registrations", "tenant_id = {:tid}", byTenant, &counts.trialRegistrations},
-				{"trial_claims", "tenant_id = {:tid} || email = {:email}", byTenantOrEmail, &counts.trialClaims},
-				{"enterprise_approvals", "email = {:email}", map[string]any{"email": email}, &counts.enterpriseApprovals},
-				{midtransCheckoutIntentCollection, "tenant_id = {:tid}", byTenant, &counts.checkoutIntents},
-				{tenantRegionEventsCollection, "tenant_id = {:tid}", byTenant, &counts.regionEvents},
-				{buildIntegrityCollection, "tenant_id = {:tid}", byTenant, &counts.buildIntegrityReports},
-				{buildIntegrityAlertStateCollection, "tenant_id = {:tid}", byTenant, &counts.buildIntegrityAlerts},
-			} {
-				n, err := deleteErasureRows(txApp, step.collection, step.filter, step.params)
-				if err != nil {
-					return err
-				}
-				*step.count = n
-			}
-
-			// License keys: clear the relation, KEEP the rows — minted keys
-			// are the financial audit trail for real payments. But a kept
-			// row must not stay a live bearer credential or a linkage
-			// record: revoke it (status + revoked_at, so the public CRL
-			// carries its hash), clear provider ids, and drop notes
-			// wholesale (CRL publishes notes as the revocation reason,
-			// and free text can name the person without naming the
-			// email/tenant id). Provider-linked unused keys are found
-			// via the captured subscription provider ids.
-			keyFilter := "activated_by = {:tid}"
-			keyParams := map[string]any{"tid": tenant.Id}
-			for i, pid := range providerIDs {
-				keyFilter += fmt.Sprintf(" || paddle_sub_id = {:p%d} || midtrans_sub_id = {:p%d} || midtrans_order_id = {:p%d}", i, i, i)
-				keyParams[fmt.Sprintf("p%d", i)] = pid
-			}
-			keys, err := txApp.FindRecordsByFilter("license_keys", keyFilter, "", 0, 0, keyParams)
-			if err != nil {
-				return fmt.Errorf("reading license_keys: %w", err)
-			}
-			for _, k := range keys {
-				k.Set("activated_by", "")
-				k.Set("status", "revoked")
-				if formatDateField(k, "revoked_at") == "" {
-					k.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
-				}
-				k.Set("paddle_sub_id", "")
-				k.Set("midtrans_sub_id", "")
-				k.Set("midtrans_order_id", "")
-				k.Set("notes", "")
-				if err := txApp.Save(k); err != nil {
-					return fmt.Errorf("unlinking license key %s: %w", k.Id, err)
-				}
-				counts.keysUnlinked++
-			}
-
-			// Revenue events: retained for tax/audit, anonymized. The
-			// tenant_id relation is Required, so clearing it through
-			// txApp.Save would fail validation; the raw UPDATE inside the
-			// same transaction is the anonymization, and it must land
-			// before the tenant delete or PocketBase's required-reference
-			// guard refuses the delete outright.
-			if exists, err := erasureCollectionExists(txApp, "revenue_events"); err != nil {
-				return err
-			} else if exists {
-				events, err := txApp.FindRecordsByFilter("revenue_events", "tenant_id = {:tid}", "", 0, 0, byTenant)
-				if err != nil {
-					return fmt.Errorf("reading revenue_events: %w", err)
-				}
-				if len(events) > 0 {
-					if _, err := txApp.DB().NewQuery(
-						`UPDATE revenue_events
-						 SET tenant_id = '', subscription_id = '', notes = ''
-						 WHERE tenant_id = {:tid}`,
-					).Bind(map[string]any{"tid": tenant.Id, "email": email}).Execute(); err != nil {
-						return fmt.Errorf("anonymizing revenue_events: %w", err)
-					}
-				}
-				counts.revenueEventsAnonymized = len(events)
-			}
-			// Revenue adjustments: same retention, but tenant_id is
-			// optional there, so the ordinary Save path clears it.
-			if exists, err := erasureCollectionExists(txApp, "revenue_adjustments"); err != nil {
-				return err
-			} else if exists {
-				adjustments, err := txApp.FindRecordsByFilter("revenue_adjustments", "tenant_id = {:tid}", "", 0, 0, byTenant)
-				if err != nil {
-					return fmt.Errorf("reading revenue_adjustments: %w", err)
-				}
-				for _, adj := range adjustments {
-					adj.Set("tenant_id", "")
-					adj.Set("notes", "")
-					if err := txApp.Save(adj); err != nil {
-						return fmt.Errorf("anonymizing revenue adjustment %s: %w", adj.Id, err)
-					}
-					counts.revenueAdjustmentsAnonymized++
-				}
-			}
-
-			// Persisted login-lockout row for the email (raw table created
-			// by login_lockout.go, not a collection; absent until the
-			// tracker attaches, hence the existence probe).
-			lockoutRows, err := txApp.DB().NewQuery(
-				`SELECT COUNT(*) FROM sqlite_master
-				 WHERE type = 'table' AND name = 'rate_limit_login_lockouts'`,
-			).Rows()
-			if err != nil {
-				return fmt.Errorf("probing login-lockout table: %w", err)
-			}
-			lockoutTable := 0
-			if lockoutRows.Next() {
-				if err := lockoutRows.Scan(&lockoutTable); err != nil {
-					_ = lockoutRows.Close()
-					return fmt.Errorf("probing login-lockout table: %w", err)
-				}
-			}
-			if err := lockoutRows.Close(); err != nil {
-				return fmt.Errorf("probing login-lockout table: %w", err)
-			}
-			if lockoutTable > 0 {
-				if _, err := txApp.DB().NewQuery(
-					`DELETE FROM rate_limit_login_lockouts WHERE key = {:key}`,
-				).Bind(map[string]any{"key": loginLockoutKey(email)}).Execute(); err != nil {
-					return fmt.Errorf("deleting login-lockout row: %w", err)
-				}
-			}
-
-			// The tenant record itself, last: every required reference to
-			// it has been deleted or anonymized above.
-			if err := txApp.Delete(tenant); err != nil {
-				return fmt.Errorf("deleting tenant: %w", err)
-			}
-			return nil
-		})
+		counts, txErr := eraseTenantCascade(app, tenant, email)
 		if txErr != nil {
 			log.Printf("/admin/tenants/%s (delete): cascade rolled back: %v", tenant.Id, txErr)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "delete failed"})
@@ -1380,27 +1128,471 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			counts.checkoutIntents, counts.regionEvents, counts.buildIntegrityReports,
 			counts.buildIntegrityAlerts, counts.revenueEventsAnonymized,
 			counts.revenueAdjustmentsAnonymized, counts.trialFraudHashesRetained, sessionsDropped)
-		return e.JSON(http.StatusOK, map[string]any{
-			"deleted":                        true,
-			"machines":                       counts.machines,
-			"subscriptions":                  counts.subscriptions,
-			"keys_unlinked":                  counts.keysUnlinked,
-			"sessions_dropped":               sessionsDropped,
-			"identities":                     counts.identities,
-			"identity_events":                counts.identityEvents,
-			"trial_registrations":            counts.trialRegistrations,
-			"trial_claims":                   counts.trialClaims,
-			"trial_email_logs":               counts.trialEmailLogs,
-			"enterprise_approvals":           counts.enterpriseApprovals,
-			"checkout_intents":               counts.checkoutIntents,
-			"region_events":                  counts.regionEvents,
-			"build_integrity_reports":        counts.buildIntegrityReports,
-			"build_integrity_alerts":         counts.buildIntegrityAlerts,
-			"revenue_events_anonymized":      counts.revenueEventsAnonymized,
-			"revenue_adjustments_anonymized": counts.revenueAdjustmentsAnonymized,
-			"trial_fraud_hashes_retained":    counts.trialFraudHashesRetained,
+		return e.JSON(http.StatusOK, deleteTenantResponse(counts, sessionsDropped))
+	}
+}
+
+// parseDeleteTenantRequest decodes the delete-tenant body. When
+// handled is true the refusal response has already been written
+// and err is that write's result. A malformed or empty body is
+// not refused here: it falls through to the confirm_email
+// mismatch in the handler, as before.
+func parseDeleteTenantRequest(e *core.RequestEvent) (req deleteTenantRequest, handled bool, err error) {
+	if e.Request.Body == nil {
+		return req, false, nil
+	}
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
+	raw, readErr := io.ReadAll(e.Request.Body)
+	if readErr != nil || strings.TrimSpace(string(raw)) == "" {
+		return req, false, nil
+	}
+	// Erasure is irreversible, so the body must say
+	// exactly one thing: duplicate keys resolved
+	// last-wins (a confirm_email naming another
+	// tenant, then this one, satisfied the gate), an
+	// unknown field was ignored, and a trailing
+	// object was never read. Malformed/empty still
+	// falls through to the confirm mismatch below.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return req, false, nil
+	}
+	if fieldsHandled, fieldsErr := validateDeleteTenantFields(e, fields, raw); fieldsHandled {
+		return req, true, fieldsErr
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	_ = dec.Decode(&req)
+	return req, false, nil
+}
+
+// validateDeleteTenantFields refuses unknown and duplicate fields
+// in a delete-tenant body, in sorted field order so the refusal
+// is deterministic. When handled is true the refusal response
+// has already been written.
+func validateDeleteTenantFields(e *core.RequestEvent, fields map[string]json.RawMessage, raw []byte) (handled bool, err error) {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		switch name {
+		case "confirm_email", "reason":
+		default:
+			return true, e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "unknown field " + name + " in delete-tenant body (use confirm_email or reason)",
+			})
+		}
+	}
+	if dup := duplicateJSONKey(raw); dup != "" {
+		return true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "duplicate field " + dup + " in delete-tenant body",
 		})
 	}
+	return false, nil
+}
+
+// deleteTenantResponse is the success body for the cascade
+// delete: counts only, never the tenant's email or reason.
+func deleteTenantResponse(counts tenantErasureCounts, sessionsDropped int) map[string]any {
+	return map[string]any{
+		"deleted":                        true,
+		"machines":                       counts.machines,
+		"subscriptions":                  counts.subscriptions,
+		"keys_unlinked":                  counts.keysUnlinked,
+		"sessions_dropped":               sessionsDropped,
+		"identities":                     counts.identities,
+		"identity_events":                counts.identityEvents,
+		"trial_registrations":            counts.trialRegistrations,
+		"trial_claims":                   counts.trialClaims,
+		"trial_email_logs":               counts.trialEmailLogs,
+		"enterprise_approvals":           counts.enterpriseApprovals,
+		"checkout_intents":               counts.checkoutIntents,
+		"region_events":                  counts.regionEvents,
+		"build_integrity_reports":        counts.buildIntegrityReports,
+		"build_integrity_alerts":         counts.buildIntegrityAlerts,
+		"revenue_events_anonymized":      counts.revenueEventsAnonymized,
+		"revenue_adjustments_anonymized": counts.revenueAdjustmentsAnonymized,
+		"trial_fraud_hashes_retained":    counts.trialFraudHashesRetained,
+	}
+}
+
+// eraseTenantCascade runs the whole erasure cascade in ONE
+// transaction, and every read and write error aborts it. Before
+// this, three FindRecordsByFilter errors were discarded and
+// per-row Delete/Save failures were counted past, so a failed
+// read looked like "this tenant has no
+// devices/subscriptions/keys": those rows were left attached to
+// a deleted tenant (the schema sets cascadeDelete:false on all
+// three), and the response still said deleted. Rolling the
+// transaction back leaves the tenant and its rows consistent,
+// and the operator can retry.
+func eraseTenantCascade(app core.App, tenant *core.Record, email string) (tenantErasureCounts, error) {
+	var counts tenantErasureCounts
+	err := app.RunInTransaction(func(txApp core.App) error {
+		return eraseTenantInTx(txApp, tenant, email, &counts)
+	})
+	return counts, err
+}
+
+// eraseTenantInTx is the cascade body, in dependency order:
+// identities and their events, subscriptions (capturing provider
+// ids), trial-fraud retention, the remaining collections, license
+// keys, revenue anonymization, the lockout row, and finally the
+// tenant record itself.
+func eraseTenantInTx(txApp core.App, tenant *core.Record, email string, counts *tenantErasureCounts) error {
+	byTenant := map[string]any{"tid": tenant.Id}
+	byTenantOrEmail := map[string]any{"tid": tenant.Id, "email": email}
+
+	if err := eraseTenantIdentities(txApp, tenant.Id, email, byTenant, counts); err != nil {
+		return err
+	}
+	providerIDs, err := eraseTenantSubscriptions(txApp, byTenant, counts)
+	if err != nil {
+		return err
+	}
+	if err := retainTenantTrialFraudHashes(txApp, email, byTenant, byTenantOrEmail, counts); err != nil {
+		return err
+	}
+	if err := deleteTenantCollections(txApp, email, byTenant, byTenantOrEmail, counts); err != nil {
+		return err
+	}
+	if err := unlinkTenantLicenseKeys(txApp, tenant.Id, providerIDs, counts); err != nil {
+		return err
+	}
+	if err := anonymizeTenantRevenue(txApp, tenant.Id, email, byTenant, counts); err != nil {
+		return err
+	}
+	if err := deleteTenantLockoutRow(txApp, email); err != nil {
+		return err
+	}
+	// The tenant record itself, last: every required reference to
+	// it has been deleted or anonymized above.
+	if err := txApp.Delete(tenant); err != nil {
+		return fmt.Errorf("deleting tenant: %w", err)
+	}
+	return nil
+}
+
+// eraseTenantIdentities deletes the tenant's identity rows, the
+// identity events naming the tenant, the provider email, or any
+// captured subject, and identity links naming the erased email
+// at the provider.
+func eraseTenantIdentities(txApp core.App, tenantID, email string, byTenant map[string]any, counts *tenantErasureCounts) error {
+	// Identity subjects first: identity_events rows can name the
+	// subject (or the provider email) without a tenant link, so the
+	// subjects must be captured before the identity rows go.
+	identitySubjects, err := deleteTenantIdentityRows(txApp, byTenant, counts)
+	if err != nil {
+		return err
+	}
+	eventFilter := "tenant = {:tid} || email_at_provider = {:email}"
+	eventParams := map[string]any{"tid": tenantID, "email": email}
+	for i, pair := range identitySubjects {
+		eventFilter += fmt.Sprintf(" || (provider = {:p%d} && subject = {:s%d})", i, i)
+		eventParams[fmt.Sprintf("p%d", i)] = pair[0]
+		eventParams[fmt.Sprintf("s%d", i)] = pair[1]
+	}
+	if counts.identityEvents, err = deleteErasureRows(txApp, identityEventCollection, eventFilter, eventParams); err != nil {
+		return err
+	}
+	// Identity links naming the erased email at the provider
+	// but never linked to this tenant (or linked elsewhere)
+	// are still the erased person's identity rows.
+	n, err := deleteErasureRows(txApp, identityCollection,
+		"email_at_provider = {:email}", map[string]any{"email": email})
+	if err != nil {
+		return err
+	}
+	counts.identities += n
+	return nil
+}
+
+// deleteTenantIdentityRows deletes the identity rows linked to
+// the tenant and returns their (provider, subject) pairs.
+func deleteTenantIdentityRows(txApp core.App, byTenant map[string]any, counts *tenantErasureCounts) ([][2]string, error) {
+	var identitySubjects [][2]string
+	exists, err := erasureCollectionExists(txApp, identityCollection)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return identitySubjects, nil
+	}
+	identities, err := txApp.FindRecordsByFilter(identityCollection, "tenant = {:tid}", "", 0, 0, byTenant)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", identityCollection, err)
+	}
+	for _, identity := range identities {
+		identitySubjects = append(identitySubjects,
+			[2]string{identity.GetString("provider"), identity.GetString("subject")})
+		if err := txApp.Delete(identity); err != nil {
+			return nil, fmt.Errorf("deleting %s row %s: %w", identityCollection, identity.Id, err)
+		}
+		counts.identities++
+	}
+	return identitySubjects, nil
+}
+
+// eraseTenantSubscriptions deletes the tenant's subscriptions
+// and their trial-email log rows, returning the provider ids the
+// subscriptions carried.
+func eraseTenantSubscriptions(txApp core.App, byTenant map[string]any, counts *tenantErasureCounts) ([]string, error) {
+	// Subscriptions before their trial-email log rows (the log keys
+	// on the subscription id as plain text, so the ids are captured
+	// before the rows go). Signed payloads die with the tenant.
+	subs, err := txApp.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0, byTenant)
+	if err != nil {
+		return nil, fmt.Errorf("reading subscriptions: %w", err)
+	}
+	providerIDs := collectSubscriptionProviderIDs(subs)
+	for _, sub := range subs {
+		n, err := deleteErasureRows(txApp, "trial_email_log", "subscription = {:sid}",
+			map[string]any{"sid": sub.Id})
+		if err != nil {
+			return nil, err
+		}
+		counts.trialEmailLogs += n
+		if err := txApp.Delete(sub); err != nil {
+			return nil, fmt.Errorf("deleting subscription %s: %w", sub.Id, err)
+		}
+		counts.subscriptions++
+	}
+	return providerIDs, nil
+}
+
+// collectSubscriptionProviderIDs captures the provider linkage
+// of the doomed subscriptions, before deletion: license keys
+// minted by a webhook carry paddle/midtrans ids but may never
+// have been activated, so activated_by alone misses them and an
+// unused paid key would survive erasure still activatable.
+func collectSubscriptionProviderIDs(subs []*core.Record) []string {
+	var providerIDs []string
+	for _, sub := range subs {
+		for _, f := range []string{"paddle_sub_id", "midtrans_sub_id", "midtrans_order_id"} {
+			if v := sub.GetString(f); v != "" {
+				providerIDs = append(providerIDs, v)
+			}
+		}
+	}
+	return providerIDs
+}
+
+// retainTenantTrialFraudHashes captures the claimed device
+// fingerprints and retains salted email/device/pair hashes
+// BEFORE the trial rows are deleted, so erasure cannot reset
+// the trial lock (owner ruling 2026-12-26). No readable PII is
+// retained (trial_fraud.go).
+func retainTenantTrialFraudHashes(txApp core.App, email string, byTenant, byTenantOrEmail map[string]any, counts *tenantErasureCounts) error {
+	trialDevices, err := collectTrialDevices(txApp, byTenant, byTenantOrEmail)
+	if err != nil {
+		return err
+	}
+	counts.trialFraudHashesRetained, err = retainTrialFraudHashes(txApp, email, trialDevices)
+	return err
+}
+
+// collectTrialDevices reads the device fingerprints from the
+// tenant's trial registrations and trial claims, in that order.
+func collectTrialDevices(txApp core.App, byTenant, byTenantOrEmail map[string]any) ([]string, error) {
+	var trialDevices []string
+	registered, err := collectTrialDeviceField(txApp, "trial_registrations",
+		"tenant_id = {:tid}", byTenant, "hardware_fingerprint")
+	if err != nil {
+		return nil, err
+	}
+	trialDevices = append(trialDevices, registered...)
+	claimed, err := collectTrialDeviceField(txApp, "trial_claims",
+		"tenant_id = {:tid} || email = {:email}", byTenantOrEmail, "device_id")
+	if err != nil {
+		return nil, err
+	}
+	return append(trialDevices, claimed...), nil
+}
+
+// collectTrialDeviceField reads one device field from every row
+// of a trial collection matching filter. A missing collection
+// holds no rows; a failed read aborts.
+func collectTrialDeviceField(txApp core.App, collection, filter string, params map[string]any, field string) ([]string, error) {
+	exists, err := erasureCollectionExists(txApp, collection)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, nil
+	}
+	rows, err := txApp.FindRecordsByFilter(collection, filter, "", 0, 0, params)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", collection, err)
+	}
+	devices := make([]string, 0, len(rows))
+	for _, row := range rows {
+		devices = append(devices, row.GetString(field))
+	}
+	return devices, nil
+}
+
+// deleteTenantCollections deletes every remaining
+// tenant/email-referencing collection row.
+func deleteTenantCollections(txApp core.App, email string, byTenant, byTenantOrEmail map[string]any, counts *tenantErasureCounts) error {
+	for _, step := range []struct {
+		collection, filter string
+		params             map[string]any
+		count              *int
+	}{
+		{"tenant_machines", "tenant_id = {:tid}", byTenant, &counts.machines},
+		{"trial_registrations", "tenant_id = {:tid}", byTenant, &counts.trialRegistrations},
+		{"trial_claims", "tenant_id = {:tid} || email = {:email}", byTenantOrEmail, &counts.trialClaims},
+		{"enterprise_approvals", "email = {:email}", map[string]any{"email": email}, &counts.enterpriseApprovals},
+		{midtransCheckoutIntentCollection, "tenant_id = {:tid}", byTenant, &counts.checkoutIntents},
+		{tenantRegionEventsCollection, "tenant_id = {:tid}", byTenant, &counts.regionEvents},
+		{buildIntegrityCollection, "tenant_id = {:tid}", byTenant, &counts.buildIntegrityReports},
+		{buildIntegrityAlertStateCollection, "tenant_id = {:tid}", byTenant, &counts.buildIntegrityAlerts},
+	} {
+		n, err := deleteErasureRows(txApp, step.collection, step.filter, step.params)
+		if err != nil {
+			return err
+		}
+		*step.count = n
+	}
+	return nil
+}
+
+// unlinkTenantLicenseKeys revokes and unlinks the tenant's
+// license keys, keeping the rows: minted keys are the financial
+// audit trail for real payments. But a kept row must not stay a
+// live bearer <redacted> or a linkage record: revoke it (status
+// + revoked_at, so the public CRL carries its hash), clear
+// provider ids, and drop notes wholesale (CRL publishes notes
+// as the revocation reason, and free text can name the person
+// without naming the email/tenant id). Provider-linked unused
+// keys are found via the captured subscription provider ids.
+func unlinkTenantLicenseKeys(txApp core.App, tenantID string, providerIDs []string, counts *tenantErasureCounts) error {
+	keyFilter := "activated_by = {:tid}"
+	keyParams := map[string]any{"tid": tenantID}
+	for i, pid := range providerIDs {
+		keyFilter += fmt.Sprintf(" || paddle_sub_id = {:p%d} || midtrans_sub_id = {:p%d} || midtrans_order_id = {:p%d}", i, i, i)
+		keyParams[fmt.Sprintf("p%d", i)] = pid
+	}
+	keys, err := txApp.FindRecordsByFilter("license_keys", keyFilter, "", 0, 0, keyParams)
+	if err != nil {
+		return fmt.Errorf("reading license_keys: %w", err)
+	}
+	for _, k := range keys {
+		k.Set("activated_by", "")
+		k.Set("status", "revoked")
+		if formatDateField(k, "revoked_at") == "" {
+			k.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
+		}
+		k.Set("paddle_sub_id", "")
+		k.Set("midtrans_sub_id", "")
+		k.Set("midtrans_order_id", "")
+		k.Set("notes", "")
+		if err := txApp.Save(k); err != nil {
+			return fmt.Errorf("unlinking license key %s: %w", k.Id, err)
+		}
+		counts.keysUnlinked++
+	}
+	return nil
+}
+
+// anonymizeTenantRevenue anonymizes the retained revenue rows:
+// events first, then adjustments.
+func anonymizeTenantRevenue(txApp core.App, tenantID, email string, byTenant map[string]any, counts *tenantErasureCounts) error {
+	if err := anonymizeRevenueEvents(txApp, tenantID, email, byTenant, counts); err != nil {
+		return err
+	}
+	return anonymizeRevenueAdjustments(txApp, byTenant, counts)
+}
+
+// anonymizeRevenueEvents retains revenue events for tax/audit,
+// anonymized. The tenant_id relation is Required, so clearing it
+// through txApp.Save would fail validation; the raw UPDATE
+// inside the same transaction is the anonymization, and it must
+// land before the tenant delete or PocketBase's
+// required-reference guard refuses the delete outright.
+func anonymizeRevenueEvents(txApp core.App, tenantID, email string, byTenant map[string]any, counts *tenantErasureCounts) error {
+	exists, err := erasureCollectionExists(txApp, "revenue_events")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	events, err := txApp.FindRecordsByFilter("revenue_events", "tenant_id = {:tid}", "", 0, 0, byTenant)
+	if err != nil {
+		return fmt.Errorf("reading revenue_events: %w", err)
+	}
+	if len(events) > 0 {
+		if _, err := txApp.DB().NewQuery(
+			`UPDATE revenue_events
+             SET tenant_id = '', subscription_id = '', notes = ''
+             WHERE tenant_id = {:tid}`,
+		).Bind(map[string]any{"tid": tenantID, "email": email}).Execute(); err != nil {
+			return fmt.Errorf("anonymizing revenue_events: %w", err)
+		}
+	}
+	counts.revenueEventsAnonymized = len(events)
+	return nil
+}
+
+// anonymizeRevenueAdjustments applies the same retention to
+// revenue adjustments, but tenant_id is optional there, so the
+// ordinary Save path clears it.
+func anonymizeRevenueAdjustments(txApp core.App, byTenant map[string]any, counts *tenantErasureCounts) error {
+	exists, err := erasureCollectionExists(txApp, "revenue_adjustments")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	adjustments, err := txApp.FindRecordsByFilter("revenue_adjustments", "tenant_id = {:tid}", "", 0, 0, byTenant)
+	if err != nil {
+		return fmt.Errorf("reading revenue_adjustments: %w", err)
+	}
+	for _, adj := range adjustments {
+		adj.Set("tenant_id", "")
+		adj.Set("notes", "")
+		if err := txApp.Save(adj); err != nil {
+			return fmt.Errorf("anonymizing revenue adjustment %s: %w", adj.Id, err)
+		}
+		counts.revenueAdjustmentsAnonymized++
+	}
+	return nil
+}
+
+// deleteTenantLockoutRow deletes the persisted login-lockout
+// row for the email (raw table created by login_lockout.go, not
+// a collection; absent until the tracker attaches, hence the
+// existence probe).
+func deleteTenantLockoutRow(txApp core.App, email string) error {
+	lockoutRows, err := txApp.DB().NewQuery(
+		`SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'table' AND name = 'rate_limit_login_lockouts'`,
+	).Rows()
+	if err != nil {
+		return fmt.Errorf("probing login-lockout table: %w", err)
+	}
+	lockoutTable := 0
+	if lockoutRows.Next() {
+		if err := lockoutRows.Scan(&lockoutTable); err != nil {
+			_ = lockoutRows.Close()
+			return fmt.Errorf("probing login-lockout table: %w", err)
+		}
+	}
+	if err := lockoutRows.Close(); err != nil {
+		return fmt.Errorf("probing login-lockout table: %w", err)
+	}
+	if lockoutTable > 0 {
+		if _, err := txApp.DB().NewQuery(
+			`DELETE FROM rate_limit_login_lockouts WHERE key = {:key}`,
+		).Bind(map[string]any{"key": loginLockoutKey(email)}).Execute(); err != nil {
+			return fmt.Errorf("deleting login-lockout row: %w", err)
+		}
+	}
+	return nil
 }
 
 // ── Tenant health (saas-3 support box) ────────────────────────────

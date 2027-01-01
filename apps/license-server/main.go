@@ -1617,14 +1617,22 @@ func signDetached(payload []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(sig), nil
 }
 
+// normalizeForSigning applies the field normalization signSubscription
+// performs before marshaling, so a caller comparing a freshly built
+// payload against an already-signed one compares the signed form, not
+// the raw build-site form. The two differ exactly where normalization
+// fills a field the build site left unset.
+func (sub *SubscriptionPayload) normalizeForSigning() {
+	// 1g dual-emit: the legacy wire name always mirrors max_locations,
+	// so a build site that forgets to set one field can never emit a
+	// divergent (or silently zero) legacy value to un-updated clients.
+	sub.MaxStores = sub.MaxLocations
+}
+
 // signSubscription marshals the payload to JSON, SHA-256 hashes it,
 // and signs it with the RSA-2048 private key using PKCS1v15.
 func signSubscription(sub SubscriptionPayload) (payload string, signature string, err error) {
-	// 1g dual-emit: the legacy wire name always mirrors max_locations at
-	// the single choke point every payload passes through, so a build
-	// site that forgets to set one field can never emit a divergent (or
-	// silently zero) legacy value to un-updated clients.
-	sub.MaxStores = sub.MaxLocations
+	sub.normalizeForSigning()
 	payloadBytes, err := jsonMarshal(sub)
 	if err != nil {
 		return "", "", err

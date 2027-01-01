@@ -533,7 +533,7 @@ fn a_failing_migration_leaves_the_database_and_the_snapshot_intact() {
         .query_row("SELECT COUNT(*) FROM test_table", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 1, "the failed run destroyed existing data");
-    assert!(leftover_temps(&dir).is_empty());
+    assert_eq!(leftover_temps(&dir), [] as [std::string::String; 0]);
 
     // The snapshot is still a usable database holding the pre-run data.
     let snap = Connection::open(&snapshot).unwrap();
@@ -575,7 +575,7 @@ fn a_snapshot_that_cannot_be_taken_fails_the_run_instead_of_migrating() {
         snapshot.join("keep").exists(),
         "the existing snapshot was destroyed"
     );
-    assert!(leftover_temps(&dir).is_empty());
+    assert_eq!(leftover_temps(&dir), [] as [std::string::String; 0]);
 }
 // ── Rollback tests ─────────────────────────────────────────────
 
