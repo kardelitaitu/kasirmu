@@ -776,3 +776,62 @@ fn get_terminal_refuses_duplicate_id_rows() {
     assert!(single.is_active);
     assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
 }
+
+/// The exact-id match must not depend on the column collation a
+/// rebuilt/restored table happens to declare: under `COLLATE NOCASE`
+/// a case-variant spelling would otherwise resolve the row (secret
+/// included), and under `COLLATE RTRIM` a trailing-space stored id
+/// would resolve for the unpadded spelling — both spellings the
+/// exact-match pin above says resolve nothing, and the padded row is
+/// material the mint doors refuse. The exact spelling still resolves
+/// on the same rebuilt schema, so the refusal is the spelling, not
+/// the schema.
+#[test]
+fn get_terminal_exact_match_ignores_column_collation() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT COLLATE NOCASE, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-1', 'POS', 'dev-a', 'case-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    assert!(
+        repo.get_terminal("T-1").unwrap().is_none(),
+        "case-variant id must resolve nothing even under COLLATE NOCASE"
+    );
+    let exact = repo.get_terminal("t-1").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("case-secret"));
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT COLLATE RTRIM, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-2 ', 'POS', 'dev-b', 'padded-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-3', 'POS', 'dev-c', 'exact-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    assert!(
+        repo.get_terminal("t-2").unwrap().is_none(),
+        "unpadded spelling must not resolve a trailing-space stored id under COLLATE RTRIM"
+    );
+    let exact = repo.get_terminal("t-3").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("exact-secret"));
+}
