@@ -332,6 +332,18 @@ fn assignment_unreadable(store: &Store<'_>, user_id: &str) -> Result<bool, Staff
     }
 }
 
+/// A role's stored grants, or `None` when they cannot be read.
+///
+/// [`Role::permission_keys`] collapses malformed JSON to the empty
+/// list — right for rendering and for authorization (a role whose
+/// grants cannot be parsed authorizes nothing), wrong for a subset
+/// verdict, where the empty list is a proof the stored row never
+/// gave. Grant-deciding policy reads through here so an unreadable
+/// row is judged unprovable, never empty.
+fn stored_role_grants(role: &Role) -> Option<Vec<String>> {
+    serde_json::from_str(&role.permissions).ok()
+}
+
 /// Whether every grant of `role_id` is already held by `caller_role`.
 ///
 /// Each target grant is judged through the caller's own RBAC resolver
@@ -343,7 +355,15 @@ fn assignment_unreadable(store: &Store<'_>, user_id: &str) -> Result<bool, Staff
 /// id. An unresolvable target role is NOT a subset — its grants cannot
 /// be proven to be within the caller's, so the assignment needs
 /// `staff:manage_roles` and the downstream write still reports the
-/// missing role for a caller who holds it.
+/// missing role for a caller who holds it. A role whose stored grants
+/// cannot be parsed is unresolvable in the same way: it grants
+/// nothing today (`permission_keys` collapses malformed JSON to the
+/// empty set), but it revives whole when the stored grants are
+/// repaired, so reading it as the empty set let a grant-limited
+/// caller hand it out — or reset its holder's PIN — with no
+/// `staff:manage_roles` at all. The role delete/restore doors
+/// already refuse unreadable grants as unprovable; this is the same
+/// verdict on the assignment door.
 pub fn role_grants_subset_of_caller(
     store: &Store<'_>,
     caller_role: Option<&Role>,
@@ -356,7 +376,9 @@ pub fn role_grants_subset_of_caller(
     let Some(role) = store.get_role(role_id)? else {
         return Ok(false);
     };
-    let grants = role.permission_keys();
+    let Some(grants) = stored_role_grants(&role) else {
+        return Ok(false);
+    };
     Ok(match caller_role {
         Some(caller) => grants.iter().all(|grant| caller.has_permission(grant)),
         None => grants.is_empty(),
@@ -478,7 +500,10 @@ pub fn enforce_role_authoring_grants(
 ///   beyond their own grants, but minting a new Owner is ownership
 ///   transfer — the one thing the Admin preset excludes — and the
 ///   authoring ceiling already refuses a non-Owner a `*` grant, so
-///   assignment must not be the way around it. Editing an account that
+///   assignment must not be the way around it. A role whose stored
+///   grants cannot be read is judged the same way — a mixed array
+///   can hide a literal `*` behind the parse failure, so its grants
+///   cannot be proven short of full access. Editing an account that
 ///   already holds the role mints nothing and stays on the
 ///   manage-roles arm above.
 pub fn enforce_role_assignment_policy(
@@ -604,7 +629,7 @@ pub fn enforce_role_assignment_policy(
     let caller_holds_full_access = caller_role.is_some_and(|role| role.has_permission("*"));
     if !caller_holds_full_access
         && let Some(role) = store.get_role(target_role_id)?
-        && role.permission_keys().iter().any(|grant| grant == "*")
+        && stored_role_grants(&role).is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
     {
         let already_holds = match target_user_id {
             // An unreadable assignment proves no current grant either:
@@ -620,9 +645,15 @@ pub fn enforce_role_assignment_policy(
             None => false,
         };
         if !already_holds {
-            return Err(StaffPolicyError::PermissionDenied(
-                "only an Owner may assign a role with full access".into(),
-            ));
+            // The refusal names which unprovable case fired: a
+            // readable `*` grant, or grants that cannot be read at
+            // all (and so cannot be proven short of `*`).
+            let message = if stored_role_grants(&role).is_none() {
+                "only an Owner may assign a role whose grants cannot be read"
+            } else {
+                "only an Owner may assign a role with full access"
+            };
+            return Err(StaffPolicyError::PermissionDenied(message.into()));
         }
     }
 
