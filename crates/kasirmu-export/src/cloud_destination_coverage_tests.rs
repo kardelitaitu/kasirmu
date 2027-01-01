@@ -429,11 +429,11 @@ fn decode_service_account_key_refuses_each_malformed_shape() {
 #[test]
 fn bigquery_payload_wraps_each_row_as_json() {
     let rows = bundle_to_ndjson(&full_bundle()).unwrap();
-    let payload = bigquery_insert_payload(&rows);
+    let payload = bigquery_insert_payload(&rows, 0);
     assert_eq!(payload["kind"], "bigquery#tableDataInsertAllRequest");
     assert_eq!(payload["rows"].as_array().unwrap().len(), rows.len());
     assert_eq!(payload["rows"][0]["json"]["report_type"], "daily_revenue");
-    let empty = bigquery_insert_payload(&[]);
+    let empty = bigquery_insert_payload(&[], 0);
     assert_eq!(empty["rows"].as_array().unwrap().len(), 0);
 }
 
@@ -464,8 +464,8 @@ fn bigquery_payload_insert_ids_are_deterministic_per_row() {
         "data": { "seq": 1, "total": 43 },
     });
 
-    let first = bigquery_insert_payload(&[row.clone(), row.clone(), changed]);
-    let retry = bigquery_insert_payload(&[reordered, row, first["rows"][2]["json"].clone()]);
+    let first = bigquery_insert_payload(&[row.clone(), row.clone(), changed], 0);
+    let retry = bigquery_insert_payload(&[reordered, row, first["rows"][2]["json"].clone()], 0);
 
     let ids: Vec<&str> = first["rows"]
         .as_array()
@@ -1526,6 +1526,182 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
         result.message
     );
     assert!(result.message.contains("2 rows"), "got: {}", result.message);
+}
+
+#[test]
+fn bigquery_export_chunks_at_500_rows_and_keeps_global_insert_ids() {
+    // insertAll is a bounded request (Google recommends 500 rows and
+    // rejects payloads over 10 MB), so a bundle past one chunk must
+    // travel as several requests -- the Snowflake twin already batches
+    // at 50. The insertId index must stay global across chunks: if it
+    // restarted per chunk, a row identical to one in an earlier chunk
+    // would reuse its insertId and BigQuery deduplication could drop
+    // it as a retry of the earlier row.
+    let config = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let url = "https://bigquery.googleapis.com/bigquery/v2/projects/proj/datasets/ds/tables/tbl/insertAll";
+    let mut rows = ndjson_rows(501);
+    rows[500] = rows[0].clone();
+
+    let http = ScriptedHttp::new(vec![
+        Ok((200, serde_json::json!({}))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &rows,
+        &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 501);
+    let requests = http.requests();
+    assert_eq!(requests.len(), 2, "501 rows must not travel in one request");
+    assert_eq!(requests[0].2["rows"].as_array().unwrap().len(), 500);
+    assert_eq!(requests[1].2["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(requests[1].2["rows"][0]["json"], rows[500]);
+    assert_ne!(
+        requests[0].2["rows"][0]["insertId"], requests[1].2["rows"][0]["insertId"],
+        "identical rows in different chunks must keep distinct insertIds"
+    );
+
+    // An empty bundle sends nothing at all, like the Snowflake loop.
+    let http = ScriptedHttp::new(vec![]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &[],
+        &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 0);
+    assert_eq!(http.requests().len(), 0);
+}
+
+#[test]
+fn bigquery_export_stops_at_a_failed_chunk_and_reports_the_confirmed_prefix() {
+    // Once chunking exists, a mid-export failure must report the rows
+    // earlier chunks confirmed and must not send later chunks past an
+    // outcome the operator has not seen -- the Snowflake contract.
+    // Reporting 0 would invite a whole-bundle retry duplicating the
+    // confirmed prefix.
+    let config = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let url = "https://bigquery.googleapis.com/bigquery/v2/projects/proj/datasets/ds/tables/tbl/insertAll";
+    let rows = ndjson_rows(1001);
+
+    // Transport error on the second chunk: its outcome is unknown,
+    // the first 500 are confirmed, the third chunk is never sent.
+    let http = ScriptedHttp::new(vec![
+        Ok((200, serde_json::json!({}))),
+        Err("connection reset".to_string()),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &rows,
+        &config,
+    ))
+    .unwrap();
+    assert!(!result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 500);
+    assert!(
+        result.message.contains("unknown"),
+        "got: {}",
+        result.message
+    );
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "later chunks must not be sent past a transport error"
+    );
+
+    // A 200 whose insertErrors reject one row of the second chunk is
+    // a partial chunk: 500 + 499 confirmed, still no third chunk.
+    let http = ScriptedHttp::new(vec![
+        Ok((200, serde_json::json!({}))),
+        Ok((
+            200,
+            serde_json::json!({
+                "insertErrors": [{
+                    "index": 0,
+                    "errors": [{ "reason": "invalid", "message": "bad row" }],
+                }],
+            }),
+        )),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &rows,
+        &config,
+    ))
+    .unwrap();
+    assert!(!result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 999);
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "later chunks must not be sent past a partial chunk"
+    );
+}
+
+#[test]
+fn bigquery_export_splits_an_oversized_payload_by_bytes() {
+    // Row count alone does not bound an insertAll request: two large
+    // rows can exceed the 10 MB payload limit together while each
+    // fits alone, and one oversized row must still be sent alone
+    // (BigQuery classifies it) rather than dropped or looping.
+    let config = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
+    let url = "https://bigquery.googleapis.com/bigquery/v2/projects/proj/datasets/ds/tables/tbl/insertAll";
+    let big_row = |seq: u64, bytes: usize| {
+        serde_json::json!({
+            "exported_at": "2026-12-27T00:00:00.000Z",
+            "tenant_id": "tenant-1",
+            "report_type": "daily_revenue",
+            "data": { "seq": seq, "blob": "x".repeat(bytes) },
+        })
+    };
+
+    let rows = vec![big_row(0, 6_000_000), big_row(1, 6_000_000)];
+    let http = ScriptedHttp::new(vec![
+        Ok((200, serde_json::json!({}))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &rows,
+        &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 2);
+    let requests = http.requests();
+    assert_eq!(requests.len(), 2, "a >10 MB payload must be split");
+    assert_eq!(requests[0].2["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(requests[1].2["rows"].as_array().unwrap().len(), 1);
+
+    let rows = vec![big_row(0, 9_500_000)];
+    let http = ScriptedHttp::new(vec![Ok((200, serde_json::json!({})))]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
+        &http,
+        url,
+        "ya29.token",
+        &rows,
+        &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 1);
+    assert_eq!(http.requests().len(), 1);
 }
 
 // ── GCP token exchange over a scripted transport ─────────────────────────
