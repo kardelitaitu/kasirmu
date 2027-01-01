@@ -514,3 +514,46 @@ fn margin_query_carries_normalised_line_currency() {
     assert_eq!(rows[0].currency, "USD");
     assert_eq!(rows[0].margin_minor, 700);
 }
+
+/// Twin parity with the core reports (round 159): a legacy line with no
+/// snapshots must resolve its product from the SALE's tenant first. Picking
+/// the first product by id across tenants booked another tenant's cost
+/// (and name) into this sale's margin.
+#[test]
+fn margin_query_legacy_line_prefers_the_sales_own_tenant_product() {
+    let conn = fresh();
+    seed_product(&conn, "LEG-TEN", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("LEG-TEN", 1, 1000)]);
+    conn.execute(
+        "UPDATE sales SET tenant_id = 't2' WHERE id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'LEG-TEN'", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('a-tenant', 'LEG-TEN', 'Alpha', 1000, 'USD', 't1', 300), \
+                ('z-tenant', 'LEG-TEN', 'Zeta', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(
+        rows[0].name, "Zeta",
+        "the sale tenant's product names the line"
+    );
+    assert_eq!(
+        rows[0].unit_cost_minor, 900,
+        "the sale tenant's cost, not t1's"
+    );
+    assert_eq!(rows[0].margin_minor, 100);
+}
