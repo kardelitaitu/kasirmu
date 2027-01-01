@@ -52,7 +52,11 @@ The background sync daemon stays in each shell because it depends on that shell'
   the handle does not stop the worker (it holds its own shutdown sender),
   so rates keep refreshing and enabling `rate_sync.enabled` after boot
   takes effect without a restart; `stop()` through a kept handle still
-  ends it.
+  ends it. Concurrent `start()` calls on one handle are serialized
+  (`start_gate`): exactly one worker spawns and the rest no-op as
+  already-running, so a later `stop()` stops that sole worker (pinned by
+  `concurrent_daemon_starts_leave_one_stoppable_worker`); `stop()` itself
+  does not take the start gate.
 - **`rate_sync` refuses a Frankfurter response that does not answer the
   request:** `amount` must be exactly 1 (no `amount` parameter is sent, so
   rates are per-unit) and `base` must match the configured base currency
