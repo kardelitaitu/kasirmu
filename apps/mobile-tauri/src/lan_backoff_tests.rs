@@ -98,3 +98,32 @@ fn the_ladder_walks_five_ten_twenty_thirty() {
         ]
     );
 }
+
+/// A wait below the base must not stay below it: doubling zero is
+/// zero forever, so a ladder that ever reached zero would spin the
+/// daemon in a no-sleep reconnect loop against the peer instead of
+/// backing off. A failed attempt waits at least the base.
+#[test]
+fn a_failed_attempt_never_waits_below_the_base() {
+    assert_eq!(
+        reconnect_delay(Duration::ZERO, true, Duration::ZERO),
+        LAN_BACKOFF_BASE
+    );
+    assert_eq!(
+        reconnect_delay(Duration::from_secs(1), true, Duration::ZERO),
+        LAN_BACKOFF_BASE
+    );
+}
+
+/// An enormous current wait caps instead of panicking: `Duration`
+/// multiplication overflow panics, and a panic here kills the LAN
+/// client daemon task, taking table-lease/KDS announcements with
+/// it for the rest of the process. The cap is the whole point of
+/// the ladder, so reaching it must never be the failure mode.
+#[test]
+fn an_enormous_current_wait_caps_instead_of_panicking() {
+    assert_eq!(
+        reconnect_delay(Duration::MAX, true, Duration::ZERO),
+        LAN_BACKOFF_MAX
+    );
+}
