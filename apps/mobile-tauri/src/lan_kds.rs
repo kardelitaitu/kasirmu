@@ -17,20 +17,19 @@
 //! board. The placed arm kept announcing on attempt alone, so a ticket
 //! naming no order or no sale, carrying no lines, or stamped with an
 //! unparseable time announced the same phantom change; it is now judged
-//! for plausibility first, like the table-claim arm.
+//! for plausibility first, like the table-claim arm, and then by
+//! whether the ticket actually landed: a plausible ticket refused
+//! for a line resident on another ticket, or lost to a store
+//! failure at ingest, changed nothing either.
 
 /// What happened to one received KDS event.
 ///
-/// `apply_placed` reports no verdict: per-event refusals (impossible
-/// wire quantities, a line resident on another ticket, ingest
-/// failures) are judged and logged inside `kds_ticket`, and a
-/// duplicate re-place refreshes the same ticket. So for that arm the
-/// strongest verdict available here is plausibility: a ticket refused
-/// in there still announces one board refetch, which reloads DB truth
-/// and is wasteful rather than wrong. Tightening that needs a verdict
-/// out of the placed ingest. The bumped, recalled, and order-ready
-/// arms do report whether the board actually changed, so an event
-/// that did not apply announces nothing.
+/// The placed arm is judged twice: plausibility here, then the
+/// landed verdict out of `apply_placed` (`with_landed`), so a
+/// plausible ticket refused in there -- a line resident on another
+/// ticket, an ingest failure -- announces nothing, exactly as the
+/// bumped, recalled, and order-ready arms announce only an event
+/// that actually applied.
 pub(crate) enum KdsEventOutcome {
     /// The placed event was plausible and handed to apply, or a
     /// bumped/recalled/order-ready transition applied.
@@ -110,6 +109,18 @@ impl KdsEventOutcome {
         match result {
             Ok(true) => KdsEventOutcome::Attempted,
             Ok(false) | Err(_) => KdsEventOutcome::NotApplied,
+        }
+    }
+
+    /// Fold in the placed arm's landed verdict: a plausible ticket
+    /// that did not land (refused for a board-resident line, or an
+    /// ingest failure) changed nothing, so the attempt alone must
+    /// not announce it. An implausible ticket stays not-applied
+    /// either way; plausibility gates first, as before.
+    pub(crate) fn with_landed(self, landed: bool) -> Self {
+        match (self, landed) {
+            (KdsEventOutcome::Attempted, false) => KdsEventOutcome::NotApplied,
+            (outcome, _) => outcome,
         }
     }
 

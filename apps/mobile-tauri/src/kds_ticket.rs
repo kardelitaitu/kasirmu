@@ -110,13 +110,19 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     })
 }
 
-/// Apply one replicated `kds.order_placed` event to the local store.
+/// Apply one replicated `kds.order_placed` event to the local store,
+/// reporting whether the ticket landed.
 ///
 /// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
 /// is testable against a real store without a Tauri app. The caller
 /// holds the db lock across the arm, so the residency check and the
-/// ingest cannot be split by another LAN event.
-pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
+/// ingest cannot be split by another LAN event. The verdict is the
+/// announce decision's input, as on the bumped/recalled arms: an
+/// implausible ticket, a carrier of a line resident on another
+/// ticket, and an ingest failure all landed nothing and must not
+/// announce a board change; a re-place refresh that ingests reports
+/// landed, as it did when plausibility alone gated the announcement.
+pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) -> bool {
     // Wire quantities are validated in `order_from_placed`: a zero,
     // negative or overflowing line quantity refuses the whole ticket
     // rather than landing a wrapped item_count on the kitchen queue.
@@ -125,7 +131,7 @@ pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
             order = %placed.kds_order_id,
             "refusing a replicated KDS ticket with impossible quantities, foreign lines, or an unbelievable stamp"
         );
-        return;
+        return false;
     };
     // The board-resident twin of the discovery gate: the event is
     // self-consistent, but a line id it carries may already live on
@@ -144,14 +150,18 @@ pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
             order = %placed.kds_order_id,
             "refusing a replicated KDS ticket carrying a line resident on another ticket"
         );
-        return;
+        return false;
     }
     let store = kasirmu_core::db::Store::new(db);
     // Plausibility bounded the line stamps; land their canonical
     // spelling, never the wire's, as the header stamp above.
     let items: Vec<KdsLineItem> = placed.items.iter().map(canonical_line).collect();
-    if let Err(e) = store.ingest_kds_order(&order, &items, &placed.stations) {
-        tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+    match store.ingest_kds_order(&order, &items, &placed.stations) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+            false
+        }
     }
 }
 
@@ -282,7 +292,8 @@ pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBum
     }
 }
 
-/// Apply one discovery queue snapshot to the local store.
+/// Apply one discovery queue snapshot to the local store, reporting
+/// how many tickets landed.
 ///
 /// Kept here, out of `setup_lan` (`cfg(not(test))`), so the batch arm
 /// is testable against a real store without a Tauri app. Each ticket
@@ -307,7 +318,14 @@ pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBum
 /// carrier naming another ticket is the same drift, and applying it
 /// would strand the resident header the same way. A ticket carrying
 /// its own resident lines is the normal snapshot refresh and applies.
-pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQueueTicket]) {
+/// The landed count is the announce decision's input: a snapshot
+/// whose every ticket was refused (duplicated, implausible,
+/// board-resident, or a store failure at ingest) landed nothing and
+/// must not announce a board change.
+pub(crate) fn apply_discovered_queue(
+    db: &rusqlite::Connection,
+    tickets: &[KdsQueueTicket],
+) -> usize {
     let mut seen = std::collections::HashSet::with_capacity(tickets.len());
     let mut duplicated = std::collections::HashSet::new();
     let mut line_owner = std::collections::HashMap::new();
@@ -344,6 +362,7 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
         }
     }
     let store = kasirmu_core::db::Store::new(db);
+    let mut landed = 0;
     for ticket in tickets {
         if duplicated.contains(ticket.order.id.as_str()) {
             tracing::warn!(
@@ -374,10 +393,14 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
         order.served_at =
             foundation::timestamp::canonical_optional_stamp(order.served_at.as_deref());
         let line_items: Vec<KdsLineItem> = ticket.line_items.iter().map(canonical_line).collect();
-        if let Err(e) = store.ingest_kds_order(&order, &line_items, &ticket.stations) {
-            tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
+        match store.ingest_kds_order(&order, &line_items, &ticket.stations) {
+            Ok(()) => landed += 1,
+            Err(e) => {
+                tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
+            }
         }
     }
+    landed
 }
 
 #[cfg(test)]

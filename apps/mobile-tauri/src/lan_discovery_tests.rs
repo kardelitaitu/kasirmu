@@ -399,3 +399,25 @@ fn snapshot_ticket_with_interior_whitespace_ids_is_announced() {
         );
     }
 }
+
+/// A snapshot judged attempted ticket-by-ticket whose every ticket
+/// the board refused anyway -- a line resident on another ticket,
+/// or a store failure at ingest -- landed nothing, so plausibility
+/// alone must not announce it. One landed ticket announces, as
+/// before.
+#[test]
+fn attempted_snapshot_that_landed_nothing_is_not_announced() {
+    let refused = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket()])
+        .with_landed_count(0);
+    assert!(matches!(refused, DiscoveredQueueOutcome::AllRefused));
+    assert!(
+        !refused.should_announce(),
+        "a snapshot that landed nothing changed nothing and must not be announced"
+    );
+    let landed = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket()])
+        .with_landed_count(1);
+    assert!(
+        landed.should_announce(),
+        "a snapshot with a landed ticket must be announced to the UI"
+    );
+}

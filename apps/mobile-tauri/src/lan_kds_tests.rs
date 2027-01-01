@@ -240,3 +240,22 @@ fn placed_construction_refuses_whole_is_not_announced() {
         );
     }
 }
+
+/// A plausible placed ticket the board refused anyway -- its line is
+/// resident on another ticket, or ingest failed -- landed nothing,
+/// so the plausibility verdict alone must not announce it. The same
+/// ticket reported landed announces, as before.
+#[test]
+fn plausible_placed_ticket_that_did_not_land_is_not_announced() {
+    let refused = KdsEventOutcome::from_placed_plausibility(&placed()).with_landed(false);
+    assert!(matches!(refused, KdsEventOutcome::NotApplied));
+    assert!(
+        !refused.should_announce(),
+        "a residency-refused placed ticket changed nothing and must not be announced"
+    );
+    let landed = KdsEventOutcome::from_placed_plausibility(&placed()).with_landed(true);
+    assert!(
+        landed.should_announce(),
+        "a plausible placed ticket that landed must be announced to the UI"
+    );
+}

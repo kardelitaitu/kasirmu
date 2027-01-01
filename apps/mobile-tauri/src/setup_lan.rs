@@ -293,14 +293,19 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                 let store = kasirmu_core::db::Store::new(&db);
                                 match &kds_ev {
                                     kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
-                                        // Plausibility, not the attempt: a
+                                        // Plausibility, then the landed
+                                        // verdict, not the attempt: a
                                         // ticket naming no order or sale,
                                         // carrying no lines, or stamped
                                         // unparseably is refused or lands
                                         // nothing announceable, like an
-                                        // implausible table claim. Apply
-                                        // still runs; only the announcement
-                                        // is gated.
+                                        // implausible table claim, and a
+                                        // plausible ticket refused for a
+                                        // line resident on another ticket
+                                        // (or lost at ingest) landed
+                                        // nothing either. Apply still
+                                        // runs; only the announcement is
+                                        // gated.
                                         let outcome =
                                             KdsEventOutcome::from_placed_plausibility(placed);
                                         if !outcome.should_announce() {
@@ -309,8 +314,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                                 "refusing to announce an implausible replicated KDS ticket"
                                             );
                                         }
-                                        crate::kds_ticket::apply_placed(&db, placed);
-                                        outcome
+                                        outcome.with_landed(crate::kds_ticket::apply_placed(
+                                            &db, placed,
+                                        ))
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
                                         // The verdict, not the attempt: a
@@ -465,12 +471,21 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                     // `kds_ticket` where it is testable: a
                                     // snapshot ticket reaches ingest whole,
                                     // so impossible quantities would land
-                                    // verbatim on the kitchen queue.
-                                    crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
+                                    // verbatim on the kitchen queue. The
+                                    // landed count folds into the outcome:
+                                    // a snapshot whose every ticket was
+                                    // refused (a line resident on another
+                                    // ticket, a store failure) landed
+                                    // nothing to announce.
+                                    let landed = crate::kds_ticket::apply_discovered_queue(
+                                        &db,
+                                        &queue.tickets,
+                                    );
                                     DiscoveredQueueOutcome::from_snapshot_tickets(
                                         true,
                                         &queue.tickets,
                                     )
+                                    .with_landed_count(landed)
                                 };
                                 if outcome.should_announce() {
                                     crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
