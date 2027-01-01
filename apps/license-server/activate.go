@@ -987,6 +987,23 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 		var trialTier string
 		var trialDays int
 		if isTrialKey {
+			// The enterprise_self_serve vertical mints a 30-day
+			// Enterprise trial (unlimited stores/POS) and exists for
+			// the approval-code flow, whose key carries
+			// tier_key=enterprise (enterprise_trial.go). The vertical
+			// is a client-chosen string, so bind it to the key
+			// record: a segmented trial key of any other tier
+			// claiming it would upgrade itself (a 14-day Plus trial
+			// becoming 30-day Enterprise). Refused before the trial
+			// lock/machine registration, so nothing is consumed and
+			// the holder can still activate the trial they were
+			// issued.
+			if strings.EqualFold(strings.TrimSpace(req.TrialVertical), "enterprise_self_serve") &&
+				!strings.EqualFold(strings.TrimSpace(keyRecord.GetString("tier_key")), "enterprise") {
+				return e.JSON(http.StatusForbidden, map[string]any{
+					"error": "enterprise trial requires an enterprise trial key",
+				})
+			}
 			trialTier, trialDays = trialSegmentation(req.TrialVertical)
 		}
 
