@@ -106,6 +106,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, so the local retention sweep cannot deflate its diagram; unpinned revisions are unchanged.
 
+- **Sync pull anchors advance by instant, not stamp spelling**: anchors are stored canonicalised to UTC millisecond `Z`, so an offset or legacy naive spelling cannot strand or rewind the resume point; recovery boundaries persist canonicalised, and PostgreSQL anchor-expiry compares by instant when both stamps canonicalise.
+
+- **Created-at last-write-wins compares instants**: offset and legacy naive spellings judge by the instant they name, a stamp naming no instant never beats a real one, and ties stay remote-authoritative.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
