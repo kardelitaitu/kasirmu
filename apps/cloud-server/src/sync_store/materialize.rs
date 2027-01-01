@@ -1231,6 +1231,18 @@ pub(crate) fn materialize_ledger_mapping_sqlite(
         ));
     }
     let method = p.method.trim().to_ascii_lowercase();
+    let key_owner: Option<String> = conn
+        .query_row(
+            "SELECT id FROM ledger_account_mappings WHERE tenant_id = ?1 AND currency = ?2 AND purpose = ?3 AND method = ?4",
+            params![tenant_id, currency, p.purpose, method],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if key_owner.is_some_and(|existing| existing != p.id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger mapping key already belongs to another ID".into(),
+        ));
+    }
     let account_ok: Option<i64> = conn.query_row("SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1", params![p.account_id, tenant_id, currency], |r| r.get(0)).optional()?;
     if account_ok.is_none() {
         return Err(rusqlite::Error::InvalidParameterName(
@@ -1365,6 +1377,21 @@ pub(crate) async fn materialize_ledger_mapping_pg(
             .map(|_| ());
     }
     let method = p.method.trim().to_ascii_lowercase();
+    let key_owner = tx
+        .query_opt(
+            "SELECT id FROM ledger_account_mappings WHERE tenant_id = $1 AND currency = $2 AND purpose = $3 AND method = $4",
+            &[&tenant_id, &currency, &p.purpose, &method],
+        )
+        .await?;
+    if key_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger mapping key already belongs to another ID"],
+            )
+            .await
+            .map(|_| ());
+    }
     let account = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = TRUE", &[&p.account_id, &tenant_id, &currency]).await?;
     if account.is_none() {
         return tx
