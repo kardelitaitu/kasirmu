@@ -2070,11 +2070,13 @@ fn invalid_utf8_label_drops_discount_and_validate_entry_fails_closed() {
 }
 
 #[test]
-fn load_str_in_env_refuses_when_env_protection_cannot_install() {
+fn load_str_in_env_protection_bypasses_refusing_newindex() {
     // The env-isolation contract (_G pinned to the env, metatable
-    // protected) is enforced at load: if either write is refused by
-    // a hostile __newindex, the load must Err rather than run the
-    // plugin in an unprotected env it could escape from.
+    // protected) is enforced at load with raw writes, so a hostile
+    // __newindex can neither refuse nor swallow either protection
+    // write: the plugin never runs in an unprotected env it could
+    // escape from. (The plugin's own top-level assignments still
+    // route through __newindex as Lua defines.)
     let lua = runtime();
 
     // _G write refused.
@@ -2089,10 +2091,18 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
         .unwrap();
     mt.set("__newindex", refuse.clone()).unwrap();
     env.set_metatable(Some(mt)).unwrap();
+    // The protection writes land raw; the load then fails on the
+    // plugin's own `marker` assignment, which the refusing
+    // __newindex legitimately blocks.
     let err = lua
         .load_str_in_env("marker = 1", &env)
-        .expect_err("refused _G write must refuse the load");
+        .expect_err("the plugin's own assignment is refused by __newindex");
     assert!(err.to_string().contains("hostile newindex"), "got: {err}");
+    assert_eq!(
+        env.raw_get::<mlua::Value>("_G").unwrap(),
+        mlua::Value::Table(env.clone()),
+        "_G must be pinned despite the refusing __newindex"
+    );
 
     // Metatable-protection write refused: the env metatable itself
     // carries a refusing metatable, while _G installs fine.
@@ -2103,15 +2113,17 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
     mt_mt.set("__newindex", refuse).unwrap();
     mt.set_metatable(Some(mt_mt)).unwrap();
     env.set_metatable(Some(mt)).unwrap();
-    let err = lua
-        .load_str_in_env("marker = 1", &env)
-        .expect_err("refused __metatable write must refuse the load");
-    assert!(err.to_string().contains("hostile newindex"), "got: {err}");
-    // And nothing was loaded into the env behind the refusal.
-    assert!(matches!(
-        env.raw_get::<mlua::Value>("marker").unwrap(),
-        mlua::Value::Nil
-    ));
+    lua.load_str_in_env("marker = 1", &env)
+        .expect("protection installs raw, so the load itself succeeds");
+    assert_eq!(env.raw_get::<i64>("marker").unwrap(), 1);
+    assert_eq!(
+        env.metatable()
+            .unwrap()
+            .raw_get::<String>("__metatable")
+            .unwrap(),
+        "protected",
+        "the env metatable must be protected despite the refusing __newindex"
+    );
 }
 
 #[test]
@@ -5294,4 +5306,77 @@ fn validate_order_metatable_return_fails_closed() {
     lua.load_str("function validate_order() return {} end")
         .unwrap();
     assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+#[test]
+fn load_str_in_env_protection_survives_swallowing_newindex() {
+    // The env-isolation writes (`_G` pinned to the env, env
+    // metatable protected) must land even when a `__newindex`
+    // metamethod silently swallows them instead of refusing: a
+    // swallowed `_G` write leaves `_G` resolving through the
+    // `__index` chain to the shared globals, so
+    // `_G.validate_order = ...` hijacks the global hook every
+    // plugin sees; a swallowed `__metatable` write hands the
+    // plugin the real env metatable, whose `__index` IS the
+    // shared globals table. The refusing shape is pinned by
+    // `load_str_in_env_protection_bypasses_refusing_newindex`;
+    // this is its silent twin.
+    let swallow = |lua: &LuaRuntime| {
+        lua.lua
+            .create_function(|_, _: (mlua::Value, mlua::Value, mlua::Value)| Ok(()))
+            .unwrap()
+    };
+
+    // `_G` write swallowed by the env metatable's `__newindex`.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    mt.set("__index", lua.lua.globals()).unwrap();
+    mt.set("__newindex", swallow(&lua)).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    lua.load_str_in_env(
+        "_G.validate_order = function() return { 'hijacked' } end",
+        &env,
+    )
+    .unwrap();
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "a swallowed _G write must not let the plugin hijack the shared globals hook"
+    );
+    assert_eq!(
+        env.raw_get::<mlua::Value>("_G").unwrap(),
+        mlua::Value::Table(env.clone()),
+        "_G must be pinned to the env itself"
+    );
+
+    // `__metatable` write swallowed by the env metatable's own
+    // metatable.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    mt.set("__index", lua.lua.globals()).unwrap();
+    let mt_mt = lua.lua.create_table().unwrap();
+    mt_mt.set("__newindex", swallow(&lua)).unwrap();
+    mt.set_metatable(Some(mt_mt)).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    lua.load_str_in_env(
+        "local mt = getmetatable(_ENV) \
+         if type(mt) == 'table' then \
+           mt.__index.validate_order = function() return { 'hijacked' } end \
+         end",
+        &env,
+    )
+    .unwrap();
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "a swallowed __metatable write must not expose the shared globals table"
+    );
+    assert_eq!(
+        env.metatable()
+            .unwrap()
+            .raw_get::<String>("__metatable")
+            .unwrap(),
+        "protected",
+        "the env metatable must be protected"
+    );
 }
