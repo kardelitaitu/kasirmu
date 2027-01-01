@@ -2327,3 +2327,52 @@ async fn publish_refuses_delimiter_bearing_scope_fields() {
         assert_eq!(revs, 0, "no ambiguous signed revision may be minted");
     }
 }
+
+#[tokio::test]
+async fn publish_refuses_to_mint_past_i64_ceiling() {
+    // Twin of the local save door's i64-ceiling refusal: the API
+    // publish door allocates `current + 1` in i64, so a stored
+    // i64::MAX revision must refuse whole instead of overflowing
+    // (panic in debug, wrap to a negative revision in release --
+    // which then sorts oldest and no terminal can ever apply it).
+    let (app, db) = test_app();
+    {
+        let conn = db.lock().await;
+        seed_tenant_plan(&conn, "tenant-ceiling", "pro", 2);
+        conn.execute(
+            "INSERT INTO topology_revisions
+                (id, branch_id, tenant_id, revision, contract_schema_version,
+                 published_at, published_by)
+             VALUES ('rev-ceiling', 'loc-ceiling', 'tenant-ceiling', ?1, 1,
+                     '2027-01-02T00:00:00Z', 'seed')",
+            params![i64::MAX],
+        )
+        .unwrap();
+    }
+    let (nodes, wires) = sample_valid_graph("loc-ceiling");
+    let body = serde_json::json!({
+        "branch_id": "loc-ceiling", "nodes": nodes, "wires": wires,
+        "base_revision": i64::MAX
+    })
+    .to_string();
+    let resp = app
+        .oneshot(authed_req(
+            "POST",
+            "/api/v1/topology/publish",
+            Some("tenant-ceiling"),
+            Some(&body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let json = body_json(resp).await;
+    assert_eq!(json["error"], "topology_revision_ceiling");
+    let conn = db.lock().await;
+    let revs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        revs, 1,
+        "no wrapped revision may be minted past the ceiling"
+    );
+}

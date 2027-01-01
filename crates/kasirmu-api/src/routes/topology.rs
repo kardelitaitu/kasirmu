@@ -1025,7 +1025,22 @@ pub async fn topology_publish_handler(
             .into_response();
     }
 
-    let new_revision = current_revision.unwrap_or(0) + 1;
+    // Refuse, never wrap: minting past i64::MAX wraps the new
+    // revision negative, where it sorts oldest, escapes every
+    // terminal watermark, and can never be applied -- the twin of
+    // the local save door's ceiling refusal. The transaction has
+    // written nothing yet, so refusing leaves history untouched.
+    let Some(new_revision) = current_revision.unwrap_or(0).checked_add(1) else {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "topology_revision_ceiling",
+                "message": "topology revision counter is at the i64 ceiling; refusing to mint past it",
+                "current_revision": current_revision,
+            })),
+        )
+            .into_response();
+    };
 
     // 7. Load previous nodes for diff summary
     let previous_nodes: Vec<Value> = if let Some(base_rev) = current_revision {
