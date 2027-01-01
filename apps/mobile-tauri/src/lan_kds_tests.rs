@@ -182,3 +182,61 @@ fn placed_with_garbled_carried_identity_is_not_announced() {
         "absent store and broadcast stations are legitimate and must announce"
     );
 }
+
+/// `order_from_placed` refuses a placed ticket whole for shapes
+/// plausibility never judged: impossible quantities, a duplicated
+/// line id or position, a line already past pending, a
+/// non-positive display number, and unbelievable header or line
+/// stamps (parseable is not believable -- a far-future or
+/// pre-floor stamp wedges board ordering, so construction
+/// refuses it). Apply still runs and refuses each whole, so
+/// announcing any of them announced a board change that never
+/// landed -- the phantom refetch this gate exists to prevent.
+#[test]
+fn placed_construction_refuses_whole_is_not_announced() {
+    let mut zero_qty = placed();
+    zero_qty.items[0].qty = 0;
+    let mut negative_qty = placed();
+    negative_qty.items[0].qty = -2;
+    let mut duplicate_line = placed();
+    duplicate_line.items.push(duplicate_line.items[0].clone());
+    let mut duplicate_position = placed();
+    let mut second = duplicate_position.items[0].clone();
+    second.id = "l-2".into();
+    duplicate_position.items.push(second);
+    let mut past_pending = placed();
+    past_pending.items[0].item_status = "ready".into();
+    let mut zero_display = placed();
+    zero_display.display_number = Some(0);
+    let mut future_header = placed();
+    future_header.occurred_at = "2999-01-01T00:00:00Z".into();
+    let mut pre_floor_header = placed();
+    pre_floor_header.occurred_at = "1970-01-01T00:00:00Z".into();
+    let mut garbled_line_stamp = placed();
+    garbled_line_stamp.items[0].created_at = "not-a-timestamp".into();
+    let mut future_line_stamp = placed();
+    future_line_stamp.items[0].created_at = "2999-01-01T00:00:00Z".into();
+    for implausible in [
+        zero_qty,
+        negative_qty,
+        duplicate_line,
+        duplicate_position,
+        past_pending,
+        zero_display,
+        future_header,
+        pre_floor_header,
+        garbled_line_stamp,
+        future_line_stamp,
+    ] {
+        assert!(
+            crate::kds_ticket::order_from_placed(&implausible).is_none(),
+            "fixture must be a shape construction refuses whole: {implausible:?}"
+        );
+        let outcome = KdsEventOutcome::from_placed_plausibility(&implausible);
+        assert!(matches!(outcome, KdsEventOutcome::NotApplied));
+        assert!(
+            !outcome.should_announce(),
+            "a placed ticket construction refuses whole must announce nothing: {implausible:?}"
+        );
+    }
+}
