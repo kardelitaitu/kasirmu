@@ -329,7 +329,12 @@ mod debt;
 /// `license::check_license_status` to the session-scoped
 /// `license::check_license_status_scoped` (nine added, one retired, net
 /// eight). Raising this records what landed; it does not approve it.
-const REGISTERED_FLOOR: usize = 436;
+/// The 436 -> 442 step, 2027-01-01: six ledger journal and period doors
+/// arrived already gated: `list_ledger_journals_scoped`,
+/// `get_ledger_journal_scoped`, `reverse_ledger_journal_scoped`,
+/// `list_ledger_periods_scoped`, `close_ledger_period_scoped` and
+/// `reopen_ledger_period_scoped`.
+const REGISTERED_FLOOR: usize = 442;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
 /// Crossing the slack is the signal that the ledger needs regenerating in the same pass.
