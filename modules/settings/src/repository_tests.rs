@@ -2135,3 +2135,104 @@ fn set_stamps_the_identity_the_canonical_reader_reads() {
     );
     assert_eq!(terminal_type, "text");
 }
+
+/// Failure injection (2027-01-02): the stored terminal identity is
+/// longer than any value the canonical typed/bounds gate admits
+/// (64 KiB for an ordinary key), so no canonical write door could
+/// have stored it -- it is corrupt seeded data, like the non-text
+/// and invalid-UTF-8 identities above. The write door nevertheless
+/// copied it verbatim into the origin stamp of every row it wrote:
+/// the capacity question counts key and value only, so each mirror
+/// write amplified the table by the identity's size while the
+/// total-bytes cap approved the write, and the LWW tie-break
+/// compared a pseudo-terminal no credential was ever minted for.
+/// An identity the canonical gate refuses names no terminal for
+/// stamping: the stamp is the empty unpaired id, never the
+/// oversized bytes. An identity exactly at the gate's cap still
+/// stamps, so the bound is the gate's, not a second invented one.
+#[test]
+fn set_stamps_unpaired_when_stored_terminal_identity_is_oversized() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let oversized = "t".repeat(64 * 1024 + 1);
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+        rusqlite::params!["sync_terminal_id", oversized],
+    )
+    .unwrap();
+    // Premise: the canonical gate refuses this identity as a value.
+    assert!(
+        kasirmu_core::settings::Settings::validated_value(
+            "sync_terminal_id",
+            &oversized,
+            "settings-mirror",
+        )
+        .is_err(),
+        "premise broken: the gate must refuse an over-cap identity value"
+    );
+
+    repo.set("store.name", "Toko").unwrap();
+    let (terminal, created, updated): (Option<String>, Option<String>, String) = conn
+        .query_row(
+            "SELECT origin_terminal_id, origin_created_at, updated_at \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "an oversized identity stamps as unpaired, not as copied bytes"
+    );
+    assert_eq!(
+        created.as_deref(),
+        Some(updated.as_str()),
+        "the write instant still stamps; only the identity is unpaired"
+    );
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+
+    // Overwrite arm: restamping must not plant the oversized bytes
+    // over a row that carried a real writer's origin.
+    conn.execute(
+        "UPDATE settings SET origin_terminal_id = 'term-old' \
+         WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "overwrite restamps unpaired, never the oversized identity"
+    );
+
+    // Counter-pin: an identity exactly at the gate's value cap is a
+    // value a canonical door admits, and it still stamps verbatim.
+    let at_cap = "t".repeat(64 * 1024);
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'sync_terminal_id'",
+        rusqlite::params![at_cap],
+    )
+    .unwrap();
+    repo.set("store.city", "Kediri").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.city'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(at_cap.as_str()),
+        "an at-cap identity still stamps; the bound is the gate's own"
+    );
+}

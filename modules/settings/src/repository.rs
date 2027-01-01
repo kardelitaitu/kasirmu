@@ -197,8 +197,12 @@ impl<'a> SettingsRepository<'a> {
     /// instant and the trimmed `sync_terminal_id` — trimmed as the
     /// canonical identity reader trims (Unicode whitespace), and a
     /// stored identity no reader can read (non-text, or TEXT-typed
-    /// invalid UTF-8) names no terminal and stamps unpaired, never
-    /// its corrupt bytes — so
+    /// invalid UTF-8) or no canonical write could have stored
+    /// (longer than the typed/bounds gate admits as a value) names
+    /// no terminal and stamps unpaired, never its corrupt bytes —
+    /// the capacity question counts key and value only, so copying
+    /// an oversized identity into every stamp would amplify the
+    /// table past the total-bytes cap it just approved — so
     /// a remote write older than this edit cannot overwrite it on
     /// arrival, and an overwrite never keeps the previous writer's
     /// origin identity.
@@ -354,6 +358,17 @@ impl<'a> SettingsRepository<'a> {
         let origin_terminal_id = match identity_rows.into_iter().next() {
             Some((kind, bytes)) if kind == "text" => std::str::from_utf8(&bytes)
                 .map(|id| id.trim().to_owned())
+                .ok()
+                // An identity longer than the canonical gate admits
+                // as a value is corrupt seeded data: stamping it
+                // would copy it into every row this door writes,
+                // amplifying the table past the total-bytes cap
+                // the capacity question just approved (it counts
+                // key and value, never the stamp). It names no
+                // terminal for stamping, exactly like a non-text
+                // identity. The bound is the gate's own, asked
+                // through `canonical_value`, not a second cap.
+                .filter(|id| Self::canonical_value("sync_terminal_id", id).is_ok())
                 .unwrap_or_default(),
             _ => String::new(),
         };
