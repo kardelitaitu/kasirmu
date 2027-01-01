@@ -12,7 +12,7 @@ fn make_supplier() -> Supplier {
         address: "123 Main St".into(),
         tax_id: "TAX-001".into(),
         payment_terms: "NET30".into(),
-        notes: String::new(),
+        notes: String::default(),
         status: "active".into(),
         created_at: "2025-01-01T00:00:00.000Z".into(),
         updated_at: "2025-01-01T00:00:00.000Z".into(),
@@ -88,7 +88,7 @@ fn purchase_order_dto_debug() {
             subtotal_minor: 50000,
             tax_minor: 5000,
             total_minor: 55000,
-            notes: String::new(),
+            notes: String::default(),
             created_by: Some("admin".into()),
             created_at: "2025-01-01T00:00:00.000Z".into(),
             updated_at: "2025-01-01T00:00:00.000Z".into(),
@@ -130,7 +130,10 @@ fn purchase_order_dto_serialize() {
     assert_eq!(json["po_number"], "PO-2025-002");
     assert_eq!(json["total_minor"], 110000);
     assert_eq!(json["supplier_name"], serde_json::Value::Null);
-    assert!(json["lines"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["lines"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── CreateSupplierArgs ──────────────────────────────────────────────

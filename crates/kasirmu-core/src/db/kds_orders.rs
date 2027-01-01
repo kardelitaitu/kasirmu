@@ -329,7 +329,7 @@ impl Store<'_> {
                     message: "line_items must not be empty when provided".into(),
                 });
             }
-            Store::derive_kds_summary(line_items)
+            Store::derive_kds_summary(line_items)?
         } else {
             if input.items_summary.trim().is_empty() {
                 return Err(CoreError::Validation {

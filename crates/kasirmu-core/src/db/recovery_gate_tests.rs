@@ -329,6 +329,306 @@ fn validate_candidate_refuses_allowlisted_name_with_planted_body() {
     }
 }
 
+/// The allowlist must judge the trigger's firing condition, not just its
+/// name/table/body: a guard neutered by `WHEN 0`, an event swap, a
+/// column-subset `UPDATE OF`, an appended `AND 0`, or a case-shifted string
+/// literal in the genuine `WHEN` never fires, so the candidate would restore
+/// with the immutability/validation guard silently disabled — and forward
+/// migrations create triggers `IF NOT EXISTS`, so nothing re-arms it.
+#[test]
+fn validate_candidate_refuses_neutered_allowlisted_triggers() {
+    let loyalty_when = "trim(NEW.name) = '' OR NEW.min_points < 0 \
+        OR NEW.points_per_unit <= 0 OR NEW.earn_multiplier_millionths <= 0 \
+        OR length(NEW.colour) <> 7 OR substr(NEW.colour, 1, 1) <> '#' \
+        OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'";
+    let loyalty_table = "CREATE TABLE loyalty_tiers (name TEXT, min_points INTEGER, \
+        points_per_unit INTEGER, earn_multiplier_millionths INTEGER, colour TEXT);";
+    for (label, ddl) in [
+        (
+            "audit_delete_when_false",
+            "CREATE TABLE audit_log (id INTEGER); \
+             CREATE TRIGGER audit_log_immutable_delete BEFORE DELETE ON audit_log \
+             WHEN 0 BEGIN SELECT RAISE(ABORT, 'immutable'); END;"
+                .to_string(),
+        ),
+        (
+            "audit_delete_event_swap",
+            "CREATE TABLE audit_log (id INTEGER); \
+             CREATE TRIGGER audit_log_immutable_delete BEFORE UPDATE ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'immutable'); END;"
+                .to_string(),
+        ),
+        (
+            "audit_delete_timing_after",
+            "CREATE TABLE audit_log (id INTEGER); \
+             CREATE TRIGGER audit_log_immutable_delete AFTER DELETE ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'immutable'); END;"
+                .to_string(),
+        ),
+        (
+            "audit_delete_retention_neutered",
+            "CREATE TABLE audit_log (id INTEGER); \
+             CREATE TRIGGER audit_log_immutable_delete BEFORE DELETE ON audit_log \
+             FOR EACH ROW WHEN NOT EXISTS (SELECT 1 FROM settings \
+             WHERE key = 'audit.retention_sweep_active') AND 0 \
+             BEGIN SELECT RAISE(ABORT, 'immutable'); END;"
+                .to_string(),
+        ),
+        (
+            "loyalty_insert_when_neutered",
+            format!(
+                "{loyalty_table} CREATE TRIGGER loyalty_tiers_validate_insert \
+                 BEFORE INSERT ON loyalty_tiers WHEN ({loyalty_when}) AND 0 \
+                 BEGIN SELECT RAISE(ABORT, 'invalid'); END;"
+            ),
+        ),
+        (
+            "loyalty_update_of_subset",
+            format!(
+                "{loyalty_table} CREATE TRIGGER loyalty_tiers_validate_update \
+                 BEFORE UPDATE OF colour ON loyalty_tiers WHEN {loyalty_when} \
+                 BEGIN SELECT RAISE(ABORT, 'invalid'); END;"
+            ),
+        ),
+        (
+            "assignments_when_false",
+            "CREATE TABLE assignments (scope_type TEXT, scope_id TEXT); \
+             CREATE TRIGGER trg_assignments_scope_id_pair AFTER INSERT ON assignments \
+             WHEN 0 BEGIN SELECT RAISE(ABORT, 'scope'); END;"
+                .to_string(),
+        ),
+        (
+            "assignments_literal_case",
+            "CREATE TABLE assignments (scope_type TEXT, scope_id TEXT); \
+             CREATE TRIGGER trg_assignments_scope_id_pair AFTER INSERT ON assignments \
+             WHEN (NEW.scope_type = 'ORGANIZATION') != (NEW.scope_id IS NULL) \
+             BEGIN SELECT RAISE(ABORT, 'scope'); END;"
+                .to_string(),
+        ),
+        (
+            "stock_insert_when_neutered",
+            "CREATE TABLE stock_summary (location_id TEXT, qty INTEGER); \
+             CREATE TABLE workspace_inventory_locations \
+             (location_id TEXT, allow_negative_stock INTEGER); \
+             CREATE TRIGGER stock_summary_qty_nonnegative_insert \
+             BEFORE INSERT ON stock_summary FOR EACH ROW \
+             WHEN (NEW.qty < 0 AND EXISTS (SELECT 1 FROM \
+             workspace_inventory_locations w WHERE w.location_id = NEW.location_id)) \
+             AND 0 BEGIN SELECT RAISE(ABORT, 'negative'); END;"
+                .to_string(),
+        ),
+    ] {
+        let s = Scratch::new(label);
+        let candidate = s.join("candidate.db");
+        candidate_with_core_tables(&candidate);
+        Connection::open(&candidate)
+            .unwrap()
+            .execute_batch(&ddl)
+            .unwrap();
+        let report = validate_candidate(&candidate);
+        assert_eq!(
+            report.verdict,
+            CandidateVerdict::Corrupt,
+            "{label}: {}",
+            report.reason
+        );
+    }
+}
+
+/// Judging a WAL-mode candidate must not leave the `-wal`/`-shm` sidecars
+/// SQLite creates for a read-only WAL open beside it: validation is
+/// documented as modifying nothing, and a stray empty `-wal`/`-shm` pair
+/// beside a backup file is state the operator never put there.
+#[test]
+fn validate_candidate_leaves_no_sidecars_beside_a_wal_candidate() {
+    let s = Scratch::new("wal_candidate");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    {
+        let conn = Connection::open(&candidate).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "wal_checkpoint", "TRUNCATE")
+            .unwrap();
+    }
+    for extension in ["-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(sidecar_path(&candidate, extension));
+        assert!(!sidecar_path(&candidate, extension).exists());
+    }
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
+    for extension in ["-wal", "-shm", "-journal"] {
+        assert!(
+            !sidecar_path(&candidate, extension).exists(),
+            "validation left a {extension} sidecar beside the candidate"
+        );
+    }
+}
+
+/// Every trigger shape a genuine backup can carry — current and historical
+/// variants — stays admissible, so the exact-shape audit cannot false-refuse
+/// a real restore.
+#[test]
+fn validate_candidate_admits_genuine_trigger_shapes() {
+    let s = Scratch::new("genuine_triggers");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    Connection::open(&candidate)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE audit_log (id INTEGER);
+             CREATE TABLE loyalty_tiers (name TEXT, min_points INTEGER,
+               points_per_unit INTEGER, earn_multiplier_millionths INTEGER, colour TEXT);
+             CREATE TABLE stock_summary (location_id TEXT, qty INTEGER);
+             CREATE TABLE workspace_inventory_locations
+               (location_id TEXT, allow_negative_stock INTEGER);
+             CREATE TABLE assignments (scope_type TEXT, scope_id TEXT);
+             CREATE TRIGGER audit_log_immutable_delete
+                 BEFORE DELETE ON audit_log
+                 FOR EACH ROW
+                 WHEN NOT EXISTS (
+                     SELECT 1 FROM settings
+                     WHERE key = 'audit.retention_sweep_active'
+                 )
+             BEGIN
+                 SELECT RAISE(ABORT, 'audit_log entries are immutable: DELETE not allowed');
+             END;
+             CREATE TRIGGER audit_log_immutable_update
+                 BEFORE UPDATE ON audit_log
+                 FOR EACH ROW
+             BEGIN
+                 SELECT RAISE(ABORT, 'audit_log entries are immutable: UPDATE not allowed');
+             END;
+             CREATE TRIGGER loyalty_tiers_validate_insert
+             BEFORE INSERT ON loyalty_tiers
+             WHEN trim(NEW.name) = ''
+               OR NEW.min_points < 0
+               OR NEW.points_per_unit <= 0
+               OR NEW.earn_multiplier_millionths <= 0
+               OR length(NEW.colour) <> 7
+               OR substr(NEW.colour, 1, 1) <> '#'
+               OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'
+             BEGIN
+                 SELECT RAISE(ABORT, 'invalid loyalty tier configuration');
+             END;
+             CREATE TRIGGER loyalty_tiers_validate_update
+             BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier_millionths, colour
+             ON loyalty_tiers
+             WHEN trim(NEW.name) = ''
+               OR NEW.min_points < 0
+               OR NEW.points_per_unit <= 0
+               OR NEW.earn_multiplier_millionths <= 0
+               OR length(NEW.colour) <> 7
+               OR substr(NEW.colour, 1, 1) <> '#'
+               OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'
+             BEGIN
+                 SELECT RAISE(ABORT, 'invalid loyalty tier configuration');
+             END;
+             CREATE TRIGGER stock_summary_qty_nonnegative_insert
+             BEFORE INSERT ON stock_summary
+             FOR EACH ROW
+             WHEN NEW.qty < 0
+              AND EXISTS (SELECT 1 FROM workspace_inventory_locations w
+                           WHERE w.location_id = NEW.location_id)
+              AND NOT EXISTS (SELECT 1 FROM workspace_inventory_locations w
+                               WHERE w.location_id = NEW.location_id
+                                 AND w.allow_negative_stock = 1)
+             BEGIN
+                 SELECT RAISE(ABORT, 'negative stock requires allow_negative_stock on the location binding');
+             END;
+             CREATE TRIGGER stock_summary_qty_nonnegative_update
+             BEFORE UPDATE ON stock_summary
+             FOR EACH ROW
+             WHEN NEW.qty < 0
+              AND EXISTS (SELECT 1 FROM workspace_inventory_locations w
+                           WHERE w.location_id = NEW.location_id)
+              AND NOT EXISTS (SELECT 1 FROM workspace_inventory_locations w
+                               WHERE w.location_id = NEW.location_id
+                                 AND w.allow_negative_stock = 1)
+             BEGIN
+                 SELECT RAISE(ABORT, 'negative stock requires allow_negative_stock on the location binding');
+             END;
+             CREATE TRIGGER trg_assignments_scope_id_pair
+             AFTER INSERT ON assignments
+             WHEN (NEW.scope_type = 'organization') != (NEW.scope_id IS NULL)
+             BEGIN
+                 SELECT RAISE(ABORT,
+                     'assignments: scope_id must be NULL exactly when scope_type is organization');
+             END;
+             CREATE TRIGGER trg_assignments_scope_id_pair_update
+             AFTER UPDATE OF scope_type, scope_id ON assignments
+             WHEN (NEW.scope_type = 'organization') != (NEW.scope_id IS NULL)
+             BEGIN
+                 SELECT RAISE(ABORT,
+                     'assignments: scope_id must be NULL exactly when scope_type is organization');
+             END;",
+        )
+        .unwrap();
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
+
+    // Historical variants: pre-retention audit guard (no WHEN) and the
+    // pre-fixedpoint loyalty guard (earn_multiplier, not millionths).
+    let s = Scratch::new("genuine_triggers_historical");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    Connection::open(&candidate)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE audit_log (id INTEGER);
+             CREATE TABLE loyalty_tiers (name TEXT, min_points INTEGER,
+               points_per_unit INTEGER, earn_multiplier INTEGER, colour TEXT);
+             CREATE TRIGGER audit_log_immutable_delete
+                 BEFORE DELETE ON audit_log
+                 FOR EACH ROW
+             BEGIN
+                 SELECT RAISE(ABORT, 'audit_log entries are immutable: DELETE not allowed');
+             END;
+             CREATE TRIGGER loyalty_tiers_validate_insert
+             BEFORE INSERT ON loyalty_tiers
+             WHEN trim(NEW.name) = ''
+               OR NEW.min_points < 0
+               OR NEW.points_per_unit <= 0
+               OR NEW.earn_multiplier <= 0
+               OR length(NEW.colour) <> 7
+               OR substr(NEW.colour, 1, 1) <> '#'
+               OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'
+             BEGIN
+                 SELECT RAISE(ABORT, 'invalid loyalty tier configuration');
+             END;
+             CREATE TRIGGER loyalty_tiers_validate_update
+             BEFORE UPDATE OF name, min_points, points_per_unit, earn_multiplier, colour
+             ON loyalty_tiers
+             WHEN trim(NEW.name) = ''
+               OR NEW.min_points < 0
+               OR NEW.points_per_unit <= 0
+               OR NEW.earn_multiplier <= 0
+               OR length(NEW.colour) <> 7
+               OR substr(NEW.colour, 1, 1) <> '#'
+               OR substr(NEW.colour, 2) GLOB '*[^0-9A-Fa-f]*'
+             BEGIN
+                 SELECT RAISE(ABORT, 'invalid loyalty tier configuration');
+             END;",
+        )
+        .unwrap();
+    let report = validate_candidate(&candidate);
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
+}
+
 // ── Candidate shapes the gate must refuse before touching anything ──
 
 /// A core-tables candidate whose migration ids cannot decode. The older

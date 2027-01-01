@@ -423,7 +423,7 @@ func TestMe_ReturnsTenantProfile(t *testing.T) {
 	const tenantID = "webotpme0000001"
 	seedTenant(t, app, tenantID, "webotpme000001", "active")
 	seedSubscription(t, app, tenantID, "premium", "active")
-	seedLicenseKey(t, app, "OZ-ME-KEY-000001", "premium", "activated", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-ME-KEY-000001", "premium", "activated", futureTestExpiryRFC3339())
 	// Bind the license key to the tenant via the activated_by relation.
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-ME-KEY-000001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
@@ -497,7 +497,7 @@ func TestMe_ShowsUnusedKeyViaSubscription(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("failed to set paddle_sub_id: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-UNUSED-KEY-0001", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-UNUSED-KEY-0001", "pro", "unused", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-UNUSED-KEY-0001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)
@@ -617,7 +617,7 @@ func TestMe_ShowsGracePeriodSubscription(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("failed to set paddle_sub_id: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-GRACE-KEY-0001", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-GRACE-KEY-0001", "pro", "unused", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-GRACE-KEY-0001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)

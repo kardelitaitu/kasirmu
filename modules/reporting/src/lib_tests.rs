@@ -49,7 +49,7 @@ fn reporting_module_default_matches_new() {
     // can use without naming `new`; it must yield the same shell, not a
     // differently-identified module the kernel would register under
     // another id or resolve against other dependencies.
-    let mut module = ReportingModule::default();
+    let mut module = <ReportingModule as Default>::default();
     assert_eq!(module.id(), ReportingModule::new().id());
     assert_eq!(module.dependencies(), ReportingModule::new().dependencies());
     assert!(module.on_load().is_ok());
@@ -63,7 +63,7 @@ fn reporting_module_has_no_domain_surface() {
     // constant so it is testable rather than prose-only: flipping it back
     // must be a deliberate act that also restores a domain surface, not a
     // silent edit. Aggregates live in `kasirmu_core::db::reports`.
-    const { assert!(!HAS_DOMAIN_SURFACE) };
+    const { assert!(!HAS_DOMAIN_SURFACE) }
 }
 
 #[test]

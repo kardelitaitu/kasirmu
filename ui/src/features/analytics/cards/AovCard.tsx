@@ -30,11 +30,42 @@ function groupBucketsByCurrency(list: Bucket[]): Array<{ currency: string; bucke
   return [...groups.entries()].map(([currency, buckets]) => ({ currency, buckets }));
 }
 
-export function AovCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
-  const { l10n } = useLocalization();
-  const { fmt, fmtIn } = useMoney();
-  const getString = useGetString();
-  const { data, prev, error } = useCardDataCompare<AovTrend>('aov', q, compare ?? false);
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function bucketsForCode(groups: Array<{ currency: string; buckets: Bucket[] }>, code: string | null): Bucket[] {
+  return code ? (groups.find((g) => g.currency === code)?.buckets ?? NO_BUCKETS) : NO_BUCKETS;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function avgIn(trend: AovTrend | null | undefined, code: string | null): number {
+  if (!trend || !code) return 0;
+  const t = trend.totalsByCurrency?.find((x) => x.currency === code);
+  return t && t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function aovKpiLabel(
+  data: AovTrend | null,
+  multiCurrency: boolean,
+  primaryCode: string | null,
+  fmt: (minor: number) => string,
+  fmtIn: (minor: number, code: string) => string,
+): string {
+  // Weighted average per currency; joined so no code's money is mislabelled.
+  return data
+    ? multiCurrency
+      ? (data.totalsByCurrency ?? []).map((t) => fmtIn(t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0, t.currency)).join(' · ')
+      : fmt(avgIn(data, primaryCode))
+    : '';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function aovModel(
+  data: AovTrend | null,
+  prev: AovTrend | null,
+  compare: boolean | undefined,
+  fmt: (minor: number) => string,
+  fmtIn: (minor: number, code: string) => string,
+) {
   const buckets = data ? data.buckets : NO_BUCKETS;
   // REP-06: the AOV divides revenue by orders, so both sides must share one
   // denomination. Rows arrive per (key, currency); the KPI reads each code's
@@ -47,21 +78,11 @@ export function AovCard({ q, title, expanded, compare }: { q: AnalyticsQuery; ti
     const bestTotal = data?.totalsByCurrency?.find((t) => t.currency === best)?.total_minor ?? 0;
     return total > bestTotal ? g.currency : best;
   }, null);
-  const primaryBuckets = primaryCode ? (groups.find((g) => g.currency === primaryCode)?.buckets ?? NO_BUCKETS) : NO_BUCKETS;
-  const prevPrimaryBuckets = primaryCode ? (prev ? groupBucketsByCurrency(prev.buckets).find((g) => g.currency === primaryCode)?.buckets ?? NO_BUCKETS : NO_BUCKETS) : NO_BUCKETS;
+  const primaryBuckets = bucketsForCode(groups, primaryCode);
+  const prevPrimaryBuckets = primaryCode && prev ? bucketsForCode(groupBucketsByCurrency(prev.buckets), primaryCode) : NO_BUCKETS;
   const active = activeBuckets(primaryBuckets);
-  const avgIn = (trend: AovTrend | null | undefined, code: string | null): number => {
-    if (!trend || !code) return 0;
-    const t = trend.totalsByCurrency?.find((x) => x.currency === code);
-    return t && t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0;
-  };
   const multiCurrency = (data?.totalsByCurrency?.length ?? 0) > 1;
-  // Weighted average per currency; joined so no code's money is mislabelled.
-  const kpiLabel = data
-    ? multiCurrency
-      ? (data.totalsByCurrency ?? []).map((t) => fmtIn(t.total_orders > 0 ? Math.round(t.total_minor / t.total_orders) : 0, t.currency)).join(' · ')
-      : fmt(avgIn(data, primaryCode))
-    : '';
+  const kpiLabel = aovKpiLabel(data, multiCurrency, primaryCode, fmt, fmtIn);
   const avg = avgIn(data, primaryCode);
   const prevAvg = avgIn(prev, primaryCode);
   // Peak/Low come from the active buckets — a zero-filled no-sales day is
@@ -70,6 +91,15 @@ export function AovCard({ q, title, expanded, compare }: { q: AnalyticsQuery; ti
   const low = active.length ? active.reduce((a, b) => (b.value < a.value ? b : a)) : null;
   // A percentage change between denominations is not a number.
   const delta = multiCurrency ? null : compare ? periodDelta(avg, prevAvg) : active.length ? seriesDelta(active) : null;
+  return { primaryCode, primaryBuckets, prevPrimaryBuckets, kpiLabel, peak, low, delta };
+}
+
+export function AovCard({ q, title, expanded, compare }: { q: AnalyticsQuery; title: string; expanded?: boolean | undefined; compare?: boolean | undefined }) {
+  const { l10n } = useLocalization();
+  const { fmt, fmtIn } = useMoney();
+  const getString = useGetString();
+  const { data, prev, error } = useCardDataCompare<AovTrend>('aov', q, compare ?? false);
+  const { primaryCode, primaryBuckets, prevPrimaryBuckets, kpiLabel, peak, low, delta } = aovModel(data, prev, compare, fmt, fmtIn);
   if (error) return <CardError error={error} />;
   if (!data) return <CardLoading />;
   return (

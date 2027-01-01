@@ -7,10 +7,10 @@
 //! a restart: below Pro, grantable writes refuse `403` naming the
 //! tier remedy while reads continue; on lapse to free (or an
 //! unreadable entitlement, which the provider must report as
-//! [`LanTierAccess::NoAccess`]) every LAN request refuses.
+//! [`LanTierAccess::NoAccess`](crate::lan_tier::LanTierAccess::NoAccess)) every LAN request refuses.
 //!
 //! The crate knows nothing about subscription rows: the embedder
-//! supplies a [`LanTierProvider`] consulted on EVERY request (no
+//! supplies a [`LanTierProvider`](crate::lan_tier::LanTierProvider) consulted on EVERY request (no
 //! cache here, so no invalidation to forget). The desktop provider
 //! reads the verified entitlement payload from the global DB; tests
 //! flip a shared value to prove downgrade-without-restart.

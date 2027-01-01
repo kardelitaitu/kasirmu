@@ -99,7 +99,7 @@ async fn scheduled_report_enqueues_outbox_entry_when_due() {
         cadence: "daily".into(),
         send_at_time,
         recipients: vec!["admin@example.com".into()],
-        ..Default::default()
+        ..kasirmu_core::export::ReportScheduleConfig::default()
     };
     store.save_report_schedule(&schedule).unwrap();
 
@@ -262,7 +262,7 @@ async fn send_email_refuses_empty_recipient_list() {
         .await
         .expect_err("empty recipients must fail on the shared-transport path too");
     assert!(err.contains("No recipients"), "{err}");
-    assert!(transport.messages().await.is_empty());
+    assert_eq!(transport.messages().await, []);
 }
 
 #[tokio::test]
@@ -307,7 +307,7 @@ async fn send_email_refuses_invalid_smtp_config_before_sending() {
     .await
     .expect_err("invalid config must fail before sending");
     assert!(err.contains("Invalid SMTP config"), "{err}");
-    assert!(transport.messages().await.is_empty());
+    assert_eq!(transport.messages().await, []);
 }
 
 #[tokio::test]
@@ -327,7 +327,7 @@ async fn send_email_with_transport_refuses_unparseable_from_address() {
     .await
     .expect_err("unparseable from must fail");
     assert!(err.contains("Invalid from address"), "{err}");
-    assert!(transport.messages().await.is_empty());
+    assert_eq!(transport.messages().await, []);
 }
 
 // -- Scheduled-send gates: nothing enqueued when not due ---------------
@@ -354,7 +354,7 @@ async fn try_send_scheduled_without_smtp_enqueues_nothing() {
         cadence: "daily".into(),
         send_at_time: format!("{:02}:{:02}", now.hour(), now.minute()),
         recipients: vec!["admin@example.com".into()],
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     store.save_report_schedule(&schedule).unwrap();
     let db = Arc::new(tokio::sync::Mutex::new(conn));
@@ -384,7 +384,7 @@ async fn try_send_scheduled_disabled_or_not_due_enqueues_nothing() {
             cadence: "daily".into(),
             send_at_time,
             recipients: vec!["admin@example.com".into()],
-            ..Default::default()
+            ..ReportScheduleConfig::default()
         };
         store.save_report_schedule(&schedule).unwrap();
         let db = Arc::new(tokio::sync::Mutex::new(conn));
@@ -442,7 +442,7 @@ async fn send_test_report_surfaces_smtp_connect_failure() {
         store.save_smtp_config(&refused_smtp_config()).unwrap();
         let schedule = ReportScheduleConfig {
             recipients,
-            ..Default::default()
+            ..ReportScheduleConfig::default()
         };
         store.save_report_schedule(&schedule).unwrap();
         let db = Arc::new(tokio::sync::Mutex::new(conn));

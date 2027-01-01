@@ -33,38 +33,19 @@ interface ShiftSummaryProps {
   onCloseShift?: (shift: ShiftDto) => void;
 }
 
-function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftSummaryProps) {
+interface ActiveShiftCardProps {
+  activeShift: ShiftDto | undefined;
+  storeTz: string | null;
+  numLocale: string;
+  fmt: (minor: number) => string;
+  onCloseShift?: ((shift: ShiftDto) => void) | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ActiveShiftCard({ activeShift, storeTz, numLocale, fmt, onCloseShift }: ActiveShiftCardProps) {
   const { l10n } = useLocalization();
-  // Times follow the active Fluent locale (not the browser default).
-  const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
-  const todayClosed = closedShiftsOnStoreDay(shifts, storeTz);
-  const activeShift = shifts.find((s) => s.status === 'open');
-
-  if (todayClosed.length === 0 && !activeShift) {
-    return null;
-  }
-
-  const fmt = (minor: number) => formatMoney({ minor_units: minor, currency });
-  const totalOpening = todayClosed.reduce((acc, s) => acc + s.openingBalanceMinor, 0);
-  const totalClosing = todayClosed.reduce((acc, s) => acc + (s.closingBalanceMinor ?? 0), 0);
-  const totalExpected = todayClosed.reduce((acc, s) => acc + (s.expectedCashMinor ?? 0), 0);
-  const totalCashDiff = todayClosed.reduce((acc, s) => acc + (s.cashDifferenceMinor ?? 0), 0);
-
   return (
-    <Card shadow="sm" className="eod-report-section-card">
-      {/* ── Section header ──────────────────────── */}
-      <div className="eod-report-shift-header">
-        <Localized id="eod-cashier-shifts">
-          <h2 className="eod-report-section-title" style={{ margin: 0 }}>Cashier Shifts</h2>
-        </Localized>
-        {activeShift && (
-          <span className="eod-report-shift-active-badge">
-            <span className="eod-report-shift-active-dot" />
-            <Localized id="eod-shift-active">Shift in progress</Localized>
-          </span>
-        )}
-      </div>
-
+    <>
       {/* ── Active shift card ────────────────────── */}
       {activeShift && (
         <div className="eod-report-active-shift">
@@ -116,6 +97,35 @@ function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftS
         </div>
       )}
 
+    </>
+  );
+}
+
+interface ClosedShiftsSectionProps {
+  todayClosed: ShiftDto[];
+  storeTz: string | null;
+  numLocale: string;
+  fmt: (minor: number) => string;
+  totalOpening: number;
+  totalClosing: number;
+  totalExpected: number;
+  totalCashDiff: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ClosedShiftsSection({
+  todayClosed,
+  storeTz,
+  numLocale,
+  fmt,
+  totalOpening,
+  totalClosing,
+  totalExpected,
+  totalCashDiff,
+}: ClosedShiftsSectionProps) {
+  const { l10n } = useLocalization();
+  return (
+    <>
       {/* ── Closed shifts list ──────────────────── */}
       {todayClosed.length > 0 && (
         <>
@@ -220,6 +230,30 @@ function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftS
         </>
       )}
 
+    </>
+  );
+}
+
+interface CashReconciliationSectionProps {
+  todayClosed: ShiftDto[];
+  fmt: (minor: number) => string;
+  totalOpening: number;
+  totalClosing: number;
+  totalExpected: number;
+  totalCashDiff: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function CashReconciliationSection({
+  todayClosed,
+  fmt,
+  totalOpening,
+  totalClosing,
+  totalExpected,
+  totalCashDiff,
+}: CashReconciliationSectionProps) {
+  return (
+    <>
       {/* ── Combined cash summary ───────────────── */}
       {todayClosed.length > 1 && (
         <div className="eod-report-shift-cash-summary">
@@ -264,57 +298,89 @@ function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftS
           </div>
         </div>
       )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ShiftSummarySection({ shifts, currency, storeTz, onCloseShift }: ShiftSummaryProps) {
+  const { l10n } = useLocalization();
+  // Times follow the active Fluent locale (not the browser default).
+  const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+  const todayClosed = closedShiftsOnStoreDay(shifts, storeTz);
+  const activeShift = shifts.find((s) => s.status === 'open');
+
+  if (todayClosed.length === 0 && !activeShift) {
+    return null;
+  }
+
+  const fmt = (minor: number) => formatMoney({ minor_units: minor, currency });
+  const totalOpening = todayClosed.reduce((acc, s) => acc + s.openingBalanceMinor, 0);
+  const totalClosing = todayClosed.reduce((acc, s) => acc + (s.closingBalanceMinor ?? 0), 0);
+  const totalExpected = todayClosed.reduce((acc, s) => acc + (s.expectedCashMinor ?? 0), 0);
+  const totalCashDiff = todayClosed.reduce((acc, s) => acc + (s.cashDifferenceMinor ?? 0), 0);
+
+  return (
+    <Card shadow="sm" className="eod-report-section-card">
+      {/* ── Section header ──────────────────────── */}
+      <div className="eod-report-shift-header">
+        <Localized id="eod-cashier-shifts">
+          <h2 className="eod-report-section-title" style={{ margin: 0 }}>Cashier Shifts</h2>
+        </Localized>
+        {activeShift && (
+          <span className="eod-report-shift-active-badge">
+            <span className="eod-report-shift-active-dot" />
+            <Localized id="eod-shift-active">Shift in progress</Localized>
+          </span>
+        )}
+      </div>
+
+      <ActiveShiftCard
+        activeShift={activeShift}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        fmt={fmt}
+        onCloseShift={onCloseShift}
+      />
+      <ClosedShiftsSection
+        todayClosed={todayClosed}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        fmt={fmt}
+        totalOpening={totalOpening}
+        totalClosing={totalClosing}
+        totalExpected={totalExpected}
+        totalCashDiff={totalCashDiff}
+      />
+      <CashReconciliationSection
+        todayClosed={todayClosed}
+        fmt={fmt}
+        totalOpening={totalOpening}
+        totalClosing={totalClosing}
+        totalExpected={totalExpected}
+        totalCashDiff={totalCashDiff}
+      />
     </Card>
   );
 }
 
-/** End-of-day report screen — payment summary, cashier shift reconciliation, totals by method, and printable receipt. */
-export default function EodReportScreen() {
-  const { l10n } = useLocalization();
-  const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
-  const { sessionToken: rawToken } = useWorkspace();
-  const sessionToken = rawToken || '';
-  // REP-03: the shift reconciliation below is compared against the STORE's
-  // calendar day, because every figure in the report it sits under is bucketed
-  // that way by the backend. See closedShiftsOnStoreDay.
-  const storeTz = useStoreTimezone();
-  const { addToast } = useToast();
-  const [report, setReport] = useState<EodReport | null>(null);
-  const [shifts, setShifts] = useState<ShiftDto[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
-  const [printing, setPrinting] = useState(false);
-  const [csvExporting, setCsvExporting] = useState(false);
+type EodL10n = ReturnType<typeof useLocalization>['l10n'];
 
-  // Close active shift modal state
-  const [showCloseModal, setShowCloseModal] = useState(false);
-  const [closeShiftTarget, setCloseShiftTarget] = useState<ShiftDto | null>(null);
-  const [closingBalance, setClosingBalance] = useState('');
-  const [shiftNotes, setShiftNotes] = useState('');
-  const [closingShift, setClosingShift] = useState(false);
-  const [closeShiftError, setCloseShiftError] = useState<string | null>(null);
+interface EodPrintContext {
+  r: EodReport;
+  shifts: ShiftDto[];
+  lastRefresh: Date;
+  storeTz: string | null;
+  numLocale: string;
+  l10n: EodL10n;
+  line: (text?: string) => string;
+  sep: string;
+  money: (minor: number) => string;
+}
 
-  const reportRef = useRef(report);
-  const shiftsRef = useRef(shifts);
-
-  // Keep refs in sync for the print callback to access latest values.
-  reportRef.current = report;
-  shiftsRef.current = shifts;
-
-  const handlePrint = useCallback(async () => {
-    const r = reportRef.current;
-    if (!r) return;
-    setPrinting(true);
-    try {
-      const cur = r.currency ?? 'USD';
-      const line = (text = '') => `${text}\n`;
-      const sep = line('─'.repeat(38));
-      const money = (minor: number) => formatMoney({ minor_units: minor, currency: cur });
-
-      // Build a hard-wrapped receipt body (~38 chars wide for 58mm paper).
-      let body = '';
-
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function eodPrintHeaderAndKpis({r, lastRefresh, storeTz, numLocale, line, sep, money}: EodPrintContext): string {
+  let body = '';
       // Header.
       body += line('    END-OF-DAY REPORT');
       // The STORE's day, formatted without the device zone: the sheet reconciles the
@@ -332,6 +398,12 @@ export default function EodReportScreen() {
       body += line(`Discounts Applied    ${String(r.discount_count).padStart(14)}`);
       body += sep;
 
+  return body;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function eodPrintPaymentBreakdown({r, l10n, line, sep, money}: EodPrintContext): string {
+  let body = '';
       // Payment breakdown.
       body += line('  PAYMENT BREAKDOWN');
       body += line('');
@@ -348,8 +420,14 @@ export default function EodReportScreen() {
       }
       body += sep;
 
+  return body;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function eodPrintShifts({shifts, storeTz, numLocale, line, sep, money}: EodPrintContext): string {
+  let body = '';
       // Shift summary.
-      const activeShift = shiftsRef.current.find((s) => s.status === 'open');
+      const activeShift = shifts.find((s) => s.status === 'open');
       if (activeShift) {
         body += line('  ACTIVE SHIFT IN PROGRESS');
         // The sheet is the day's record, so its clocks are the store's, in the
@@ -364,7 +442,7 @@ export default function EodReportScreen() {
       // printed sheet cannot reconcile a different set of drawers than the one
       // on screen (that disagreement is what build_eod_report's C5 comment
       // calls "the header and the body of one sheet describing two days").
-      const todayClosed = closedShiftsOnStoreDay(shiftsRef.current, storeTz);
+      const todayClosed = closedShiftsOnStoreDay(shifts, storeTz);
       if (todayClosed.length > 0) {
         body += line('  CLOSED SHIFTS');
         for (const s of todayClosed) {
@@ -375,6 +453,12 @@ export default function EodReportScreen() {
         body += sep;
       }
 
+  return body;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function eodPrintHourlyAndFooter({r, line, sep}: EodPrintContext): string {
+  let body = '';
       // Hourly breakdown (condensed) — one block per currency. Rows are per
       // (hour, currency) since HOURLY-EXPORT-MIXED-CURRENCY-01; a single block
       // would print rupiah and dollars as one column of takings.
@@ -398,31 +482,42 @@ export default function EodReportScreen() {
       body += line('           *** END ***');
       body += line('');
 
-      await printReceiptScoped(sessionToken, { body });
-      addToast({
-        message: requiredLocalized(l10n, 'eod-print-success'),
-        type: 'success',
-      });
-    } catch (printErr) {
-      // Was `catch {}` — "Printing error — silently handled". A print button that
-      // prints nothing and says nothing is indistinguishable from one that worked,
-      // and on the Android shell it failed every time (no driver is ever registered
-      // there, so the command rejects with "no receipt printer registered").
-      console.error('EOD report print failed', printErr);
-      addToast({
-        message: requiredLocalized(l10n, 'payment-toast-print-failed'),
-        type: 'warning',
-      });
-    } finally {
-      setPrinting(false);
-    }
-  }, [lastRefresh, sessionToken, l10n, addToast, storeTz, numLocale]);
+  return body;
+}
 
-  const exportCsv = useCallback(() => {
-    const r = reportRef.current;
-    if (!r) return;
-    setCsvExporting(true);
-    try {
+interface BuildEodPrintBodyParams {
+  r: EodReport;
+  shifts: ShiftDto[];
+  lastRefresh: Date;
+  storeTz: string | null;
+  numLocale: string;
+  l10n: EodL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildEodPrintBody(params: BuildEodPrintBodyParams): string {
+  const cur = params.r.currency ?? 'USD';
+  const line = (text = '') => `${text}\n`;
+  const sep = line('─'.repeat(38));
+  const money = (minor: number) => formatMoney({ minor_units: minor, currency: cur });
+  const ctx: EodPrintContext = { ...params, line, sep, money };
+  // Build a hard-wrapped receipt body (~38 chars wide for 58mm paper).
+  return eodPrintHeaderAndKpis(ctx)
+    + eodPrintPaymentBreakdown(ctx)
+    + eodPrintShifts(ctx)
+    + eodPrintHourlyAndFooter(ctx);
+}
+
+interface BuildEodCsvParams {
+  r: EodReport;
+  shifts: ShiftDto[];
+  lastRefresh: Date;
+  storeTz: string | null;
+  l10n: EodL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildEodCsv({ r, shifts, lastRefresh, storeTz, l10n }: BuildEodCsvParams): string {
       const cur = r.currency ?? 'USD';
       const money = (minor: number) => formatMoney({ minor_units: minor, currency: cur });
 
@@ -476,7 +571,7 @@ export default function EodReportScreen() {
       // `todayClosed` for print (the parent's `closedShiftsOnStoreDay` derivation), and this
       // reuses the same call so
       // the CSV cannot reconcile a different set of drawers than the sheet.
-      const closed = closedShiftsOnStoreDay(shiftsRef.current, storeTz);
+      const closed = closedShiftsOnStoreDay(shifts, storeTz);
       if (closed.length > 0) {
         const sum = (pick: (s: (typeof closed)[number]) => number | null) =>
           closed.reduce((acc, s) => acc + (pick(s) ?? 0), 0);
@@ -486,97 +581,13 @@ export default function EodReportScreen() {
         rows.push([t('eod-cash-net-diff'), money(sum((s) => s.cashDifferenceMinor))]);
       }
 
-      const csv = buildCsv(headers, rows);
-      downloadCsv(csv, `end-of-day-${storeDayOf(lastRefresh, storeTz)}.csv`);
-    } finally {
-      setCsvExporting(false);
-    }
-  }, [lastRefresh, l10n, storeTz]);
+      return buildCsv(headers, rows);
+}
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [data, shiftData] = await Promise.all([
-        // ADR #7, matching the listShiftsScoped call beside it. The unscoped
-        // export_eod_report door was deleted with its wrapper (92240ba7e);
-        // with no session the token is '' and the scoped call rejects into
-        // the catch below, exactly like listShiftsScoped('') beside it.
-        exportEodReportScoped(sessionToken),
-        listShiftsScoped(sessionToken),
-      ]);
-      setReport(data);
-      setShifts(shiftData);
-      setLastRefresh(new Date());
-    } catch (err) {
-      setError(l10nErrorMessage(err, l10n, 'eod-error-fallback'));
-    } finally {
-      setLoading(false);
-    }
-  }, [l10n, sessionToken]);
-
-  useEffect(() => { load(); }, [load]);
-
-  const handleInitiateCloseShift = useCallback((shift: ShiftDto) => {
-    setCloseShiftTarget(shift);
-    setClosingBalance('');
-    setShiftNotes('');
-    setCloseShiftError(null);
-    setShowCloseModal(true);
-  }, []);
-
-  // Re-entry guard. `closingShift` is React state and commits on the NEXT render, so the
-  // second dispatch of a real double tap still enters this handler. `close_shift` refuses a
-  // shift that is already closed under an IMMEDIATE transaction (db/shifts.rs:193-198,
-  // "shift is already closed"), so the replay is REFUSED -- and the catch reports
-  // `pos-close-shift-failed`, telling the cashier the close FAILED over a shift that closed.
-  // Taken after the balance validation above, which returns before the `finally` that clears
-  // it.
-  const closeShiftPendingRef = useRef(false);
-
-  const handleConfirmCloseShift = useCallback(async () => {
-    if (!closeShiftTarget) return;
-    const cur = report?.currency ?? 'USD';
-    const balance = parseBalanceInput(closingBalance, cur);
-    if (balance === null || balance < 0) {
-      setCloseShiftError(requiredLocalized(l10n, 'shift-invalid-balance'));
-      return;
-    }
-    if (closeShiftPendingRef.current) return;
-    closeShiftPendingRef.current = true;
-    setClosingShift(true);
-    setCloseShiftError(null);
-    try {
-      await closeShiftScoped(
-        sessionToken,
-        closeShiftTarget.id,
-        balance,
-        shiftNotes.trim() || null,
-      );
-      setShowCloseModal(false);
-      setCloseShiftTarget(null);
-      addToast({
-        message: requiredLocalized(l10n, 'eod-shift-closed-success'),
-        type: 'success',
-      });
-      await load();
-    } catch (err) {
-      setCloseShiftError(l10nErrorMessage(err, l10n, 'pos-close-shift-failed'));
-    } finally {
-      closeShiftPendingRef.current = false;
-      setClosingShift(false);
-    }
-  }, [closeShiftTarget, report?.currency, closingBalance, sessionToken, shiftNotes, l10n, addToast, load]);
-
-  const currency = report?.currency ?? 'USD';
-  const money = (minor: number) => formatMoney({ minor_units: minor, currency });
-
-  // HOURLY-EXPORT-MIXED-CURRENCY-01: rows are per (hour, currency), so the bars
-  // are drawn once per currency — one 24-hour strip each, formatted in its own
-  // code. Summing them produced a bar that was true in neither denomination.
-  const hourlyGroups = (() => {
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function eodHourlyGroups(hourlyBreakdown: SalesByHourRow[]) {
     const groups = new Map<string, SalesByHourRow[]>();
-    for (const row of report?.hourly_breakdown ?? []) {
+    for (const row of hourlyBreakdown) {
       const code = row.currency?.trim();
       if (!code) continue;
       const existing = groups.get(code);
@@ -588,10 +599,37 @@ export default function EodReportScreen() {
       rows,
       peak: Math.max(...rows.map((h) => h.total_minor), 1),
     }));
-  })();
+}
 
+interface EodReportHeaderProps {
+  lastRefresh: Date;
+  storeTz: string | null;
+  numLocale: string;
+  load: () => void;
+  loading: boolean;
+  handlePrint: () => void;
+  printing: boolean;
+  hasReport: boolean;
+  exportCsv: () => void;
+  csvExporting: boolean;
+  l10n: EodL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EodReportHeader({
+  lastRefresh,
+  storeTz,
+  numLocale,
+  load,
+  loading,
+  handlePrint,
+  printing,
+  hasReport,
+  exportCsv,
+  csvExporting,
+  l10n,
+}: EodReportHeaderProps) {
   return (
-    <div className="eod-report">
       <div className="eod-report-header">
         <Localized id="eod-title">
           <h1 className="eod-report-title">End-of-Day Report</h1>
@@ -619,7 +657,7 @@ export default function EodReportScreen() {
             type="button"
             className="eod-report-refresh-btn eod-report-print-btn"
             onClick={handlePrint}
-            disabled={printing || !report}
+            disabled={printing || !hasReport}
             aria-label={l10n.getString('eod-print-aria')}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
@@ -633,7 +671,7 @@ export default function EodReportScreen() {
             type="button"
             className="eod-report-refresh-btn"
             onClick={exportCsv}
-            disabled={csvExporting || !report}
+            disabled={csvExporting || !hasReport}
             aria-label={l10n.getString('export-csv-aria')}
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
@@ -646,17 +684,12 @@ export default function EodReportScreen() {
         </div>
       </div>
 
-      {/* ── Shift Summary Section ────────────────── */}
-      {!loading && !error && report && (
-        <ShiftSummarySection
-          shifts={shifts}
-          currency={currency}
-          storeTz={storeTz}
-          onCloseShift={handleInitiateCloseShift}
-        />
-      )}
+  );
+}
 
-      {loading && !report ? (
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EodLoadingSkeleton() {
+  return (
         <div className="eod-report-loading-skeleton" aria-hidden="true">
           {/* KPI row: 4 cards */}
           <div className="eod-report-kpi-row">
@@ -722,7 +755,17 @@ export default function EodReportScreen() {
             </div>
           </Card>
         </div>
-      ) : error ? (
+  );
+}
+
+interface EodErrorCardProps {
+  error: string;
+  load: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EodErrorCard({ error, load }: EodErrorCardProps) {
+  return (
         <Card shadow="sm">
           <div className="eod-report-error">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="24" height="24" aria-hidden="true">
@@ -736,7 +779,12 @@ export default function EodReportScreen() {
             </button>
           </div>
         </Card>
-      ) : !report ? (
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EodEmptyCard() {
+  return (
         <Card shadow="sm">
           <div className="eod-report-empty">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="32" height="32" aria-hidden="true">
@@ -753,7 +801,19 @@ export default function EodReportScreen() {
             </Localized>
           </div>
         </Card>
-      ) : (
+  );
+}
+
+interface EodReportBodyProps {
+  report: EodReport;
+  money: (minor: number) => string;
+  hourlyGroups: ReturnType<typeof eodHourlyGroups>;
+  l10n: EodL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EodReportBody({ report, money, hourlyGroups, l10n }: EodReportBodyProps) {
+  return (
         <>
           {/* ── KPI Cards ─────────────────────────────── */}
           <div className="eod-report-kpi-row">
@@ -989,9 +1049,48 @@ export default function EodReportScreen() {
             </Card>
           )}
         </>
-      )}
+  );
+}
 
-      {/* ── Close Shift Modal ─────────────────────── */}
+interface EodCloseShiftModalProps {
+  showCloseModal: boolean;
+  closingShift: boolean;
+  setShowCloseModal: (show: boolean) => void;
+  setCloseShiftError: (error: string | null) => void;
+  l10n: EodL10n;
+  closeShiftTarget: ShiftDto | null;
+  closeShiftError: string | null;
+  storeTz: string | null;
+  numLocale: string;
+  money: (minor: number) => string;
+  currency: string;
+  closingBalance: string;
+  setClosingBalance: (balance: string) => void;
+  shiftNotes: string;
+  setShiftNotes: (notes: string) => void;
+  handleConfirmCloseShift: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function EodCloseShiftModal({
+  showCloseModal,
+  closingShift,
+  setShowCloseModal,
+  setCloseShiftError,
+  l10n,
+  closeShiftTarget,
+  closeShiftError,
+  storeTz,
+  numLocale,
+  money,
+  currency,
+  closingBalance,
+  setClosingBalance,
+  shiftNotes,
+  setShiftNotes,
+  handleConfirmCloseShift,
+}: EodCloseShiftModalProps) {
+  return (
       <Modal
         open={showCloseModal}
         onClose={() => {
@@ -1094,6 +1193,232 @@ export default function EodReportScreen() {
           </div>
         )}
       </Modal>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function eodNumLocale(l10n: EodL10n): string {
+  return [...l10n.bundles][0]?.locales[0] ?? 'en-US';
+}
+
+/** End-of-day report screen — payment summary, cashier shift reconciliation, totals by method, and printable receipt. */
+export default function EodReportScreen() {
+  const { l10n } = useLocalization();
+  const numLocale = eodNumLocale(l10n);
+  const { sessionToken: rawToken } = useWorkspace();
+  const sessionToken = rawToken || '';
+  // REP-03: the shift reconciliation below is compared against the STORE's
+  // calendar day, because every figure in the report it sits under is bucketed
+  // that way by the backend. See closedShiftsOnStoreDay.
+  const storeTz = useStoreTimezone();
+  const { addToast } = useToast();
+  const [report, setReport] = useState<EodReport | null>(null);
+  const [shifts, setShifts] = useState<ShiftDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [lastRefresh, setLastRefresh] = useState<Date>(new Date());
+  const [printing, setPrinting] = useState(false);
+  const [csvExporting, setCsvExporting] = useState(false);
+
+  // Close active shift modal state
+  const [showCloseModal, setShowCloseModal] = useState(false);
+  const [closeShiftTarget, setCloseShiftTarget] = useState<ShiftDto | null>(null);
+  const [closingBalance, setClosingBalance] = useState('');
+  const [shiftNotes, setShiftNotes] = useState('');
+  const [closingShift, setClosingShift] = useState(false);
+  const [closeShiftError, setCloseShiftError] = useState<string | null>(null);
+
+  const reportRef = useRef(report);
+  const shiftsRef = useRef(shifts);
+
+  // Keep refs in sync for the print callback to access latest values.
+  reportRef.current = report;
+  shiftsRef.current = shifts;
+
+  const handlePrint = useCallback(async () => {
+    const r = reportRef.current;
+    if (!r) return;
+    setPrinting(true);
+    try {
+      const body = buildEodPrintBody({
+        r,
+        shifts: shiftsRef.current,
+        lastRefresh,
+        storeTz,
+        numLocale,
+        l10n,
+      });
+
+      await printReceiptScoped(sessionToken, { body });
+      addToast({
+        message: requiredLocalized(l10n, 'eod-print-success'),
+        type: 'success',
+      });
+    } catch (printErr) {
+      // Was `catch {}` — "Printing error — silently handled". A print button that
+      // prints nothing and says nothing is indistinguishable from one that worked,
+      // and on the Android shell it failed every time (no driver is ever registered
+      // there, so the command rejects with "no receipt printer registered").
+      console.error('EOD report print failed', printErr);
+      addToast({
+        message: requiredLocalized(l10n, 'payment-toast-print-failed'),
+        type: 'warning',
+      });
+    } finally {
+      setPrinting(false);
+    }
+  }, [lastRefresh, sessionToken, l10n, addToast, storeTz, numLocale]);
+
+  const exportCsv = useCallback(() => {
+    const r = reportRef.current;
+    if (!r) return;
+    setCsvExporting(true);
+    try {
+      const csv = buildEodCsv({ r, shifts: shiftsRef.current, lastRefresh, storeTz, l10n });
+      downloadCsv(csv, `end-of-day-${storeDayOf(lastRefresh, storeTz)}.csv`);
+    } finally {
+      setCsvExporting(false);
+    }
+  }, [lastRefresh, l10n, storeTz]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [data, shiftData] = await Promise.all([
+        // ADR #7, matching the listShiftsScoped call beside it. The unscoped
+        // export_eod_report door was deleted with its wrapper (92240ba7e);
+        // with no session the token is '' and the scoped call rejects into
+        // the catch below, exactly like listShiftsScoped('') beside it.
+        exportEodReportScoped(sessionToken),
+        listShiftsScoped(sessionToken),
+      ]);
+      setReport(data);
+      setShifts(shiftData);
+      setLastRefresh(new Date());
+    } catch (err) {
+      setError(l10nErrorMessage(err, l10n, 'eod-error-fallback'));
+    } finally {
+      setLoading(false);
+    }
+  }, [l10n, sessionToken]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const handleInitiateCloseShift = useCallback((shift: ShiftDto) => {
+    setCloseShiftTarget(shift);
+    setClosingBalance('');
+    setShiftNotes('');
+    setCloseShiftError(null);
+    setShowCloseModal(true);
+  }, []);
+
+  // Re-entry guard. `closingShift` is React state and commits on the NEXT render, so the
+  // second dispatch of a real double tap still enters this handler. `close_shift` refuses a
+  // shift that is already closed under an IMMEDIATE transaction (db/shifts.rs:263-269,
+  // "shift is already closed"), so the replay is REFUSED -- and the catch reports
+  // `pos-close-shift-failed`, telling the cashier the close FAILED over a shift that closed.
+  // Taken after the balance validation above, which returns before the `finally` that clears
+  // it.
+  const closeShiftPendingRef = useRef(false);
+
+  const handleConfirmCloseShift = useCallback(async () => {
+    if (!closeShiftTarget) return;
+    const cur = report?.currency ?? 'USD';
+    const balance = parseBalanceInput(closingBalance, cur);
+    if (balance === null || balance < 0) {
+      setCloseShiftError(requiredLocalized(l10n, 'shift-invalid-balance'));
+      return;
+    }
+    if (closeShiftPendingRef.current) return;
+    closeShiftPendingRef.current = true;
+    setClosingShift(true);
+    setCloseShiftError(null);
+    try {
+      await closeShiftScoped(
+        sessionToken,
+        closeShiftTarget.id,
+        balance,
+        shiftNotes.trim() || null,
+      );
+      setShowCloseModal(false);
+      setCloseShiftTarget(null);
+      addToast({
+        message: requiredLocalized(l10n, 'eod-shift-closed-success'),
+        type: 'success',
+      });
+      await load();
+    } catch (err) {
+      setCloseShiftError(l10nErrorMessage(err, l10n, 'pos-close-shift-failed'));
+    } finally {
+      closeShiftPendingRef.current = false;
+      setClosingShift(false);
+    }
+  }, [closeShiftTarget, report?.currency, closingBalance, sessionToken, shiftNotes, l10n, addToast, load]);
+
+  const currency = report?.currency ?? 'USD';
+  const money = (minor: number) => formatMoney({ minor_units: minor, currency });
+
+  // HOURLY-EXPORT-MIXED-CURRENCY-01: rows are per (hour, currency), so the bars
+  // are drawn once per currency — one 24-hour strip each, formatted in its own
+  // code. Summing them produced a bar that was true in neither denomination.
+  const hourlyGroups = eodHourlyGroups(report?.hourly_breakdown ?? []);
+
+  return (
+    <div className="eod-report">
+      <EodReportHeader
+        lastRefresh={lastRefresh}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        load={load}
+        loading={loading}
+        handlePrint={handlePrint}
+        printing={printing}
+        hasReport={!!report}
+        exportCsv={exportCsv}
+        csvExporting={csvExporting}
+        l10n={l10n}
+      />
+
+      {/* ── Shift Summary Section ────────────────── */}
+      {!loading && !error && report && (
+        <ShiftSummarySection
+          shifts={shifts}
+          currency={currency}
+          storeTz={storeTz}
+          onCloseShift={handleInitiateCloseShift}
+        />
+      )}
+
+      {loading && !report ? (
+        <EodLoadingSkeleton />
+      ) : error ? (
+        <EodErrorCard error={error} load={load} />
+      ) : !report ? (
+        <EodEmptyCard />
+      ) : (
+        <EodReportBody report={report} money={money} hourlyGroups={hourlyGroups} l10n={l10n} />
+      )}
+
+      {/* ── Close Shift Modal ─────────────────────── */}
+      <EodCloseShiftModal
+        showCloseModal={showCloseModal}
+        closingShift={closingShift}
+        setShowCloseModal={setShowCloseModal}
+        setCloseShiftError={setCloseShiftError}
+        l10n={l10n}
+        closeShiftTarget={closeShiftTarget}
+        closeShiftError={closeShiftError}
+        storeTz={storeTz}
+        numLocale={numLocale}
+        money={money}
+        currency={currency}
+        closingBalance={closingBalance}
+        setClosingBalance={setClosingBalance}
+        shiftNotes={shiftNotes}
+        setShiftNotes={setShiftNotes}
+        handleConfirmCloseShift={handleConfirmCloseShift}
+      />
     </div>
   );
 }

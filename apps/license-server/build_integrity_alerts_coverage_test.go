@@ -667,7 +667,7 @@ func TestNextBuildIntegrityScan_DailyEightUTC(t *testing.T) {
 		{"2026-12-28T07:59:59Z", "2026-12-28T08:00:00Z"},
 		{"2026-12-28T08:00:00Z", "2026-12-29T08:00:00Z"},
 		{"2026-12-28T23:30:00Z", "2026-12-29T08:00:00Z"},
-		{"2026-12-31T09:00:00Z", "2027-01-01T08:00:00Z"},
+		{"2026-12-31T09:00:00Z", "2027-01-01T08:00:00Z"}, // fixed-date: next-alert table input/output
 	}
 	for _, c := range cases {
 		now, _ := time.Parse(time.RFC3339, c.now)

@@ -1694,8 +1694,8 @@ async fn slice11_sync_settings_scoped_crud_and_validation_refusals() {
     assert!(initial.server_url.is_none());
     assert!(!initial.has_api_key);
     assert!(!initial.enabled);
-    assert!(!initial.resolved_origin.is_empty());
-    assert!(!initial.resolved_origin_source.is_empty());
+    assert_ne!(initial.resolved_origin, "");
+    assert_ne!(initial.resolved_origin_source, "");
     // Gate-debt batch 2: the settings reads name the sync infra config
     // (server URL, credential presence, PG host/database/user), so they
     // ride SYNC_MANAGE like their update twins — the desktop shell gated
@@ -2993,7 +2993,10 @@ fn s20b_pre_pull_backup_ghost_scopes_and_stuck_files() {
     ));
     assert!(!is_pre_pull_backup(&store_db, Path::new("/")));
     // A scope with no parent has nowhere to rotate.
-    assert!(prune_pre_pull_backups(Path::new("/"), 0, None).is_empty());
+    assert_eq!(
+        prune_pre_pull_backups(Path::new("/"), 0, None),
+        [] as [std::path::PathBuf; 0]
+    );
 
     // A matching name that is a DIRECTORY cannot be removed: it is
     // reported as not removed, left in place, and does not stop the
@@ -3224,7 +3227,7 @@ fn s20b_sync_settings_empty_key_clears_and_none_preserves() {
     // rather than preserving it, and the cleared (blank) secret then
     // reads as absent -- a blank credential is no credential (the
     // platform getter contract), so the read is None, not Some("").
-    save(Some(String::new()));
+    save(Some(String::default()));
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
         None,
@@ -3333,8 +3336,8 @@ async fn s20b_get_sync_settings_empty_rows_read_absent() {
         update_sync_settings_data(
             &db,
             &UpdateSyncSettingsArgs {
-                server_url: Some(String::new()),
-                api_key: Some(String::new()),
+                server_url: Some(String::default()),
+                api_key: Some(String::default()),
                 enabled: false,
             },
         )

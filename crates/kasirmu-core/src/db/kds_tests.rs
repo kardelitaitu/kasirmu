@@ -1744,7 +1744,7 @@ fn register_kds_device_and_retrieve() {
         station_ids: vec!["station-grill".into(), "station-bar".into()],
     };
     let device = s.register_kds_device(input).unwrap();
-    assert!(!device.id.is_empty());
+    assert_ne!(device.id, "");
     assert_eq!(device.name, "Expo Screen");
     assert_eq!(device.restaurant_pos_id, "resto-1");
     assert_eq!(device.station_ids, vec!["station-grill", "station-bar"]);
@@ -2131,7 +2131,7 @@ fn get_devices_filtered_by_restaurant_pos() {
     let resto2_devices = s.list_kds_devices_for_restaurant("resto-2").unwrap();
     assert_eq!(resto2_devices.len(), 1);
     let empty = s.list_kds_devices_for_restaurant("resto-99").unwrap();
-    assert!(empty.is_empty());
+    assert_eq!(empty, []);
 }
 
 #[test]
@@ -4162,7 +4162,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank sale id",
             "sale_id",
-            Box::new(|o, _, _| o.sale_id = String::new()),
+            Box::new(|o, _, _| o.sale_id = String::default()),
         ),
         (
             "padded sale id",
@@ -4197,7 +4197,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank line id",
             "kds_line_id",
-            Box::new(|_, l, _| l.id = String::new()),
+            Box::new(|_, l, _| l.id = String::default()),
         ),
         (
             "padded line order id",
@@ -4222,7 +4222,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank target",
             "target_instance_id",
-            Box::new(|_, _, t| t[0] = String::new()),
+            Box::new(|_, _, t| t[0] = String::default()),
         ),
         (
             "padded target",
@@ -4870,7 +4870,7 @@ fn recall_for_instance_refuses_other_displays_and_recalls_its_own() {
 }
 
 /// Replacing a ticket's lines is one unit of work: when a replacement
-/// line is refused by the schema mid-write, the old lines (with their
+/// line is refused, the old lines (with their
 /// workflow state) and the old summary survive untouched.
 #[test]
 fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
@@ -4893,8 +4893,8 @@ fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
         .unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "line_items"));
 
-    // A zero-qty second line fails its CHECK after the old lines were
-    // deleted and the first replacement inserted inside the transaction.
+    // A zero-qty second line is refused by name before any write, so
+    // the old lines are never deleted for a replacement that cannot land.
     let err = s
         .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
             id: order.id.clone(),
@@ -4918,7 +4918,10 @@ fn update_kds_order_items_rolls_back_the_whole_replacement_on_failure() {
             ]),
         })
         .unwrap_err();
-    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        matches!(err, CoreError::Validation { field: "qty", .. }),
+        "got {err:?}"
+    );
 
     let after = s.get_kds_order(&order.id).unwrap().unwrap();
     assert_eq!(after.items_summary, order.items_summary);

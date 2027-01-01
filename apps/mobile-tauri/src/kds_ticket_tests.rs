@@ -38,9 +38,9 @@ fn placed(items: Vec<KdsLineItem>) -> KdsOrderPlaced {
         stations: vec!["kitchen-1".into()],
         display_number: Some(7),
         table_number: Some("T5".into()),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items,
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: "2026-12-28T10:00:00Z".into(),
     }
@@ -89,10 +89,10 @@ fn discovered(item_count: i64) -> KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: Some("kitchen".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
     }
 }
 
@@ -138,14 +138,14 @@ fn seed_served_ticket(db: &rusqlite::Connection) {
         items_summary: "Steak".into(),
         item_count: 1,
         display_number: Some(7),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         received_at: "2026-12-28T09:00:00Z".into(),
         started_at: Some("2026-12-28T09:05:00Z".into()),
         ready_at: Some("2026-12-28T09:20:00Z".into()),
         served_at: Some("2026-12-28T09:25:00Z".into()),
         prep_time_seconds: 900,
         kitchen_zone: Some("kitchen".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     };
@@ -773,7 +773,7 @@ fn placed_ticket_with_a_non_pending_line_is_refused() {
     served.item_status = "served".into();
     assert!(order_from_placed(&placed(vec![line("l-1", 1), served])).is_none());
     let mut blank = line("l-blank", 1);
-    blank.item_status = String::new();
+    blank.item_status = String::default();
     assert!(order_from_placed(&placed(vec![blank])).is_none());
     assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
 }
@@ -977,7 +977,7 @@ fn discovered_ticket_with_unbelievable_header_stamps_is_refused() {
         assert!(!discovered_ticket_plausible(&served, &[line("l-1", 1)]));
     }
     let mut legacy = discovered(1);
-    legacy.started_at = Some(String::new());
+    legacy.started_at = Some(String::default());
     assert!(discovered_ticket_plausible(&legacy, &[line("l-1", 1)]));
     assert!(discovered_ticket_plausible(
         &discovered(1),
@@ -998,7 +998,7 @@ fn discovered_ticket_stamps_are_stored_in_the_canonical_spelling() {
     ticket.order.status = "preparing".into();
     ticket.order.received_at = "2026-12-28T17:00:00+07:00".into();
     ticket.order.started_at = Some("2026-12-28T17:05:00+07:00".into());
-    ticket.order.ready_at = Some(String::new());
+    ticket.order.ready_at = Some(String::default());
     ticket.line_items[0].item_status = "preparing".into();
     apply_discovered_queue(&db, &[ticket]);
     let stored = kasirmu_core::db::Store::new(&db)
@@ -1051,7 +1051,7 @@ fn placed_ticket_with_unbelievable_line_stamps_is_refused() {
         assert!(order_from_placed(&placed(vec![served])).is_none());
     }
     let mut legacy = line("l-1", 1);
-    legacy.started_at = Some(String::new());
+    legacy.started_at = Some(String::default());
     assert!(order_from_placed(&placed(vec![legacy])).is_some());
 }
 
@@ -1085,7 +1085,7 @@ fn discovered_ticket_with_unbelievable_line_stamps_is_refused() {
         assert!(!discovered_ticket_plausible(&discovered(1), &[served]));
     }
     let mut legacy = line("l-1", 1);
-    legacy.ready_at = Some(String::new());
+    legacy.ready_at = Some(String::default());
     assert!(discovered_ticket_plausible(&discovered(1), &[legacy]));
 }
 
@@ -1097,7 +1097,7 @@ fn line_stamps_are_stored_in_the_canonical_spelling() {
     let db = kasirmu_core::migrations::fresh_db();
     let mut item = line("l-1", 1);
     item.created_at = "2026-12-28T17:00:00+07:00".into();
-    item.started_at = Some(String::new());
+    item.started_at = Some(String::default());
     apply_placed(&db, &placed(vec![item]));
     let stored = kasirmu_core::db::Store::new(&db)
         .get_kds_order_lines("kds-1")
@@ -1111,7 +1111,7 @@ fn line_stamps_are_stored_in_the_canonical_spelling() {
     ticket.line_items[0].item_status = "preparing".into();
     ticket.line_items[0].created_at = "2026-12-28T17:00:00+07:00".into();
     ticket.line_items[0].started_at = Some("2026-12-28T17:05:00+07:00".into());
-    ticket.line_items[0].ready_at = Some(String::new());
+    ticket.line_items[0].ready_at = Some(String::default());
     apply_discovered_queue(&db, &[ticket]);
     let stored = kasirmu_core::db::Store::new(&db)
         .get_kds_order_lines("kds-a")

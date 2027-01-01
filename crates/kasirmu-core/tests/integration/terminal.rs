@@ -46,7 +46,7 @@ fn seed_terminals(conn: &Connection) {
 fn list_terminals_empty_db() {
     let conn = setup();
     let terminals = store(&conn).list_terminals().unwrap();
-    assert!(terminals.is_empty());
+    assert_eq!(terminals, [] as [kasirmu_core::Terminal; 0]);
 }
 
 #[test]
@@ -163,8 +163,8 @@ fn update_terminal_basic() {
         is_active: true,
         last_seen_at: None,
         metadata: Some(r#"{"version":2}"#.to_string()),
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     store(&conn).update_terminal(&updated).unwrap();
 
@@ -202,8 +202,8 @@ fn terminal_deactivate_and_reactivate() {
         is_active: false,
         last_seen_at: None,
         metadata: Some("{}".to_string()),
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     s.update_terminal(&deactivated).unwrap();
     let loaded = s.get_terminal("term-a").unwrap().unwrap();
@@ -354,8 +354,8 @@ fn terminal_timestamps_on_create() {
     store(&conn).create_terminal(&t).unwrap();
 
     let loaded = store(&conn).get_terminal("term-ts").unwrap().unwrap();
-    assert!(!loaded.created_at.is_empty());
-    assert!(!loaded.updated_at.is_empty());
+    assert_ne!(loaded.created_at, "");
+    assert_ne!(loaded.updated_at, "");
 }
 
 #[test]

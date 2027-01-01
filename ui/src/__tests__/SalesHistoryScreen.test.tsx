@@ -378,7 +378,7 @@ describe('SalesHistoryScreen', () => {
       {
         sale_line_id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
         unit_price_minor: 25000, line_total_minor: 50000,
-        unit_cost_minor: 15000, margin_minor: 20000, margin_percent: 40,
+        unit_cost_minor: 15000, margin_minor: 20000, currency: 'IDR', margin_percent: 40,
       },
     ]);
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
@@ -433,7 +433,7 @@ describe('SalesHistoryScreen', () => {
       {
         sale_line_id: 'line-1', sku: 'MON-24', name: 'Monitor 24" FHD', qty: 1,
         unit_price_minor: 50000, line_total_minor: 50000,
-        unit_cost_minor: 40000, margin_minor: 10000, margin_percent: 20,
+        unit_cost_minor: 40000, margin_minor: 10000, currency: 'IDR', margin_percent: 20,
       },
     ]);
     const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fake');
@@ -708,7 +708,7 @@ describe('SalesHistoryScreen', () => {
       {
         sale_line_id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
         unit_price_minor: 25000, line_total_minor: 50000,
-        unit_cost_minor: 15000, margin_minor: 20000, margin_percent: 40,
+        unit_cost_minor: 15000, margin_minor: 20000, currency: 'IDR', margin_percent: 40,
       },
     ]);
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
@@ -753,7 +753,7 @@ describe('SalesHistoryScreen', () => {
       {
         sale_line_id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
         unit_price_minor: 25000, line_total_minor: 50000,
-        unit_cost_minor: 15000, margin_minor: 20000, margin_percent: 40,
+        unit_cost_minor: 15000, margin_minor: 20000, currency: 'IDR', margin_percent: 40,
       },
     ]);
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
@@ -837,7 +837,7 @@ describe('SalesHistoryScreen', () => {
       {
         sale_line_id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
         unit_price_minor: 25000, line_total_minor: 50000,
-        unit_cost_minor: 30000, margin_minor: -10000, margin_percent: -20,
+        unit_cost_minor: 30000, margin_minor: -10000, currency: 'IDR', margin_percent: -20,
       },
     ]);
     renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
@@ -1360,7 +1360,7 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
   // hides the Refunded badge and the Previous Refunds section (the evidence), while
   // the Refund button -- gated on sale status and session, never on this list --
   // stays enabled. create_refund bounds a refund by the cumulative total already
-  // refunded (crates/kasirmu-core/src/db/refunds.rs:119-143), so the attempt is
+  // refunded (crates/kasirmu-core/src/db/refunds.rs:366-385), so the attempt is
   // refused for a reason the operator cannot see on screen.
 
   /** Open the detail modal for the first sample sale. */
@@ -1623,7 +1623,7 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
   const oneMargin = [{
     sale_line_id: 'line-1', sku: 'SKU-001', name: 'Widget', qty: 2,
     unit_price_minor: 25000, line_total_minor: 50000,
-    unit_cost_minor: 15000, margin_minor: 20000, margin_percent: 40,
+    unit_cost_minor: 15000, margin_minor: 20000, currency: 'IDR', margin_percent: 40,
   }];
 
   it('does not hide the margin columns silently when the margin read failed', async () => {
@@ -2686,7 +2686,7 @@ describe('SalesHistoryScreen — a detail with optional fields absent (round 238
     // The margin report names ONE of the two lines: the other must still fill
     // Cost, Margin and Margin % so the row keeps the header width.
     mockGetSaleLineMargins.mockResolvedValue([
-      { sale_line_id: 'line-2', unit_cost_minor: 800, margin_minor: 200, margin_percent: null },
+      { sale_line_id: 'line-2', unit_cost_minor: 800, margin_minor: 200, currency: 'IDR', margin_percent: null },
     ]);
     const { view } = await openFirstSale();
     await waitFor(() => expect(within(screen.getByRole('dialog')).getAllByText('Cost').length).toBeGreaterThan(0));

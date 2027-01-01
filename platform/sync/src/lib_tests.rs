@@ -16,7 +16,10 @@ use kasirmu_core::sync_client::SyncConfig;
 #[test]
 fn build_batches_empty() {
     let batches = build_batches(&[], MAX_BATCH_BYTES);
-    assert!(batches.is_empty());
+    assert_eq!(
+        batches,
+        [] as [std::vec::Vec<kasirmu_core::OfflineQueueItem>; 0]
+    );
 }
 
 #[test]
@@ -443,7 +446,7 @@ fn sync_error_server_migrated_debug() {
 #[test]
 fn sync_error_debug() {
     let err = SyncError::Transport("e".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]
@@ -1011,7 +1014,7 @@ async fn spawn_anchor_expired_then_healthy_server()
                 price_updated_at: None,
                 track_serial: false,
                 store_id: None,
-                ..Default::default()
+                ..crate::transport::SnapshotProduct::default()
             }],
             tax_rates: vec![],
             users: vec![],
@@ -1175,7 +1178,7 @@ fn tax_rate(id: &str, name: &str, rate_bps: i64) -> transport::SnapshotTaxRate {
         location_id: None,
         effective_from: None,
         effective_to: None,
-        rounding_mode: String::new(),
+        rounding_mode: String::default(),
     }
 }
 
@@ -1225,7 +1228,7 @@ fn import_snapshot_single_product() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1258,7 +1261,7 @@ fn import_snapshot_rejects_blank_sku() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1280,7 +1283,7 @@ fn import_snapshot_rejects_blank_name() {
         products: vec![transport::SnapshotProduct {
             id: "p-bad".into(),
             sku: "NO-NAME".into(),
-            name: String::new(),
+            name: String::default(),
             price_minor: 100,
             currency: "USD".into(),
             category_id: None,
@@ -1290,7 +1293,7 @@ fn import_snapshot_rejects_blank_name() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1322,7 +1325,7 @@ fn import_snapshot_rejects_negative_price() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1342,7 +1345,7 @@ fn import_snapshot_rejects_blank_tax_rate() {
         version: 1,
         products: vec![],
         tax_rates: vec![transport::SnapshotTaxRate {
-            id: String::new(),
+            id: String::default(),
             name: "Blank Tax".into(),
             rate_bps: 1000,
             is_default: false,
@@ -1353,7 +1356,7 @@ fn import_snapshot_rejects_blank_tax_rate() {
             location_id: None,
             effective_from: None,
             effective_to: None,
-            rounding_mode: String::new(),
+            rounding_mode: String::default(),
         }],
         users: vec![],
     };
@@ -1380,7 +1383,7 @@ fn import_snapshot_rejects_blank_user_fields() {
             id: "u-corrupt".into(),
             username: "corrupted-staff".into(),
             display_name: "Corrupted Staff".into(),
-            role_id: String::new(),
+            role_id: String::default(),
             is_active: true,
             created_at: None,
             updated_at: None,
@@ -1566,7 +1569,7 @@ fn import_snapshot_rejects_corrupted_product() {
         products: vec![transport::SnapshotProduct {
             id: "p-corrupt".into(),
             sku: "CORRUPTED".into(),
-            name: String::new(),
+            name: String::default(),
             price_minor: 100,
             currency: "USD".into(),
             category_id: None,
@@ -1576,7 +1579,7 @@ fn import_snapshot_rejects_corrupted_product() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1612,7 +1615,7 @@ fn import_snapshot_out_of_schema_fields_ignored() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![tax_rate("tax-extra", "Extra Tax", 500)],
         users: vec![user("extra-user", "Extra User", "role-1")],
@@ -1729,7 +1732,7 @@ fn import_snapshot_null_barcode_stored_as_null() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -1769,7 +1772,7 @@ fn import_snapshot_preserves_store_scoping() {
                 price_updated_at: None,
                 track_serial: false,
                 store_id: Some("store-a".into()),
-                ..Default::default()
+                ..transport::SnapshotProduct::default()
             },
             transport::SnapshotProduct {
                 id: "p-b".into(),
@@ -1784,7 +1787,7 @@ fn import_snapshot_preserves_store_scoping() {
                 price_updated_at: None,
                 track_serial: false,
                 store_id: Some("store-b".into()),
-                ..Default::default()
+                ..transport::SnapshotProduct::default()
             },
             transport::SnapshotProduct {
                 id: "p-g".into(),
@@ -1799,7 +1802,7 @@ fn import_snapshot_preserves_store_scoping() {
                 price_updated_at: None,
                 track_serial: false,
                 store_id: None,
-                ..Default::default()
+                ..transport::SnapshotProduct::default()
             },
         ],
         tax_rates: vec![],
@@ -1854,7 +1857,7 @@ fn import_snapshot_unknown_store_id_fails_closed_and_rolls_back() {
                 price_updated_at: None,
                 track_serial: false,
                 store_id: Some("store-a".into()),
-                ..Default::default()
+                ..transport::SnapshotProduct::default()
             },
             transport::SnapshotProduct {
                 id: "p-ghost".into(),
@@ -1869,7 +1872,7 @@ fn import_snapshot_unknown_store_id_fails_closed_and_rolls_back() {
                 price_updated_at: None,
                 track_serial: false,
                 store_id: Some("ghost-store".into()),
-                ..Default::default()
+                ..transport::SnapshotProduct::default()
             },
         ],
         tax_rates: vec![],
@@ -2750,7 +2753,7 @@ fn import_snapshot_carries_the_retirement_and_catalog_columns() {
             notes: Some("discontinued".into()),
             unit: Some("pcs".into()),
             is_active: false,
-            ..Default::default()
+            ..transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -2946,7 +2949,7 @@ fn import_snapshot_rejects_blank_product_and_user_ids() {
     seed_role(&conn, "cashier");
     let store = Store::new(&conn);
     let mut u = user("bob", "Bob", "cashier");
-    u.id = String::new();
+    u.id = String::default();
     assert!(
         import_snapshot(&store, &audit_snapshot(vec![], vec![], vec![u])).is_err(),
         "blank user id must refuse"
@@ -3092,7 +3095,7 @@ fn import_snapshot_rejects_noncanonical_reference_identities() {
         "padded category_id",
     );
     let mut p = product("TEA", "Tea", 100);
-    p.category_id = Some(String::new());
+    p.category_id = Some(String::default());
     check(audit_snapshot(vec![p], vec![], vec![]), "blank category_id");
     let mut p = product("TEA", "Tea", 100);
     p.store_id = Some(" store-1 ".into());
@@ -3116,7 +3119,7 @@ fn import_snapshot_rejects_noncanonical_reference_identities() {
         "padded location_id",
     );
     let mut r = tax_rate("t-1", "VAT", 1100);
-    r.legal_entity_id = Some(String::new());
+    r.legal_entity_id = Some(String::default());
     check(
         audit_snapshot(vec![], vec![r], vec![]),
         "blank legal_entity_id",
@@ -3233,7 +3236,7 @@ fn import_snapshot_blank_barcodes_do_not_occupy_the_unique_slot() {
     let conn = kasirmu_core::migrations::fresh_db();
     let store = Store::new(&conn);
     let mut a = product("NB-1", "One", 100);
-    a.barcode = Some(String::new());
+    a.barcode = Some(String::default());
     let mut b = product("NB-2", "Two", 100);
     b.barcode = Some("   ".into());
     let mut c = product("NB-3", "Three", 100);

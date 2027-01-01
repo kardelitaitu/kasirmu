@@ -59,7 +59,7 @@ pub fn format_kds_chit_with_width(
     lines.push(separator.clone());
     lines.push(center_text("KITCHEN ORDER", w));
     lines.push(separator.clone());
-    lines.push(String::new());
+    lines.push(String::default());
 
     // Order number — `#{prefix}{n}` when the ticket carries the location's
     // stamped prefix, plain `#{n}` otherwise. No invented zero-padding: only
@@ -78,7 +78,7 @@ pub fn format_kds_chit_with_width(
 
     // Items count
     lines.push(format!("Items: {item_count}"));
-    lines.push(String::new());
+    lines.push(String::default());
     lines.push(separator.clone());
 
     // Items
@@ -99,11 +99,11 @@ pub fn format_kds_chit_with_width(
 
     // Timestamp — pass through the received_at string as-is (already
     // in RFC3339 format from the database, no chrono dependency needed).
-    lines.push(String::new());
+    lines.push(String::default());
     lines.push(format!("Received: {received_at}"));
 
     lines.push(separator.clone());
-    lines.push(String::new());
+    lines.push(String::default());
     lines.push(center_text("<<< CUT HERE >>>", w));
 
     let text = lines.join("\n");

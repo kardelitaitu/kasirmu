@@ -21,7 +21,8 @@
 //   · `toHardwareSettingsDto` (useTerminalHardware.ts:110-128) omits it
 //   · `fromHardwareSettingsDto` (:131-173) does not restore it
 //   · the UI's `HardwareSettingsDto` (ui/src/api/settings.ts:103-119) has no field
-//   · the bridge's `HardwareSettingsDto` (crates/kasirmu-bridge/src/settings/dto.rs:147)
+//   · the shared `HardwareSettingsDto` (platform/core/src/settings_dto.rs:157,
+//     re-exported by the bridge as settings::dto)
 //     has no field either
 //   · `TerminalProfile` (platform/core/src/terminal_profile.rs:55) has none
 //
@@ -43,25 +44,21 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function findRoot(): string {
-  const markers = ['ui/src/hooks/useTerminalHardware.ts', 'crates/kasirmu-bridge/src/settings/dto.rs'];
-  let dir = process.cwd();
-  for (let up = 0; up < 6; up += 1) {
-    if (markers.every((m) => fs.existsSync(path.join(dir, m)))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  throw new Error('could not locate the repo root from ' + process.cwd());
-}
-
-const ROOT = findRoot();
+// Anchor on this file's own location (ui/src/__tests__/) rather than on
+// process.cwd() plus marker files: the cwd varies with how vitest is invoked,
+// and marker files move -- the settings DTO this file reads moved from
+// crates/kasirmu-bridge/src/settings/dto.rs to platform/core/src/settings_dto.rs
+// (2026-12-27, PR #160 ceiling repair), which broke root detection outright.
+// This file runs under the node environment (see the directive at the top),
+// so import.meta.url is a file: URL here.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
 
 const HOOK = 'ui/src/hooks/useTerminalHardware.ts';
 const UI_DTO = 'ui/src/api/settings.ts';
-const BRIDGE_DTO = 'crates/kasirmu-bridge/src/settings/dto.rs';
+const SETTINGS_DTO = 'platform/core/src/settings_dto.rs';
 const PROFILE = 'platform/core/src/terminal_profile.rs';
 
 describe('the EDC default cannot survive a save/load (F28)', () => {
@@ -95,7 +92,7 @@ describe('the EDC default cannot survive a save/load (F28)', () => {
     // EDC field existed at any layer. A pin that reddens on an unrelated identifier is
     // noise, and noise is how a real field gets waved through. Normalising case and
     // separators matches default_edc_terminal_id and defaultEdcTerminalId alike.
-    for (const f of [UI_DTO, BRIDGE_DTO, PROFILE]) {
+    for (const f of [UI_DTO, SETTINGS_DTO, PROFILE]) {
       const src = read(f).toLowerCase().replace(/[_-]/g, '');
       expect(src, f + ' now carries an EDC default field').not.toContain('defaultedcterminalid');
     }

@@ -365,7 +365,7 @@ fn derive_kds_summary_single_item_no_qty_prefix() {
         modifiers: vec![],
     }];
 
-    let (summary, count) = Store::derive_kds_summary(&items);
+    let (summary, count) = Store::derive_kds_summary(&items).unwrap();
     assert_eq!(summary, "Burger");
     assert_eq!(count, 1);
 }
@@ -389,7 +389,7 @@ fn derive_kds_summary_multiple_items_with_qty() {
         },
     ];
 
-    let (summary, count) = Store::derive_kds_summary(&items);
+    let (summary, count) = Store::derive_kds_summary(&items).unwrap();
     assert_eq!(summary, "Burger x2, Fries");
     assert_eq!(count, 3);
 }
@@ -397,7 +397,7 @@ fn derive_kds_summary_multiple_items_with_qty() {
 #[test]
 fn derive_kds_summary_empty_items() {
     let items: Vec<CreateKdsLineItemInput> = vec![];
-    let (summary, count) = Store::derive_kds_summary(&items);
+    let (summary, count) = Store::derive_kds_summary(&items).unwrap();
     assert_eq!(summary, "");
     assert_eq!(count, 0);
 }
@@ -421,9 +421,96 @@ fn derive_kds_summary_all_items_have_qty_gt_1() {
         },
     ];
 
-    let (summary, count) = Store::derive_kds_summary(&items);
+    let (summary, count) = Store::derive_kds_summary(&items).unwrap();
     assert_eq!(summary, "Burger x3, Fries x2");
     assert_eq!(count, 5);
+}
+
+// Quantity-sum laundering (twin of the sale-deduction allocation fix):
+// line quantities are summed into `item_count`, so a negative entry must
+// not offset a positive one ([10, -5] reading as a 5-item ticket), an
+// overflowing sum must not wrap/panic, and the refusal must be a named
+// Validation -- not the schema CHECK surfacing as a Db error. The qty
+// contract is documented >= 1 on CreateKdsLineItemInput.
+fn kds_qty_item(qty: i64) -> CreateKdsLineItemInput {
+    CreateKdsLineItemInput {
+        sku: "BURGER".to_string(),
+        display_name: "Burger".to_string(),
+        qty,
+        course: None,
+        modifiers: vec![],
+    }
+}
+
+#[test]
+fn derive_kds_summary_refuses_negative_zero_and_overflowing_qty() {
+    for bad in [
+        vec![kds_qty_item(10), kds_qty_item(-5)],
+        vec![kds_qty_item(0)],
+        vec![kds_qty_item(i64::MAX), kds_qty_item(1)],
+    ] {
+        let err = Store::derive_kds_summary(&bad).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field: "qty", .. }),
+            "expected qty Validation, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn create_kds_line_items_refuses_negative_and_zero_qty_by_name() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "BURGER", "Burger");
+    let sale_id = seed_sale(&s);
+    let order_id = seed_kds_order(&s, &sale_id);
+
+    for bad in [
+        vec![kds_qty_item(10), kds_qty_item(-5)],
+        vec![kds_qty_item(0)],
+    ] {
+        let err = s.create_kds_line_items(&order_id, &bad).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field: "qty", .. }),
+            "expected qty Validation, got {err:?}"
+        );
+    }
+    assert!(
+        s.get_kds_order_lines(&order_id).unwrap().is_empty(),
+        "a refused batch must write no line items"
+    );
+}
+
+#[test]
+fn update_kds_order_items_refuses_negative_laundering_and_overflow_sum() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_product(&conn, "BURGER", "Burger");
+    let sale_id = seed_sale(&s);
+    let order_id = seed_kds_order(&s, &sale_id);
+
+    for bad in [
+        vec![kds_qty_item(10), kds_qty_item(-5)],
+        vec![kds_qty_item(i64::MAX), kds_qty_item(1)],
+    ] {
+        let err = s
+            .update_kds_order_items(crate::UpdateKdsOrderItemsInput {
+                id: order_id.clone(),
+                items_summary: String::new(),
+                item_count: 0,
+                line_items: Some(bad),
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field: "qty", .. }),
+            "expected qty Validation, got {err:?}"
+        );
+    }
+    let order = s.get_kds_order(&order_id).unwrap().unwrap();
+    assert_eq!(
+        order.item_count, 1,
+        "refused update must not move the count"
+    );
 }
 
 // ── product_kitchen_zone_by_sku tests ───────────────────────────────────
@@ -622,7 +709,10 @@ fn create_kds_line_items_rolls_back_the_whole_batch_on_failure() {
             ],
         )
         .unwrap_err();
-    assert!(matches!(err, CoreError::Db(_)), "got {err:?}");
+    assert!(
+        matches!(err, CoreError::Validation { field: "qty", .. }),
+        "got {err:?}"
+    );
     assert!(
         s.get_kds_order_lines(&order_id).unwrap().is_empty(),
         "no partial line set may survive a refused batch"

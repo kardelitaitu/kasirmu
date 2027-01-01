@@ -139,7 +139,7 @@ async fn read_answers_empty_for_a_location_with_no_market_rows() {
     let rails = get_local_payment_methods_scoped(&tb.ctx(), "default", "owner-tok")
         .await
         .unwrap();
-    assert!(rails.is_empty());
+    assert_eq!(rails, []);
 }
 
 #[tokio::test]

@@ -30,7 +30,7 @@ import { openRestaurantPosWithItem as openRestaurantPosWithItemShared } from './
  *                                      desktop grid's own class; the tile's accessible name
  *                                      ends in "Add")
  *   `.pos-cart-discount-btn`         — matched by TWO buttons; the promotions one ALSO
- *                                      carries `.pos-cart-promotion-btn` (CartFooterTotals.tsx:136,:145),
+ *                                      carries `.pos-cart-promotion-btn` (CartFooterTotals.tsx:99,:108),
  *                                      so address each by its own class and never by the shared one
  */
 

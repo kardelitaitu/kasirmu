@@ -85,7 +85,7 @@ function renderPageLayout(
  * (ui/src/features/warehouse/register.tsx:8). The desktop map
  * (AppShell.tsx:340) has always named `warehouse`; the tablet was the outlier.
  * That mattered because a Retail provision creates exactly three workspaces —
- * store-pos, warehouse, admin (crates/kasirmu-core/src/db/provisioning.rs:90) —
+ * store-pos, warehouse, admin (foundation/src/provisioning.rs:81) —
  * so Warehouse is one of the few a retail tablet can open at all.
  *
  * `restaurant-pos` and `store-pos` deliberately keep their tablet value (`pos`)

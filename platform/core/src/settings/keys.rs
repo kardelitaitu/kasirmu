@@ -142,7 +142,7 @@ pub const PG_SYNC_REQUIRE_TLS: &str = "pg_sync.require_tls";
 /// Credential-bearing even though it is spelled as an endpoint: the
 /// URL-embedded form `redis://:PASSWORD@host:6379` is what operators
 /// actually save (and what `config_validator` already redacts before
-/// logging — see `crates/kasirmu-core/src/config_validator.rs`, COR-3), so the
+/// logging — see `foundation/src/config_validator.rs`, COR-3), so the
 /// whole value is a password in every respect. It is therefore on
 /// [`SECRET_KEY_DENY_LIST`]: never readable through the raw `get_setting`
 /// IPC, never replicated to a peer, never packaged. The daemon keeps
@@ -412,12 +412,12 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] = &[
 ///
 /// Each name here is refused at the door AND is never a queue producer, so
 /// refusing it drops no working traffic. The five writers of `sync_server_url`
-/// are crates/kasirmu-bridge/src/sync.rs:230, apps/mobile-tauri/src/commands/sync.rs:106
+/// are crates/kasirmu-bridge/src/sync.rs:216, apps/mobile-tauri/src/commands/sync.rs:109
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:657 and
+/// crates/kasirmu-core/src/sync_auth.rs:697 and
 /// platform/sync/src/daemon_tick.rs:392 - none calls
 /// `Store::enqueue_settings_update_superseding`
-/// (crates/kasirmu-core/src/db/offline/enqueue.rs:326). Note that last one writes this row
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:287). Note that last one writes this row
 /// from a network RESPONSE, outside the ingest lane entirely (the ADR 11
 /// migration redirect), so this list does not reach that path either.
 ///

@@ -161,12 +161,8 @@ async fn reading_lan_config_never_holds_the_db_lock_while_waiting_for_terminal_i
         &mut malformed_logged,
         &mut identity_logged,
     ));
-    struct NoopWaker;
-    impl std::task::Wake for NoopWaker {
-        fn wake(self: std::sync::Arc<Self>) {}
-    }
-    let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
-    let mut cx = std::task::Context::from_waker(&waker);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
     assert!(
         matches!(read.as_mut().poll(&mut cx), Poll::Pending),
         "the read must wait for the held terminal id"

@@ -278,7 +278,7 @@ async fn the_download_in_flight_survives_its_own_prune() {
 #[test]
 fn test_detect_device_abi_is_valid() {
     let abi = detect_device_abi();
-    assert!(!abi.is_empty());
+    assert_ne!(abi, "");
     assert!(
         abi == "android-arm64-v8a" || abi == "android-armeabi-v7a" || abi == "android-universal"
     );
@@ -2321,6 +2321,24 @@ fn the_download_stream_is_capped_at_the_expected_size() {
         cap.unwrap() < write.unwrap(),
         "the cap must refuse the chunk before it is written"
     );
+    // The refused partial is unlinked only after the handle shuts down:
+    // an open handle blocks the remove on Windows.
+    let loop_cap = live
+        .iter()
+        .position(|line| line.contains("download_exceeded_expected(received_bytes, chunk.len()"));
+    let after_cap = &live[loop_cap.unwrap()..];
+    let shutdown = after_cap
+        .iter()
+        .position(|line| line.contains("file.shutdown()"));
+    let remove = after_cap
+        .iter()
+        .position(|line| line.contains("remove_file(&part_path)"));
+    assert!(shutdown.is_some(), "the cap branch must close the handle");
+    assert!(remove.is_some());
+    assert!(
+        shutdown.unwrap() < remove.unwrap(),
+        "the handle must shut down before the partial is removed"
+    );
 }
 
 #[test]
@@ -3032,7 +3050,7 @@ fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
         claim_apk_download().is_none(),
         "a second concurrent download must be refused, not share the .part file"
     );
-    drop(first);
+    drop(first); // skipcq: RS-E1011 -- ApkDownloadClaim is not Copy (it implements Drop); early drop releases the download slot
     assert!(
         claim_apk_download().is_some(),
         "releasing the claim must let the next download start"

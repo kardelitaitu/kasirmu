@@ -175,7 +175,7 @@ fn setting_overwrite_with_empty_string() {
     s.set_setting("greeting", "").unwrap();
     assert_eq!(
         s.get_setting("greeting").unwrap(),
-        Some(String::new()),
+        Some(String::default()),
         "empty string should be a valid setting value"
     );
 }

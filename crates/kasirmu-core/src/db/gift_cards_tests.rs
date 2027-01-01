@@ -493,7 +493,7 @@ fn list_gift_cards_with_filters() {
     let results = store(&conn)
         .list_gift_cards(GiftCardFilter {
             search: Some("Alice".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         })
         .unwrap();
     assert_eq!(results.len(), 1);

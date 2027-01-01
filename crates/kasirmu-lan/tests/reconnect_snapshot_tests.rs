@@ -50,7 +50,7 @@ fn sample_order(id: &str) -> KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: Some("beverage".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: Some("Table 2".into()),
         priority: false,
     }

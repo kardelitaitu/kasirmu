@@ -45,7 +45,8 @@ fn setup() -> Connection {
     let conn = migrations::fresh_db();
     migrations::seed_provisioned_baseline(&conn);
     // The seed names its workspaces `default-store-pos` / `default-restaurant-pos` /
-    // `default-warehouse` (migrations.rs:507-511) and NEVER a bare `default`, but
+    // `default-warehouse` (crates/kasirmu-core/src/migrations.rs:835-851) and
+    // NEVER a bare `default`, but
     // `sales_checkout.rs:88` defaults its `workspace_instance_id` argument to exactly
     // that bare id. So the seed alone still leaves the lookup failing with
     // `NotFound { entity: "workspace_instance", id: "default" }` — measured, this is
@@ -65,7 +66,7 @@ fn setup() -> Connection {
 /// precisely what made the OLD code accidentally pass: with a workspace by that name
 /// present, `resolve_primary_location(.., "default", ..)` succeeds, so a legacy-branch test
 /// built on `setup()` cannot tell the fix from the bug. `provision_device`
-/// (provisioning.rs:418) creates workspaces with `new_id()` — fresh UUIDs — so no bare
+/// (crates/kasirmu-core/src/db/provisioning.rs:307) creates workspaces with `new_id()` — fresh UUIDs — so no bare
 /// `default` ever exists in a real install.
 fn setup_legacy() -> Connection {
     let conn = migrations::fresh_db();

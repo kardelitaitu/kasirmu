@@ -17,7 +17,7 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
 
 /// Run a closure with the capture layer and return the formatted string.
 fn capture_event(f: impl FnOnce()) -> String {
-    let buf = Arc::new(Mutex::new(String::new()));
+    let buf = Arc::new(Mutex::new(String::default()));
     let layer = CaptureLayer(buf.clone());
     let subscriber = tracing_subscriber::registry().with(layer);
 

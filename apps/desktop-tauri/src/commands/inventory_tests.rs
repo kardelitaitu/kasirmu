@@ -145,7 +145,7 @@ async fn location_and_binding_shims_delegate() {
     );
 
     let binding = WorkspaceInventoryLocation {
-        id: String::new(),
+        id: String::default(),
         instance_id: "default-store-pos".into(),
         location_id: depot.clone(),
         is_primary: true,
@@ -190,7 +190,7 @@ async fn location_and_binding_shims_delegate() {
             t.clone(),
             "Round Spare".into(),
             "store".into(),
-            String::new(),
+            String::default(),
             app.state(),
         )
         .await,
@@ -219,7 +219,7 @@ async fn inventory_shift_lifecycle_shims_delegate() {
             t.clone(),
             "Shift Room".into(),
             "store".into(),
-            String::new(),
+            String::default(),
             app.state(),
         )
         .await,
@@ -273,7 +273,7 @@ async fn transaction_shims_delegate() {
             t.clone(),
             "Tx Room".into(),
             "store".into(),
-            String::new(),
+            String::default(),
             app.state(),
         )
         .await,
@@ -344,7 +344,7 @@ async fn threshold_alert_and_sale_shims_delegate() {
             t.clone(),
             "Alert Room".into(),
             "store".into(),
-            String::new(),
+            String::default(),
             app.state(),
         )
         .await,

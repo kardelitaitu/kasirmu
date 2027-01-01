@@ -1,6 +1,6 @@
 use super::*;
 use crate::ledger::{EntryDirection, Journal, JournalLine};
-use crate::ledger_store::{post_journal, PostStatus};
+use crate::ledger_store::{PostStatus, post_journal};
 
 fn connection() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -71,7 +71,11 @@ fn closed_period_blocks_a_new_posting() {
         "unexpected error: {error:?}"
     );
     assert!(error.to_string().contains("tenant-1"));
-    assert!(list_periods(&conn, "tenant-1", "IDR").unwrap()[0].closed_at.is_some());
+    assert!(
+        list_periods(&conn, "tenant-1", "IDR").unwrap()[0]
+            .closed_at
+            .is_some()
+    );
 }
 
 #[test]
@@ -80,15 +84,18 @@ fn reopening_allows_posting_again() {
     let day = today();
     close_period(&conn, "tenant-1", "IDR", &day, &day, None).unwrap();
     assert!(reopen_period(&conn, "tenant-1", "IDR", &day).unwrap());
-    assert_eq!(post_journal(&conn, &journal("sale-1")).unwrap(), PostStatus::Posted);
+    assert_eq!(
+        post_journal(&conn, &journal("sale-1")).unwrap(),
+        PostStatus::Posted
+    );
     assert!(!reopen_period(&conn, "tenant-1", "IDR", &day).unwrap());
 }
 
 #[test]
 fn invalid_period_range_is_refused() {
     let conn = connection();
-    let error = close_period(&conn, "tenant-1", "IDR", "2026-02-10", "2026-02-01", None)
-        .unwrap_err();
+    let error =
+        close_period(&conn, "tenant-1", "IDR", "2026-02-10", "2026-02-01", None).unwrap_err();
     assert!(matches!(error, LedgerStoreError::InvalidPeriodRange { .. }));
     let error =
         close_period(&conn, "tenant-1", "IDR", "not-a-date", "2026-02-28", None).unwrap_err();

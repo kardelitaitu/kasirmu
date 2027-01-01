@@ -40,8 +40,8 @@ fn make_profile(id: &str, name: &str) -> LocationProfile {
     LocationProfile {
         id: id.to_owned(),
         name: name.to_owned(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".to_owned(),
         timezone: "UTC".to_owned(),
         is_primary: false,
@@ -411,7 +411,10 @@ fn snapshot_with_unknown_store_id_is_rejected_fail_closed() {
     );
 
     // Nothing was imported — the transaction rolled back.
-    assert!(s.list_products_for_store("store-a").unwrap().is_empty());
+    assert_eq!(
+        s.list_products_for_store("store-a").unwrap(),
+        [] as [kasirmu_core::ProductWithDetails; 0]
+    );
     assert!(
         conn.query_row("SELECT COUNT(*) FROM products", [], |r| r.get::<_, i64>(0))
             .unwrap()

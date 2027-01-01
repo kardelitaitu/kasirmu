@@ -1502,6 +1502,7 @@ settings-ledger-posting-off = Posting NONAKTIF: belum ada pemetaan pendapatan ak
 settings-ledger-mappings-empty = Belum ada pemetaan.
 settings-ledger-col-purpose = Tujuan
 settings-ledger-col-method = Metode bayar
+settings-ledger-method-placeholder = mis. cash
 settings-ledger-col-account = Akun
 settings-ledger-col-actions = Tindakan
 settings-ledger-purpose-revenue = Pendapatan

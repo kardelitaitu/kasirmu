@@ -137,7 +137,7 @@ func TestTrialFraudRetentionExpiry(t *testing.T) {
 // second inside the period is not. Driven through the clock seam.
 func TestTrialFraudRetentionExpiryBoundary(t *testing.T) {
 	app := tfCovApp(t)
-	fixed := time.Date(2029, 6, 15, 12, 0, 0, 0, time.UTC)
+	fixed := time.Date(2029, 6, 15, 12, 0, 0, 0, time.UTC) // fixed-date: injected clock seam
 	orig := trialFraudNow
 	trialFraudNow = func() time.Time { return fixed }
 	t.Cleanup(func() { trialFraudNow = orig })

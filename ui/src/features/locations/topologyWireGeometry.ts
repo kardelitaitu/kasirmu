@@ -50,9 +50,21 @@ export function wireUnderCardSegments(
    *  the caller allocating a per-wire filtered array (OOM hot path). */
   excludeIds?: Set<string>,
 ): string {
+  const rects = cardRects(boxes, excludeIds);
+  if (geo.polyline) return polylineUnderCardSegments(geo.polyline, rects).join(' ');
+  return bezierUnderCardSegments(geo, rects).join(' ');
+}
+
+type CardRect = { left: number; right: number; top: number; bottom: number };
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function cardRects(
+  boxes: Array<{ x: number; y: number; id?: string }>,
+  excludeIds?: Set<string>,
+): CardRect[] {
   // Combined filter+map in one pass: avoids a per-wire O(N) filtered-array
   // allocation that was the primary OOM hot path during drag.
-  const rects: Array<{ left: number; right: number; top: number; bottom: number }> = [];
+  const rects: CardRect[] = [];
   for (const b of boxes) {
     if (excludeIds && b.id && excludeIds.has(b.id)) continue;
     rects.push({
@@ -62,40 +74,63 @@ export function wireUnderCardSegments(
       bottom: b.y + NODE_HEIGHT,
     });
   }
+  return rects;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function polylineUnderCardSegments(
+  polyline: Array<[number, number]>,
+  rects: CardRect[],
+): string[] {
   const paths: string[] = [];
-  if (geo.polyline) {
-    for (const r of rects) {
-      for (let i = 1; i < geo.polyline.length; i += 1) {
-        const [ax, ay] = geo.polyline[i - 1]!;
-        const [bx, by] = geo.polyline[i]!;
-        // Axis-aligned segment: at most one contiguous inside sub-segment.
-        let ix1: number | null = null;
-        let iy1: number | null = null;
-        let ix2: number | null = null;
-        let iy2: number | null = null;
-        // STRICT interior (round-140/141 semantics: flush is not an
-        // overlap) — a wire running exactly along a card edge is visible
-        // and must not be overlaid.
-        if (ay === by) {
-          if (ay > r.top && ay < r.bottom) {
-            const lo = Math.max(Math.min(ax, bx), r.left);
-            const hi = Math.min(Math.max(ax, bx), r.right);
-            if (hi > lo) { ix1 = lo; ix2 = hi; iy1 = ay; iy2 = ay; }
-          }
-        } else if (ax === bx) {
-          if (ax > r.left && ax < r.right) {
-            const lo = Math.max(Math.min(ay, by), r.top);
-            const hi = Math.min(Math.max(ay, by), r.bottom);
-            if (hi > lo) { iy1 = lo; iy2 = hi; ix1 = ax; ix2 = ax; }
-          }
-        }
-        if (ix1 !== null && ix2 !== null && iy1 !== null && iy2 !== null) {
-          paths.push(`M ${ix1} ${iy1} L ${ix2} ${iy2}`);
-        }
-      }
+  for (const r of rects) {
+    for (let i = 1; i < polyline.length; i += 1) {
+      const segment = clippedSegment(polyline[i - 1]!, polyline[i]!, r);
+      if (segment) paths.push(segment);
     }
-    return paths.join(' ');
   }
+  return paths;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function clippedSegment(
+  [ax, ay]: [number, number],
+  [bx, by]: [number, number],
+  r: CardRect,
+): string | null {
+  // Axis-aligned segment: at most one contiguous inside sub-segment.
+  let ix1: number | null = null;
+  let iy1: number | null = null;
+  let ix2: number | null = null;
+  let iy2: number | null = null;
+  // STRICT interior (round-140/141 semantics: flush is not an
+  // overlap) — a wire running exactly along a card edge is visible
+  // and must not be overlaid.
+  if (ay === by) {
+    if (ay > r.top && ay < r.bottom) {
+      const lo = Math.max(Math.min(ax, bx), r.left);
+      const hi = Math.min(Math.max(ax, bx), r.right);
+      if (hi > lo) { ix1 = lo; ix2 = hi; iy1 = ay; iy2 = ay; }
+    }
+  } else if (ax === bx) {
+    if (ax > r.left && ax < r.right) {
+      const lo = Math.max(Math.min(ay, by), r.top);
+      const hi = Math.min(Math.max(ay, by), r.bottom);
+      if (hi > lo) { iy1 = lo; iy2 = hi; ix1 = ax; ix2 = ax; }
+    }
+  }
+  if (ix1 !== null && ix2 !== null && iy1 !== null && iy2 !== null) {
+    return `M ${ix1} ${iy1} L ${ix2} ${iy2}`;
+  }
+  return null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function bezierUnderCardSegments(
+  geo: { x1: number; y1: number; x2: number; y2: number; dx: number },
+  rects: CardRect[],
+): string[] {
+  const paths: string[] = [];
   const SAMPLES = 24;
   const pts: Array<[number, number]> = [];
   for (let i = 0; i <= SAMPLES; i += 1) {
@@ -127,7 +162,7 @@ export function wireUnderCardSegments(
     }
     flush();
   }
-  return paths.join(' ');
+  return paths;
 }
 
 /** Point at fraction `t` along a polyline, weighted by Manhattan segment

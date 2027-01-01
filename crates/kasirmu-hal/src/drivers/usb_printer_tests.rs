@@ -13,7 +13,7 @@ fn try_new_stores_info() {
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     };
     let printer = UsbReceiptPrinter::try_new(usb_info);
     let info = printer.device_info();
@@ -34,7 +34,7 @@ fn device_info_reflects_manufacturer() {
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     };
     let printer = UsbReceiptPrinter::try_new(usb_info);
     assert_eq!(printer.device_info().vendor, "Star");
@@ -52,7 +52,7 @@ fn with_partial_cut_enables() {
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     };
     let printer = UsbReceiptPrinter::try_new(usb_info).with_partial_cut(true);
     assert!(printer.partial_cut);
@@ -70,7 +70,7 @@ fn default_partial_cut_is_false() {
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     };
     let printer = UsbReceiptPrinter::try_new(usb_info);
     assert!(!printer.partial_cut);
@@ -95,7 +95,7 @@ fn try_new_preserves_usb_info() {
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     };
     let printer = UsbReceiptPrinter::try_new(usb_info.clone());
     assert_eq!(printer.usb_info.vid, 0x0416);
@@ -115,7 +115,7 @@ async fn oversized_payload_is_rejected() {
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     };
     let printer = UsbReceiptPrinter::try_new(usb_info);
     let huge_data = vec![0u8; escpos::MAX_PRINT_PAYLOAD_BYTES + 1];
@@ -179,7 +179,7 @@ fn printer_without_out_endpoint() -> UsbReceiptPrinter {
         endpoint_in: 0x81,
         endpoint_out: None,
         category: DeviceCategory::Printer,
-        label: String::new(),
+        label: String::default(),
     })
 }
 

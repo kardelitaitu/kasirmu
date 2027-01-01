@@ -86,6 +86,58 @@ CFG_TEST_RE = re.compile(
 )
 
 
+def _blank_range(out: list[str], start: int, end: int) -> None:
+    """Blank out[start:end] with spaces, preserving newlines/length."""
+    for j in range(start, min(end, len(out))):
+        if out[j] != "\n":
+            out[j] = " "
+
+
+def _block_comment_end(source: str, i: int) -> int:
+    """Index just past the nested /* */ comment starting at i."""
+    n = len(source)
+    depth, j = 1, i + 2
+    while j < n and depth:
+        if source[j : j + 2] == "/*":
+            depth += 1
+            j += 2
+        elif source[j : j + 2] == "*/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
+def _quoted_string_end(source: str, i: int) -> int:
+    """Index just past a "..." body; i is just past the opening quote."""
+    n = len(source)
+    while i < n:
+        if source[i] == "\\":
+            i += 2
+        elif source[i] == '"':
+            return i + 1
+        else:
+            i += 1
+    return i
+
+
+def _raw_string_end(source: str, i: int) -> int | None:
+    """End of the r#"..."# raw string at i, or None if none starts there."""
+    match = re.match(r'r(#*)"', source[i:])
+    if not match:
+        return None
+    closer = '"' + "#" * len(match.group(1))
+    end = source.find(closer, i)
+    return len(source) if end == -1 else end + len(closer)
+
+
+def _char_literal_end(source: str, i: int) -> int | None:
+    """End of the unambiguous 'x' / '\\n' char literal at i, or None."""
+    match = re.match(r"'(\\.|[^'\\])'", source[i:])
+    return i + len(match.group(0)) if match else None
+
+
 def strip_comments_and_strings(source: str) -> str:
     """Blank comments and string/char literal contents, preserving length.
 
@@ -97,58 +149,86 @@ def strip_comments_and_strings(source: str) -> str:
     """
     out = list(source)
     i, n = 0, len(source)
-
-    def blank(start: int, end: int) -> None:
-        for j in range(start, min(end, n)):
-            if out[j] != "\n":
-                out[j] = " "
-
     while i < n:
         two = source[i : i + 2]
         if two == "//":
             end = source.find("\n", i)
             end = n if end == -1 else end
-            blank(i, end)
+            _blank_range(out, i, end)
             i = end
         elif two == "/*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if source[j : j + 2] == "/*":
-                    depth += 1
-                    j += 2
-                elif source[j : j + 2] == "*/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            blank(i, j)
-            i = j
-        elif source[i] == '"' or two == 'b"':
-            start = i
-            i += 2 if two == 'b"' else 1
-            while i < n:
-                if source[i] == "\\":
-                    i += 2
-                elif source[i] == '"':
-                    i += 1
-                    break
-                else:
-                    i += 1
-            blank(start, i)
-        elif source[i] == "r" and re.match(r'r#*"', source[i:]):
-            hashes = len(re.match(r"r(#*)\"", source[i:]).group(1))
-            closer = '"' + "#" * hashes
-            end = source.find(closer, i)
-            end = n if end == -1 else end + len(closer)
-            blank(i, end)
+            end = _block_comment_end(source, i)
+            _blank_range(out, i, end)
             i = end
-        elif source[i] == "'" and re.match(r"'(\\.|[^'\\])'", source[i:]):
-            end = i + len(re.match(r"'(\\.|[^'\\])'", source[i:]).group(0))
-            blank(i, end)
+        elif source[i] == '"' or two == 'b"':
+            end = _quoted_string_end(source, i + (2 if two == 'b"' else 1))
+            _blank_range(out, i, end)
+            i = end
+        elif source[i] == "r" and (end := _raw_string_end(source, i)) is not None:
+            _blank_range(out, i, end)
+            i = end
+        elif source[i] == "'" and (end := _char_literal_end(source, i)) is not None:
+            _blank_range(out, i, end)
             i = end
         else:
             i += 1
     return "".join(out)
+
+
+def _skip_attributes(source: str, i: int) -> int:
+    """Skip any further #[...] attributes on the same item, from i."""
+    n = len(source)
+    while True:
+        j = i
+        while j < n and source[j] in " \t\r\n":
+            j += 1
+        if source[j : j + 2] != "#[":
+            return i
+        depth, j = 0, j + 1
+        while j < n:
+            if source[j] == "[":
+                depth += 1
+            elif source[j] == "]":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        i = j
+
+
+def _balanced_brace_end(source: str, j: int) -> int:
+    """Index just past the balanced {...} block opening at j."""
+    n = len(source)
+    depth, k = 1, j + 1
+    while k < n and depth:
+        if source[k] == "{":
+            depth += 1
+        elif source[k] == "}":
+            depth -= 1
+        k += 1
+    return k
+
+
+def _cfg_item_end(source: str, i: int) -> int:
+    """End of the item starting at i: its `;` at bracket depth zero, or
+    its balanced {...} block, whichever shape the item takes."""
+    n = len(source)
+    depth = {"(": 0, "[": 0}
+    closing = {")": "(", "]": "["}
+    j = i
+    while j < n:
+        c = source[j]
+        if c in depth:
+            depth[c] += 1
+        elif c in closing:
+            depth[closing[c]] -= 1
+        elif c == ";" and not any(depth.values()):
+            return j + 1
+        elif c == "{" and not any(depth.values()):
+            return _balanced_brace_end(source, j)
+        j += 1
+    return n
 
 
 def remove_cfg_test_items(source: str) -> str:
@@ -162,7 +242,6 @@ def remove_cfg_test_items(source: str) -> str:
     skipped over. `#[cfg(not(test))]` never matches CFG_TEST_RE.
     """
     chars = list(source)
-    n = len(source)
     for match in CFG_TEST_RE.finditer(source):
         start = match.start()
         if chars[start] == " ":  # already blanked by an enclosing item
@@ -171,57 +250,8 @@ def remove_cfg_test_items(source: str) -> str:
         i = source.find("]", match.end())
         if i == -1:
             continue
-        i += 1
-        # Skip any further attributes on the same item.
-        while True:
-            j = i
-            while j < n and source[j] in " \t\r\n":
-                j += 1
-            if source[j : j + 2] == "#[":
-                depth, j = 0, j + 1
-                while j < n:
-                    if source[j] == "[":
-                        depth += 1
-                    elif source[j] == "]":
-                        depth -= 1
-                        if depth == 0:
-                            j += 1
-                            break
-                    j += 1
-                i = j
-            else:
-                break
-        # Walk the item: `;` at depth 0 ends it, or a balanced block.
-        depth_paren = depth_bracket = 0
-        end = n
-        j = i
-        while j < n:
-            c = source[j]
-            if c == "(":
-                depth_paren += 1
-            elif c == ")":
-                depth_paren -= 1
-            elif c == "[":
-                depth_bracket += 1
-            elif c == "]":
-                depth_bracket -= 1
-            elif c == ";" and depth_paren == 0 and depth_bracket == 0:
-                end = j + 1
-                break
-            elif c == "{" and depth_paren == 0 and depth_bracket == 0:
-                depth, k = 1, j + 1
-                while k < n and depth:
-                    if source[k] == "{":
-                        depth += 1
-                    elif source[k] == "}":
-                        depth -= 1
-                    k += 1
-                end = k
-                break
-            j += 1
-        for k in range(start, min(end, n)):
-            if chars[k] != "\n":
-                chars[k] = " "
+        end = _cfg_item_end(source, _skip_attributes(source, i + 1))
+        _blank_range(chars, start, end)
     return "".join(chars)
 
 
@@ -319,6 +349,12 @@ def load_baseline(path: Path) -> dict[str, int] | None:
 
 
 def self_test() -> int:
+    # Explicit checks, not assert statements: `python -O` strips
+    # asserts, which would let this self-test pass vacuously.
+    def check(condition, message):
+        if not condition:
+            raise AssertionError(message)
+
     with tempfile.TemporaryDirectory(prefix="sync-serde-budget-") as tmp:
         root = Path(tmp)
         src = root / SCOPE
@@ -356,26 +392,33 @@ def self_test() -> int:
 
         counts = measure(root)
         expected = {f"{SCOPE}/a.rs": 3, f"{SCOPE}/queue/b.rs": 1}
-        assert counts == expected, f"measure: {counts} != {expected}"
+        check(counts == expected, f"measure: {counts} != {expected}")
 
         # Clean control and decrease pass; increase and new file fail.
-        assert compare(counts, counts) == ([], [])
+        check(compare(counts, counts) == ([], []),
+              "clean compare must pass")
         decreased = {f"{SCOPE}/a.rs": 2, f"{SCOPE}/queue/b.rs": 1}
         inc, dec = compare(decreased, counts)
-        assert inc == [] and len(dec) == 1, (inc, dec)
+        check(inc == [] and len(dec) == 1,
+              f"decrease compare: {(inc, dec)}")
         gone = {f"{SCOPE}/a.rs": 3}
         inc, dec = compare(gone, counts)
-        assert inc == [] and len(dec) == 1, (inc, dec)
+        check(inc == [] and len(dec) == 1,
+              f"decrease compare: {(inc, dec)}")
         increased = {f"{SCOPE}/a.rs": 4, f"{SCOPE}/queue/b.rs": 1}
         inc, _ = compare(increased, counts)
-        assert len(inc) == 1 and "+1" in inc[0], inc
+        check(len(inc) == 1 and "+1" in inc[0],
+              f"increase compare: {inc}")
         new_file = dict(counts, **{f"{SCOPE}/new.rs": 1})
         inc, _ = compare(new_file, counts)
-        assert len(inc) == 1 and "new file" in inc[0], inc
+        check(len(inc) == 1 and "new file" in inc[0],
+              f"new-file compare: {inc}")
 
         # A default_something identifier is not the default token.
-        assert count_defaults('#[serde(default_value = "x")] struct E;') == 0
-        assert count_defaults("#[serde(default)] struct E;") == 1
+        check(count_defaults('#[serde(default_value = "x")] struct E;') == 0,
+              "default_value is not the default token")
+        check(count_defaults("#[serde(default)] struct E;") == 1,
+              "serde(default) must count once")
 
         # Malformed baseline counts must refuse (exit 2), never coerce.
         # load_baseline used to int()-coerce every count: true, 1.0, 1.9
@@ -406,16 +449,18 @@ def self_test() -> int:
             json.dumps({"counts": {f"{SCOPE}/a.rs": 0,
                                    f"{SCOPE}/queue/b.rs": 3}}),
             encoding="utf-8")
-        assert load_baseline(fixture_baseline) == {
-            f"{SCOPE}/a.rs": 0, f"{SCOPE}/queue/b.rs": 3}
+        check(load_baseline(fixture_baseline) == {
+            f"{SCOPE}/a.rs": 0, f"{SCOPE}/queue/b.rs": 3},
+            "zero ceiling must load as a real ceiling")
         # Through main(): a string count that int() would coerce into an
         # exact-fit ceiling must exit 2, not pass the fixture tree.
         fixture_baseline.write_text(
             json.dumps({"counts": {f"{SCOPE}/a.rs": "3",
                                    f"{SCOPE}/queue/b.rs": 1}}),
             encoding="utf-8")
-        assert main(["--root", str(root),
-                     "--baseline-file", str(fixture_baseline)]) == 2
+        check(main(["--root", str(root),
+                    "--baseline-file", str(fixture_baseline)]) == 2,
+              "string-count baseline through main() must exit 2")
 
     print(
         "SELF-TEST OK (counting, comment/string stripping, cfg(test) "

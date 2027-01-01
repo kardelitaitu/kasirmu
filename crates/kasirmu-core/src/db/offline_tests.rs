@@ -54,8 +54,8 @@ fn enqueue_offline_creates_pending_item() {
     assert_eq!(item.payload, "{\"total\":50}");
     assert_eq!(item.status, OfflineQueueStatus::Pending);
     assert_eq!(item.retry_count, 0);
-    assert!(!item.id.is_empty());
-    assert!(!item.created_at.is_empty());
+    assert_ne!(item.id, "");
+    assert_ne!(item.created_at, "");
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn enqueue_settings_update_superseding_keeps_other_terminals_items() {
 fn list_pending_offline_empty() {
     let conn = fresh();
     let items = store(&conn).list_pending_offline().unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 }
 
 #[test]
@@ -761,11 +761,7 @@ fn enqueue_offline_preserving_item_keeps_identity_and_forces_pending() {
     assert_eq!(loaded.priority, SyncPriority::Critical);
 
     // And the default tenant never sees it: identity follows the row, not a literal.
-    assert!(
-        s.list_pending_offline_for_tenant("default")
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(s.list_pending_offline_for_tenant("default").unwrap(), []);
 }
 
 #[test]
@@ -848,7 +844,7 @@ fn enqueue_offline_scoped_combines_tenant_and_priority() {
 
     // A different tenant never sees it.
     let other = s.list_pending_offline_for_tenant("store-b").unwrap();
-    assert!(other.is_empty());
+    assert_eq!(other, []);
 }
 
 #[test]
@@ -878,7 +874,7 @@ fn list_pending_offline_for_tenant_empty() {
     let conn = fresh();
     let s = store(&conn);
     let items = s.list_pending_offline_for_tenant("no-such-tenant").unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 }
 
 // ── SYNC-07: two-tenant boundary through the client queue ────────
@@ -1073,7 +1069,7 @@ fn requeue_remote_failure_clears_quarantine_and_rewinds_anchor() {
 
     // Quarantine cleared: no failure row remains.
     assert!(!s.is_remote_failure_dead_lettered("remote-item-1").unwrap());
-    assert!(s.list_remote_failures().unwrap().is_empty());
+    assert_eq!(s.list_remote_failures().unwrap(), []);
 
     // Anchor rewound so the next pull re-fetches the requeued item. A
     // full re-pull is safe: the idempotency ledger skips every
@@ -1253,7 +1249,7 @@ fn enqueue_dedup_cross_terminal_scenario() {
 fn list_all_offline_empty_db() {
     let conn = fresh();
     let items = store(&conn).list_all_offline().unwrap();
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 }
 
 #[test]
@@ -2510,6 +2506,50 @@ fn enqueue_dedup_matches_rebuilt_payload_semantically() {
         .unwrap();
     assert!(second.is_none(), "rebuilt payload must dedup");
     assert_eq!(s.pending_offline_count().unwrap(), 1);
+}
+
+#[test]
+fn enqueue_dedup_matches_respelled_numbers() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    // Numeric spelling is serialisation, not identity (twin of the
+    // sync-side merged-stock effect key): a producer or relay that
+    // respells 50 as 50.0 / 1e2 / -0.0 names the same effect, so the
+    // canonical stored bytes must fold integral floats to the integer
+    // they equal or the dedup probe queues the effect twice.
+    let first = s
+        .enqueue_offline_dedup(
+            "complete_sale",
+            r#"{"sale_id":"s-1","total":50,"adjust":-0.0,"nested":{"qty":1e2},"ratio":2.50}"#,
+        )
+        .unwrap()
+        .expect("first enqueue queues");
+    assert_eq!(
+        first.payload,
+        r#"{"adjust":0,"nested":{"qty":100},"ratio":2.5,"sale_id":"s-1","total":50}"#
+    );
+    let second = s
+        .enqueue_offline_dedup(
+            "complete_sale",
+            r#"{"total":50.0,"sale_id":"s-1","ratio":2.5,"nested":{"qty":100.0},"adjust":0}"#,
+        )
+        .unwrap();
+    assert!(second.is_none(), "respelled numbers must dedup");
+    assert_eq!(s.pending_offline_count().unwrap(), 1);
+
+    // Folding must not collide distinct values: a large integer and
+    // the nearest float are different numbers, so both queue.
+    for seq in ["9007199254740993", "9007199254740992.0"] {
+        let queued = s
+            .enqueue_offline_dedup(
+                "complete_sale",
+                &format!(r#"{{"sale_id":"s-2","seq":{seq}}}"#),
+            )
+            .unwrap();
+        assert!(queued.is_some(), "seq {seq} is a distinct effect");
+    }
+    assert_eq!(s.pending_offline_count().unwrap(), 3);
 }
 
 #[test]

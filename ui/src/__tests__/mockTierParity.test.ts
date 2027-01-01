@@ -32,7 +32,7 @@ import {
 
 const SUBSCRIPTION_RS = path.resolve(
   process.cwd(),
-  '../crates/kasirmu-core/src/subscription/tier.rs',
+  '../foundation/src/subscription_tier.rs',
 );
 
 /** The Rust tier variants that carry a distinct `tier_key`, in table order. */
@@ -53,6 +53,84 @@ function tierPairs(): Array<{ rust: string; tier: MockTierKey }> {
     rust,
     tier: MOCK_TIER_KEYS[i] as MockTierKey,
   }));
+}
+
+/** Shape 3: a bare boolean body, recorded under every variant; null when the
+ *  body is not that shape. */
+function bareBooleanArms(afterSig: string[]): Map<string, string> | null {
+  const arms = new Map<string, string>();
+  for (const probe of afterSig) {
+    const trimmed = probe.trim();
+    if (trimmed === '}') break;
+    if (trimmed === 'true' || trimmed === 'false') {
+      for (const v of RUST_VARIANTS) arms.set(v, trimmed);
+      return arms;
+    }
+    if (trimmed !== '' && !trimmed.startsWith('//')) break;
+  }
+  return null;
+}
+
+/** Paren-depth change contributed by one line of a `matches!(...)` body. */
+function parenDelta(line: string): number {
+  let depth = 0;
+  for (const ch of line) {
+    if (ch === '(') depth += 1;
+    if (ch === ')') depth -= 1;
+  }
+  return depth;
+}
+
+/** Shape 2: one `matches!(self, ...)` body, recorded under every variant;
+ *  null when the body is not that shape. */
+function matchesArms(afterSig: string[]): Map<string, string> | null {
+  for (let i = 0; i < afterSig.length; i += 1) {
+    const probe = afterSig[i] ?? '';
+    if (probe.trim() === '}') break;
+    if (!/^\s*matches!\(/.test(probe)) continue;
+    const collected = [probe.replace(/^\s*matches!\(/, '')];
+    let depth = 1 + parenDelta(collected[0] ?? '');
+    while (depth > 0 && i + 1 < afterSig.length) {
+      i += 1;
+      const next = afterSig[i] ?? '';
+      collected.push(next);
+      depth += parenDelta(next);
+    }
+    const expr = `matches!(${collected.join(' ')}`.replace(/\s+/g, ' ').trim();
+    const arms = new Map<string, string>();
+    for (const v of RUST_VARIANTS) arms.set(v, expr);
+    return arms;
+  }
+  return null;
+}
+
+/** Shape 1: a `match self { ... }` block. */
+function matchBlockArms(lines: string[], startIdx: number, fnSignature: string): Map<string, string> {
+  const arms = new Map<string, string>();
+  let sawMatch = false;
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const line = lines[i] ?? '';
+    if (!sawMatch) {
+      if (line.trim() === 'match self {') sawMatch = true;
+      continue;
+    }
+    // The match block ends at the first line that is exactly the closing brace
+    // at the match's own indent.
+    if (line.trim() === '}') break;
+    // `(.+)` is greedy and `\s*$` anchors the line, so a trailing comma stays
+    // in the captured value; it is stripped explicitly below rather than by an
+    // optional group, which the greedy capture defeats.
+    const arm = /^\s*([^=]+?)\s*=>\s*(.+)\s*$/.exec(line);
+    if (!arm) continue;
+    const variants = [...(arm[1] ?? '').matchAll(/Self::(\w+)/g)].map((v) => v[1] ?? '');
+    if (variants.length === 0) continue;
+    // Trailing `//` comments are common on these arms (e.g. `Some(90), // 3 months`).
+    // Strip them BEFORE the comma so the value parses as the Rust expression it is.
+    const value = (arm[2] ?? '').replace(/\/\/.*$/, '').replace(/,$/, '').trim();
+    for (const v of variants) arms.set(v, value);
+  }
+  if (arms.size === 0) throw new Error(`no arms extracted for ${fnSignature}`);
+  return arms;
 }
 
 /**
@@ -78,74 +156,22 @@ function extractArms(source: string, fnSignature: string): Map<string, string> {
   const startIdx = lines.findIndex((l) => l.includes(fnSignature));
   if (startIdx === -1) throw new Error(`accessor not found: ${fnSignature}`);
 
-  const arms = new Map<string, string>();
   const afterSig = lines.slice(startIdx + 1);
 
   // Shape 3: the body is a bare boolean literal (`supports_qris` is `true`
   // for every tier). Record it under every variant, like shape 2.
-  for (const probe of afterSig) {
-    const trimmed = probe.trim();
-    if (trimmed === '}') break;
-    if (trimmed === 'true' || trimmed === 'false') {
-      for (const v of RUST_VARIANTS) arms.set(v, trimmed);
-      return arms;
-    }
-    if (trimmed !== '' && !trimmed.startsWith('//')) break;
-  }
+  const bare = bareBooleanArms(afterSig);
+  if (bare) return bare;
 
   // Shape 2: the body is one `matches!(self, ...)`, which Rust may wrap across
   // lines (`supports_daily_dashboard` puts `matches!(` alone and `self,` on the
   // next). So find the `matches!(` line — the `self,` may not share it — then
   // accumulate until the parens balance.
-  for (let i = 0; i < afterSig.length; i += 1) {
-    const probe = afterSig[i] ?? '';
-    if (probe.trim() === '}') break;
-    if (!/^\s*matches!\(/.test(probe)) continue;
-    const collected = [probe.replace(/^\s*matches!\(/, '')];
-    let depth = 1;
-    for (const ch of collected[0] ?? '') {
-      if (ch === '(') depth += 1;
-      if (ch === ')') depth -= 1;
-    }
-    while (depth > 0 && i + 1 < afterSig.length) {
-      i += 1;
-      const next = afterSig[i] ?? '';
-      collected.push(next);
-      for (const ch of next) {
-        if (ch === '(') depth += 1;
-        if (ch === ')') depth -= 1;
-      }
-    }
-    const expr = `matches!(${collected.join(' ')}`.replace(/\s+/g, ' ').trim();
-    for (const v of RUST_VARIANTS) arms.set(v, expr);
-    return arms;
-  }
+  const matches = matchesArms(afterSig);
+  if (matches) return matches;
 
   // Shape 1: a `match self { ... }` block.
-  let sawMatch = false;
-  for (let i = startIdx; i < lines.length; i += 1) {
-    const line = lines[i] ?? '';
-    if (!sawMatch) {
-      if (line.trim() === 'match self {') sawMatch = true;
-      continue;
-    }
-    // The match block ends at the first line that is exactly the closing brace
-    // at the match's own indent.
-    if (line.trim() === '}') break;
-    // `(.+)` is greedy and `\s*$` anchors the line, so a trailing comma stays
-    // in the captured value; it is stripped explicitly below rather than by an
-    // optional group, which the greedy capture defeats.
-    const arm = /^\s*([^=]+?)\s*=>\s*(.+)\s*$/.exec(line);
-    if (!arm) continue;
-    const variants = [...(arm[1] ?? '').matchAll(/Self::(\w+)/g)].map((v) => v[1] ?? '');
-    if (variants.length === 0) continue;
-    // Trailing `//` comments are common on these arms (e.g. `Some(90), // 3 months`).
-    // Strip them BEFORE the comma so the value parses as the Rust expression it is.
-    const value = (arm[2] ?? '').replace(/\/\/.*$/, '').replace(/,$/, '').trim();
-    for (const v of variants) arms.set(v, value);
-  }
-  if (arms.size === 0) throw new Error(`no arms extracted for ${fnSignature}`);
-  return arms;
+  return matchBlockArms(lines, startIdx, fnSignature);
 }
 
 /** `Some(5)` -> 5, `None` -> null. Throws on an unrecognised shape. */

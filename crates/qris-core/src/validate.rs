@@ -210,10 +210,11 @@ fn serialized_len(payload: &QrisPayload) -> usize {
             &ad.customer_label,
             &ad.terminal_label,
             &ad.purpose,
-        ] {
-            if let Some(value) = value {
-                add(field(value));
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            add(field(value));
         }
         for (_, value) in &ad.extra {
             add(field(value));
@@ -253,7 +254,24 @@ pub fn validate(payload: &QrisPayload) -> Result<(), QrisError> {
 /// An empty `Vec` means the payload is structurally valid.
 pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     let mut errors = Vec::new();
+    validate_merchant_nmids(payload, &mut errors);
+    validate_mandatory_fields(payload, &mut errors);
+    validate_merchant_slots(payload, &mut errors);
+    validate_postal_and_additional(payload, &mut errors);
+    validate_extra_tags(payload, &mut errors);
+    validate_amount_and_tip(payload, &mut errors);
+    // Total-size twin of the parser cap: individually legal fields
+    // (many distinct unknown extras at the 99-byte ceiling) can sum
+    // past the cap parse refuses, and validation must not bless a
+    // payload that cannot re-parse. Last, so a payload with other
+    // defects still reports those first.
+    if let Some(e) = total_size_error(payload) {
+        errors.push(e);
+    }
+    errors
+}
 
+fn validate_merchant_nmids(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
     // Merchant accounts: every slot's NMID must be a real NMID
     // (ID + 4-digit acquirer + digit merchant number), not any string.
     if payload.merchant_accounts.is_empty() {
@@ -266,7 +284,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             errors.push(e);
         }
     }
+}
 
+fn validate_mandatory_fields(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
     // Mandatory string fields
     if payload.merchant_name.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MERCHANT_NAME));
@@ -318,6 +338,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             reason: "country code must be two uppercase letters (ISO 3166-1 alpha-2)",
         });
     }
+}
+
+fn validate_merchant_slots(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
     let mut seen_slot_tags: Vec<u8> = Vec::new();
     for slot in &payload.merchant_accounts {
         if !(TAG_MERCHANT_INFO_START..=TAG_MERCHANT_INFO_END).contains(&slot.tag) {
@@ -335,7 +358,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: slot.tag,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
@@ -343,7 +366,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         if slot.guid.trim().is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: slot.tag,
-                value: String::new(),
+                value: String::default(),
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
         }
@@ -408,7 +431,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             errors.push(e);
         }
     }
+}
 
+fn validate_postal_and_additional(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
     if let Some(pc) = &payload.postal_code
         && !is_valid_postal_code(pc)
     {
@@ -426,7 +451,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         if ad.is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: TAG_ADDITIONAL_DATA,
-                value: String::new(),
+                value: String::default(),
                 reason: "additional data template must not be empty when present",
             });
         }
@@ -443,7 +468,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: TAG_ADDITIONAL_DATA,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
@@ -507,7 +532,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             errors.push(e);
         }
     }
+}
 
+fn validate_extra_tags(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
     // `extra` holds unrecognised tags only. A known tag there either
     // duplicates the typed field the serialiser emits (a second amount
     // tag 54, which the parser refuses and a payer app may read first-
@@ -536,7 +563,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         }
         seen_extra_tags.push(*tag);
     }
+}
 
+fn validate_amount_and_tip(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
     // Amount must be a positive wire decimal if present, and a static
     // payload must not carry one (same rules as the parser).
     if let Some(ref a) = payload.amount {
@@ -594,17 +623,6 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     if payload.is_dynamic() && payload.amount.is_none() {
         errors.push(QrisError::MissingTag(TAG_AMOUNT));
     }
-
-    // Total-size twin of the parser cap: individually legal fields
-    // (many distinct unknown extras at the 99-byte ceiling) can sum
-    // past the cap parse refuses, and validation must not bless a
-    // payload that cannot re-parse. Last, so a payload with other
-    // defects still reports those first.
-    if let Some(e) = total_size_error(payload) {
-        errors.push(e);
-    }
-
-    errors
 }
 
 #[cfg(test)]

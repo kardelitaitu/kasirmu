@@ -1061,7 +1061,7 @@ fn cryptographic_signing_and_verification_roundtrip() {
     );
 
     let signature = sign_topology_revision_payload(key, &payload);
-    assert!(!signature.is_empty());
+    assert_ne!(signature, "");
 
     // Valid signature verifies true
     assert!(verify_topology_revision_signature(

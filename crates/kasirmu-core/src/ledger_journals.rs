@@ -9,9 +9,7 @@
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::ledger::{EntryDirection, Journal};
-use crate::ledger_store::{
-    load_journal, post_journal_in_tx, LedgerStoreError, PostStatus,
-};
+use crate::ledger_store::{LedgerStoreError, PostStatus, load_journal, post_journal_in_tx};
 
 /// One journal line resolved against the chart of accounts for display.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,11 +91,8 @@ pub fn journal_detail(
     )?;
     let rows = statement.query_map([journal_id], |row| {
         let direction: String = row.get(3)?;
-        let direction = match direction.as_str() {
-            "debit" => EntryDirection::Debit,
-            "credit" => EntryDirection::Credit,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
+        let direction =
+            EntryDirection::from_stored(&direction).ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(JournalLineDetail {
             account_id: row.get(0)?,
             account_code: row.get(1)?,
@@ -143,7 +138,10 @@ pub fn reverse_journal(
             "Reversal of {} {}: {reason}",
             original.source_type, original.source_id
         ),
-        None => format!("Reversal of {} {}", original.source_type, original.source_id),
+        None => format!(
+            "Reversal of {} {}",
+            original.source_type, original.source_id
+        ),
     };
     let reversal = original.reversal(
         format!("reversal:{}", original.id),

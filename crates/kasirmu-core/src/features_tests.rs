@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn simple_retail_has_no_deps() {
-    assert!(Feature::SimpleRetail.dependencies().is_empty());
+    assert_eq!(Feature::SimpleRetail.dependencies(), []);
 }
 
 #[test]
@@ -627,7 +627,7 @@ fn from_set_panics_on_missing_dependency() {
 #[test]
 fn to_settings_rows_empty_registry() {
     let reg = FeatureRegistry::new();
-    assert!(reg.to_settings_rows().is_empty());
+    assert_eq!(reg.to_settings_rows(), []);
 }
 
 #[test]
@@ -1035,7 +1035,7 @@ fn skip_ts_ws(cs: &[char], mut i: usize) -> usize {
 fn read_ts_string(cs: &[char], at: usize) -> (String, usize) {
     let quote = cs[at];
     assert!(quote == '\'' || quote == '"');
-    let mut s = String::new();
+    let mut s = String::default();
     let mut i = at + 1;
     while i < cs.len() {
         match cs[i] {

@@ -409,7 +409,7 @@ pub(crate) fn run_init_db(conn: &mut Connection, args: &InitDbArgs) -> Result<()
         let more = if occupied.len() > 6 {
             format!(" and {} more table(s)", occupied.len() - 6)
         } else {
-            String::new()
+            String::default()
         };
         anyhow::bail!(
             "kasir init-db refuses to provision a store that already holds data ({shown}{more}). Re-running would reset store.name to 'My Store', currency.default to 'USD' and the feature preset to the one requested, overwriting the live configuration. Nothing was changed. If you really want a fresh store, point --db at a new path."

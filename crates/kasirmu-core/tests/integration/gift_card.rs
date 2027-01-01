@@ -378,7 +378,7 @@ fn list_filter_by_search_matches_card_number() {
     let results = store(&conn)
         .list_gift_cards(GiftCardFilter {
             search: Some("SEARCH-A".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         })
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -396,7 +396,7 @@ fn list_filter_by_issued_to_name() {
     let results = store(&conn)
         .list_gift_cards(GiftCardFilter {
             search: Some("Alice".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         })
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -415,7 +415,7 @@ fn list_filter_by_status() {
     let active = store(&conn)
         .list_gift_cards(GiftCardFilter {
             status: Some("active".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         })
         .unwrap();
     assert_eq!(active.len(), 1);
@@ -424,7 +424,7 @@ fn list_filter_by_status() {
     let frozen = store(&conn)
         .list_gift_cards(GiftCardFilter {
             status: Some("frozen".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         })
         .unwrap();
     assert_eq!(frozen.len(), 1);
@@ -442,7 +442,7 @@ fn list_filter_by_min_balance() {
     let results = store(&conn)
         .list_gift_cards(GiftCardFilter {
             min_balance: Some(20000),
-            ..Default::default()
+            ..GiftCardFilter::default()
         })
         .unwrap();
     assert_eq!(results.len(), 1);

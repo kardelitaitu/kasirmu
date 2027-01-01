@@ -86,9 +86,9 @@ fn save_and_list_roundtrip_perserves_every_field() {
     assert_eq!(rule.matcher_value, "BURGER");
     assert_eq!(rule.target_station, "station-grill");
     assert!(rule.is_active);
-    assert!(!rule.id.is_empty());
-    assert!(!rule.created_at.is_empty());
-    assert!(!rule.updated_at.is_empty());
+    assert_ne!(rule.id, "");
+    assert_ne!(rule.created_at, "");
+    assert_ne!(rule.updated_at, "");
 
     let listed = store.list_kds_routing_rules("resto-1").unwrap();
     assert_eq!(listed, saved, "list must return exactly what save wrote");
@@ -125,8 +125,8 @@ fn save_empty_list_clears_the_scope() {
         .save_kds_routing_rules("resto-1", &[input(1, KdsRuleMatcher::Sku, "X", "s")])
         .unwrap();
     let after = store.save_kds_routing_rules("resto-1", &[]).unwrap();
-    assert!(after.is_empty());
-    assert!(store.list_kds_routing_rules("resto-1").unwrap().is_empty());
+    assert_eq!(after, []);
+    assert_eq!(store.list_kds_routing_rules("resto-1").unwrap(), []);
 }
 
 #[test]
@@ -147,7 +147,7 @@ fn scopes_are_isolated_between_restaurants() {
         .unwrap();
     // Replacing resto-1's set must leave resto-2 untouched.
     store.save_kds_routing_rules("resto-1", &[]).unwrap();
-    assert!(store.list_kds_routing_rules("resto-1").unwrap().is_empty());
+    assert_eq!(store.list_kds_routing_rules("resto-1").unwrap(), []);
     assert_eq!(store.list_kds_routing_rules("resto-2").unwrap().len(), 2);
 }
 

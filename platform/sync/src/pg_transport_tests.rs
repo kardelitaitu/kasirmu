@@ -1482,7 +1482,7 @@ fn pg_pull_item_reads_an_empty_origin_as_unknown() {
     // not a terminal named "" whose rows a blank identity would
     // suppress.
     let mut row = pg_pull_row();
-    row.origin_terminal_id = Some(String::new());
+    row.origin_terminal_id = Some(String::default());
     let item = pg_pull_item(row).expect("empty origin maps");
     assert_eq!(item.origin_terminal_id, None);
 

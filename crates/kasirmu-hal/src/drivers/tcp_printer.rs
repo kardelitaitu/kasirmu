@@ -92,16 +92,16 @@ impl TcpReceiptPrinter {
         // (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`).
         let mut retry_from_chunk = 0usize;
         let mut first_error: Option<HalError> = None;
-        if let Some(stream) = guard.as_ref() {
-            if cached_stream_is_closed(stream).await {
-                // The peer already closed (idle timeout, reboot): writing
-                // would succeed into the kernel buffer and the receipt
-                // would be silently discarded while reporting success.
-                // Treat it as the first failure and reconnect from byte
-                // zero — nothing of this payload reached the device.
-                first_error = Some(HalError::Disconnected);
-                *guard = None;
-            }
+        if let Some(stream) = guard.as_ref()
+            && cached_stream_is_closed(stream).await
+        {
+            // The peer already closed (idle timeout, reboot): writing
+            // would succeed into the kernel buffer and the receipt
+            // would be silently discarded while reporting success.
+            // Treat it as the first failure and reconnect from byte
+            // zero — nothing of this payload reached the device.
+            first_error = Some(HalError::Disconnected);
+            *guard = None;
         }
         if let Some(stream) = guard.as_mut() {
             match tcp::write_chunks(stream, data, 0).await {

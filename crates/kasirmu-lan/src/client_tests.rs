@@ -67,6 +67,33 @@ fn lan_event_parse_identifies_types() {
     }
 }
 
+#[test]
+fn lan_event_parse_duplicate_unknown_nested_name_stays_typed() {
+    // A nested payload name belonging to another variant (`batch`
+    // on a KDS line, `table` on a lock release, `items` on a CRDT
+    // broadcast) is an unknown field on this variant: the struct
+    // deserializers ignore unknown fields, duplicates included, so
+    // the line stays typed. Only a repeated field the variant
+    // actually carries demotes it to RawJson. (The lan_parse fuzz
+    // oracle once counted all three nested names as known for
+    // every tag and crashed on exactly this shape.)
+    for line in [
+        r#"{"type":"kds.order_placed","kds_order_id":"o1","sale_id":"s1","stations":["grill"],"items":[],"batch":[],"batc\u0068":[],"occurred_at":"2026-12-30T00:00:00Z"}"#,
+        r#"{"type":"table.lock_released","table_id":"t1","terminal_id":"term-1","released_at":"2026-12-30T00:00:00Z","table":{},"tab\u006ce":{}}"#,
+        r#"{"type":"crdt.delta_broadcast","origin_terminal_id":"term-1","batch":[],"items":[],"ite\u006ds":[],"occurred_at":"2026-12-30T00:00:00Z"}"#,
+    ] {
+        assert!(
+            !matches!(LanEvent::parse(line), LanEvent::RawJson(_)),
+            "duplicate unknown nested name must stay typed: {line}"
+        );
+    }
+    let duplicate_known = r#"{"type":"kds.order_placed","kds_order_id":"o1","sale_id":"s1","items":[],"items":[],"occurred_at":"2026-12-30T00:00:00Z"}"#;
+    assert!(
+        matches!(LanEvent::parse(duplicate_known), LanEvent::RawJson(_)),
+        "duplicate known nested field must demote to RawJson"
+    );
+}
+
 #[tokio::test]
 async fn lan_client_noise_connects_and_receives_table_event() {
     let port = 19181;
@@ -415,7 +442,7 @@ async fn lan_client_retries_after_refused_connect_until_server_appears() {
         .expect("client never redialled after refused connects")
         .unwrap();
     let mut reader = tokio::io::BufReader::new(stream);
-    let mut line = String::new();
+    let mut line = String::default();
     {
         use tokio::io::AsyncBufReadExt;
         timeout(Duration::from_secs(3), reader.read_line(&mut line))
@@ -796,7 +823,7 @@ async fn established_sessions_reset_the_reconnect_backoff() {
             redial_delays.push(dropped.elapsed());
         }
         let mut reader = tokio::io::BufReader::new(stream);
-        let mut line = String::new();
+        let mut line = String::default();
         timeout(Duration::from_secs(3), reader.read_line(&mut line))
             .await
             .expect("discover line timed out")
@@ -866,7 +893,7 @@ async fn oversized_discover_is_normalised_to_what_the_peer_binds() {
         .expect("client never dialled")
         .unwrap();
     let mut reader = tokio::io::BufReader::new(stream);
-    let mut line = String::new();
+    let mut line = String::default();
     {
         use tokio::io::AsyncBufReadExt;
         timeout(Duration::from_secs(3), reader.read_line(&mut line))
@@ -931,7 +958,7 @@ async fn oversized_discover_is_normalised_to_what_the_peer_binds() {
 fn discover_caps_are_inclusive_at_the_peer_limits() {
     let at_cap_device = "d".repeat(crate::peer::MAX_DEVICE_ID_LEN);
     let at_cap_station = "s".repeat(crate::peer::MAX_STATION_ID_LEN);
-    let mut station_ids = vec![at_cap_station.clone(), String::new()];
+    let mut station_ids = vec![at_cap_station.clone(), String::default()];
     station_ids.extend((0..crate::peer::MAX_STATION_IDS).map(|i| format!("station-{i}")));
     let config = LanClientConfig {
         server_addr: "127.0.0.1:1".into(),
@@ -979,7 +1006,7 @@ fn discover_caps_are_inclusive_at_the_peer_limits() {
     assert_eq!(sent["want_tables"], false);
 
     let empty = LanClientConfig {
-        device_id: Some(String::new()),
+        device_id: Some(String::default()),
         station_ids: vec![],
         ..past_cap
     };
@@ -1004,7 +1031,7 @@ async fn dropping_the_last_client_handle_disconnects_instead_of_spinning() {
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
         let mut reader = BufReader::new(stream);
-        let mut discover = String::new();
+        let mut discover = String::default();
         reader
             .read_line(&mut discover)
             .await

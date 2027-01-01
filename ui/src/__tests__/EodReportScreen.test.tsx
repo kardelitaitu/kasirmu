@@ -1364,9 +1364,19 @@ describe('EodReportScreen report day (store anchor)', () => {
     mockListShifts.mockResolvedValue([]);
     renderScreen();
 
+    // Synchronise on the STORE day reaching the header, not on the button
+    // existing: 'Export CSV' is rendered (disabled) from first paint and
+    // storeTz arrives asynchronously, so clicking as soon as the label
+    // exists races that fetch -- a click that lands first stamps the UTC
+    // fallback day (2026-12-24) this case exists to forbid. The race is
+    // load-dependent, which is how it passed four zones and failed TZ=UTC
+    // under pre-push contention. The header names the 25th only once
+    // +07:00 is known, so it is the observable proof the export will too.
+    await screen.findByText('Friday, December 25, 2026');
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    await screen.findByText('Export CSV');
-    await user.click(screen.getByText('Export CSV'));
+    const exportBtn = screen.getByText('Export CSV').closest('button') as HTMLButtonElement;
+    await waitFor(() => expect(exportBtn.disabled).toBe(false));
+    await user.click(exportBtn);
 
     await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1));
     const [csv, filename] = mockDownloadCsv.mock.calls[0] as [string, string];
@@ -1401,8 +1411,13 @@ describe('EodReportScreen report day (store anchor)', () => {
     mockPrintReceipt.mockResolvedValue(undefined);
     renderScreen();
 
+    // Wait for the store day in the header before printing, for the same
+    // reason as the CSV case above: 'Print' exists from first paint, and a
+    // click that beats the storeTz fetch prints the UTC fallback day.
+    await screen.findByText('Thursday, December 24, 2026');
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const printBtn = await screen.findByText('Print');
+    const printBtn = screen.getByText('Print').closest('button') as HTMLButtonElement;
+    await waitFor(() => expect(printBtn.disabled).toBe(false));
     await user.click(printBtn);
 
     await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
@@ -1434,7 +1449,10 @@ describe('EodReportScreen report day (store anchor)', () => {
 
     const label = await screen.findByText('Active shift since');
     const row = label.closest('.eod-report-active-shift-row') as HTMLElement;
-    expect(row.textContent).toContain('02:30');
+    // The row renders with the shifts; its clock only becomes the store's
+    // once storeTz lands, so wait for that flip instead of reading the
+    // UTC-fallback clock a fast assertion would catch.
+    await waitFor(() => expect(row.textContent).toContain('02:30'));
     expect(row.textContent).not.toContain('01:30');
   });
 
@@ -1455,8 +1473,15 @@ describe('EodReportScreen report day (store anchor)', () => {
     mockPrintReceipt.mockResolvedValue(undefined);
     renderScreen();
 
+    // The header day cannot prove storeTz here (the instant is the wall
+    // clock), but the active-shift row can: it reads 02:30 only once the
+    // +08:00 zone is known. Print after that flip, not after the label.
+    const label = await screen.findByText('Active shift since');
+    const row = label.closest('.eod-report-active-shift-row') as HTMLElement;
+    await waitFor(() => expect(row.textContent).toContain('02:30'));
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const printBtn = await screen.findByText('Print');
+    const printBtn = screen.getByText('Print').closest('button') as HTMLButtonElement;
+    await waitFor(() => expect(printBtn.disabled).toBe(false));
     await user.click(printBtn);
 
     await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));

@@ -605,8 +605,8 @@ fn pem_blocks_to_der(pem: &str, label: &str) -> Option<Vec<(String, Vec<u8>)>> {
     let begin = format!("-----BEGIN {label}-----");
     let end = format!("-----END {label}-----");
     let mut blocks = Vec::new();
-    let mut body = String::new();
-    let mut block_text = String::new();
+    let mut body = String::default();
+    let mut block_text = String::default();
     let mut inside = false;
     for line in pem.lines() {
         let line = line.trim();

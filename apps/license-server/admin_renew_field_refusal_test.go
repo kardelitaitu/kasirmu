@@ -24,16 +24,16 @@ func TestAdminRenew_MisspelledOrNullFieldRefusesInsteadOfDefaultYear(t *testing.
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 
 	for _, body := range []string{
-		`{"day":30}`,                 // misspelled days
-		`{"expiresAt":"2027-03-15"}`, // misspelled expires_at
-		`{"days":null}`,              // explicit null is not "default"
-		`{"expires_at":null}`,        // explicit null is not "default"
-		`{"days":0}`,                 // zero is outside the stated 1..3650 range
-		`{"expires_at":""}`,          // empty date is not "default"
-		`{"days":30,"note":"paid"}`,  // unknown extra field: instruction not understood
-		`null`,                       // explicit null body is not "default"
-		`{"days":30,"days":3650}`,    // duplicate days: last-wins would grant 10 years, not 30 days
-		`{"expires_at":"2027-03-15","expires_at":"2035-03-15"}`, // duplicate expires_at last-wins
+		`{"day":30}`, // misspelled days
+		"{\"expiresAt\":\"" + futureTestDate() + "\"}", // misspelled expires_at
+		`{"days":null}`,             // explicit null is not "default"
+		`{"expires_at":null}`,       // explicit null is not "default"
+		`{"days":0}`,                // zero is outside the stated 1..3650 range
+		`{"expires_at":""}`,         // empty date is not "default"
+		`{"days":30,"note":"paid"}`, // unknown extra field: instruction not understood
+		`null`,                      // explicit null body is not "default"
+		`{"days":30,"days":3650}`,   // duplicate days: last-wins would grant 10 years, not 30 days
+		"{\"expires_at\":\"" + futureTestDate() + "\",\"expires_at\":\"" + futureTestExpiry().AddDate(1, 0, 0).Format("2006-01-02") + "\"}", // duplicate expires_at last-wins
 	} {
 		rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", "Bearer "+"secret-admin-key", body)
 		if rec.Code != http.StatusBadRequest {
