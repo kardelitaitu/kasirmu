@@ -472,6 +472,31 @@ async fn login_web_password_posts_the_address_and_the_password() {
 
 #[cfg(feature = "sync-http")]
 #[tokio::test]
+async fn a_sessionless_sign_in_success_is_refused_on_both_doors() {
+    // The wizard completes the account step on any Ok and never reads
+    // the token, so a 200 carrying an empty or blank token is a
+    // contradictory success: it would report sign-in complete with no
+    // session behind it. Internal, not a field error -- the code or
+    // password may already have been accepted server-side.
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"token":""}"#.to_string());
+    let reply = verify_web_login_code(&origin, "owner@kasir.mu", "123456").await;
+    server.join().expect("server thread");
+    assert!(
+        matches!(reply, Err(LicenseError::Internal(_))),
+        "empty token must refuse: {reply:?}"
+    );
+
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"token":"   "}"#.to_string());
+    let reply = login_web_password(&origin, "owner@kasir.mu", "s3cret-pw").await;
+    server.join().expect("server thread");
+    assert!(
+        matches!(reply, Err(LicenseError::Internal(_))),
+        "blank token must refuse: {reply:?}"
+    );
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
 async fn a_refused_code_or_password_maps_to_its_own_field() {
     // A wrong or spent code is something the operator can retype, so it must not
     // collapse into the generic outage message.

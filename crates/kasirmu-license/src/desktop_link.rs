@@ -536,10 +536,7 @@ pub async fn verify_web_login_code(
         "code",
     )
     .await?;
-    response
-        .json()
-        .await
-        .map_err(|e| LicenseError::Internal(format!("sign-in code response: {e}")))
+    parse_web_session(response, "sign-in code").await
 }
 
 /// Signs in with an email address and the account's password.
@@ -562,10 +559,31 @@ pub async fn login_web_password(
         "password",
     )
     .await?;
-    response
+    parse_web_session(response, "password sign-in").await
+}
+
+/// Parses a sign-in success, refusing one that carries no session.
+/// The wizard completes the account step on any `Ok` and never reads
+/// the token, so an empty or blank token would report sign-in
+/// complete with no session behind it. `Internal`, not a field
+/// validation: the code or password may already have been accepted
+/// server-side, so blaming the field would invite a retype of a
+/// credential that was not wrong.
+#[cfg(feature = "sync-http")]
+async fn parse_web_session(
+    response: reqwest::Response,
+    what: &str,
+) -> Result<WebSession, LicenseError> {
+    let session: WebSession = response
         .json()
         .await
-        .map_err(|e| LicenseError::Internal(format!("password sign-in response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("{what} response: {e}")))?;
+    if session.token.trim().is_empty() {
+        return Err(LicenseError::Internal(format!(
+            "{what} answered without a session token"
+        )));
+    }
+    Ok(session)
 }
 
 /// POSTs a JSON body to a `/web/*` endpoint, mapping refusals to typed errors.
