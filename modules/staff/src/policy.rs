@@ -672,7 +672,25 @@ pub fn caller_staff_reach(
         return Ok(None);
     }
     match store.assignment_for_scope_verdict(caller_user_id) {
-        Ok(Some(reach)) => Ok(Some(reach)),
+        Ok(Some(reach)) => {
+            // The assignment alone is not reach: its holder must be a
+            // known user and its role — the caller's effective role —
+            // must be live. A trashed or missing role grants nothing
+            // at the authorize root, and the ceiling, assignment
+            // policy and org-global exemption already read it through
+            // the live door; restricted reach returning the row
+            // anyway left the scope policy administering accounts for
+            // a caller holding no grants at all. An assignment naming
+            // no user proves no holder either. Checked after the
+            // verdict so a faulted assignment table still surfaces
+            // as Core for an unknown caller, never as out-of-scope.
+            if store.get_user(caller_user_id)?.is_none()
+                || store.get_live_role(&reach.role_id)?.is_none()
+            {
+                return Err(staff_scope_refusal());
+            }
+            Ok(Some(reach))
+        }
         // Deny-by-default (H3 residual, 2026-12-26): no row is not "no limits".
         // The backfill migration gives every migrated user the org-wide row the
         // absent row used to imply, so this arm can only fire for a user the

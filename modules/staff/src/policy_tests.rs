@@ -1901,3 +1901,89 @@ fn scoped_preset_assignment_does_not_confer_org_global_reach() {
     enforce_staff_scope_policy(&store, "user-admin", Some("user-outside"), None)
         .expect("org-wide admin reaches every branch");
 }
+
+#[test]
+fn trashed_or_missing_caller_role_holds_no_staff_reach() {
+    // A trashed role grants nothing at the authorize root, and the
+    // authoring ceiling, assignment policy and org-global exemption
+    // all read the caller's role through the live door. Restricted
+    // reach was the remaining twin: it returned the assignment of a
+    // caller whose effective role was trashed (or missing), so the
+    // scope policy alone still let that caller administer every
+    // account inside the assignment. Reach must fail closed the
+    // same way, with the single scope refusal.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-target', 'target', 'hash', 'Target', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-target',  'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-cashier', 'b1'), ('user-target', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-cashier', 'retail-pos'), ('user-target', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive control while the caller's effective role is live.
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some()
+    );
+    enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None)
+        .expect("live restricted caller reaches the covered target");
+
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    let denied = caller_staff_reach(&store, "user-cashier");
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "trashed caller role must hold no reach, got {denied:?}"
+    );
+    let denied = enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "trashed caller role must administer nobody, got {denied:?}"
+    );
+
+    // A missing effective role is the same unprovable caller, and an
+    // assignment row naming no user at all proves no holder either.
+    conn.execute_batch(
+        "UPDATE roles SET deleted_at = NULL WHERE id = 'role-lite';
+         PRAGMA foreign_keys = OFF;
+         UPDATE assignments SET role_id = 'role-ghost' WHERE user_id = 'user-cashier';
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+            VALUES ('user-ghost', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES ('user-ghost', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-ghost', 'retail-pos');",
+    )
+    .unwrap();
+    for caller in ["user-cashier", "user-ghost"] {
+        let denied = caller_staff_reach(&store, caller);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{caller}: unprovable caller must hold no reach, got {denied:?}"
+        );
+    }
+
+    // Restoring the live role restores reach: read live, not latched.
+    conn.execute(
+        "UPDATE assignments SET role_id = 'role-lite' WHERE user_id = 'user-cashier'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some()
+    );
+}
