@@ -195,9 +195,11 @@ impl<'a> SettingsRepository<'a> {
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
     /// instant and the trimmed `sync_terminal_id`, exactly as
-    /// `Settings::set` stamps it — so a remote write older than this
-    /// edit cannot overwrite it on arrival, and an overwrite never
-    /// keeps the previous writer's origin identity.
+    /// `Settings::set` stamps it (a non-text stored identity names
+    /// no terminal and stamps unpaired, never its corrupt bytes) — so
+    /// a remote write older than this edit cannot overwrite it on
+    /// arrival, and an overwrite never keeps the previous writer's
+    /// origin identity.
     ///
     /// What is still NOT asked:
     ///
@@ -334,7 +336,10 @@ impl<'a> SettingsRepository<'a> {
         let rows = match ns.own().execute(
             "INSERT INTO settings (key, value, updated_at, origin_created_at, origin_terminal_id)
              VALUES (?1, ?2, ?3, ?3,
-                     TRIM(COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''),
+                     TRIM(COALESCE((SELECT value FROM settings
+                                     WHERE key = 'sync_terminal_id'
+                                       AND typeof(value) = 'text'),
+                                    ''),
                           char(9, 10, 11, 12, 13, 32)))
              ON CONFLICT(key) DO UPDATE SET value = ?2, updated_at = ?3,
                                             origin_created_at = ?3,

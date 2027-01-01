@@ -1969,3 +1969,82 @@ fn typed_keys_mirror_the_canonical_gate_without_drift() {
         "runtime TYPED_KEYS and its source census disagree"
     );
 }
+
+/// Failure injection (2027-01-02): the stored terminal identity is a
+/// BLOB seeded by another door — corrupt data the read door already
+/// surfaces (`get` refuses the non-text row) and the canonical
+/// identity reader cannot read. The write door nevertheless fed the
+/// raw bytes through SQLite `TRIM`, which retypes them as TEXT
+/// without making them UTF-8, and stamped that pseudo-terminal into
+/// every row it wrote: `origin_stamp` readers then fail decoding
+/// the stamp, and the equal-instant LWW tie-break compares garbage
+/// bytes against real terminal ids. A non-text identity names no
+/// terminal, exactly like a whitespace-only one: the stamp is the
+/// empty unpaired id at the write instant, never the corrupt bytes.
+#[test]
+fn set_stamps_unpaired_when_stored_terminal_identity_is_not_text() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) \
+         VALUES ('sync_terminal_id', x'00ff', '')",
+        [],
+    )
+    .unwrap();
+    // Premise: the identity row is corrupt, not a readable terminal.
+    assert!(
+        repo.get("sync_terminal_id").is_err(),
+        "premise broken: a BLOB identity must not read as a terminal id"
+    );
+
+    // Insert arm.
+    repo.set("store.name", "Toko").unwrap();
+    let (terminal, terminal_type, created, updated): (
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT origin_terminal_id, typeof(origin_terminal_id), \
+                    origin_created_at, updated_at \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "a non-text identity stamps as unpaired, not as corrupt bytes"
+    );
+    assert_eq!(terminal_type, "text");
+    assert_eq!(
+        created.as_deref(),
+        Some(updated.as_str()),
+        "the write instant still stamps; only the identity is unpaired"
+    );
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+
+    // Overwrite arm: restamping must not re-plant the corrupt bytes
+    // over a row that carried a real writer's origin.
+    conn.execute(
+        "UPDATE settings SET origin_terminal_id = 'term-old' \
+         WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "overwrite restamps unpaired, never the corrupt identity bytes"
+    );
+}
