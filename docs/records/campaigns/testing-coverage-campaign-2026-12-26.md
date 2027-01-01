@@ -20978,3 +20978,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose fr
 Added [1m[0m`subscription_capabilities_command_returns_fail_closed_caps_on_a_fresh_db` to `apps/mobile-tauri/src/commands/subscription_tests.rs`. The command-level test mounts `AppState` in a Tauri mock runtime and calls the real tablet `get_subscription_capabilities` door; a fresh database returns the fail-closed `free` tier with `unavailable` state. The focused test passed 1/1.
 
 A clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` rose from **15/66 = 22.73%** to **24/66 = 36.36%**, with identical denominators and nine newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/sub464-before.json` and `/Volumes/External/kasirmu-tmp/sub464-after.json`.
+
+### Round 466 — tablet scale command refusal
+
+Added `scale_commands_reject_an_unknown_session_before_hardware_access` to `apps/mobile-tauri/src/commands/scale_tests.rs`. The test mounts a headless tablet AppState and drives both registered scale commands with a ghost token, proving the session gate returns InvalidSession before hardware access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/scale.rs` rose from **0/22 = 0.00%** to **20/22 = 90.91%**, with identical denominators and twenty newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/scale465-before.json` and `/Volumes/External/kasirmu-tmp/scale465-after.json`.

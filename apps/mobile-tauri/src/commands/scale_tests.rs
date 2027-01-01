@@ -34,6 +34,22 @@ fn scale_device_info_empty_fields() {
 }
 
 #[test]
+fn scale_commands_reject_an_unknown_session_before_hardware_access() {
+    use tauri::Manager as _;
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let app = tauri::test::mock_builder()
+            .manage(AppState::for_test())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+
+        let read = read_scale_weight_scoped("ghost-token".into(), app.state()).await;
+        assert!(matches!(read, Err(AppError::InvalidSession)));
+        let list = list_scale_devices_scoped("ghost-token".into(), app.state()).await;
+        assert!(matches!(list, Err(AppError::InvalidSession)));
+    });
+}
+
+#[test]
 fn the_tablet_scale_bodies_delegate_and_carry_no_registry_walk() {
     // The native `list_scale_devices_scoped` walked `scale_ids()` and skipped
     // any id that did not resolve, so a scale could vanish from the list with
