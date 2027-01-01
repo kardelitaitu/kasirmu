@@ -274,10 +274,12 @@ pub async fn consume_desktop_link(
         "link_code",
     )
     .await?;
-    response
+    let account: LinkedAccount = response
         .json()
         .await
-        .map_err(|e| LicenseError::Internal(format!("link consume response: {e}")))
+        .map_err(|e| LicenseError::Internal(format!("link consume response: {e}")))?;
+    refuse_unnamed_account(&account.tenant_id, &account.email, "link consume")?;
+    Ok(account)
 }
 
 /// Asks the licence server to email a link code to this device's account address.
@@ -337,7 +339,29 @@ pub async fn consume_desktop_link_code(
             "link email consume answered without verifying the account".to_string(),
         ));
     }
+    refuse_unnamed_account(&account.tenant_id, &account.email, "link email consume")?;
     Ok(account)
+}
+
+/// Refuses a consume success that names no account. Both producers
+/// answer success only with the tenant and address they proved, so a
+/// blank tenant or email is a contradictory body, not a link. It
+/// must refuse here, before the caller stores the terminal
+/// credential the body may carry: the shells judge that store by
+/// `tenant_id`, and a blank tenant on an unbound install is not
+/// refused there and records no binding, so the credential would be
+/// stored for an account nothing proved. `Internal`, not a field
+/// validation: the code may already be spent server-side.
+#[cfg(feature = "sync-http")]
+fn refuse_unnamed_account(tenant_id: &str, email: &str, what: &str) -> Result<(), LicenseError> {
+    if foundation::identity::trimmed_identity_ref(Some(tenant_id)).is_none()
+        || foundation::identity::trimmed_identity_ref(Some(email)).is_none()
+    {
+        return Err(LicenseError::Internal(format!(
+            "{what} answered without naming the linked account"
+        )));
+    }
+    Ok(())
 }
 
 /// Starts a tablet device-code pairing session (ADR #56 §2.5 / §5 Q1).
