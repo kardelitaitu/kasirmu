@@ -168,6 +168,7 @@ pub struct RateSyncDaemon {
     interval: Duration,
     status: Arc<RwLock<RateSyncStatus>>,
     shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    start_gate: Arc<Mutex<()>>,
 }
 
 impl RateSyncDaemon {
@@ -177,6 +178,7 @@ impl RateSyncDaemon {
             interval: Duration::from_secs(DEFAULT_SYNC_INTERVAL_MINUTES * 60),
             status: Arc::new(RwLock::new(RateSyncStatus::default())),
             shutdown_tx: Arc::new(Mutex::new(None)),
+            start_gate: Arc::new(Mutex::new(())),
         }
     }
 
@@ -186,6 +188,7 @@ impl RateSyncDaemon {
             interval,
             status: Arc::new(RwLock::new(RateSyncStatus::default())),
             shutdown_tx: Arc::new(Mutex::new(None)),
+            start_gate: Arc::new(Mutex::new(())),
         }
     }
 
@@ -198,6 +201,7 @@ impl RateSyncDaemon {
     ///
     /// If the daemon is already running, this is a no-op.
     pub async fn start(&self, db: DbConnection) {
+        let _start_guard = self.start_gate.lock().await;
         if self.is_running().await {
             tracing::warn!("rate sync daemon is already running");
             return;

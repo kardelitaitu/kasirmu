@@ -135,6 +135,29 @@ async fn daemon_stop_when_not_running_is_noop() {
 }
 
 #[tokio::test]
+async fn concurrent_daemon_starts_leave_one_stoppable_worker() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let daemon = Arc::new(RateSyncDaemon::new());
+    let mut starts = Vec::new();
+    for _ in 0..16 {
+        let daemon = Arc::clone(&daemon);
+        let db = Arc::clone(&db);
+        starts.push(tokio::spawn(async move { daemon.start(db).await }));
+    }
+    for start in starts {
+        start.await.expect("concurrent start task");
+    }
+    assert!(daemon.is_running().await);
+    daemon.stop().await;
+    wait_stopped(&daemon).await;
+    assert!(
+        !daemon.is_running().await,
+        "stopping after concurrent starts must stop the sole worker"
+    );
+}
+
+#[tokio::test]
 async fn daemon_double_start_is_noop() {
     let conn = kasirmu_core::migrations::fresh_db();
     let db = Arc::new(std::sync::Mutex::new(conn));
