@@ -21068,3 +21068,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/inventory_counts.r
 Added bridge_error_variants_map_to_the_tablet_wire_shapes to apps/mobile-tauri/src/commands/authz_tests.rs. The test pins Core, Invalid, PermissionDenied, InvalidSession, and Internal bridge errors at the tablet AppError boundary.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 13/82 = 15.85% to 23/82 = 28.05%, with identical denominators and ten newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz485-before.json and /Volumes/External/kasirmu-tmp/authz485-after.json.
+
+### Round 486 — tablet authz scope and fallback helpers
+
+Added focused tests for the scope-aware permission helper and BridgeError fallback/hardware mapping in apps/mobile-tauri/src/commands/authz_tests.rs. The tests pin global-assignment permission behavior and preserve hardware errors while degrading topology validation to Internal.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 23/82 = 28.05% to 37/82 = 45.12%, with identical denominators and fourteen newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz486-before.json and /Volumes/External/kasirmu-tmp/authz486-after.json.

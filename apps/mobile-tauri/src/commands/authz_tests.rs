@@ -107,6 +107,53 @@ fn bridge_error_variants_map_to_the_tablet_wire_shapes() {
 }
 
 #[test]
+fn scoped_permission_helper_accepts_a_global_assignment_and_denies_unknown_grants() {
+    let conn = seeded_store();
+    let store = Store::new(&conn);
+    assert!(
+        require_permission_for_user_scoped(
+            &store,
+            "user-cashier",
+            permissions::LOYALTY_VIEW,
+            Some("store-a"),
+            Some("pos"),
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        require_permission_for_user_scoped(
+            &store,
+            "user-cashier",
+            permissions::LOYALTY_MANAGE,
+            Some("store-a"),
+            Some("pos"),
+        ),
+        Err(AppError::PermissionDenied(_))
+    ));
+}
+
+#[test]
+fn unmapped_bridge_errors_degrade_to_internal_without_losing_hardware_shape() {
+    let hardware = kasirmu_bridge::error::BridgeError::Hardware {
+        sub_kind: kasirmu_hal::HalErrorKind::NotFound,
+        message: "scanner missing".into(),
+    };
+    assert!(
+        matches!(AppError::from(hardware), AppError::Hardware { sub_kind: kasirmu_hal::HalErrorKind::NotFound, message } if message == "scanner missing")
+    );
+    let topology = kasirmu_bridge::error::BridgeError::TopologyValidation {
+        code: "bad-node".into(),
+        node_id: None,
+        wire_id: None,
+        port_id: None,
+        message: "invalid topology".into(),
+    };
+    assert!(
+        matches!(AppError::from(topology), AppError::Internal(message) if message.contains("invalid topology"))
+    );
+}
+
+#[test]
 fn owner_role_grants_loyalty_management() {
     let conn = seeded_store();
     conn.execute(
