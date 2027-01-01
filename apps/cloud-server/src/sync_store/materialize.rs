@@ -1200,6 +1200,18 @@ pub(crate) fn materialize_ledger_mapping_sqlite(
 ) -> Result<(), rusqlite::Error> {
     let currency =
         validate_ledger_mapping(p).map_err(|e| rusqlite::Error::InvalidParameterName(e.into()))?;
+    let mapping_owner: Option<String> = conn
+        .query_row(
+            "SELECT tenant_id FROM ledger_account_mappings WHERE id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if mapping_owner.is_some_and(|existing| existing != tenant_id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger mapping ID belongs to another tenant".into(),
+        ));
+    }
     let method = p.method.trim().to_ascii_lowercase();
     let account_ok: Option<i64> = conn.query_row("SELECT 1 FROM ledger_accounts WHERE id = ?1 AND tenant_id = ?2 AND currency = ?3 AND active = 1", params![p.account_id, tenant_id, currency], |r| r.get(0)).optional()?;
     if account_ok.is_none() {
@@ -1217,6 +1229,18 @@ pub(crate) fn materialize_ledger_period_sqlite(
     p: &LedgerPeriodPayload,
 ) -> Result<(), rusqlite::Error> {
     let currency = validate_ledger_period(p).map_err(rusqlite::Error::InvalidParameterName)?;
+    let period_owner: Option<String> = conn
+        .query_row(
+            "SELECT tenant_id FROM ledger_periods WHERE id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if period_owner.is_some_and(|existing| existing != tenant_id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger period ID belongs to another tenant".into(),
+        ));
+    }
     conn.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ends_on=excluded.ends_on,closed_at=excluded.closed_at,closed_by=excluded.closed_by WHERE ledger_periods.tenant_id=excluded.tenant_id", params![p.id, tenant_id, currency, p.starts_on, p.ends_on, p.closed_at, p.closed_by])?;
     Ok(())
 }
@@ -1292,6 +1316,21 @@ pub(crate) async fn materialize_ledger_mapping_pg(
                 .map(|_| ());
         }
     };
+    let mapping_owner = tx
+        .query_opt(
+            "SELECT tenant_id FROM ledger_account_mappings WHERE id = $1",
+            &[&p.id],
+        )
+        .await?;
+    if mapping_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger mapping ID belongs to another tenant"],
+            )
+            .await
+            .map(|_| ());
+    }
     let method = p.method.trim().to_ascii_lowercase();
     let account = tx.query_opt("SELECT 1 FROM ledger_accounts WHERE id = $1 AND tenant_id = $2 AND currency = $3 AND active = TRUE", &[&p.account_id, &tenant_id, &currency]).await?;
     if account.is_none() {
@@ -1319,6 +1358,21 @@ pub(crate) async fn materialize_ledger_period_pg(
                 .map(|_| ());
         }
     };
+    let period_owner = tx
+        .query_opt(
+            "SELECT tenant_id FROM ledger_periods WHERE id = $1",
+            &[&p.id],
+        )
+        .await?;
+    if period_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger period ID belongs to another tenant"],
+            )
+            .await
+            .map(|_| ());
+    }
     tx.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET ends_on=EXCLUDED.ends_on,closed_at=EXCLUDED.closed_at,closed_by=EXCLUDED.closed_by WHERE ledger_periods.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&currency,&p.starts_on,&p.ends_on,&p.closed_at,&p.closed_by]).await.map(|_| ())
 }
 
