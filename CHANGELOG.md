@@ -139,6 +139,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet fresher cached terminal identity wins the device-id resolve race**: a MultiTerminal-stamped cache is returned, not overwritten, by a concurrent `get_device_id` resolve.
 
+- **Licence-server Midtrans clawbacks refuse amounts over gross**: a refund/chargeback whose API-confirmed or notification-claimed `refund_amount` is non-positive or above `gross_amount` now answers `500` `clawback not confirmed` with no grace mutation and no revenue adjustment booked, instead of booking an adjustment larger than the charge and consuming the dedup key; an overflowing `refunds[]` itemisation confirms nothing. Exactly-gross full refunds still confirm.
+
 - **Tablet KDS uplink frames normalise carried identities**: ready/recall and line-bump frames publish padded ticket, sale, and line ids trimmed, and publish nothing when any carried identity is blank or control-carrying, instead of emitting a frame no peer could match.
 
 - **Tablet table-status uplink normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
