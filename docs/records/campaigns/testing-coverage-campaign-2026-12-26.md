@@ -21026,3 +21026,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/local_payment.rs`
 Added `scoped_colour_and_store_name_round_trip_through_the_store` to `apps/mobile-tauri/src/commands/branding_tests.rs`. The test drives the scoped primary-colour and store-name setters, then reads the scoped DTO back from the store database and verifies both values.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/branding.rs` rose from **66/95 = 69.47%** to **78/95 = 82.11%**, with identical denominators and twelve newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/brand474-before.json` and `/Volumes/External/kasirmu-tmp/brand474-after.json`.
+
+### Round 474 — tablet customer validation adapter
+
+Added `customer_field_adapter_validates_name_email_and_phone` to `apps/mobile-tauri/src/commands/customers_tests.rs`. The test executes the shell adapter directly, proving invalid email and phone values are rejected and a valid name/email/phone triple passes.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/customers.rs` rose from **197/218 = 90.37%** to **201/218 = 92.20%**, with identical denominators and four newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/cust474-before.json` and `/Volumes/External/kasirmu-tmp/cust474-after.json`.

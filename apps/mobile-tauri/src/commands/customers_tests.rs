@@ -429,6 +429,20 @@ fn seed_customer_in_store(store_db: &rusqlite::Connection, id: &str, name: &str)
         .unwrap();
 }
 
+#[test]
+fn customer_field_adapter_validates_name_email_and_phone() {
+    assert!(matches!(
+        validate_customer_fields("Alice", Some("not-an-email"), Some("+1-555-0102")),
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        validate_customer_fields("Alice", Some("alice@example.com"), Some("not-a-phone")),
+        Err(AppError::Invalid(_))
+    ));
+    validate_customer_fields("Alice", Some("alice@example.com"), Some("+1-555-0102"))
+        .expect("valid customer fields pass the shell adapter");
+}
+
 #[tokio::test]
 async fn search_customers_scoped_rejects_invalid_session() {
     let app = tauri::test::mock_builder()
