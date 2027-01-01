@@ -494,7 +494,7 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 
 - **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order. Requires `kds:view`; an order with no target devices answers an empty list, an unknown ticket refuses `Invalid` ("KDS order not found"). Device ids are returned sorted.
 - **`get_kds_routing_rules_scoped`** [D+T] — List the KDS routing rules of the session's restaurant, highest priority first (lower number wins). Requires `kds:view`.
-- **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant. Requires `kds:update`; the submitted list is the new truth, so an empty list clears the scope.
+- **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant. Requires `kds:update`; the submitted list is the new truth, so an empty list clears the scope. A padded/control-bearing matcher value or target station refuses `Validation` naming the field (interior whitespace is legitimate); nothing is saved.
 
 ### `commands::lan_peers` (3)
 
