@@ -354,6 +354,58 @@ async fn sqlite_push_batch_materializes_ledger_period_end_to_end() {
     );
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_rejects_invalid_ledger_mapping_without_row() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.mapping.upsert".into(),
+        payload: serde_json::json!({
+            "id": "mapping-invalid", "currency": "IDR", "purpose": "tender",
+            "method": "cash", "account_id": "missing", "active": true
+        })
+        .to_string(),
+        ..sample_item("ledger-mapping-invalid")
+    };
+    assert!(store.push_batch(&[item], "tenant-invalid").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_account_mappings WHERE id = 'mapping-invalid'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn sqlite_push_batch_rejects_invalid_ledger_period_without_row() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let item = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-invalid", "currency": "IDR", "starts_on": "2027-02-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-invalid")
+    };
+    assert!(store.push_batch(&[item], "tenant-invalid").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_periods WHERE id = 'period-invalid'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
