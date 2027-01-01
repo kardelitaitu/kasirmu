@@ -21038,3 +21038,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/customers.rs` ros
 Added get_active_market_profile_scoped_returns_the_seeded_default_profile to apps/mobile-tauri/src/commands/regional_tests.rs. The test drives the previously untested scoped command against the provisioned default location and verifies the returned location, USD currency, UTC timezone, and legal entity.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/regional.rs rose from 23/37 = 62.16% to 34/37 = 91.89%, with identical denominators and eleven newly covered lines. Reports: /Volumes/External/kasirmu-tmp/regional477-before.json and /Volumes/External/kasirmu-tmp/regional477-after.json.
+
+### Round 478 — tablet ledger wrapper session gates
+
+Added ledger_write_and_statement_doors_reject_an_unknown_session to apps/mobile-tauri/src/commands/ledger_tests.rs. The test drives the seven previously uncalled ledger write and statement wrappers with a ghost token and verifies each returns InvalidSession before store access.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/ledger.rs rose from 40/169 = 23.67% to 122/169 = 72.19%, with identical denominators and 82 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/ledger478-before.json and /Volumes/External/kasirmu-tmp/ledger478-after.json.
