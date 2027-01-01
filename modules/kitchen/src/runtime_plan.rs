@@ -127,10 +127,20 @@ pub fn runtime_kds_hardware_targets(
         let Some(source) = route.get("source_instance_id").and_then(Value::as_str) else {
             continue;
         };
+        // Twin of the operation-route kind gate: ticket-routing
+        // ends at a hardware node only, and the compiler annotates
+        // that target_node_kind="hardware". An annotated
+        // non-hardware target is not a printer endpoint; a legacy
+        // route without the annotation keeps selecting as before.
+        let target_is_hardware = match route.get("target_node_kind") {
+            None => true,
+            Some(kind) => kind.as_str() == Some("hardware"),
+        };
         let is_ticket_route = kds_instance_ids.iter().any(|id| id == source)
             && route.get("from_port_id").and_then(Value::as_str) == Some("ticket-out")
             && route.get("to_port_id").and_then(Value::as_str) == Some("ticket-in")
-            && route.get("relationship_type").and_then(Value::as_str) == Some("ticket-routing");
+            && route.get("relationship_type").and_then(Value::as_str) == Some("ticket-routing")
+            && target_is_hardware;
         if !is_ticket_route {
             continue;
         }
