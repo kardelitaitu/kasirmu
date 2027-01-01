@@ -12,7 +12,7 @@
 //! posting into a closed window is refused.
 
 use chrono::NaiveDate;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::ledger_store::LedgerStoreError;
 
@@ -179,6 +179,16 @@ pub fn ensure_period_open(
     posted_on: &str,
     journal_id: &str,
 ) -> Result<(), LedgerStoreError> {
+    let periods_table: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ledger_periods'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if periods_table.is_none() {
+        return Ok(());
+    }
     let closed: Option<String> = conn
         .query_row(
             "SELECT id FROM ledger_periods
