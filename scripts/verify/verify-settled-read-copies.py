@@ -27,7 +27,8 @@ at all, so the fifth copy would have been as acceptable as the first four were.
 WHAT IT GRADES
 ==============
 Every `type X = { ok: true; value: T } | { ok: false }` declaration under ui/src
-outside ui/src/utils/settle-read.ts. It does NOT police call sites -- a caller may
+outside ui/src/utils/settle-read.ts, however the declaration is split across lines.
+It does NOT police call sites -- a caller may
 legitimately name the type in a signature -- and it does not decide whether a second
 verdict shape is warranted: ui/src/utils/boot-retry.ts needs one because its read
 has to be re-issued rather than awaited, and what it is allowed to do is IMPORT the
@@ -89,13 +90,27 @@ def fixture_root():
 OWNER = "ui/src/utils/settle-read.ts"
 
 # `{ ok: true; value: T } | { ok: false }`, with any whitespace and any type parameter
-# name. Both arms must appear, in order, on one line.
+# name, graded on the whole declaration rather than one line of it: a formatter splits
+# a long alias across lines, and a line-shaped check graded that copy clean. The true
+# arm must carry `value:` and the false arm must be bare -- a verdict whose payload is
+# named otherwise or whose failure arm carries a reason is a DIFFERENT shape (the
+# restaurant settings load: `values` / `failedKeys`), not a copy, and importing
+# SettledRead cannot repair it. Grading it anyway on one line while passing it on
+# several was the same hole read from the other side.
 UNION_RE = re.compile(
-    r"\bok\s*:\s*true\b[^\n|]*\|\s*\{\s*ok\s*:\s*false"
+    r"\{\s*(?:readonly\s+)?ok\s*:\s*true\b[^|]*?\bvalue\s*\??\s*:[^|]*"
+    r"\|\s*\{\s*ok\s*:\s*false\s*[;,]?\s*\}"
+    r"|\{\s*(?:readonly\s+)?value\s*\??\s*:[^|]*?\bok\s*:\s*true\b[^|]*"
+    r"\|\s*\{\s*ok\s*:\s*false\s*[;,]?\s*\}"
 )
-# A declaration only: `type`/`export type`, optional `declare`, an identifier, then `=`
-# and an opening brace. A function's return annotation cannot match this.
-DECL_RE = re.compile(r'^\s*(?:export\s+)?(?:declare\s+)?type\s+(\w+)[^=\n]*=\s*\{')
+# A declaration only: `type`/`export type`, optional `declare`, an identifier, an
+# optional type-parameter list (whose defaults carry their own `=`, which must not be
+# mistaken for the declaration's), then `=` and an opening brace, a leading union bar,
+# or the end of the line with the arms following. A function's return annotation
+# cannot match this.
+DECL_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:declare\s+)?type\s+(\w+)(?:\s*<.*>)?\s*=\s*(?:\|\s*)?(?:\{|$)"
+)
 SOURCE_SUFFIXES = frozenset({".ts", ".tsx"})
 
 # Dependency and build trees, which never hold application source.
@@ -148,9 +163,31 @@ def find_copies(root: Path) -> list[dict]:
                 "detail": "unreadable source file",
             })
             continue
-        for n, line in enumerate(text.splitlines(), 1):
+        lines = text.splitlines()
+        for n, line in enumerate(lines, 1):
             m = DECL_RE.match(line)
-            if not m or not UNION_RE.search(line):
+            if not m:
+                continue
+            # The declaration is the unit graded, not the line it starts on: join
+            # continuation lines until the statement closes (a `;` with the braces
+            # balanced), a new statement starts, or a dozen lines have been read.
+            chunk = line
+            j = n - 1
+            while j + 1 < len(lines) and j - (n - 1) < 11:
+                if chunk.rstrip().endswith(";") and chunk.count("{") <= chunk.count("}"):
+                    break
+                nxt = lines[j + 1]
+                if chunk.count("{") <= chunk.count("}") and (
+                    not nxt.strip()
+                    or DECL_RE.match(nxt)
+                    or re.match(
+                        r"\s*(?:export|const|let|var|function|interface|class)\b", nxt
+                    )
+                ):
+                    break
+                j += 1
+                chunk += " " + nxt.strip()
+            if not UNION_RE.search(chunk):
                 continue
             findings.append({
                 "file": rel(p, root),
@@ -200,6 +237,27 @@ def self_test() -> int:
     VALUE = (
         "const settled = { ok: true, value: 1 };",
         "interface Answer { ok: true }",
+    )
+    MULTILINE = (
+        "export type BootRead<T> =",
+        "  | { ok: true; value: T }",
+        "  | { ok: false };",
+    )
+    SPLIT = (
+        "type BootRead<T> = { ok: true; value: T } |",
+        "  { ok: false };",
+    )
+    DEFAULT_PARAM = (
+        "type BootRead<T = string> = { ok: true; value: T } | { ok: false };"
+    )
+    DISTINCT_MULTI = (
+        "export type Load =",
+        "  | { ok: true; values: Values }",
+        "  | { ok: false; failedKeys: string[] };",
+    )
+    DISTINCT_SINGLE = (
+        "export type Load = { ok: true; values: Values }"
+        " | { ok: false; failedKeys: string[] };"
     )
 
     def sweep(files):
@@ -258,7 +316,29 @@ def self_test() -> int:
     case("a value literal is not a declaration",
          {"utils/settle-read.ts": OWNER, "features/x/Thing.tsx": VALUE}, 0)
 
-    # 11-12. THE FLOOR, through main() so the wiring is graded and not a copy of it.
+    # 11. a copy split across lines the way a formatter splits a long alias is
+    # still a copy: the declaration, not the line, is the unit graded
+    case("a multi-line copy is a finding",
+         {"utils/settle-read.ts": OWNER, "app/AppShell.tsx": MULTILINE}, 1)
+
+    # 12. the same, split after the union bar instead of before the first arm
+    case("a copy split after the bar is a finding",
+         {"utils/settle-read.ts": OWNER, "app/AppShell.tsx": SPLIT}, 1)
+
+    # 13. a defaulted type parameter carries its own `=`; it must not hide the
+    # declaration's
+    case("a defaulted type parameter does not hide a copy",
+         {"utils/settle-read.ts": OWNER, "app/AppShell.tsx": DEFAULT_PARAM}, 1)
+
+    # 14-15. a DIFFERENT verdict shape -- plural payload, failure arm carrying
+    # its reason -- is not this union, on one line or several, and cannot be
+    # repaired by importing SettledRead
+    case("a distinct multi-line shape is not the union",
+         {"utils/settle-read.ts": OWNER, "features/x/Thing.tsx": DISTINCT_MULTI}, 0)
+    case("a distinct single-line shape is not the union",
+         {"utils/settle-read.ts": OWNER, "features/x/Thing.tsx": DISTINCT_SINGLE}, 0)
+
+    # 16-17. THE FLOOR, through main() so the wiring is graded and not a copy of it.
     # Measured 2026-11-06: without the sweep floor a copy of this script beside an empty
     # ui/src printed "OK -- 0 file(s) swept" and exited 0.
     import contextlib
@@ -430,15 +510,15 @@ def _shell_ladder_body() -> int:
                   "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
             return 1
         shell += 1
-        # rung 6 -- --self-test through argv passes ALL 12 cases and skips the nested
+        # rung 6 -- --self-test through argv passes ALL 17 cases and skips the nested
         # ladder. Measured 243: this rung is what caught the nested case from rung 1's
         # own _things/ fixture running INSIDE the sweep and failing -- an over-broad
-        # fixture, and the guard then masked it as "12/12 passed, ladder skipped".
+        # fixture, and the guard then masked it as "17/17 passed, ladder skipped".
         root = build({"utils/settle-read.ts": OWN})
         rc, said = run(root, "--self-test")
         if (rc != 0 or "ladder re-entry from a nested --self-test: skipped" not in said
-                or "self-test: 12/12 passed" not in said):
-            print("  x rung 6: --self-test through argv must pass 12/12 and skip the "
+                or "self-test: 17/17 passed" not in said):
+            print("  x rung 6: --self-test through argv must pass 17/17 and skip the "
                   "nested ladder (rc=%r said=%r)" % (rc, said[-300:]), file=sys.stderr)
             return 1
         shell += 1
