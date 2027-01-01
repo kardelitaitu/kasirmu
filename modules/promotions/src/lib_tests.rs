@@ -383,3 +383,67 @@ fn error_source_chain_and_owned_validation_text() {
         "owned Cow validation text must be carried verbatim"
     );
 }
+
+/// The manifest capability list is pinned as strings above, but strings
+/// alone do not prove what the kernel actually grants this module at
+/// boot: `declare_from_manifest` parses each entry and registers it as
+/// both required and granted, `load_all` refuses to load when a
+/// requirement is ungranted, and the context handed to the module is
+/// scoped to exactly that set. Pin the whole path for the shipped
+/// manifest: promotions may read the sales cart its discounts are
+/// evaluated against and read/write its own namespace, but it must
+/// never hold `write:sales` (a discount stub that could write sales
+/// rows could fabricate the very sales its discounts attach to), the
+/// `promotions:manage` *permission* must not leak into the capability
+/// context, and none of the grant may bleed into the sales module's
+/// own context.
+#[test]
+fn manifest_capabilities_grant_exactly_the_declared_context() {
+    use foundation::contracts::ModuleContext as _;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+
+    let mut kernel = kernel_with_deps();
+    kernel
+        .register(Box::new(PromotionsModule::new()))
+        .expect("register promotions");
+    kernel
+        .declare_from_manifest(MODULE_ID, &manifest.capabilities)
+        .expect("shipped manifest capabilities must declare cleanly");
+
+    // Load verifies every declared requirement is granted before any
+    // on_load runs, so a clean load/start proves the declared set is
+    // satisfiable as shipped, not merely well-formed text.
+    kernel
+        .load_all()
+        .expect("load_all with declared capabilities");
+    kernel
+        .start_all()
+        .expect("start_all with declared capabilities");
+
+    let ctx = kernel.context_for(MODULE_ID);
+    assert_eq!(
+        ctx.granted_capabilities(),
+        ["read:promotions", "read:sales", "write:promotions"],
+        "kernel must grant exactly the manifest capability set"
+    );
+    assert!(ctx.has_capability("read:sales"));
+    assert!(
+        !ctx.has_capability("write:sales"),
+        "promotions must never hold a write grant over sales"
+    );
+    assert!(
+        !ctx.has_capability("promotions:manage"),
+        "manifest permissions are not capabilities and must not be granted as such"
+    );
+    assert!(!ctx.has_capability("read:inventory"));
+
+    let sales_ctx = kernel.context_for("sales");
+    assert!(
+        sales_ctx.granted_capabilities().is_empty(),
+        "promotions grant must not bleed into the sales context"
+    );
+
+    kernel.stop_all().expect("stop_all");
+}
