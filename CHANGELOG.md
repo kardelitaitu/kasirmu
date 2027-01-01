@@ -178,6 +178,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop browser opener refuses reserved special-use TLDs**: `.test`, `.invalid`, `.example`, `.onion`, and `.alt` hosts are refused like `.local`/`.internal` (never public hosts; `.test` is the conventional LAN/dev suffix), instead of being left to a local resolver/hosts entry or an onion service. Desktop only for now; the tablet opener does not yet refuse them.
 
+- **Pairing refuses unbelievable expiry stamps on both shells**: a pairing-start expiry that is already past or more than 15 minutes out (10-minute TTL plus 5-minute skew) is refused as a malformed session instead of rendering a dead code that re-mints every poll tick or a code that never expires locally and polls a buried token forever.
+
+- **Android QRIS parser treats every Unicode format character as invisible**: keyword-scan normalisation, the amount guards, and the attached-sign check now use the full category-Cf set (LRM/RLM, bidi embeddings/isolates, Arabic letter mark included) instead of an enumerated zero-width list, so a reject/outgoing phrase or a signed figure hidden behind any invisible format character falls back to manual confirmation. Android parser only: the Rust twin and the dedupe identity still enumerate the six zero-width/soft-hyphen/BOM characters.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
