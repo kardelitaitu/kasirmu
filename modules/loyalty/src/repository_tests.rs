@@ -1141,3 +1141,92 @@ fn nul_suffix_never_truncates_identity_to_the_real_row() {
         );
     }
 }
+
+// ── Invariant: BLOB-typed stored balances are corruption, never a number ──
+//
+// SQLite storage classes: the TEXT pin above covers unreadable text and
+// the REAL pin covers non-integer reals, but a BLOB in an INTEGER column
+// (INTEGER affinity never converts a blob) was the unpinned class. Blob
+// bytes that spell a number ("500") or encode one big-endian must not be
+// coerced into a spendable balance by any read-door refactor (CAST,
+// Value matching, byte parsing): like every other corrupt storage class,
+// each balance column surfaces Err(Db), never a projected number and
+// never absence.
+#[test]
+fn blob_stored_balance_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-blob-points", "Blob Points");
+    seed_customer(&conn, "cust-blob-lifetime", "Blob Lifetime");
+    // x'353030' is the ASCII bytes of "500"; x'000001f4' is 500 big-endian.
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-blob-points', 'cust-blob-points', x'353030', 2000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points)
+         VALUES ('acct-blob-lifetime', 'cust-blob-lifetime', 500, x'000001f4')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob-initial', 'GC-BLOB-INITIAL', x'39303030', 4000, 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob-current', 'GC-BLOB-CURRENT', 9000, x'353030', 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as BLOB, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "points", "acct-blob-points"),
+        ("loyalty_accounts", "lifetime_points", "acct-blob-lifetime"),
+        ("gift_cards", "initial_balance_minor", "gc-blob-initial"),
+        ("gift_cards", "current_balance_minor", "gc-blob-current"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "blob", "{table}.{column} seed must store BLOB");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-blob-points"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB points must error, not coerce to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-blob-lifetime"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB lifetime_points must error, not coerce to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-BLOB-INITIAL"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB initial balance must error, not coerce to a balance"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-BLOB-CURRENT"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB current balance must error, not coerce to a balance"
+    );
+}
