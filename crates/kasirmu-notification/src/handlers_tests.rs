@@ -1958,3 +1958,56 @@ fn accepted_refresh_makes_claim_most_recent_for_capacity_eviction() {
         "oldest filler claim should have been the eviction victim"
     );
 }
+
+#[tokio::test]
+async fn respelled_currency_redelivery_dedupes_for_order_and_receipt() {
+    // TemplateParameter::currency canonicalises spelling ("idr" IS
+    // IDR, a5f4611ff), so a redelivery whose currency was respelled
+    // in transit is the same sale sending the same message. The
+    // dedupe keys embedded event.currency verbatim, so IDR then idr
+    // claimed two keys and WhatsApped the customer twice.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = order_handler(mock.clone(), Some("+6281234567890"));
+    let mut first = sale_event("sale-respell", 700);
+    first.currency = "idr".into();
+    order.handle(&first).unwrap();
+    wait_for_messages(&mock, 1).await;
+    order.handle(&sale_event("sale-respell", 700)).unwrap();
+    let mut mixed = sale_event("sale-respell", 700);
+    mixed.currency = "Idr".into();
+    order.handle(&mixed).unwrap();
+    // A genuinely different currency is different content and sends.
+    let mut usd = sale_event("sale-respell", 700);
+    usd.currency = "usd".into();
+    order.handle(&usd).unwrap();
+    wait_for_messages(&mock, 2).await;
+    assert_eq!(mock.sent_count(), 2, "order: respelled IDR duplicated");
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let receipt = receipt_handler(mock.clone(), "+628111222333");
+    receipt.handle(&sale_event("sale-respell", 700)).unwrap();
+    wait_for_messages(&mock, 1).await;
+    let mut respelled = sale_event("sale-respell", 700);
+    respelled.currency = "idr".into();
+    receipt.handle(&respelled).unwrap();
+    let mut usd = sale_event("sale-respell", 700);
+    usd.currency = "USD".into();
+    receipt.handle(&usd).unwrap();
+    wait_for_messages(&mock, 2).await;
+    assert_eq!(mock.sent_count(), 2, "receipt: respelled IDR duplicated");
+}
+
+#[test]
+fn dedupe_currency_canonicalises_only_parseable_spellings() {
+    assert_eq!(dedupe_currency("IDR"), "IDR");
+    assert_eq!(dedupe_currency("idr"), "IDR");
+    assert_eq!(dedupe_currency("Idr"), "IDR");
+    // Padded/unparseable codes stay verbatim: trimming them into
+    // the canonical key would silently accept a spelling the send
+    // path refuses, and collapsing garbage onto a real code would
+    // suppress a distinct (refused) event as a duplicate.
+    assert_eq!(dedupe_currency(" IDR"), " IDR");
+    assert_eq!(dedupe_currency("IDR "), "IDR ");
+    assert_eq!(dedupe_currency("USDD"), "USDD");
+    assert_eq!(dedupe_currency(""), "");
+}
