@@ -28,11 +28,15 @@ WHAT IT CHECKS
 ==============
 
 TWO STATEMENTS ON ONE LINE, in `.ts`/`.tsx` under `ui/src`, reported when the first
-half ENDS a statement or a line comment and the second half BEGINS a declaration or a
-call. The two-sided shape is what separates a real merge from prose that quotes code,
-which is the only false-positive class observed: three JSDoc/doc-comment lines in
-`ui/src/__tests__` mention code after a comment marker and are NOT findings, so the
-comment arm additionally requires the line not to begin with a comment marker.
+half ENDS a statement and the second half BEGINS a declaration or a call. The
+two-sided shape is what separates a real merge from prose that quotes code, which
+is the only false-positive class observed: three JSDoc/doc-comment lines in
+`ui/src/__tests__` mention code after a comment marker and are NOT findings, so a
+line beginning with a comment marker is skipped outright. There is deliberately
+no "comment then code" arm: in TypeScript `//` comments to end of line, so code
+after it is comment text, never a second statement. (A COMMENT_CODE regex for
+that shape sat here until 2027-01-01; it was anchored at a leading `//`, which
+the skip already discarded, so it could never fire and was removed.)
 
 Run over the whole repository at the time of writing it reports zero findings, so it
 starts green. That is a property worth stating: a gate that begins life red gets
@@ -96,11 +100,6 @@ STMT_DECL = re.compile(
     r"function|if|for|while|return|throw|await|export|import|class|switch|"
     r"try|do|break|continue|async|type|interface|enum|yield|delete|void|new)\b"
 )
-# a line comment whose text is then followed by real code on the SAME line
-COMMENT_CODE = re.compile(
-    r"^\s*//.*\S\s{2,}(?:const|let|var|useEffect|useState|useRef|useCallback|"
-    r"return|if|setTimeout|closeHistory)\b"
-)
 
 
 def scan_source(src: str):
@@ -112,7 +111,7 @@ def scan_source(src: str):
             continue  # a pure doc line quoting code is not a merge
         if "<<<" in line or ">>>" in line:
             continue  # merge-conflict remnants are a different checker's job
-        if STMT_DECL.search(line) or COMMENT_CODE.search(line):
+        if STMT_DECL.search(line):
             out.append((i + 1, line.strip()[:96]))
     return out
 
@@ -182,6 +181,9 @@ def _self_test() -> int:
     add("a new merged after a semicolon IS found", [
         "  foo();  new Widget();",
     ], 1)
+    add("a comment quoting a merged line is NOT found", [
+        "// was: foo();  const x = 1;",
+    ], 0)
     add("a doc line quoting code is NOT found", [
         "//   :467  if (!sessionToken) { setLoyaltyAccount(null); return; }",
     ], 0)
