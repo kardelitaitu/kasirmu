@@ -159,6 +159,15 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			// device_revoked=false for a revoked device and silently
 			// performing no revocation for revoke:true.
 			statusReq.MachineID = strings.TrimSpace(statusReq.MachineID)
+			// Same canonicalization for the hardware fingerprint,
+			// which binds on first report and is compared verbatim
+			// afterwards: a padded first report would bind the
+			// padded spelling, so the next correctly spelled report
+			// reads as a cloned-machine mismatch and answers
+			// device_revoked=true for the legitimate device. A
+			// whitespace-only report is no identity and must not
+			// bind at all, or it poisons the seat identically.
+			statusReq.HardwareFingerprint = strings.TrimSpace(statusReq.HardwareFingerprint)
 		}
 		if statusBodyParsed && statusReq.MachineID != "" {
 			machines, err := app.FindRecordsByFilter(
@@ -215,7 +224,10 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 				machine.Set("last_seen_at", nowUTC)
 
 				if statusReq.HardwareFingerprint != "" {
-					storedFP := machine.GetString("hardware_fingerprint")
+					// Trim the stored side too, so a seat bound
+					// padded before this canonicalization heals
+					// instead of mismatching forever.
+					storedFP := strings.TrimSpace(machine.GetString("hardware_fingerprint"))
 					if storedFP == "" {
 						// Bind hardware fingerprint on initial report
 						machine.Set("hardware_fingerprint", statusReq.HardwareFingerprint)
