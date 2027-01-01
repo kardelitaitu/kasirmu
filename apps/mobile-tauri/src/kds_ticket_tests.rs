@@ -924,3 +924,77 @@ fn placed_ticket_stamp_is_stored_in_the_canonical_spelling() {
     let order = order_from_placed(&event).expect("a believable offset stamp builds");
     assert_eq!(order.received_at, "2026-12-28T10:00:00.000Z");
 }
+
+#[test]
+fn discovered_ticket_with_unbelievable_header_stamps_is_refused() {
+    // Discovery twin of the placed-event stamp gate: a snapshot
+    // ticket reaches ingest whole, so its header stamps land
+    // verbatim. `received_at` is the board's text ordering key --
+    // garbled buries the ticket behind the queue, pre-floor jumps
+    // it to the front, far-future buries it and pins it past
+    // retention -- and a garbled progress stamp wedges the
+    // merge/recall comparisons that read it as text. No producer
+    // mints such stamps; refuse whole. A blank optional stamp is
+    // the legacy spelling of absent and stays plausible.
+    for stamp in [
+        "not-a-timestamp",
+        "zzzzzzzzzzzzzzzzzzzz",
+        "1999-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
+        "",
+        " 2026-12-28T10:00:00Z",
+    ] {
+        let mut order = discovered(1);
+        order.received_at = stamp.into();
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "received_at {stamp:?} must refuse the ticket whole"
+        );
+    }
+    for stamp in ["not-a-timestamp", "9999-12-31T23:59:59Z"] {
+        let mut started = discovered(1);
+        started.started_at = Some(stamp.into());
+        assert!(!discovered_ticket_plausible(&started, &[line("l-1", 1)]));
+        let mut ready = discovered(1);
+        ready.ready_at = Some(stamp.into());
+        assert!(!discovered_ticket_plausible(&ready, &[line("l-1", 1)]));
+        let mut served = discovered(1);
+        served.served_at = Some(stamp.into());
+        assert!(!discovered_ticket_plausible(&served, &[line("l-1", 1)]));
+    }
+    let mut legacy = discovered(1);
+    legacy.started_at = Some(String::new());
+    assert!(discovered_ticket_plausible(&legacy, &[line("l-1", 1)]));
+    assert!(discovered_ticket_plausible(
+        &discovered(1),
+        &[line("l-1", 1)]
+    ));
+}
+
+#[test]
+fn discovered_ticket_stamps_are_stored_in_the_canonical_spelling() {
+    // Stamps are compared as text, so an offset spelling stored
+    // verbatim misorders against the canonical UTC shape local
+    // rows carry. The snapshot apply must land the canonical
+    // rendering of every header stamp, never the wire spelling,
+    // and a blank optional stamp lands as absent, not as text
+    // that sorts before every real stamp.
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut ticket = queue_ticket("kds-a", "sale-a", "1x Soup", 1, "line-a", 1, "grill");
+    ticket.order.status = "preparing".into();
+    ticket.order.received_at = "2026-12-28T17:00:00+07:00".into();
+    ticket.order.started_at = Some("2026-12-28T17:05:00+07:00".into());
+    ticket.order.ready_at = Some(String::new());
+    ticket.line_items[0].item_status = "preparing".into();
+    apply_discovered_queue(&db, &[ticket]);
+    let stored = kasirmu_core::db::Store::new(&db)
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("a believable offset-stamped ticket ingests");
+    assert_eq!(stored.received_at, "2026-12-28T10:00:00.000Z");
+    assert_eq!(
+        stored.started_at.as_deref(),
+        Some("2026-12-28T10:05:00.000Z")
+    );
+    assert_eq!(stored.ready_at, None);
+}

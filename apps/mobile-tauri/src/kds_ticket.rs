@@ -345,12 +345,25 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
         if !discovered_ticket_plausible(&ticket.order, &ticket.line_items) {
             tracing::warn!(
                 order = %ticket.order.id,
-                "refusing a discovered KDS ticket with impossible quantities or foreign lines"
+                "refusing a discovered KDS ticket with impossible quantities, foreign lines, or unbelievable stamps"
             );
             continue;
         }
-        if let Err(e) = store.ingest_kds_order(&ticket.order, &ticket.line_items, &ticket.stations)
-        {
+        // Plausibility bounded the header stamps; land their
+        // canonical spelling, never the wire's, so text ordering
+        // against locally stamped rows is time ordering. A blank
+        // optional stamp is the legacy spelling of absent and
+        // lands absent, not as text sorting before every stamp.
+        let mut order = ticket.order.clone();
+        if let Ok(received_at) = foundation::timestamp::bounded_stamp(&order.received_at) {
+            order.received_at = received_at;
+        }
+        order.started_at =
+            foundation::timestamp::canonical_optional_stamp(order.started_at.as_deref());
+        order.ready_at = foundation::timestamp::canonical_optional_stamp(order.ready_at.as_deref());
+        order.served_at =
+            foundation::timestamp::canonical_optional_stamp(order.served_at.as_deref());
+        if let Err(e) = store.ingest_kds_order(&order, &ticket.line_items, &ticket.stations) {
             tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
         }
     }
@@ -390,11 +403,19 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// the queue, which only shows pending/preparing/ready, while its
 /// lines stay resident), a non-positive `display_number` (daily
 /// counter from 1, or `None` legacy), a negative
-/// `prep_time_seconds` (only ever 0 or a clamped duration), or a
+/// `prep_time_seconds` (only ever 0 or a clamped duration), a
 /// negative or duplicated `line_position` (producer-enumerated
 /// 0-based and unique per ticket; the board orders by course
 /// then position with no tiebreak, so either would reorder or
-/// ambiguously order the ticket's dishes).
+/// ambiguously order the ticket's dishes), or an unbelievable
+/// header stamp (`received_at` is the board's text ordering key
+/// and the progress stamps feed text comparisons in the merge
+/// and recall doors, so a garbled, pre-floor, or far-future
+/// stamp wedges the ticket exactly as on the placed-event door;
+/// a blank optional stamp is the legacy spelling of absent).
+/// The foundation default tolerance (24h) applies, as there: a
+/// snapshot is a kitchen queue, and refusing a real ticket over
+/// a peer clock minutes fast loses the dish.
 /// Header-only legacy tickets (no lines) keep
 /// their positive
 /// header count. The header count is not required to equal the line
@@ -404,6 +425,18 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
     let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
     let mut line_positions = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
+        && foundation::timestamp::bounded_stamp(&order.received_at).is_ok()
+        && [
+            order.started_at.as_deref(),
+            order.ready_at.as_deref(),
+            order.served_at.as_deref(),
+        ]
+        .iter()
+        .all(|stamp| {
+            stamp.is_none_or(|stamp| {
+                stamp.trim().is_empty() || foundation::timestamp::bounded_stamp(stamp).is_ok()
+            })
+        })
         && order.display_number.is_none_or(|n| n >= 1)
         && order.prep_time_seconds >= 0
         && kds_status_known(&order.status)
