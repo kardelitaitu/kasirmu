@@ -54,6 +54,25 @@ pub struct SaleListResponse {
     pub sales_history_capped: bool,
 }
 
+/// Canonicalise a money amount's currency spelling for the DTO.
+///
+/// `Currency` bytes are public, so a sale can reach this mapping with
+/// a non-canonical code (`idr`) that is not equal to the parsed
+/// currency and reports the wrong minor-unit exponent (2, not 0) —
+/// in-memory formatting of the DTO would misplace the decimal point.
+/// The EOD/margin/menu builders normalise stored spellings the same
+/// way. Garbage bytes are left untouched on purpose: this mapping is
+/// infallible (the bridge doors own refusal), and `Currency`'s
+/// serialiser is canonical-or-refuse, so garbage still refuses at
+/// the wire instead of being silently defaulted to another currency.
+fn canonical_money(money: Money) -> Money {
+    let currency = std::str::from_utf8(&money.currency.0)
+        .ok()
+        .and_then(|raw| raw.parse::<kasirmu_core::Currency>().ok())
+        .unwrap_or(money.currency);
+    Money { currency, ..money }
+}
+
 /// Shared mapping from `kasirmu_core::Sale` to `SaleListItem`.
 pub fn map_sale_to_item(
     s: kasirmu_core::Sale,
@@ -62,7 +81,7 @@ pub fn map_sale_to_item(
 ) -> SaleListItem {
     SaleListItem {
         id: s.id,
-        total: s.total,
+        total: canonical_money(s.total),
         line_count: s.line_count,
         status: format!("{:?}", s.status),
         payment_method: s.payment_method,
@@ -145,18 +164,24 @@ pub fn map_sale_to_detail(
     statutory_number: Option<String>,
     refunded_qty_by_line: std::collections::BTreeMap<String, i64>,
 ) -> SaleDetail {
+    let mut lines = s.lines;
+    for line in &mut lines {
+        line.unit_price = canonical_money(line.unit_price);
+        line.line_total = canonical_money(line.line_total);
+        line.tax_amount = canonical_money(line.tax_amount);
+    }
     SaleDetail {
         id: s.id,
-        total: s.total,
-        subtotal: s.subtotal,
-        tax_total: s.tax_total,
+        total: canonical_money(s.total),
+        subtotal: canonical_money(s.subtotal),
+        tax_total: canonical_money(s.tax_total),
         line_count: s.line_count,
         status: format!("{:?}", s.status),
         payment_method: s.payment_method,
         tendered_minor: s.tendered_minor,
         user_id: s.user_id,
         created_at: s.created_at,
-        lines: s.lines,
+        lines,
         tax_estimate_note,
         display_code,
         faktur_pajak,
