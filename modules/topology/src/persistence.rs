@@ -284,6 +284,19 @@ pub fn save_topology_json_at_key_with_registries(
         ));
     }
     let revision = current_revision.saturating_add(1);
+    // The envelope counter is `u64`, but the revision row, the
+    // replication watermark, `base_revision`, and the restore lookup
+    // are all `i64`. Minting past `i64::MAX` would wrap the row
+    // negative (newest sorts oldest, watermark never sees it, the
+    // retention sweep deflates it first), and saturating at
+    // `u64::MAX` would re-mint the same number over a live graph.
+    // Refuse whole at the ceiling; the transaction has written
+    // nothing yet, so the live envelope stays exactly as found.
+    if revision > i64::MAX as u64 {
+        return Err(TopologyError::Invalid(format!(
+            "topology revision counter is at the i64 ceiling ({current_revision}); refusing to mint {revision}"
+        )));
+    }
     let runtime_key = topology_runtime_setting_key(setting_key)?;
     let runtime_branch_id = setting_key
         .strip_prefix(&format!("{TOPOLOGY_SETTING_KEY}/"))

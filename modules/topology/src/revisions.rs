@@ -547,6 +547,16 @@ pub fn insert_topology_revision_scoped(
     graph: &TopologyRevisionGraph<'_>,
     ctx: &TopologyRevisionContext<'_>,
 ) -> Result<(), TopologyError> {
+    // Refuse, never wrap: a revision above `i64::MAX` cast `as i64`
+    // lands negative, where it sorts oldest, escapes the watermark,
+    // and is deflated first by the retention sweep. The save door
+    // refuses to mint past the ceiling; this guard keeps direct
+    // callers of the insert on the same invariant.
+    let revision = i64::try_from(revision).map_err(|_| {
+        TopologyError::Invalid(format!(
+            "topology revision {revision} exceeds the i64 revision ceiling"
+        ))
+    })?;
     let published_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let org_id = ctx.org_id.unwrap_or("default");
     let actor = ctx.actor.unwrap_or(ctx.published_by);
@@ -568,7 +578,7 @@ pub fn insert_topology_revision_scoped(
             uuid::Uuid::now_v7().to_string(),
             branch_id,
             tenant_id,
-            revision as i64,
+            revision,
             ctx.change_note,
             graph.envelope,
             ctx.workspace_creations as i64,
