@@ -99,7 +99,7 @@ below is the 2026-12-09 one.
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
-`crates/kasirmu-lua/src/lib.rs:1068` and `:1069`, between `rawset` and `collectgarbage`. A reader
+`crates/kasirmu-lua/src/lib.rs:1069` and `:1070`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
 
