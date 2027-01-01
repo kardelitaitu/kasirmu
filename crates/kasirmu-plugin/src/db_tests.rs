@@ -1672,3 +1672,58 @@ fn plugin_db_namespaces_are_disjoint_for_hyphen_extended_ids() {
         }
     }
 }
+
+/// SQLite identifiers may START with a non-ASCII letter (`évil` is a
+/// legal bare table name), but every extraction pattern anchored on
+/// `[A-Za-z_]` and the lexical scans' ASCII `is_ident_start`, so a
+/// non-ASCII-start table extracted ZERO references and the prefix
+/// loop had nothing to refuse: full CRUD on a table outside the
+/// plugin namespace, including dropping another plugin's such table.
+/// Every door that names a table must refuse it, while legitimate
+/// non-ASCII shapes — literal text, a CTE name, a prefixed table
+/// with a non-ASCII suffix — stay allowed.
+#[test]
+fn validate_sql_refuses_non_ascii_start_table_names() {
+    for sql in [
+        "CREATE TABLE évil (id INTEGER)",
+        "INSERT INTO évil VALUES (1)",
+        "REPLACE INTO évil VALUES (1)",
+        "SELECT * FROM évil",
+        "SELECT * FROM plugin_4_test_items JOIN évil ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items, évil",
+        "UPDATE évil SET id = 1",
+        "DELETE FROM évil",
+        "DROP TABLE évil",
+        "CREATE TABLE plugin_4_test_items (id INTEGER REFERENCES évil(id))",
+    ] {
+        let err = validate_sql(sql, "plugin_4_test_").unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "non-ASCII-start table must refuse as permission-denied: {sql} -> {err:?}"
+        );
+    }
+
+    // End to end: the table is never created, so no later door can
+    // reach it either.
+    let db = make_db("test");
+    let err = db.execute("CREATE TABLE évil (id INTEGER)").unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)), "{err:?}");
+    let err = db.query("SELECT * FROM évil").unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)), "{err:?}");
+
+    // Legitimate non-ASCII shapes stay allowed.
+    for sql in [
+        "INSERT INTO plugin_4_test_items VALUES ('café')",
+        "SELECT * FROM plugin_4_test_café",
+        "WITH é AS (SELECT * FROM plugin_4_test_items) SELECT * FROM é",
+        "SELECT 1 AS é FROM plugin_4_test_items",
+    ] {
+        validate_sql(sql, "plugin_4_test_").unwrap_or_else(|e| {
+            panic!("legitimate non-ASCII shape must stay allowed: {sql} -> {e}")
+        });
+    }
+
+    // A non-ASCII word before UPDATE must not panic the validator
+    // (the previous-word slice assumed a one-byte separator).
+    validate_sql("é UPDATE plugin_4_test_items SET id = 1", "plugin_4_test_").unwrap();
+}

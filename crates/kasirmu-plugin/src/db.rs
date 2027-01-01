@@ -289,26 +289,64 @@ const BLOCKED_KEYWORDS: &[&str] = &[
 // `sql_validation_regexes_compile` (test module) additionally compiles every
 // literal under CI so a broken edit fails loudly in tests, never in prod.
 
+/// SQLite bare-identifier shape for the extraction patterns below,
+/// spelled out in each: an identifier may START with a non-ASCII
+/// letter (`évil` is a legal table name) and continue with `$`.
+/// ASCII-only classes extracted zero tables for such a name, so the
+/// prefix loop had nothing to refuse and the statement reached a
+/// table outside the plugin namespace. The lexical scans mirror the
+/// same classes in `is_ident_start` / `ident_end`.
 /// `FROM <table1>, <table2>, ...` — captures the full comma-separated list.
-const FROM_PATTERN: &str =
-    r"(?i)\bFROM\s+([A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)";
+const FROM_PATTERN: &str = concat!(
+    r"(?i)\bFROM\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    r"(?:\s*,\s*",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")*)"
+);
 /// `JOIN <table>`.
-const JOIN_PATTERN: &str = r"(?i)\bJOIN\s+([A-Za-z_][A-Za-z0-9_]*)";
+const JOIN_PATTERN: &str = concat!(
+    r"(?i)\bJOIN\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `INTO <table>` (INSERT INTO).
-const INTO_PATTERN: &str = r"(?i)\bINTO\s+([A-Za-z_][A-Za-z0-9_]*)";
+const INTO_PATTERN: &str = concat!(
+    r"(?i)\bINTO\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `UPDATE [OR <conflict>] <table>` — the optional conflict clause
 /// (OR IGNORE/REPLACE/ABORT/FAIL/ROLLBACK) is not the table name.
-const UPDATE_PATTERN: &str =
-    r"(?i)\bUPDATE\s+(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\s+)?([A-Za-z_][A-Za-z0-9_]*)";
+const UPDATE_PATTERN: &str = concat!(
+    r"(?i)\bUPDATE\s+(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)\s+)?(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `TABLE <table>` (CREATE TABLE / DROP TABLE), skipping `IF [NOT] EXISTS`.
-const TABLE_PATTERN: &str = r"(?i)\bTABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
+const TABLE_PATTERN: &str = concat!(
+    r"(?i)\bTABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `INSERT INTO <table>`.
-const INSERT_INTO_PATTERN: &str = r"(?i)\bINSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)";
+const INSERT_INTO_PATTERN: &str = concat!(
+    r"(?i)\bINSERT\s+INTO\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `DELETE FROM <table>`.
-const DELETE_FROM_PATTERN: &str = r"(?i)\bDELETE\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)";
+const DELETE_FROM_PATTERN: &str = concat!(
+    r"(?i)\bDELETE\s+FROM\s+(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 /// `DROP TABLE <table>`, skipping `IF EXISTS`.
-const DROP_TABLE_PATTERN: &str =
-    r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)";
+const DROP_TABLE_PATTERN: &str = concat!(
+    r"(?i)\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(",
+    r"[A-Za-z_\u{80}-\u{10FFFF}][A-Za-z0-9_$\u{80}-\u{10FFFF}]*",
+    ")"
+);
 
 /// Word-boundary template for a blocked keyword: `(?i)\b<escaped keyword>\b`.
 ///
@@ -815,8 +853,10 @@ fn extract_table_references(sql: &str) -> Vec<String> {
         {
             let before = cap.get(0).map_or("", |m| sql[..m.start()].trim_end());
             let prev_word_start = before
-                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .map_or(0, |i| i + 1);
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !c.is_ascii_alphanumeric() && *c != '_')
+                .map_or(0, |(i, c)| i + c.len_utf8());
             let prev = &before[prev_word_start..];
             if prev.eq_ignore_ascii_case("ON")
                 || (tbl.eq_ignore_ascii_case("SET") && prev.eq_ignore_ascii_case("DO"))
@@ -1108,13 +1148,21 @@ fn is_from_clause_terminator(sql: &str, start: usize, end: usize) -> bool {
     }
 }
 
+/// Byte-level mirror of the extraction patterns' identifier classes:
+/// a non-ASCII byte starts an identifier (SQLite accepts a non-ASCII
+/// letter there, and UTF-8 lead/continuation bytes are all >= 0x80,
+/// so a multi-byte letter is consumed whole by `ident_end`), and `$`
+/// continues one. An ASCII-only start let a non-ASCII-start table
+/// slip every lexical scan the same way it slipped the patterns.
 fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
 }
 
 fn ident_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start;
-    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$') || bytes[i] >= 0x80)
+    {
         i += 1;
     }
     i
