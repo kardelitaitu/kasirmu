@@ -367,3 +367,94 @@ fn line_bump_bumper_is_normalised_terminal_identity() {
         assert_eq!(v["bumped_by"], expected, "cached {cached:?}");
     }
 }
+
+/// The ticket and sale identities a status frame carries are matched
+/// verbatim by every peer, so a legacy row holding padded spellings
+/// must publish the trimmed identities peers hold — the same
+/// normalisation the bumper and the line-bump sale already get —
+/// instead of a frame that exact-matches nothing while the local
+/// transition answers Ok.
+#[test]
+fn status_frame_carried_identities_are_normalised() {
+    for status in ["ready", "preparing"] {
+        let mut o = order(status);
+        o.id = "  kds-1  ".to_string();
+        o.sale_id = "  sale-1  ".to_string();
+        let json = kds_status_uplink(&o, Some("tablet-7".into()), "2026-12-30T05:05:01Z".into())
+            .expect("padded carried identities still publish");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["kds_order_id"], "kds-1", "status {status}");
+        assert_eq!(v["sale_id"], "sale-1", "status {status}");
+    }
+}
+
+/// A blank or garbled ticket/sale identity names no ticket a peer
+/// holds: publish nothing rather than a frame carrying an identity
+/// every peer refuses or exact-matches against a phantom blank row.
+#[test]
+fn status_frame_with_blank_or_garbled_carried_identity_publishes_nothing() {
+    for (id, sale_id) in [
+        ("", "sale-1"),
+        ("   ", "sale-1"),
+        ("kds-1\u{7}", "sale-1"),
+        ("kds-1", ""),
+        ("kds-1", "   "),
+        ("kds-1", "sale-1\u{7}"),
+    ] {
+        let mut o = order("ready");
+        o.id = id.to_string();
+        o.sale_id = sale_id.to_string();
+        assert!(
+            kds_status_uplink(&o, Some("tablet-7".into()), "2026-12-30T05:05:01Z".into()).is_none(),
+            "id {id:?} sale_id {sale_id:?} must publish no uplink frame"
+        );
+    }
+}
+
+/// Same carried-identity rule on the line bump: the (ticket, line)
+/// pair peers scope the bump by travels trimmed, so a legacy padded
+/// row still moves the line on peer boards.
+#[test]
+fn line_bump_carried_identities_are_normalised() {
+    let mut item = line_item();
+    item.id = "  line-9  ".to_string();
+    item.kds_order_id = "  kds-1  ".to_string();
+    let json = kds_line_bumped_uplink(
+        &item,
+        Some("sale-1".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T05:05:01Z".to_string(),
+    )
+    .expect("padded carried identities still publish");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["kds_order_id"], "kds-1");
+    assert_eq!(v["line_item_id"], "line-9");
+}
+
+/// A blank/garbled ticket or line identity, or a garbled sale
+/// identity, is the same unattributable bump as a missing parent:
+/// nothing publishes.
+#[test]
+fn line_bump_with_blank_or_garbled_carried_identity_publishes_nothing() {
+    for (line_id, order_id, sale_id) in [
+        ("", "kds-1", "sale-1"),
+        ("line-9\u{7}", "kds-1", "sale-1"),
+        ("line-9", "   ", "sale-1"),
+        ("line-9", "kds-1\u{7}", "sale-1"),
+        ("line-9", "kds-1", "sale-1\u{7}"),
+    ] {
+        let mut item = line_item();
+        item.id = line_id.to_string();
+        item.kds_order_id = order_id.to_string();
+        assert!(
+            kds_line_bumped_uplink(
+                &item,
+                Some(sale_id.to_string()),
+                Some("tablet-7".to_string()),
+                "2026-12-30T05:05:01Z".to_string(),
+            )
+            .is_none(),
+            "line {line_id:?} order {order_id:?} sale {sale_id:?} must publish nothing"
+        );
+    }
+}

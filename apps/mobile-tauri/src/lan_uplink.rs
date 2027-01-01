@@ -30,16 +30,25 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// exactly, so a padded spelling names no bound terminal while a
 /// blank/garbled one is absent (desktop parity). `occurred_at` is
 /// the transition instant, both supplied by the caller so the frame is
-/// deterministic under test.
+/// deterministic under test. The carried ticket/sale identities get
+/// the same normalisation: peers apply the frame by exact
+/// `kds_order_id` match, so a legacy row holding padded spellings
+/// published a frame no peer could match while the local transition
+/// answered Ok, and a blank/garbled identity names no ticket a peer
+/// holds, so nothing publishes.
 pub(crate) fn kds_status_uplink(
     order: &KdsOrder,
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
+    let kds_order_id =
+        foundation::identity::trimmed_identity_strict_control(Some(order.id.clone()))?;
+    let sale_id =
+        foundation::identity::trimmed_identity_strict_control(Some(order.sale_id.clone()))?;
     let event = match order.status.as_str() {
         "ready" => kasirmu_lan::KdsSyncEvent::OrderReady(kasirmu_lan::KdsOrderReady {
-            kds_order_id: order.id.clone(),
-            sale_id: order.sale_id.clone(),
+            kds_order_id,
+            sale_id,
             stations: vec![],
             display_number: order.display_number,
             ready_at: order.ready_at.clone(),
@@ -48,8 +57,8 @@ pub(crate) fn kds_status_uplink(
         }),
         "preparing" | "pending" => {
             kasirmu_lan::KdsSyncEvent::Recalled(kasirmu_lan::KdsOrderRecalled {
-                kds_order_id: order.id.clone(),
-                sale_id: order.sale_id.clone(),
+                kds_order_id,
+                sale_id,
                 line_item_id: None,
                 stations: vec![],
                 recall_to: order.status.clone(),
@@ -73,19 +82,26 @@ pub(crate) fn kds_status_uplink(
 /// normalisation as the ready frame. Either way nothing
 /// publishes — peers must never receive a bump they cannot attribute,
 /// which is the desktop producer's rule; this shell used to emit the
-/// frame with an empty `sale_id` instead. Stations stay empty
-/// (broadcast), as in `kds_status_uplink`.
+/// frame with an empty `sale_id` instead. The carried (ticket, line)
+/// pair peers scope the bump by gets the same normalisation as the
+/// sale, and a garbled sale identity is unattributable the same way
+/// a blank one is. Stations stay empty (broadcast), as in
+/// `kds_status_uplink`.
 pub(crate) fn kds_line_bumped_uplink(
     item: &KdsLineItem,
     sale_id: Option<String>,
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
-    let sale_id = foundation::identity::trimmed_identity(sale_id)?;
+    let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
+    let kds_order_id =
+        foundation::identity::trimmed_identity_strict_control(Some(item.kds_order_id.clone()))?;
+    let line_item_id =
+        foundation::identity::trimmed_identity_strict_control(Some(item.id.clone()))?;
     let event = kasirmu_lan::KdsSyncEvent::LineItemBumped(kasirmu_lan::KdsLineItemBumped {
-        kds_order_id: item.kds_order_id.clone(),
+        kds_order_id,
         sale_id,
-        line_item_id: item.id.clone(),
+        line_item_id,
         stations: vec![],
         to_status: item.item_status.clone(),
         bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
