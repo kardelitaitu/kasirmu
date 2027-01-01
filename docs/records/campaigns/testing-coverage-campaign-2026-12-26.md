@@ -21014,3 +21014,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` 
 Added `open_product_images_rejects_an_unknown_session_before_opening_browser` to `apps/mobile-tauri/src/commands/browser_tests.rs`. The command-level test mounts a headless AppState and proves an unknown token is rejected before product lookup or native opener access.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/browser.rs` rose from **0/37 = 0.00%** to **8/37 = 21.62%**, with identical denominators and eight newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser470-before.json` and `/Volumes/External/kasirmu-tmp/browser470-after.json`.
+
+### Round 472 — tablet payment gateway session gates
+
+Added `gateway_wrappers_reject_an_unknown_session_before_credential_access` to `apps/mobile-tauri/src/commands/local_payment_tests.rs`. The test drives get, list, set, and delete gateway wrappers with a ghost token and proves all four fail before credential access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/local_payment.rs` rose from **32/89 = 35.96%** to **83/89 = 93.26%**, with identical denominators and fifty-one newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/lp472-before.json` and `/Volumes/External/kasirmu-tmp/lp472-after.json`.
