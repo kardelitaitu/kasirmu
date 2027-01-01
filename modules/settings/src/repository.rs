@@ -78,7 +78,12 @@ impl<'a> SettingsRepository<'a> {
     /// keys refuse (a spelling no reader reads), and deny-listed credential
     /// keys refuse via platform-core's predicate, reached through the
     /// kasirmu-core re-export — the deny list itself is never copied here.
-    /// The refusal names the key, never the value.
+    /// The scoped spelling of a credential (`smtp_config:{tenant}`, the
+    /// per-tenant form kasirmu-api writes) refuses too: the canonical
+    /// identity predicate is deliberately suffix-blind, so the exact-name
+    /// question never sees the scoped row, and this zero-caller mirror
+    /// already refuses stricter than the funnel where a credential is
+    /// concerned. The refusal names the key, never the value.
     fn validate_key(key: &str) -> Result<(), SettingsError> {
         if key.trim().is_empty() || key.trim() != key {
             return Err(SettingsError::validation(
@@ -110,6 +115,21 @@ impl<'a> SettingsRepository<'a> {
                     "{key} holds a credential — the settings mirror refuses to store or return it in cleartext"
                 ),
             ));
+        }
+        // The scoped form of a credential name is the same credential
+        // under a tenant suffix; ask the same predicate about the base
+        // before the first colon rather than restating the deny list.
+        // Ordinary scoped keys (a branch-scoped store name) pass: the
+        // refusal is the credential base, not the colon.
+        if let Some((base, _scope)) = key.split_once(':') {
+            if is_secret_setting_key(base) {
+                return Err(SettingsError::validation(
+                    "key",
+                    format!(
+                        "{key} is the scoped form of a credential setting — the settings mirror refuses to store or return it in cleartext"
+                    ),
+                ));
+            }
         }
         Ok(())
     }

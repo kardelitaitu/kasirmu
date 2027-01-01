@@ -137,6 +137,69 @@ fn get_refuses_deny_listed_credential_key_even_if_row_exists() {
     );
 }
 
+/// The scoped form of a credential name is the same credential:
+/// `kasirmu-api` stores per-tenant SMTP secrets as
+/// `smtp_config:{tenant}` (`scoped_setting_key`), and the canonical
+/// identity predicate is deliberately suffix-blind, so the exact-name
+/// refusal above never sees the scoped row. This mirror has zero
+/// production callers and already refuses stricter than the funnel
+/// where a credential is concerned (the `smtp_config` cleartext
+/// exception is not replicated), so it refuses the scoped spelling on
+/// both doors too: a scoped credential row seeded by another lane
+/// must not read back, and no cleartext credential may land under a
+/// scoped name. Ordinary scoped keys stay admitted — the refusal is
+/// the credential base, not the colon.
+#[test]
+fn scoped_credential_names_refuse_on_both_doors() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    for key in authoritative_deny_list() {
+        let scoped = format!("{key}:tenant-a");
+        let err = repo
+            .set(&scoped, "cleartext-scoped-value")
+            .expect_err("scoped credential name must refuse on write");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected validation refusal for {scoped}, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("cleartext-scoped-value"),
+            "refusal must never echo the value"
+        );
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+            rusqlite::params![scoped, "seeded-scoped-value"],
+        )
+        .unwrap();
+        let err = repo
+            .get(&scoped)
+            .expect_err("scoped credential row must not read back");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected validation refusal for {scoped}, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("seeded-scoped-value"),
+            "refusal must never echo the value"
+        );
+    }
+    // A case variant of the base folds onto the deny list too.
+    let variant = format!(
+        "{}:tenant-a",
+        authoritative_deny_list()[0].to_ascii_uppercase()
+    );
+    assert!(
+        repo.set(&variant, "cleartext-scoped-value").is_err(),
+        "case-variant scoped credential name must refuse"
+    );
+    // An ordinary scoped key is not a credential and still round-trips.
+    repo.set("store.name:branch-a", "Toko Cabang").unwrap();
+    assert_eq!(
+        repo.get("store.name:branch-a").unwrap().as_deref(),
+        Some("Toko Cabang")
+    );
+}
+
 // ── AGENTS.md section 3: the write sits inside a transaction ────────────
 
 /// Read a sibling source file out of this module own directory.
