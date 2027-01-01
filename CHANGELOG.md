@@ -126,9 +126,17 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Staff assignment dimension ids normalize**: `branch_ids`/`workspace_keys` are trimmed, blanks dropped, and duplicates collapsed in first-seen order at the spec boundary, instead of storing grant-nothing scope rows or aborting the write on a duplicate-key fault.
 
-- **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, so the local retention sweep cannot deflate its diagram; unpinned revisions are unchanged.
+- **Replicated topology revisions honour the remote pin**: a revision pinned on the server lands pinned on first apply, and a pin set after this terminal first applied the revision is honoured on duplicate replay (still skipping as a duplicate), so the local retention sweep cannot deflate its diagram; an unpinned replay never clears a stored pin.
 
 - **CRM mirror refuses a stored blank customer name**: `get_customer` answers `Validation` on `name` instead of projecting an unnamed identity; a padded stored name reads back trimmed.
+
+- **CRM mirror refuses stored garbage or inverted customer stamps**: `get_customer` answers `Validation` on the stamp's own field for a blank, garbage, date-only, or out-of-range stored `created_at`/`updated_at`, and on `updated_at` for an inverted pair; offset spellings read back canonicalised to UTC milliseconds.
+
+- **Currency list skips stored corrupt currency rows**: a non-canonical code, a non-TEXT name/symbol, or a `minor_exponent` outside the INTEGER `0..=3` ISO-4217 range reads as absent in `list_currencies`; valid currencies beside it still list instead of the whole list failing as a database error.
+
+- **Tax mirror refuses a non-boolean stored `is_active`**: a stored flag outside `{0, 1}` refuses `Validation` on `is_active` on get and list instead of silently hiding the rate; archived (`0`) rates stay hidden and their other columns are never projected.
+
+- **Trashed or missing caller role holds no staff reach**: restricted staff reach refuses with the staff-scope refusal when the assignment's holder has no user row or the assignment role is trashed or missing, not only org-global reach.
 
 - **Exchange-rate reads skip type-corrupt and non-canonical stored rates**: a non-canonical stored code, a non-INTEGER rate, or a non-TEXT identity/date column reads as absent instead of failing projection as a database error on every read.
 

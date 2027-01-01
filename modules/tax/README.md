@@ -119,6 +119,8 @@ Re-derived and unchanged:
   `modules/tax/tests/boundary_contract.rs`.
 - The TAX-03 soft delete is still honoured: the repository's lookups carry
   `is_active = 1` in their SQL, so a retired rate is filtered out rather than returned.
+
+**Superseded in part since the re-verification above:** the mirror repository no longer filters `is_active = 1` in SQL. It projects the flag exactly — `0` is archived and hidden (its other columns are never projected, so garbage parked on a retired row cannot block live reads), `1` is live, and any other stored integer refuses `Validation` on `is_active` on both `get_tax_rate` and `list_tax_rates` (the whole listing refuses) instead of silently hiding the rate. Pinned by `non_boolean_is_active_refuses_on_get_and_list_instead_of_hiding_rate`. The live core doors in `crates/kasirmu-core/src/db/tax/rates.rs` still filter `is_active = 1` in SQL, so a non-boolean stored flag is hidden there rather than refused; that parity gap is open.
 - The three lifecycle hooks are still stubs in
   `modules/tax/src/lib.rs`.
 
