@@ -4162,7 +4162,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank sale id",
             "sale_id",
-            Box::new(|o, _, _| o.sale_id = String::new()),
+            Box::new(|o, _, _| o.sale_id = String::default()),
         ),
         (
             "padded sale id",
@@ -4197,7 +4197,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank line id",
             "kds_line_id",
-            Box::new(|_, l, _| l.id = String::new()),
+            Box::new(|_, l, _| l.id = String::default()),
         ),
         (
             "padded line order id",
@@ -4222,7 +4222,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank target",
             "target_instance_id",
-            Box::new(|_, _, t| t[0] = String::new()),
+            Box::new(|_, _, t| t[0] = String::default()),
         ),
         (
             "padded target",

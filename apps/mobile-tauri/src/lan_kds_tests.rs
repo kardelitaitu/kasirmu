@@ -155,7 +155,7 @@ fn placed_with_garbled_carried_identity_is_not_announced() {
     let mut padded_station = placed();
     padded_station.stations = vec![" kitchen-1 ".into()];
     let mut blank_line_id = placed();
-    blank_line_id.items[0].id = String::new();
+    blank_line_id.items[0].id = String::default();
     let mut control_sku = placed();
     control_sku.items[0].sku = "SO\u{7}UP".into();
     let mut foreign_line = placed();

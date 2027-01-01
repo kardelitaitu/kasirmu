@@ -425,7 +425,7 @@ fn a_lease_with_no_terminal_identity_is_refused_and_blocks_nobody() {
         .expect("real terminal acquires after refused phantom");
     let blank_release = TableLockReleased {
         table_id: "tbl-blank".into(),
-        terminal_id: String::new(),
+        terminal_id: String::default(),
         released_at: "2026-12-30T00:00:00Z".into(),
     };
     assert!(!tracker.release(&blank_release));
@@ -783,7 +783,7 @@ fn identity_refusal_reports_the_holder_or_an_already_expired_lease() {
         refused,
         TableLease {
             table_id: "t-blank".into(),
-            terminal_id: String::new(),
+            terminal_id: String::default(),
             terminal_label: Some("No Identity".into()),
             held_cart_id: Some("cart-1".into()),
             lease_ttl_ms: 0,

@@ -699,7 +699,7 @@ fn a_tick_logs_the_stores_that_did_something() {
     let report = crate::local_api::webhooks::delivery::DrainReport {
         materialised: 2,
         delivered: 2,
-        ..Default::default()
+        ..crate::local_api::webhooks::delivery::DrainReport::default()
     };
     log_webhook_tick_outcome(Ok(Some(vec![("store-a".to_string(), Ok(report))])));
     log_webhook_tick_outcome(Ok(Some(vec![(

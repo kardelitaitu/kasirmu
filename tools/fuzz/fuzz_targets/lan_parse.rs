@@ -185,7 +185,7 @@ fn top_level_keys(line: &str) -> Option<Vec<String>> {
             return None;
         }
         *i += 1;
-        let mut out = String::new();
+        let mut out = String::default();
         loop {
             let byte = *bytes.get(*i)?;
             *i += 1;
@@ -592,7 +592,7 @@ fn check_scalar_fidelity(trimmed: &str, tag: &str, wire: &str) {
                 FieldKind::DefU32 => serde_json::json!(1),
                 FieldKind::DefPriority => serde_json::json!("Normal"),
                 FieldKind::OptStr | FieldKind::OptI64 => serde_json::Value::Null,
-                FieldKind::DefStr => serde_json::Value::String(String::new()),
+                FieldKind::DefStr => serde_json::Value::String(String::default()),
                 FieldKind::DefBool => serde_json::Value::Bool(false),
                 FieldKind::Stations => serde_json::Value::Array(Vec::new()),
                 // The only DefU64 field is lease_ttl_ms, whose

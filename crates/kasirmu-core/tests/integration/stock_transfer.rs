@@ -121,8 +121,8 @@ use kasirmu_core::StockTransferLine;
 
 fn make_line(sku: &str, name: &str, qty: i64) -> StockTransferLine {
     StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: sku.into(),
         product_name: name.into(),
         qty,

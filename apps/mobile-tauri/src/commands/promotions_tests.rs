@@ -130,7 +130,7 @@ fn promotions_app(
 fn create_args(name: &str) -> CreatePromotionArgs {
     CreatePromotionArgs {
         name: name.into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: "percentage".into(),
         value_minor: 10,
         min_qty: None,

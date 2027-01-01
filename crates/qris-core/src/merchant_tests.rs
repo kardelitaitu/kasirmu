@@ -30,7 +30,7 @@ fn additional_data_is_empty_only_when_nothing_set() {
     assert!(AdditionalData::default().is_empty());
     let ad = AdditionalData {
         purpose: Some("Lunch".into()),
-        ..Default::default()
+        ..AdditionalData::default()
     };
     assert!(!ad.is_empty());
     let mut ad = AdditionalData::default();

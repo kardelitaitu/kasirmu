@@ -37,7 +37,7 @@ fn np(supplier: &str, amount: i64, due: Option<&str>) -> NewPayable {
         reference: "INV-1".into(),
         amount: money("IDR", amount),
         due_date: due.map(str::to_string),
-        note: String::new(),
+        note: String::default(),
     }
 }
 

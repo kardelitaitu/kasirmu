@@ -402,7 +402,7 @@ impl QrisPayload {
             if slot.guid.trim().is_empty() {
                 return Err(QrisError::InvalidTagValue {
                     tag: slot.tag,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
                 });
             }
@@ -410,7 +410,7 @@ impl QrisPayload {
                 if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
                     return Err(QrisError::InvalidTagValue {
                         tag: slot.tag,
-                        value: String::new(),
+                        value: String::default(),
                         reason: "optional field must not be empty or whitespace-only when set",
                     });
                 }
@@ -487,7 +487,7 @@ impl QrisPayload {
                 if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                     return Err(QrisError::InvalidTagValue {
                         tag: TAG_ADDITIONAL_DATA,
-                        value: String::new(),
+                        value: String::default(),
                         reason: "optional field must not be empty or whitespace-only when set",
                     });
                 }
@@ -503,7 +503,7 @@ impl QrisPayload {
             return Err(e);
         }
 
-        let mut out = String::new();
+        let mut out = String::default();
 
         // 00: Payload Format Indicator
         out.push_str(&tlv::encode_field(TAG_PAYLOAD_FORMAT, "01")?);
@@ -639,7 +639,7 @@ impl QrisPayload {
             _ if tlvs.iter().any(|t| t.tag == TAG_PAYLOAD_FORMAT) => {
                 return Err(QrisError::InvalidTagValue {
                     tag: TAG_PAYLOAD_FORMAT,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "payload format indicator must be the first tag",
                 });
             }
@@ -655,7 +655,7 @@ impl QrisPayload {
             _ if tlvs.iter().any(|t| t.tag == TAG_INITIATION_METHOD) => {
                 return Err(QrisError::InvalidTagValue {
                     tag: TAG_INITIATION_METHOD,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "initiation method must be the second tag",
                 });
             }

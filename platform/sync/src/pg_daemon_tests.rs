@@ -136,7 +136,7 @@ fn snapshot_recovery_imports_before_resetting_anchor() {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -2571,7 +2571,7 @@ async fn harness_tick_recovers_from_anchor_expiry_via_snapshot() {
             name: "PG Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -3236,7 +3236,7 @@ async fn harness_snapshot_import_failure_retains_stale_anchor() {
             name: "PG Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],
@@ -3350,7 +3350,7 @@ async fn harness_snapshot_fetch_failure_retains_anchor_then_retry_recovers() {
             name: "PG Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],

@@ -94,7 +94,7 @@ fn complete_profile() -> ProfileArgs {
         monthly_take_home_minor: Some(5_000_000),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..ProfileArgs::default()
     }
 }
 

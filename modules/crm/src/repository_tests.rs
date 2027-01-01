@@ -14,9 +14,9 @@ fn make_customer(id: &str, name: &str) -> Customer {
         loyalty_points: 0,
         total_spent_minor: 0,
         currency: "USD".into(),
-        notes: String::new(),
-        created_at: String::new(),
-        updated_at: String::new(),
+        notes: String::default(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 

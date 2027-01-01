@@ -86,7 +86,7 @@ async fn set_brand_logo_path_scoped_still_allows_the_empty_clear_without_an_app_
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
 
-    set_brand_logo_path_scoped("tok".into(), String::new(), app.state())
+    set_brand_logo_path_scoped("tok".into(), String::default(), app.state())
         .await
         .expect("clearing the logo needs no app data dir");
 }
@@ -210,7 +210,7 @@ async fn wave5_brand_scoped_doors_deny_session_without_settings_permission() {
         Err(AppError::PermissionDenied(_))
     ));
     assert!(matches!(
-        set_brand_logo_path_scoped("lite-token".into(), String::new(), app.state()).await,
+        set_brand_logo_path_scoped("lite-token".into(), String::default(), app.state()).await,
         Err(AppError::PermissionDenied(_))
     ));
 }

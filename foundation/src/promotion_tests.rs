@@ -302,7 +302,7 @@ fn application_serde_zero_discount() {
         promotion_id: "promo-3".into(),
         sale_id: "sale-3".into(),
         discount_minor: 0,
-        description: String::new(),
+        description: String::default(),
         created_at: "2025-01-01T00:00:00.000Z".into(),
     };
     let json = serde_json::to_string(&a).unwrap();
@@ -471,7 +471,7 @@ fn promotion_all_optional_fields_none() {
     let p = Promotion {
         id: "promo-none".into(),
         name: "No Optionals".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: "percentage".into(),
         value_minor: 10,
         min_qty: None,
@@ -483,8 +483,8 @@ fn promotion_all_optional_fields_none() {
         min_order_minor: 0,
         category_id: None,
         active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert!(p.min_qty.is_none());
     assert!(p.trigger_sku.is_none());
@@ -500,7 +500,7 @@ fn promotion_all_optional_fields_none_serde() {
     let p = Promotion {
         id: "promo-none".into(),
         name: "No Optionals".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: "percentage".into(),
         value_minor: 10,
         min_qty: None,
@@ -512,8 +512,8 @@ fn promotion_all_optional_fields_none_serde() {
         min_order_minor: 0,
         category_id: None,
         active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let json = serde_json::to_string(&p).unwrap();
     let back: Promotion = serde_json::from_str(&json).unwrap();
@@ -611,7 +611,7 @@ fn buy_x_get_y_different_trigger_and_reward_sku() {
 #[test]
 fn promotion_empty_name() {
     let p = Promotion {
-        name: String::new(),
+        name: String::default(),
         ..sample_promotion()
     };
     assert_eq!(p.name, "");
@@ -620,7 +620,7 @@ fn promotion_empty_name() {
 #[test]
 fn promotion_empty_description() {
     let p = Promotion {
-        description: String::new(),
+        description: String::default(),
         ..sample_promotion()
     };
     assert_eq!(p.description, "");
@@ -629,7 +629,7 @@ fn promotion_empty_description() {
 #[test]
 fn promotion_empty_promo_type() {
     let p = Promotion {
-        promo_type: String::new(),
+        promo_type: String::default(),
         ..sample_promotion()
     };
     assert_eq!(p.promo_type, "");

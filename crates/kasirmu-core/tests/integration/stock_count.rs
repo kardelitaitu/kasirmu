@@ -104,7 +104,7 @@ fn make_line(
         expected_qty: expected,
         counted_qty: counted,
         difference: diff,
-        notes: String::new(),
+        notes: String::default(),
     }
 }
 

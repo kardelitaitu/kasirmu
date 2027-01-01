@@ -66,12 +66,12 @@ fn session_context_debug_output() {
 #[test]
 fn session_context_empty_strings_accepted() {
     let ctx = SessionContext::new(
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
-        String::new(),
+        String::default(),
+        String::default(),
+        String::default(),
+        String::default(),
+        String::default(),
+        String::default(),
         None,
         0,
     );

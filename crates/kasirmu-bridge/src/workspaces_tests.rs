@@ -3048,9 +3048,9 @@ fn ws15_dto(instance_id: &str, store_id: &str) -> WorkspaceDto {
         store_name: store_id.into(),
         purpose_key: "general".into(),
         name: "POS".into(),
-        description: String::new(),
-        icon: String::new(),
-        layout_mode: String::new(),
+        description: String::default(),
+        icon: String::default(),
+        layout_mode: String::default(),
         colour: None,
         is_default: false,
     }
@@ -3174,7 +3174,7 @@ fn ws15_verify_binding_hmac_binds_every_field() {
 #[tokio::test]
 async fn ws15_boot_empty_and_unknown_device_use_primary_store() {
     let tb = picker_state(|_| {});
-    for device in [None, Some(String::new()), Some("no-such-device".into())] {
+    for device in [None, Some(String::default()), Some("no-such-device".into())] {
         let resolution = resolve_boot_store(&tb.ctx(), device.clone()).await.unwrap();
         assert!(!resolution.is_bound, "{device:?}: {resolution:?}");
         assert_eq!(resolution.store_id, "default");
@@ -3191,7 +3191,7 @@ async fn ws15_boot_without_primary_store_refuses() {
         )
         .unwrap();
     });
-    for device in [Some(String::new()), Some("no-such-device".into())] {
+    for device in [Some(String::default()), Some("no-such-device".into())] {
         let denied = resolve_boot_store(&tb.ctx(), device).await;
         assert!(
             matches!(denied, Err(BridgeError::Internal(_))),
@@ -4273,7 +4273,7 @@ async fn s21c_boot_broken_identity_tables_refuse() {
         conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations;")
             .unwrap();
     });
-    for device in [Some(String::new()), Some("tablet-unknown".into())] {
+    for device in [Some(String::default()), Some("tablet-unknown".into())] {
         let denied = resolve_boot_store(&tb.ctx(), device.clone()).await;
         assert!(denied.is_err(), "{device:?}: {denied:?}");
     }
@@ -4420,7 +4420,7 @@ fn s32d_boot_device_id_explicit_wins_and_empty_env_does_not_shadow() {
     // COMPUTERNAME exported empty (a container default) must not
     // shadow the HOSTNAME that names the bound terminal.
     let lookup = |name: &str| match name {
-        "COMPUTERNAME" => Some(String::new()),
+        "COMPUTERNAME" => Some(String::default()),
         "HOSTNAME" => Some("tablet-host".to_string()),
         _ => None,
     };
@@ -4431,7 +4431,7 @@ fn s32d_boot_device_id_explicit_wins_and_empty_env_does_not_shadow() {
     );
     assert_eq!(resolve_boot_device_id(None, lookup), "tablet-host");
     assert_eq!(
-        resolve_boot_device_id(Some(String::new()), lookup),
+        resolve_boot_device_id(Some(String::default()), lookup),
         "tablet-host",
         "an empty explicit id falls through to the environment"
     );
@@ -4447,7 +4447,7 @@ fn s32d_boot_device_id_explicit_wins_and_empty_env_does_not_shadow() {
     // Nothing anywhere: empty, which boot reads as the primary store.
     assert_eq!(resolve_boot_device_id(None, |_| None), "");
     assert_eq!(
-        resolve_boot_device_id(None, |_| Some(String::new())),
+        resolve_boot_device_id(None, |_| Some(String::default())),
         "",
         "empty env values alone are still no device id"
     );

@@ -55,9 +55,9 @@ fn sub_for_tier(tier: SubscriptionTier) -> TenantSubscription {
         max_pos_instances: 1,
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -77,9 +77,9 @@ fn plus_bundle_sub() -> TenantSubscription {
         // server mints for a Plus + restaurant_starter bundle today.
         allowed_types_json: r#"["store-pos","restaurant-pos","admin","inventory","kds"]"#.into(),
         signature: "BOOTSTRAP_FREE".into(),
-        signed_payload: String::new(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        signed_payload: String::default(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -250,7 +250,7 @@ fn create_instance_rejects_an_unknown_workspace_type() {
             type_key: "not-a-workspace-type".into(),
             store_id: "default".into(),
             name: "Bogus".into(),
-            description: String::new(),
+            description: String::default(),
             colour: None,
             purpose_key: "general".into(),
         })
@@ -277,7 +277,7 @@ fn purpose_key_is_independent_from_type_and_name() {
             type_key: "store-pos".into(),
             store_id: "default".into(),
             name: "Front Counter".into(),
-            description: String::new(),
+            description: String::default(),
             colour: None,
             purpose_key: "checkout".into(),
         })
@@ -288,7 +288,7 @@ fn purpose_key_is_independent_from_type_and_name() {
             type_key: "store-pos".into(),
             store_id: "default".into(),
             name: "Returns Counter".into(),
-            description: String::new(),
+            description: String::default(),
             colour: None,
             purpose_key: "returns".into(),
         })

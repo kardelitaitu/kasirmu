@@ -465,7 +465,7 @@ async fn run_enabled_tick(db: &DbConnection, api_base_url: &str) -> Arc<RwLock<R
         running: true,
         last_sync_at: None,
         rates_updated: 99,
-        base_currency: String::new(),
+        base_currency: String::default(),
         last_error: Some("previous cycle failed".into()),
     }));
     let client = reqwest::Client::builder()

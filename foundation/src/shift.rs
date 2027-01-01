@@ -116,7 +116,7 @@ impl Shift {
             total_voids_minor: 0,
             total_refunds_minor: 0,
             total_payouts_minor: 0,
-            notes: String::new(),
+            notes: String::default(),
             status: "open".to_owned(),
             created_at: now.clone(),
             updated_at: now,

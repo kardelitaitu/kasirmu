@@ -66,7 +66,7 @@ fn a_candidate_with_more_schema_objects_than_the_bound_is_corrupt() {
     // over a thousand trigger/view rows is planted schema, refused
     // before the audit collects it whole.
     let dir = kasirmu_test_support::tempdir();
-    let mut extra = String::new();
+    let mut extra = String::default();
     for i in 0..=MAX_CANDIDATE_SCHEMA_OBJECTS {
         extra.push_str(&format!("CREATE VIEW v{i} AS SELECT id FROM store;"));
     }

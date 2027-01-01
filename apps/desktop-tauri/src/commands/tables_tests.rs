@@ -359,7 +359,7 @@ mod floor {
 
     fn table(name: &str, section: &str, capacity: i64) -> Table {
         Table {
-            id: String::new(),
+            id: String::default(),
             name: name.into(),
             capacity,
             pos_x: 10.0,
@@ -372,8 +372,8 @@ mod floor {
             section: section.into(),
             active: true,
             sort_order: 0,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 
@@ -973,8 +973,8 @@ fn sync_table() -> Table {
         section: "Indoor".into(),
         active: true,
         sort_order: 0,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 

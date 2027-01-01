@@ -56,7 +56,7 @@ fn capitalised(key: &str) -> String {
     let mut chars = key.chars();
     match chars.next() {
         Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-        None => String::new(),
+        None => String::default(),
     }
 }
 

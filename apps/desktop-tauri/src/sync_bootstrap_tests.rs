@@ -87,7 +87,7 @@ async fn orchestrator_pairs_terminal_and_mints_with_client_credentials() {
         Arc::new(tokio::sync::Mutex::new(None));
     let token_body_server = token_body.clone();
     let task = tokio::spawn(async move {
-        let mut echoed_terminal_id = String::new();
+        let mut echoed_terminal_id = String::default();
         for _ in 0..3 {
             let Ok((mut socket, _)) = listener.accept().await else {
                 break;

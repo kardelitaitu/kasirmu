@@ -1216,7 +1216,7 @@ fn stk15_binding(
     sort_order: i64,
 ) -> WorkspaceInventoryLocation {
     WorkspaceInventoryLocation {
-        id: String::new(),
+        id: String::default(),
         instance_id: instance.into(),
         location_id: location.into(),
         is_primary,
@@ -1254,7 +1254,7 @@ async fn stk15_workspace_bindings_round_trip_and_resolver_views() {
         &manage,
         "Stk15 Room A".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -1263,7 +1263,7 @@ async fn stk15_workspace_bindings_round_trip_and_resolver_views() {
         &manage,
         "Stk15 Room B".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -1399,7 +1399,7 @@ async fn stk15_finalize_and_void_pending_sale_boundaries() {
         &manage,
         "Stk15 Sale Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -1519,7 +1519,7 @@ async fn stk15_alert_acknowledge_and_threshold_boundaries() {
         &manage,
         "Stk15 Alert Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -1603,7 +1603,7 @@ async fn stk15_adjustment_atomicity_and_shift_listing() {
         &manage,
         "Stk15 Adjust Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -1729,7 +1729,7 @@ async fn stk15_adjustment_atomicity_and_shift_listing() {
                     &sales,
                     bad_type.into(),
                     room.clone(),
-                    String::new(),
+                    String::default(),
                     vec![line("SKU-S5", 1, 0)],
                 )
                 .await,
@@ -1785,7 +1785,7 @@ async fn stk15_all_doors(
     vec![
         (
             "create_inventory_location",
-            create_inventory_location(&ctx, manage, "X".into(), "store".into(), String::new())
+            create_inventory_location(&ctx, manage, "X".into(), "store".into(), String::default())
                 .await
                 .map(|_| ()),
         ),
@@ -1801,7 +1801,7 @@ async fn stk15_all_doors(
                 "loc-1".into(),
                 "X".into(),
                 "store".into(),
-                String::new(),
+                String::default(),
             )
             .await,
         ),
@@ -1813,7 +1813,7 @@ async fn stk15_all_doors(
                 "loc-1".into(),
                 "X".into(),
                 "warehouse".into(),
-                String::new(),
+                String::default(),
             )
             .await,
         ),
@@ -1839,7 +1839,7 @@ async fn stk15_all_doors(
         ),
         (
             "start_inventory_shift",
-            start_inventory_shift(&ctx, sales, "loc-1".into(), String::new())
+            start_inventory_shift(&ctx, sales, "loc-1".into(), String::default())
                 .await
                 .map(|_| ()),
         ),
@@ -1862,7 +1862,7 @@ async fn stk15_all_doors(
                 sales,
                 "manual-adjustment".into(),
                 "loc-1".into(),
-                String::new(),
+                String::default(),
                 vec![slice5_line("SKU-S5", 1, 0)],
             )
             .await
@@ -2006,7 +2006,7 @@ async fn stk15_missing_subscription_refuses_location_doors_without_writes() {
         &manage,
         "Stk15 Sub Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -2028,7 +2028,7 @@ async fn stk15_missing_subscription_refuses_location_doors_without_writes() {
         &manage,
         "Stk15 Sub Annex".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     assert!(
@@ -2042,7 +2042,7 @@ async fn stk15_missing_subscription_refuses_location_doors_without_writes() {
         room.clone(),
         "Stk15 Sub Room".into(),
         "warehouse".into(),
-        String::new(),
+        String::default(),
     )
     .await;
     assert!(
@@ -2095,7 +2095,7 @@ async fn stk15_warehouse_rename_and_global_threshold_and_shifts() {
         "loc-stk15-wh".into(),
         "Stk15 Renamed Warehouse".into(),
         "warehouse".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();
@@ -2137,7 +2137,7 @@ async fn stk15_warehouse_rename_and_global_threshold_and_shifts() {
         &manage,
         "Stk15 Shift Room".into(),
         "store".into(),
-        String::new(),
+        String::default(),
     )
     .await
     .unwrap();

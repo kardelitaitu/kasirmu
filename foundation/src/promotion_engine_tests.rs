@@ -69,7 +69,7 @@ fn promo(kind: &str, value: i64) -> Promotion {
     Promotion {
         id: "promo-1".into(),
         name: "Test Promo".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: kind.into(),
         value_minor: value,
         min_qty: None,

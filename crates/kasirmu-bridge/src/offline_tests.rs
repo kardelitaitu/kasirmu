@@ -121,7 +121,7 @@ async fn retry_offline_sync_scoped_pushes_critical_before_an_earlier_low_item() 
     let server_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
         let Ok((mut socket, _)) = listener.accept().await else {
-            return String::new();
+            return String::default();
         };
         let mut buffer = vec![0_u8; 64 * 1024];
         let read = socket.read(&mut buffer).await.unwrap_or(0);

@@ -14,7 +14,7 @@ fn complete() -> UserProfile {
         monthly_take_home_minor: Some(500_000_000),
         emergency_contact_name: Some("Emergency Contact".into()),
         emergency_contact_phone: Some("+628123456780".into()),
-        ..Default::default()
+        ..UserProfile::default()
     }
 }
 

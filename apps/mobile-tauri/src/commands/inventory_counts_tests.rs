@@ -393,7 +393,7 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
             UpdateCountLineArgs {
                 line_id: exact.id,
                 counted_qty: Some(2),
-                notes: String::new(),
+                notes: String::default(),
             },
             state.clone(),
         )

@@ -1906,7 +1906,7 @@ fn validate_order_preserves_error_order_and_empty_entry_still_refuses() {
         .unwrap();
     assert_eq!(
         lua.validate_order(&[], 0, "USD").unwrap(),
-        vec![String::new()],
+        vec![String::default()],
         "an empty-string entry is still a refusal, not a valid order"
     );
 }

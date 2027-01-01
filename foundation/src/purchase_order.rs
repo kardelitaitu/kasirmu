@@ -130,18 +130,18 @@ impl PurchaseOrder {
             supplier_id: supplier_id.into(),
             status: "draft".into(),
             order_date: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            expected_date: String::new(),
+            expected_date: String::default(),
             received_date: None,
             subtotal_minor: 0,
             tax_minor: 0,
             total_minor: 0,
-            notes: String::new(),
+            notes: String::default(),
             // Drafts start at the canonical default location; a store that is not the
             // default names its own with `Store::set_purchase_order_location`.
             location_id: None,
             created_by: None,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 }
@@ -152,8 +152,8 @@ impl PurchaseOrderLine {
         Self {
             id: uuid::Uuid::now_v7().to_string(),
             po_id: po_id.into(),
-            sku: String::new(),
-            product_name: String::new(),
+            sku: String::default(),
+            product_name: String::default(),
             qty: 0,
             unit_cost_minor: 0,
             line_total_minor: 0,

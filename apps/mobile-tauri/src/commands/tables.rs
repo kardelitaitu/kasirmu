@@ -226,7 +226,7 @@ async fn lease_terminal_id(state: &AppState, session_token: &str) -> Result<Stri
 /// the map is bounded in `remember_lease_table`.
 fn lease_table_keys() -> &'static Mutex<HashMap<String, String>> {
     static KEYS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    KEYS.get_or_init(Default::default)
+    KEYS.get_or_init(Mutex::default)
 }
 
 /// Lock the lease key map, recovering a poisoned guard: entries are

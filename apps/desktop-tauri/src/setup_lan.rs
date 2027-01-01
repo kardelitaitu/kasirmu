@@ -82,7 +82,7 @@ fn discovery_terminal_id(
         "terminal_id lock contended at LAN setup; discovery payload carries an empty \
          POS identity for this session"
     );
-    String::new()
+    String::default()
 }
 
 /// LAN boot step: read the persisted config, build the discovery

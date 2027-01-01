@@ -654,7 +654,7 @@ fn s28e_promo_literal() -> Promotion {
     Promotion {
         id: "promo-s28e".into(),
         name: "Literal".into(),
-        description: String::new(),
+        description: String::default(),
         promo_type: "percentage".into(),
         value_minor: 10,
         min_qty: None,

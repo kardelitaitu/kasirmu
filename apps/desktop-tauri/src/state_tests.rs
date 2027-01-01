@@ -1323,7 +1323,7 @@ fn startup_device_id_blank_computername_does_not_shadow_hostname() {
     // empty) used to win over HOSTNAME, so the startup terminal
     // lookup never ran and a bound terminal stayed unpinned.
     assert_eq!(
-        startup_device_id(Some(String::new()), Some("pos-host".into())),
+        startup_device_id(Some(String::default()), Some("pos-host".into())),
         Some("pos-host".to_string())
     );
     // Whitespace-only is blank too, and padding on the winning name

@@ -1901,7 +1901,7 @@ fn snapshot_fixture() -> crate::transport::SyncSnapshotResponse {
             name: "HTTP Snapshot Product".into(),
             price_minor: 250,
             currency: "USD".into(),
-            ..Default::default()
+            ..crate::transport::SnapshotProduct::default()
         }],
         tax_rates: vec![],
         users: vec![],

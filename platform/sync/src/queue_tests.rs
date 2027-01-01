@@ -1748,10 +1748,10 @@ fn apply_push_conflict_foreign_tenant_preserves_and_quarantines() {
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let mut local = OfflineQueueItem::new("product.update", r#"{"version":1}"#);
-    local.tenant_id = String::new();
+    local.tenant_id = String::default();
     let mut server_item = OfflineQueueItem::new("product.update", r#"{"version":99}"#);
     server_item.id = "server-blank-tenant".into();
-    server_item.tenant_id = String::new();
+    server_item.tenant_id = String::default();
 
     queue
         .apply_push_conflict(&store, &local, &server_item)

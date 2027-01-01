@@ -954,7 +954,7 @@ fn shim_email_sender_wrappers_use_core_timezone_table() {
     assert_eq!(jakarta.offset().local_minus_utc(), 7 * 3600);
     let schedule = ReportScheduleConfig {
         timezone: "Asia/Jakarta".into(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     let period = email_sender::delivery_period(&schedule);
     assert_eq!(period, jakarta.format("%Y-%m-%d").to_string());

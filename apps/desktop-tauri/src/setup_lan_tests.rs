@@ -268,7 +268,7 @@ fn padded_tenant_ids_match_after_trimming() {
 #[test]
 fn blank_tenant_ids_read_as_unstamped() {
     assert_eq!(trimmed_identity(None), None);
-    assert_eq!(trimmed_identity(Some(String::new())), None);
+    assert_eq!(trimmed_identity(Some(String::default())), None);
     assert_eq!(trimmed_identity(Some("   ".to_string())), None);
     // Interior whitespace is part of the value, not paste noise.
     assert_eq!(
@@ -422,14 +422,14 @@ fn seed_served_ticket(db: &rusqlite::Connection) {
         items_summary: "Steak".to_string(),
         item_count: 1,
         display_number: Some(7),
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         received_at: "2026-12-28T09:00:00Z".to_string(),
         started_at: Some("2026-12-28T09:05:00Z".to_string()),
         ready_at: Some("2026-12-28T09:20:00Z".to_string()),
         served_at: Some("2026-12-28T09:25:00Z".to_string()),
         prep_time_seconds: 900,
         kitchen_zone: Some("kitchen".to_string()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     };
@@ -1049,7 +1049,7 @@ fn malformed_identity_kds_snapshot_rebuild_preserves_existing_tickets() {
             }
             "blank-line" => {
                 let mut ticket = cached_ticket();
-                ticket.line_items[0].id = String::new();
+                ticket.line_items[0].id = String::default();
                 vec![Ok(vec![ticket])]
             }
             "blank-station" => {
@@ -1243,7 +1243,7 @@ fn unbelievable_stamp_kds_snapshot_rebuild_preserves_existing_tickets() {
     }
     let cache = seeded_cache();
     let mut ticket = cached_ticket();
-    ticket.order.started_at = Some(String::new());
+    ticket.order.started_at = Some(String::default());
     assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]));
     assert_eq!(cache.read().unwrap().tickets.len(), 1);
 }
@@ -2135,8 +2135,8 @@ fn table_discovery_drops_a_table_id_two_stores_claim_and_skips_an_unreadable_sto
                     section: "Main".into(),
                     active: true,
                     sort_order: 0,
-                    created_at: String::new(),
-                    updated_at: String::new(),
+                    created_at: String::default(),
+                    updated_at: String::default(),
                 })
                 .unwrap();
         }
@@ -2255,7 +2255,7 @@ fn a_claim_is_announced_only_in_the_producer_identity_shape() {
         ),
         (
             "tbl-7".to_string(),
-            String::new(),
+            String::default(),
             "2026-12-30T03:00:00.000Z",
         ),
         ("tbl-7".to_string(), "term-b".to_string(), "not-a-stamp"),

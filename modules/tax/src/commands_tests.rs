@@ -480,7 +480,7 @@ fn run_list_tax_rate_rounding_modes_refuses_garbled_ids() {
     let conn = temp_conn();
     seed_rounding_rows(&conn);
     let garbled = [
-        String::new(),
+        String::default(),
         "   ".into(),
         " r-trunc ".into(),
         "r-trunc\u{7}".into(),
@@ -801,11 +801,11 @@ fn create_refusals_fault_as_validation_and_write_nothing() {
     refuse(&padded_loc, "location_id");
 
     let mut blank_ent = create_args("BlankEnt", 1100);
-    blank_ent.legal_entity_id = Some(String::new());
+    blank_ent.legal_entity_id = Some(String::default());
     refuse(&blank_ent, "legal_entity_id");
 
     let mut blank_from = create_args("BlankFrom", 1100);
-    blank_from.effective_from = Some(String::new());
+    blank_from.effective_from = Some(String::default());
     refuse(&blank_from, "effective_from");
 
     let mut padded_from = create_args("PaddedFrom", 1100);
@@ -871,7 +871,7 @@ fn update_refusals_fault_as_validation_and_preserve_the_rate() {
     refuse(&padded_loc, "location_id");
 
     let mut blank_ent = update_args(&seed.id, "BlankEnt", 1200);
-    blank_ent.legal_entity_id = Some(String::new());
+    blank_ent.legal_entity_id = Some(String::default());
     refuse(&blank_ent, "legal_entity_id");
 
     let mut padded_ent = update_args(&seed.id, "PaddedEnt", 1200);
@@ -879,7 +879,7 @@ fn update_refusals_fault_as_validation_and_preserve_the_rate() {
     refuse(&padded_ent, "legal_entity_id");
 
     let mut blank_from = update_args(&seed.id, "BlankFrom", 1200);
-    blank_from.effective_from = Some(String::new());
+    blank_from.effective_from = Some(String::default());
     refuse(&blank_from, "effective_from");
 
     let mut blank_to = update_args(&seed.id, "BlankTo", 1200);
@@ -946,7 +946,7 @@ fn category_rate_garbled_ids_fault_as_validation_and_write_nothing() {
     refuse("", vec![rate.id.clone()], "category_id");
     refuse("   ", vec![rate.id.clone()], "category_id");
     refuse(" cat-1 ", vec![rate.id.clone()], "category_id");
-    refuse("cat-1", vec![String::new()], "tax_rate_ids");
+    refuse("cat-1", vec![String::default()], "tax_rate_ids");
     refuse("cat-1", vec!["  ".into()], "tax_rate_ids");
     refuse("cat-1", vec![format!(" {} ", rate.id)], "tax_rate_ids");
     refuse("cat 1", vec![rate.id.clone()], "category_id");
@@ -954,7 +954,7 @@ fn category_rate_garbled_ids_fault_as_validation_and_write_nothing() {
     // One garbled id refuses the whole set, valid neighbour included.
     refuse(
         "cat-1",
-        vec![rate.id.clone(), String::new()],
+        vec![rate.id.clone(), String::default()],
         "tax_rate_ids",
     );
 
@@ -1058,7 +1058,7 @@ fn delete_and_counts_garbled_or_unknown_ids_refuse_and_preserve_the_rate() {
     .unwrap();
 
     let garbled = [
-        String::new(),
+        String::default(),
         "   ".into(),
         format!(" {} ", rate.id),
         format!("{}\u{7}", rate.id),

@@ -150,7 +150,7 @@ fn gift_card(balance_minor: i64, status: &str, expiry_date: Option<&str>) -> Gif
         current_balance_minor: balance_minor,
         currency: "IDR".into(),
         status: status.into(),
-        issued_to: String::new(),
+        issued_to: String::default(),
         issue_date: "2026-01-01T00:00:00.000Z".into(),
         expiry_date: expiry_date.map(str::to_owned),
         created_by: None,
@@ -1150,7 +1150,7 @@ fn issue_input_door_order_created_by_and_expiry() {
     );
     assert_eq!(
         refusal_field(with(&|i| {
-            i.card_number = String::new();
+            i.card_number = String::default();
             i.currency = "ID".into();
         })),
         "card_number",
@@ -1166,7 +1166,7 @@ fn issue_input_door_order_created_by_and_expiry() {
     );
     assert_eq!(
         refusal_field(with(&|i| {
-            i.created_by = String::new();
+            i.created_by = String::default();
             i.expiry_date = Some("not-a-date".into());
         })),
         "created_by",

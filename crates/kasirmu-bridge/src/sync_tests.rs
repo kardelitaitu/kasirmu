@@ -3227,7 +3227,7 @@ fn s20b_sync_settings_empty_key_clears_and_none_preserves() {
     // rather than preserving it, and the cleared (blank) secret then
     // reads as absent -- a blank credential is no credential (the
     // platform getter contract), so the read is None, not Some("").
-    save(Some(String::new()));
+    save(Some(String::default()));
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
         None,
@@ -3336,8 +3336,8 @@ async fn s20b_get_sync_settings_empty_rows_read_absent() {
         update_sync_settings_data(
             &db,
             &UpdateSyncSettingsArgs {
-                server_url: Some(String::new()),
-                api_key: Some(String::new()),
+                server_url: Some(String::default()),
+                api_key: Some(String::default()),
                 enabled: false,
             },
         )

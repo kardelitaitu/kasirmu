@@ -6029,7 +6029,7 @@ async fn s20d_start_sale_invalid_stored_default_currency_refused() {
         &bridge.ctx(),
         "tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await
@@ -9091,7 +9091,7 @@ async fn s33c_start_sale_empty_currency_without_a_store_default_falls_back_to_us
         &bridge.ctx(),
         "tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await
@@ -9117,7 +9117,7 @@ async fn s33c_start_sale_empty_currency_without_a_store_default_falls_back_to_us
         &bridge.ctx(),
         "tok",
         StartSaleArgs {
-            currency: String::new(),
+            currency: String::default(),
         },
     )
     .await

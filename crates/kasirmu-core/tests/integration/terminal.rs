@@ -163,8 +163,8 @@ fn update_terminal_basic() {
         is_active: true,
         last_seen_at: None,
         metadata: Some(r#"{"version":2}"#.to_string()),
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     store(&conn).update_terminal(&updated).unwrap();
 
@@ -202,8 +202,8 @@ fn terminal_deactivate_and_reactivate() {
         is_active: false,
         last_seen_at: None,
         metadata: Some("{}".to_string()),
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     s.update_terminal(&deactivated).unwrap();
     let loaded = s.get_terminal("term-a").unwrap().unwrap();

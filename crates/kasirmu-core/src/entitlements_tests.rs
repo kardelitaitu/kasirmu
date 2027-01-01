@@ -535,8 +535,8 @@ fn the_ledger_reader_expires_the_state_a_rolled_wall_clock_calls_grace() {
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
         signed_payload: r#"{"addons":["advanced_analytics"]}"#.into(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        api_key: String::default(),
+        updated_at: String::default(),
     };
 
     let wall = Entitlements::from_subscription(&sub, UsageCounts::default());
@@ -573,8 +573,8 @@ fn sub_with_trial_payload(signed_payload: &str) -> TenantSubscription {
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
         signed_payload: signed_payload.into(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -671,8 +671,8 @@ fn sub_for_state(status: &str, tier: SubscriptionTier) -> TenantSubscription {
         allowed_types_json: "[]".into(),
         signature: "BOOTSTRAP_FREE".into(),
         signed_payload: "{}".into(),
-        api_key: String::new(),
-        updated_at: String::new(),
+        api_key: String::default(),
+        updated_at: String::default(),
     }
 }
 

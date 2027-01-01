@@ -28,7 +28,7 @@ fn make_bundle(name: &str) -> ProductBundle {
         id: uuid::Uuid::now_v7().to_string(),
         bundle_sku: format!("B-{name}"),
         name: name.into(),
-        description: String::new(),
+        description: String::default(),
         bundle_price_minor: Some(500),
         currency: "USD".into(),
         active: true,

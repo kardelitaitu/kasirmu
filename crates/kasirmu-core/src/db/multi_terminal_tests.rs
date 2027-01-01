@@ -252,7 +252,7 @@ fn kds_order_routed_from_any_terminal() {
             items_summary: "Coffee".into(),
             item_count: 1,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: None,
             priority: false,
         })
@@ -678,7 +678,7 @@ fn integration_kds_routing_from_multiple_terminals() {
             items_summary: "Espresso x2".into(),
             item_count: 2,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: Some("5".into()),
             priority: false,
         })
@@ -877,7 +877,7 @@ fn e2e_three_terminal_restaurant() {
             items_summary: "Espresso x3".into(),
             item_count: 3,
             kitchen_zone: None,
-            notes: String::new(),
+            notes: String::default(),
             table_number: Some("T1".into()),
             priority: false,
         })

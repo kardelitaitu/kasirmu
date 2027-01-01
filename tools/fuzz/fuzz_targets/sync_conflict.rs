@@ -557,7 +557,7 @@ fn canonical_delta_key(delta: &serde_json::Value) -> String {
         }
         out.push_str(&number.to_string());
     }
-    let mut key = String::new();
+    let mut key = String::default();
     write(delta, &mut key);
     key
 }

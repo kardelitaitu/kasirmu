@@ -357,7 +357,7 @@ fn validate_merchant_slots(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
             if optional.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: slot.tag,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
@@ -365,7 +365,7 @@ fn validate_merchant_slots(payload: &QrisPayload, errors: &mut Vec<QrisError>) {
         if slot.guid.trim().is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: slot.tag,
-                value: String::new(),
+                value: String::default(),
                 reason: "merchant account slot is missing its provider GUID (sub-tag 00)",
             });
         }
@@ -450,7 +450,7 @@ fn validate_postal_and_additional(payload: &QrisPayload, errors: &mut Vec<QrisEr
         if ad.is_empty() {
             errors.push(QrisError::InvalidTagValue {
                 tag: TAG_ADDITIONAL_DATA,
-                value: String::new(),
+                value: String::default(),
                 reason: "additional data template must not be empty when present",
             });
         }
@@ -467,7 +467,7 @@ fn validate_postal_and_additional(payload: &QrisPayload, errors: &mut Vec<QrisEr
             if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 errors.push(QrisError::InvalidTagValue {
                     tag: TAG_ADDITIONAL_DATA,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }

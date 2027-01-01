@@ -2108,7 +2108,7 @@ fn bigquery_rejected_reason_is_sanitised_before_it_is_republished() {
     for reason in [
         "invalid\nMARKER-SECRET".to_string(),
         "a".repeat(65),
-        String::new(),
+        String::default(),
         "has space".to_string(),
     ] {
         let body = serde_json::json!({

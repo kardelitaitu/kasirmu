@@ -489,7 +489,7 @@ pub(crate) fn list_sales_sqlite(
             .map_or(SqlValue::Null, |(_, id)| SqlValue::Text(id.clone())),
     ];
     let status_clause = if query.statuses.is_empty() {
-        String::new()
+        String::default()
     } else {
         let placeholders = vec!["?"; query.statuses.len()].join(",");
         values.extend(query.statuses.iter().cloned().map(SqlValue::Text));

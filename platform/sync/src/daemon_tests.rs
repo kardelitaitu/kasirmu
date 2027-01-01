@@ -2112,7 +2112,7 @@ type ArmedGuard = (
 fn armed_guard(running: bool) -> ArmedGuard {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (tx, _rx) = watch::channel(false);
     let own = tx.clone();
@@ -2126,7 +2126,7 @@ fn armed_guard(running: bool) -> ArmedGuard {
 async fn the_running_flag_is_cleared_when_the_owning_task_panics() {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running: true,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (tx, _rx) = watch::channel(false);
     let own = tx.clone();
@@ -2189,7 +2189,7 @@ async fn a_run_that_still_owns_the_slot_clears_on_drop() {
 async fn a_superseded_run_does_not_clear_the_new_runs_flag() {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running: true,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (old_tx, _old_rx) = watch::channel(false);
     let (new_tx, _new_rx) = watch::channel(false);
@@ -2253,7 +2253,7 @@ async fn an_empty_slot_clears_the_flag_on_drop() {
 async fn presence_of_a_sender_is_not_ownership() {
     let status = Arc::new(RwLock::new(DaemonStatus {
         running: true,
-        ..Default::default()
+        ..DaemonStatus::default()
     }));
     let (own_tx, _own_rx) = watch::channel(false);
     let (other_tx, _other_rx) = watch::channel(false);

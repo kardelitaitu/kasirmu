@@ -12,7 +12,7 @@ fn should_send_daily_within_window() {
         cadence: "daily".to_string(),
         send_at_time: now.format("%H:%M").to_string(),
         timezone: "UTC".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
 
     // Should return true (no last_sent_at record yet)
@@ -36,7 +36,7 @@ fn should_send_daily_outside_window() {
             .format("%H:%M")
             .to_string(),
         timezone: "UTC".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
 
     let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
@@ -56,7 +56,7 @@ fn dedup_blocks_same_day() {
         cadence: "daily".to_string(),
         send_at_time: now.format("%H:%M").to_string(),
         timezone: "UTC".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
 
     let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
@@ -75,7 +75,7 @@ fn dedup_blocks_a_resend_when_the_utc_date_differs_from_the_store_date() {
         cadence: "daily".to_string(),
         send_at_time: "06:00".to_string(),
         timezone: "Asia/Jakarta".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
     let last_sent = Some("2026-12-09T23:00:00Z".to_string());
@@ -96,7 +96,7 @@ fn dedup_blocks_a_resend_when_the_store_date_is_behind_utc() {
         cadence: "daily".to_string(),
         send_at_time: "20:00".to_string(),
         timezone: "America/New_York".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 11, 1, 0, 0).unwrap();
     let last_sent = Some("2026-12-11T01:00:00Z".to_string());
@@ -115,7 +115,7 @@ fn dedup_still_sends_for_a_previous_store_local_day() {
         cadence: "daily".to_string(),
         send_at_time: "06:00".to_string(),
         timezone: "Asia/Jakarta".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
     // 2026-12-08T23:00Z is 09:00 on the 9th in Jakarta - a previous day.
@@ -132,7 +132,7 @@ fn dedup_treats_an_unparseable_stamp_as_unsent() {
         cadence: "daily".to_string(),
         send_at_time: "06:00".to_string(),
         timezone: "Asia/Jakarta".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 9, 23, 0, 0).unwrap();
 
@@ -156,7 +156,7 @@ fn weekly_blocks_non_monday() {
         cadence: "weekly".to_string(),
         send_at_time: now.format("%H:%M").to_string(),
         timezone: "UTC".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
 
     let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
@@ -175,7 +175,7 @@ fn monthly_blocks_non_first() {
         cadence: "monthly".to_string(),
         send_at_time: now.format("%H:%M").to_string(),
         timezone: "UTC".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
 
     let result = should_send_scheduled(&store, &schedule, test_offset_resolver).unwrap();
@@ -406,7 +406,7 @@ fn delivery_period_matches_the_schedule_cadence_and_timezone() {
     let daily = ReportScheduleConfig {
         cadence: "daily".to_string(),
         timezone: "Asia/Jakarta".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     assert_eq!(
         delivery_period_at(&daily, now, test_offset_resolver),
@@ -611,7 +611,7 @@ fn schedule_at(cadence: &str, send_at_time: &str, timezone: &str) -> ReportSched
         cadence: cadence.to_string(),
         send_at_time: send_at_time.to_string(),
         timezone: timezone.to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     }
 }
 
@@ -1299,7 +1299,7 @@ fn pipeline_schedule(report_types: &[&str], lookback_days: u32) -> ReportSchedul
     ReportScheduleConfig {
         report_types: report_types.iter().map(|s| s.to_string()).collect(),
         lookback_days,
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     }
 }
 

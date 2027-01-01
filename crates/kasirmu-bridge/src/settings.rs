@@ -388,7 +388,7 @@ pub async fn get_hardware_settings(
         printer_paper_size: Settings::get_printer_paper_size(&conn)?,
         scanner_device_id: Settings::get_scanner_device_id(&conn)?,
         scanner_input_mode: Settings::get_scanner_input_mode(&conn)?,
-        ..Default::default()
+        ..TerminalProfile::default()
     };
 
     // Persist to both JSON (for backward compat readers) and DB (canonical).

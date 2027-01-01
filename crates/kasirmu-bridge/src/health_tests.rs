@@ -173,7 +173,7 @@ fn device_id_blank_padded_or_control_hostname_falls_through() {
         "unix-box"
     );
     assert_eq!(
-        device_id_from(Some(String::new()), Some("  ".into())),
+        device_id_from(Some(String::default()), Some("  ".into())),
         "unknown-device"
     );
 }

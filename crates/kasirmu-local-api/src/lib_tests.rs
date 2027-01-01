@@ -2148,7 +2148,7 @@ async fn handle_serves_and_sync_stop() {
     let (shutdown, _rx) = oneshot::channel::<()>();
     let bare = LocalApiHandle {
         port: 0,
-        base_url: String::new(),
+        base_url: String::default(),
         store_id: None,
         shutdown,
         task: tokio::spawn(async {}),

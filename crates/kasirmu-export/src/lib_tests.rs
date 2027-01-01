@@ -2009,7 +2009,7 @@ fn custom_report_column_order_and_dedup() {
 fn custom_report_empty_columns_short_circuits() {
     let store = FakeReportStore {
         refuse_dates: true,
-        ..Default::default()
+        ..FakeReportStore::default()
     };
     let mut req = report_req("sales", &[]);
     req.start_date = Some("not-a-date".to_string());
@@ -2087,7 +2087,7 @@ fn custom_report_one_sided_date_bound_widens_the_other_end() {
 fn custom_report_date_refusal_propagates_without_querying() {
     let store = FakeReportStore {
         refuse_dates: true,
-        ..Default::default()
+        ..FakeReportStore::default()
     };
     let mut req = report_req("sales", &["id"]);
     req.start_date = Some("2026-13-40".to_string());
@@ -2317,7 +2317,7 @@ fn custom_report_limit_boundary_and_refusal_precedence() {
 fn custom_report_query_failure_propagates() {
     let store = FakeReportStore {
         fail_query: true,
-        ..Default::default()
+        ..FakeReportStore::default()
     };
     let err = build_custom_report(&store, report_req("sales", &["id"]))
         .expect_err("a store failure must surface, not read as an empty report");
@@ -2413,7 +2413,7 @@ fn schedule_save_writes_the_well_known_key_and_overwrites() {
     let updated = ReportScheduleConfig {
         enabled: true,
         cadence: "monthly".to_string(),
-        ..Default::default()
+        ..ReportScheduleConfig::default()
     };
     save_report_schedule(&s, &updated).unwrap();
     assert_eq!(s.keys().len(), 1, "overwrite, not a second key");
@@ -2526,7 +2526,7 @@ fn custom_report_end_date_refusal_propagates_without_querying() {
     // `end_date`, and no query runs.
     let store = FakeReportStore {
         refuse_dates: true,
-        ..Default::default()
+        ..FakeReportStore::default()
     };
     // Start bound absent, so the end check is the one that fires.
     let mut req = report_req("sales", &["id"]);

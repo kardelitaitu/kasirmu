@@ -80,7 +80,7 @@ fn validate_resource_pair_refuses_both_mismatch_directions() {
     assert_eq!(err.field, "scope_id");
     assert!(err.message.contains("must not carry"), "{}", err.message);
 
-    for missing in [None, Some(String::new())] {
+    for missing in [None, Some(String::default())] {
         let mut narrow = AssignmentSpec::org_wide();
         narrow.scope_type = ScopeType::Location;
         narrow.scope_id = missing;

@@ -220,8 +220,8 @@ fn lww_different_actions() {
 fn lww_empty_payload() {
     let mut local = make_item("2025-06-01T12:00:00.000Z", "test");
     let mut remote = make_item("2025-06-01T10:00:00.000Z", "test");
-    local.payload = String::new();
-    remote.payload = String::new();
+    local.payload = String::default();
+    remote.payload = String::default();
     let resolved = resolve_lww(&local, &remote);
     assert_eq!(resolved.winner.payload, "");
 }

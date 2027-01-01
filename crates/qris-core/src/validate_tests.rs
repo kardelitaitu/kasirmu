@@ -184,7 +184,7 @@ fn empty_optional_fields_fail_validation() {
     p.additional_data = Some(crate::AdditionalData {
         bill_number: Some(String::default()),
         terminal_label: Some(String::default()),
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert_eq!(validate_all(&p).len(), 2);
 }
@@ -383,8 +383,8 @@ fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser(
     for sub in SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE {
         let mut p = valid();
         p.additional_data = Some(crate::AdditionalData {
-            extra: vec![(sub, String::new())],
-            ..Default::default()
+            extra: vec![(sub, String::default())],
+            ..crate::AdditionalData::default()
         });
         assert!(
             matches!(validate(&p), Err(QrisError::DuplicateTag(t)) if t == sub),
@@ -395,7 +395,7 @@ fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser(
     p.additional_data = Some(crate::AdditionalData {
         reference_label: Some("INV-1".to_string()),
         extra: vec![(SUB_TAG_REFERENCE_LABEL, "INV-2".to_string())],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(
         matches!(
@@ -425,7 +425,7 @@ fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser(
         .push((4, "slot-ext-2".to_string()));
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(9, "ad-ext".to_string()), (9, "ad-ext-2".to_string())],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(validate(&p).is_ok(), "unknown nested sub-tags are fine");
     let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
@@ -461,7 +461,7 @@ fn unemittable_extra_tags_fail_validation_like_the_serializer() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(100, "x".to_string())],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(
         validate(&p).is_err(),
@@ -526,7 +526,7 @@ fn overlong_extra_values_fail_validation_like_the_serializer() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(9, "A".repeat(100))],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(
         matches!(
@@ -554,7 +554,7 @@ fn nested_aggregate_past_99_bytes_fails_validation_like_the_serializer() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(9, "A".repeat(60)), (10, "B".repeat(60))],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(
         matches!(
@@ -596,7 +596,7 @@ fn nested_aggregate_past_99_bytes_fails_validation_like_the_serializer() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(9, "A".repeat(95))],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(validate(&p).is_ok(), "99-byte nested aggregate is fine");
     let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
@@ -634,13 +634,13 @@ fn typed_fields_past_99_bytes_fail_validation_like_the_serializer() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         bill_number: Some(long.clone()),
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     cases.push((p, 1));
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         purpose: Some(long.clone()),
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     cases.push((p, 8));
     let mut p = valid();
@@ -710,13 +710,13 @@ fn display_control_characters_fail_validation() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         reference_label: Some("INV-1\rINV-2".to_string()),
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     cases.push((p, 5));
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(9, "A\nB".to_string())],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     cases.push((p, 9));
     let mut p = valid();
@@ -791,7 +791,7 @@ fn whitespace_only_known_fields_fail_validation_like_empty_ones() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         bill_number: Some("   ".to_string()),
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(validate(&p).is_err(), "whitespace-only bill number");
 
@@ -836,7 +836,7 @@ fn nested_aggregate_of_exactly_100_bytes_fails_validation() {
     let mut p = valid();
     p.additional_data = Some(crate::AdditionalData {
         extra: vec![(9, "A".repeat(96))],
-        ..Default::default()
+        ..crate::AdditionalData::default()
     });
     assert!(
         matches!(

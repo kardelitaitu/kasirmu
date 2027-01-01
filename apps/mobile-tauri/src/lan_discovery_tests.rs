@@ -148,10 +148,10 @@ fn snapshot_order() -> kasirmu_core::KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: Some("kitchen".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
     }
 }
 
@@ -233,7 +233,7 @@ fn snapshot_of_only_garbled_identity_tickets_is_not_announced() {
         ),
         (
             "blank line id",
-            Box::new(|t| t.line_items[0].id = String::new()),
+            Box::new(|t| t.line_items[0].id = String::default()),
         ),
         (
             "padded line sku",

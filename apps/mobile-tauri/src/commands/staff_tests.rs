@@ -29,7 +29,7 @@ async fn staff_write_wrappers_reject_an_unknown_session_before_store_access() {
             "ghost".into(),
             CreateRoleArgs {
                 name: "X".into(),
-                description: String::new(),
+                description: String::default(),
                 permissions: vec![]
             },
             state.clone()
@@ -43,7 +43,7 @@ async fn staff_write_wrappers_reject_an_unknown_session_before_store_access() {
             UpdateRoleArgs {
                 id: "role".into(),
                 name: "X".into(),
-                description: String::new(),
+                description: String::default(),
                 permissions: vec![]
             },
             state.clone()
@@ -463,7 +463,7 @@ fn complete_profile_args() -> ProfileArgs {
         monthly_take_home_minor: Some(5_000_000),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..ProfileArgs::default()
     }
 }
 

@@ -1600,7 +1600,7 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
             r.change_note = format!("  {}  ", r.change_note);
         }),
         ("blank actor", |r| {
-            r.actor = String::new();
+            r.actor = String::default();
         }),
         ("padded actor", |r| {
             r.actor = format!(" {} ", r.actor);
@@ -1609,7 +1609,7 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
             r.actor = "admin\nactor".to_string();
         }),
         ("blank published_by", |r| {
-            r.published_by = String::new();
+            r.published_by = String::default();
         }),
         ("control character in published_by", |r| {
             r.published_by = "admin\u{7}actor".to_string();

@@ -128,7 +128,7 @@ const SENSITIVE_DETAIL_TOKEN_PAIRS: &[(&str, &str)] = &[
 fn key_tokens(key: &str) -> Vec<String> {
     let chars: Vec<char> = key.chars().collect();
     let mut tokens = Vec::new();
-    let mut current = String::new();
+    let mut current = String::default();
     for (i, &c) in chars.iter().enumerate() {
         if !c.is_alphanumeric() {
             if !current.is_empty() {

@@ -246,7 +246,7 @@ fn transaction_empty_notes() {
         staff_id: "user-1".into(),
         transfer_id: None,
         purchase_order_id: None,
-        notes: String::new(),
+        notes: String::default(),
         created_at: "2026-01-01T00:00:00Z".into(),
     };
     assert_eq!(tx.notes, "");

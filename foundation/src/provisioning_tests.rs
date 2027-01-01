@@ -63,8 +63,8 @@ fn first_run_state_carries_the_record() {
             owner_user_id: None,
             device_id: None,
             mode: ProvisioningMode::Local,
-            home_region: String::new(),
-            provisioned_at: String::new(),
+            home_region: String::default(),
+            provisioned_at: String::default(),
         })
     );
 }

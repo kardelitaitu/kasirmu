@@ -1126,7 +1126,7 @@ fn local_payload_verdict_refuses_not_yet_valid_starts_at() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // A period starting tomorrow grants nothing today, under either
     // grant-carrying status, and is not a debug-forgivable lapse.
@@ -1200,7 +1200,7 @@ fn local_payload_verdict_refuses_future_issued_at() {
         issued_at: issued_at.into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // Issued tomorrow, period already begun: grants nothing today,
     // under either grant-carrying status, and is not a
@@ -1279,7 +1279,7 @@ fn local_payload_verdict_exact_second_expiry_boundaries() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     let at = |rfc3339: &str| {
         chrono::DateTime::parse_from_rfc3339(rfc3339)
@@ -1350,7 +1350,7 @@ fn local_payload_verdict_status_and_malformed_date_refusals() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // Known inactive verdicts: inactive despite future dates, and
     // reported as that status — not as an unrecognised one.
@@ -1443,7 +1443,7 @@ fn local_payload_verdict_extreme_grace_days_fail_closed_without_panic() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     let at = |rfc3339: &str| {
         chrono::DateTime::parse_from_rfc3339(rfc3339)

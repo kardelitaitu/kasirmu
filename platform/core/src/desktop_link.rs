@@ -100,7 +100,7 @@ pub fn success_page(handoff: BrowserHandoff) -> String {
         BrowserHandoff::DeepLink(url) => {
             format!("<a class=\"btn\" href=\"{url}\">Kembali ke kasir.mu / Return to App</a>")
         }
-        BrowserHandoff::CloseWindow => String::new(),
+        BrowserHandoff::CloseWindow => String::default(),
     };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
@@ -535,7 +535,7 @@ pub fn serve_with(
         .max(Duration::from_millis(1));
     let _ = stream.set_read_timeout(Some(io_timeout));
     let _ = stream.set_write_timeout(Some(io_timeout));
-    let mut request_line = String::new();
+    let mut request_line = String::default();
     {
         let clone = clone_stream(&stream).ok()?;
         // Only the request line is needed, and it is length-capped: an
@@ -554,7 +554,7 @@ pub fn serve_with(
     let (status, body) = match &outcome {
         Some(LinkCallback::Code(_)) => ("200 OK", success_page(handoff)),
         Some(LinkCallback::Error(reason)) => ("200 OK", failure_page(reason)),
-        None => ("404 Not Found", String::new()),
+        None => ("404 Not Found", String::default()),
     };
     // A browser that vanished before the response must not lose a callback
     // it already delivered.

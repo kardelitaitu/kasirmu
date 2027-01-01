@@ -3249,7 +3249,7 @@ fn update_product_attributes_patch_clear_and_keep() {
         &CreateProductAttributes {
             brand: Some("KeepMe".into()),
             rack_location: Some("B-02".into()),
-            ..Default::default()
+            ..CreateProductAttributes::default()
         },
     )
     .unwrap();

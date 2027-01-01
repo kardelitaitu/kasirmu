@@ -1449,7 +1449,7 @@ fn inexact_provision_identities_are_refused_by_name_and_write_nothing() {
             a.device_credential_id = Some("cred 1".into());
         }),
         ("device_credential_id", |a| {
-            a.device_credential_id = Some(String::new());
+            a.device_credential_id = Some(String::default());
         }),
         ("owner_username", |a| a.owner_username = "own\u{1}er".into()),
     ];
@@ -1490,16 +1490,16 @@ fn inexact_provision_preset_tax_and_feature_slugs_are_refused_and_write_nothing(
     let cases: [(&str, Spoiler); 14] = [
         ("preset", |a| a.preset = " cafe".into()),
         ("preset", |a| a.preset = "cafe ".into()),
-        ("preset", |a| a.preset = String::new()),
+        ("preset", |a| a.preset = String::default()),
         ("preset", |a| a.preset = "   ".into()),
         ("preset", |a| a.preset = "caf e".into()),
         ("preset", |a| a.preset = "cafe\u{1}".into()),
         ("tax_preset", |a| a.tax_preset = Some(" ppn11".into())),
-        ("tax_preset", |a| a.tax_preset = Some(String::new())),
+        ("tax_preset", |a| a.tax_preset = Some(String::default())),
         ("tax_preset", |a| a.tax_preset = Some("ppn 11".into())),
         ("tax_preset", |a| a.tax_preset = Some("ppn11\u{1}".into())),
         ("features", |a| a.features = vec![" cash-payment".into()]),
-        ("features", |a| a.features = vec![String::new()]),
+        ("features", |a| a.features = vec![String::default()]),
         ("features", |a| a.features = vec!["cash payment".into()]),
         ("features", |a| {
             a.features = vec!["cash-payment".into(), "barcode\u{1}scanning".into()];

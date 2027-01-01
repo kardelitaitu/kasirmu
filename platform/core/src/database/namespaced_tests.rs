@@ -93,7 +93,7 @@ fn a_parenthesised_from_subquery_fails_closed_as_unknown() {
     assert_eq!(
         err,
         NamespaceError::UnknownTable {
-            table: String::new()
+            table: String::default()
         }
     );
 }

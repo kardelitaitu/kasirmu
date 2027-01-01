@@ -93,7 +93,7 @@ fn is_credential_field(name: &str) -> bool {
     // lowercase letter splits before its last uppercase letter, so
     // `APIToken` is `API` + `Token` rather than one unknown word.
     let chars: Vec<char> = name.chars().collect();
-    let mut segment = String::new();
+    let mut segment = String::default();
     let mut segments: Vec<String> = Vec::new();
     for (index, &ch) in chars.iter().enumerate() {
         if ch == '_' || ch == '-' || ch == '.' {
