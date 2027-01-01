@@ -25,6 +25,13 @@ check.sh write `python3 scripts/x.py`, while check.ps -- the PowerShell twin --
 writes `$pythonCommand scripts/x.py`. An earlier throwaway probe of this idea
 matched only the first and reported check.ps1 as referencing NOTHING, which read as
 a finding and was a defect in the probe. The twin is in scope for that reason.
+The twin also names a script of its own kind -- `powershell -File
+scripts\\dev\\stats.ps1`, twice (the step and its RetryCommand string) -- and
+that spelling (a powershell/pwsh interpreter, backslash separators, a .ps1
+extension) matched nothing here, so renaming stats.ps1 would have left this
+gate green while the step it grades dangled. That form is graded too, with
+separators normalised to / before resolution; the usage line quoting the same
+form in a comment stays documentation, like every other commented command.
 
 Retired workflows under .github/workflows/attic/ are NOT covered: a .bak is never
 executed, so a dangling reference in one affects nothing. Same rule
@@ -83,9 +90,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # "run: ... scripts/" lines are python3 (56), bash (18), node (11), python (3) and sh (1),
 # all covered; no npx, pnpm, deno, bun or cargo form names a scripts/ path anywhere.
 COMMAND_RE = re.compile(
-    r"(?:python3|python|node|bash|sh|\$pythonCommand|\$npmCommand)"
-    r"\s+(?:-[A-Za-z-]+\s+)*"          # flags such as --silent
-    r"(scripts/[A-Za-z0-9_./-]+\.(?:py|mjs|sh))"
+    r"(?:python3|python|node|bash|sh|powershell|pwsh|\$pythonCommand|\$npmCommand)"
+    r"\s+(?:-[A-Za-z-]+\s+)*"          # flags such as --silent, -File
+    r"[\"']?(scripts[/\\][A-Za-z0-9_./\\-]+\.(?:py|mjs|sh|ps1))"
 )
 
 
@@ -191,7 +198,10 @@ def references(text: str) -> list[str]:
                 else:
                     cwd = _resolve(cwd, target) or "."
             else:
-                out.append(_resolve(cwd, value))
+                # Backslash separators are the PowerShell spelling of the
+                # same path; normalise before resolving or exists() grades
+                # a filename with literal backslashes in it.
+                out.append(_resolve(cwd, value.replace("\\", "/")))
     return out
 
 
@@ -225,6 +235,24 @@ def _reference_cases(bad: list[str]) -> None:
     got = references('Step -Name "x" -RetryCommand "$pythonCommand scripts/b.py"')
     if got != want:
         bad.append(f"$pythonCommand form: expected {want!r}, got {got!r}")
+
+    # The PowerShell twin naming a .ps1 of its own: backslash separators, a
+    # powershell interpreter and a -File flag. Both live spellings in
+    # check.ps1 (the step and its RetryCommand string) must parse, repeats
+    # kept, normalised to / -- before this case neither parsed at all, so
+    # stats.ps1 could be renamed under a green gate.
+    want = ["scripts/dev/stats.ps1", "scripts/dev/stats.ps1"]
+    got = references(
+        'Step -Name "x" -RetryCommand "powershell -File scripts\\dev\\stats.ps1"\n'
+        "    & powershell -File scripts\\dev\\stats.ps1")
+    if got != want:
+        bad.append(f"powershell -File form: expected {want!r}, got {got!r}")
+    # pwsh with forward slashes and a quoted path is the same reference.
+    if references('run: pwsh -File "scripts/dev/stats.ps1"') != ["scripts/dev/stats.ps1"]:
+        bad.append("pwsh -File quoted form must parse as a reference")
+    # ...but the usage line quoting that form in a comment is documentation.
+    if references("# Usage:  powershell -File scripts\\check.ps1 -Fast") != []:
+        bad.append("a powershell command inside a # comment is documentation, not a step")
 
     # A flag between interpreter and path must not defeat the match.
     want = ["scripts/c.mjs"]
@@ -377,7 +405,7 @@ def self_test() -> int:
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (14 cases + %d shell cases, one scratch tree removed)" % shell)
+    print("SELF-TEST OK (17 cases + %d shell cases, one scratch tree removed)" % shell)
     return shell_ladder()
 
 

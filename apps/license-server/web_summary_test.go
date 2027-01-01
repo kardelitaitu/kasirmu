@@ -140,7 +140,7 @@ func TestLicenseSummary_SubscriptionLinkedKey(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("failed to set paddle_sub_id: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-SUMMARY-LINK-01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SUMMARY-LINK-01", "pro", "unused", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-SUMMARY-LINK-01'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)

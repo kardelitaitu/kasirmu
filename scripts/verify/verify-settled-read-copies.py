@@ -27,7 +27,8 @@ at all, so the fifth copy would have been as acceptable as the first four were.
 WHAT IT GRADES
 ==============
 Every `type X = { ok: true; value: T } | { ok: false }` declaration under ui/src
-outside ui/src/utils/settle-read.ts. It does NOT police call sites -- a caller may
+outside ui/src/utils/settle-read.ts, however the declaration is split across lines.
+It does NOT police call sites -- a caller may
 legitimately name the type in a signature -- and it does not decide whether a second
 verdict shape is warranted: ui/src/utils/boot-retry.ts needs one because its read
 has to be re-issued rather than awaited, and what it is allowed to do is IMPORT the
@@ -89,13 +90,27 @@ def fixture_root():
 OWNER = "ui/src/utils/settle-read.ts"
 
 # `{ ok: true; value: T } | { ok: false }`, with any whitespace and any type parameter
-# name. Both arms must appear, in order, on one line.
+# name, graded on the whole declaration rather than one line of it: a formatter splits
+# a long alias across lines, and a line-shaped check graded that copy clean. The true
+# arm must carry `value:` and the false arm must be bare -- a verdict whose payload is
+# named otherwise or whose failure arm carries a reason is a DIFFERENT shape (the
+# restaurant settings load: `values` / `failedKeys`), not a copy, and importing
+# SettledRead cannot repair it. Grading it anyway on one line while passing it on
+# several was the same hole read from the other side.
 UNION_RE = re.compile(
-    r"\bok\s*:\s*true\b[^\n|]*\|\s*\{\s*ok\s*:\s*false"
+    r"\{\s*(?:readonly\s+)?ok\s*:\s*true\b[^|]*?\bvalue\s*\??\s*:[^|]*"
+    r"\|\s*\{\s*ok\s*:\s*false\s*[;,]?\s*\}"
+    r"|\{\s*(?:readonly\s+)?value\s*\??\s*:[^|]*?\bok\s*:\s*true\b[^|]*"
+    r"\|\s*\{\s*ok\s*:\s*false\s*[;,]?\s*\}"
 )
-# A declaration only: `type`/`export type`, optional `declare`, an identifier, then `=`
-# and an opening brace. A function's return annotation cannot match this.
-DECL_RE = re.compile(r'^\s*(?:export\s+)?(?:declare\s+)?type\s+(\w+)[^=\n]*=\s*\{')
+# A declaration only: `type`/`export type`, optional `declare`, an identifier, an
+# optional type-parameter list (whose defaults carry their own `=`, which must not be
+# mistaken for the declaration's), then `=` and an opening brace, a leading union bar,
+# or the end of the line with the arms following. A function's return annotation
+# cannot match this.
+DECL_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:declare\s+)?type\s+(\w+)(?:\s*<.*>)?\s*=\s*(?:\|\s*)?(?:\{|$)"
+)
 SOURCE_SUFFIXES = frozenset({".ts", ".tsx"})
 
 # Dependency and build trees, which never hold application source.
@@ -121,6 +136,58 @@ def rel(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
+def _declaration_chunk(lines: list[str], start: int, line: str) -> str:
+    """The whole declaration starting at 1-based `start`, continuations joined."""
+    # The declaration is the unit graded, not the line it starts on: join
+    # continuation lines until the statement closes (a `;` with the braces
+    # balanced), a new statement starts, or a dozen lines have been read.
+    chunk = line
+    j = start - 1
+    while j + 1 < len(lines) and j - (start - 1) < 11:
+        if chunk.rstrip().endswith(";") and chunk.count("{") <= chunk.count("}"):
+            break
+        nxt = lines[j + 1]
+        if chunk.count("{") <= chunk.count("}") and (
+            not nxt.strip()
+            or DECL_RE.match(nxt)
+            or re.match(
+                r"\s*(?:export|const|let|var|function|interface|class)\b", nxt
+            )
+        ):
+            break
+        j += 1
+        chunk += " " + nxt.strip()
+    return chunk
+
+
+def _copies_in_file(path: Path, root: Path) -> list[dict]:
+    """Every re-declaration of the union in one source file."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return [{
+            "file": rel(path, root),
+            "line": 0,
+            "type": None,
+            "detail": "unreadable source file",
+        }]
+    findings: list[dict] = []
+    lines = text.splitlines()
+    for n, line in enumerate(lines, 1):
+        m = DECL_RE.match(line)
+        if not m:
+            continue
+        if not UNION_RE.search(_declaration_chunk(lines, n, line)):
+            continue
+        findings.append({
+            "file": rel(path, root),
+            "line": n,
+            "type": m.group(1),
+            "detail": "re-declares the settled-read verdict union",
+        })
+    return findings
+
+
 def find_copies(root: Path) -> list[dict]:
     """Every re-declaration of the union outside the owning module.
 
@@ -131,33 +198,10 @@ def find_copies(root: Path) -> list[dict]:
     # carries its own owning module and never inherits the repository's.
     owner = (root / OWNER_REL).resolve()
     findings: list[dict] = []
-    for p in sorted(root.rglob("*")):
-        if not p.is_file() or p.suffix not in SOURCE_SUFFIXES:
-            continue
-        if any(part in SKIP_DIRS for part in p.parts):
-            continue
+    for p in ui_sources(root):
         if p.resolve() == owner:
             continue
-        try:
-            text = p.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            findings.append({
-                "file": rel(p, root),
-                "line": 0,
-                "type": None,
-                "detail": "unreadable source file",
-            })
-            continue
-        for n, line in enumerate(text.splitlines(), 1):
-            m = DECL_RE.match(line)
-            if not m or not UNION_RE.search(line):
-                continue
-            findings.append({
-                "file": rel(p, root),
-                "line": n,
-                "type": m.group(1),
-                "detail": "re-declares the settled-read verdict union",
-            })
+        findings.extend(_copies_in_file(p, root))
     return findings
 
 
@@ -200,6 +244,27 @@ def self_test() -> int:
     VALUE = (
         "const settled = { ok: true, value: 1 };",
         "interface Answer { ok: true }",
+    )
+    MULTILINE = (
+        "export type BootRead<T> =",
+        "  | { ok: true; value: T }",
+        "  | { ok: false };",
+    )
+    SPLIT = (
+        "type BootRead<T> = { ok: true; value: T } |",
+        "  { ok: false };",
+    )
+    DEFAULT_PARAM = (
+        "type BootRead<T = string> = { ok: true; value: T } | { ok: false };"
+    )
+    DISTINCT_MULTI = (
+        "export type Load =",
+        "  | { ok: true; values: Values }",
+        "  | { ok: false; failedKeys: string[] };",
+    )
+    DISTINCT_SINGLE = (
+        "export type Load = { ok: true; values: Values }"
+        " | { ok: false; failedKeys: string[] };"
     )
 
     def sweep(files):
@@ -258,7 +323,29 @@ def self_test() -> int:
     case("a value literal is not a declaration",
          {"utils/settle-read.ts": OWNER, "features/x/Thing.tsx": VALUE}, 0)
 
-    # 11-12. THE FLOOR, through main() so the wiring is graded and not a copy of it.
+    # 11. a copy split across lines the way a formatter splits a long alias is
+    # still a copy: the declaration, not the line, is the unit graded
+    case("a multi-line copy is a finding",
+         {"utils/settle-read.ts": OWNER, "app/AppShell.tsx": MULTILINE}, 1)
+
+    # 12. the same, split after the union bar instead of before the first arm
+    case("a copy split after the bar is a finding",
+         {"utils/settle-read.ts": OWNER, "app/AppShell.tsx": SPLIT}, 1)
+
+    # 13. a defaulted type parameter carries its own `=`; it must not hide the
+    # declaration's
+    case("a defaulted type parameter does not hide a copy",
+         {"utils/settle-read.ts": OWNER, "app/AppShell.tsx": DEFAULT_PARAM}, 1)
+
+    # 14-15. a DIFFERENT verdict shape -- plural payload, failure arm carrying
+    # its reason -- is not this union, on one line or several, and cannot be
+    # repaired by importing SettledRead
+    case("a distinct multi-line shape is not the union",
+         {"utils/settle-read.ts": OWNER, "features/x/Thing.tsx": DISTINCT_MULTI}, 0)
+    case("a distinct single-line shape is not the union",
+         {"utils/settle-read.ts": OWNER, "features/x/Thing.tsx": DISTINCT_SINGLE}, 0)
+
+    # 16-17. THE FLOOR, through main() so the wiring is graded and not a copy of it.
     # Measured 2026-11-06: without the sweep floor a copy of this script beside an empty
     # ui/src printed "OK -- 0 file(s) swept" and exited 0.
     import contextlib
@@ -322,6 +409,127 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+_LADDER_OWN = "export type SettledRead<T> = { ok: true; value: T } | { ok: false };"
+_LADDER_COPY = "type BootRead<T> = { ok: true; value: T } | { ok: false };"
+_LADDER_COPY_MSG = "re-declares the settled-read verdict union"
+
+
+def _ladder_build(fixtures: Path, files: dict[str, str], label: str = "fx") -> Path:
+    """A fixture root holding the given {relative path: text} sources.
+
+    Every fixture is its own mkdtemp, so a directory added beside one can never
+    fall inside another's sweep. Measured 243: rung 1's extra, written into the
+    shared temp root, was swept by the nested --self-test and failed it.
+    """
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(dir=fixtures, prefix=label + "_"))
+    for rel_text, body in files.items():
+        dest = base / rel_text
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(body + chr(10), encoding="utf-8")
+    return base
+
+
+def _ladder_run(root_dir: Path, *argv: str):
+    """Run main() against a fixture root, capturing everything it prints."""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            if argv:
+                # argv path: the run_main shape the self-test uses, so --root is
+                # graded where a human would type it.
+                rc = main(["--root", str(root_dir)] + list(argv))
+            else:
+                rc = main(argv=[], root=str(root_dir))
+    except SystemExit as se:
+        return se.code, buf.getvalue()
+    return rc, buf.getvalue()
+
+
+def _ladder_rung_1(fixtures: Path, _tmp: str) -> bool:
+    # rung 1 -- THE KILLING RUNG: a fixture copy is found, at its own file:line,
+    # and named by this file's banner. A main() that ignored root would grade
+    # ./ui/src (which sweeps 1575 files and exits 0) and fail all three demands.
+    root = _ladder_build(fixtures, {"utils/settle-read.ts": _LADDER_OWN,
+                                    "features/x/Thing.tsx": _LADDER_COPY})
+    rc, said = _ladder_run(root)
+    if (rc != 1 or "features/x/Thing.tsx:1" not in said
+            or _LADDER_COPY_MSG not in said or (CENSUS_NAME + ":") not in said):
+        print("  x rung 1: a fixture copy must exit 1 naming its own file:line, "
+              "the finding and this file's banner (rc=%r said=%r)"
+              % (rc, said[-260:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung_2(fixtures: Path, _tmp: str) -> bool:
+    # rung 2 -- the exemption follows the ROOT: the fixture's own owner is clean.
+    root = _ladder_build(fixtures, {"utils/settle-read.ts": _LADDER_OWN})
+    rc, said = _ladder_run(root)
+    if rc != 0 or "OK -- 1 file(s) swept" not in said or CENSUS_NAME not in said:
+        print("  x rung 2: a fixture owner alone must exit 0 counting one file "
+              "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung_3(fixtures: Path, _tmp: str) -> bool:
+    # rung 3 -- nesting is swept: a copy two directories down is still a copy.
+    root = _ladder_build(fixtures, {"utils/settle-read.ts": _LADDER_OWN,
+                                    "features/a/b/deep/Thing.tsx": _LADDER_COPY})
+    rc, said = _ladder_run(root, "--json")
+    if rc != 1 or '"file": "features/a/b/deep/Thing.tsx"' not in said:
+        print("  x rung 3: a nested copy must be found through argv --json "
+              "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung_4(fixtures: Path, _tmp: str) -> bool:
+    # rung 4 -- a one-file corpus gets a VERDICT, not the empty-corpus refusal.
+    root = _ladder_build(fixtures, {"only.ts": "export const a = 1;"})
+    rc, said = _ladder_run(root)
+    if rc != 0 or "OK -- 1 file(s) swept" not in said:
+        print("  x rung 4: a one-file fixture must exit 0, not refuse "
+              "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung_5(_fixtures: Path, tmp: str) -> bool:
+    # rung 5 -- the refusal floor is the FIXTURE's: nothing to sweep is rc 2,
+    # and a nested --self-test through argv is skipped, not recursed.
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(dir=tmp, prefix="empty_"))
+    (base / "README.md").write_text("no typescript here" + chr(10), encoding="utf-8")
+    rc, said = _ladder_run(base)
+    if rc != 2 or "found no .ts/.tsx source file" not in said:
+        print("  x rung 5: a fixture without sources must refuse rc 2 "
+              "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rung_6(fixtures: Path, _tmp: str) -> bool:
+    # rung 6 -- --self-test through argv passes ALL 17 cases and skips the nested
+    # ladder. Measured 243: this rung is what caught the nested case from rung 1's
+    # own _things/ fixture running INSIDE the sweep and failing -- an over-broad
+    # fixture, and the guard then masked it as "17/17 passed, ladder skipped".
+    root = _ladder_build(fixtures, {"utils/settle-read.ts": _LADDER_OWN})
+    rc, said = _ladder_run(root, "--self-test")
+    if (rc != 0 or "ladder re-entry from a nested --self-test: skipped" not in said
+            or "self-test: 17/17 passed" not in said):
+        print("  x rung 6: --self-test through argv must pass 17/17 and skip the "
+              "nested ladder (rc=%r said=%r)" % (rc, said[-300:]), file=sys.stderr)
+        return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """243: the root contract, graded on fixture .ts trees THROUGH main().
 
@@ -340,41 +548,7 @@ def _shell_ladder_body() -> int:
     read as empty, and every rung above goes through argv as well as the kwarg
     (rung 5: --self-test through argv, with the nested ladder skipped).
     """
-    import contextlib
-    import io
     import tempfile
-
-    def build(files, label="fx"):
-        """A fixture root holding the given {relative path: text} sources.
-
-        Every fixture is its own mkdtemp, so a directory added beside one can never
-        fall inside another's sweep. Measured 243: rung 1's extra, written into the
-        shared temp root, was swept by the nested --self-test and failed it.
-        """
-        base = Path(tempfile.mkdtemp(dir=fixtures, prefix=label + "_"))
-        for rel_text, body in files.items():
-            dest = base / rel_text
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(body + chr(10), encoding="utf-8")
-        return base
-
-    def run(root_dir, *argv):
-        buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
-                if argv:
-                    # argv path: the run_main shape the self-test uses, so --root is
-                    # graded where a human would type it.
-                    rc = main(["--root", str(root_dir)] + list(argv))
-                else:
-                    rc = main(argv=[], root=str(root_dir))
-        except SystemExit as se:
-            return se.code, buf.getvalue()
-        return rc, buf.getvalue()
-
-    OWN = "export type SettledRead<T> = { ok: true; value: T } | { ok: false };"
-    COPY = "type BootRead<T> = { ok: true; value: T } | { ok: false };"
-    COPY_MSG = "re-declares the settled-read verdict union"
 
     shell = 0
     with tempfile.TemporaryDirectory(dir=fixture_root(),
@@ -383,65 +557,11 @@ def _shell_ladder_body() -> int:
         # beside one fixture can never fall inside another fixture's sweep.
         fixtures = Path(tempfile.mkdtemp(dir=tmp, prefix="fixtures_"))
 
-        # rung 1 -- THE KILLING RUNG: a fixture copy is found, at its own file:line,
-        # and named by this file's banner. A main() that ignored root would grade
-        # ./ui/src (which sweeps 1575 files and exits 0) and fail all three demands.
-        root = build({"utils/settle-read.ts": OWN, "features/x/Thing.tsx": COPY})
-        rc, said = run(root)
-        if (rc != 1 or "features/x/Thing.tsx:1" not in said
-                or COPY_MSG not in said or (CENSUS_NAME + ":") not in said):
-            print("  x rung 1: a fixture copy must exit 1 naming its own file:line, "
-                  "the finding and this file's banner (rc=%r said=%r)"
-                  % (rc, said[-260:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 2 -- the exemption follows the ROOT: the fixture's own owner is clean.
-        root = build({"utils/settle-read.ts": OWN})
-        rc, said = run(root)
-        if rc != 0 or "OK -- 1 file(s) swept" not in said or CENSUS_NAME not in said:
-            print("  x rung 2: a fixture owner alone must exit 0 counting one file "
-                  "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 3 -- nesting is swept: a copy two directories down is still a copy.
-        root = build({"utils/settle-read.ts": OWN,
-                           "features/a/b/deep/Thing.tsx": COPY})
-        rc, said = run(root, "--json")
-        if rc != 1 or '"file": "features/a/b/deep/Thing.tsx"' not in said:
-            print("  x rung 3: a nested copy must be found through argv --json "
-                  "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 4 -- a one-file corpus gets a VERDICT, not the empty-corpus refusal.
-        root = build({"only.ts": "export const a = 1;"})
-        rc, said = run(root)
-        if rc != 0 or "OK -- 1 file(s) swept" not in said:
-            print("  x rung 4: a one-file fixture must exit 0, not refuse "
-                  "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 5 -- the refusal floor is the FIXTURE's: nothing to sweep is rc 2,
-        # and a nested --self-test through argv is skipped, not recursed.
-        base = Path(tempfile.mkdtemp(dir=tmp, prefix="empty_"))
-        (base / "README.md").write_text("no typescript here" + chr(10), encoding="utf-8")
-        rc, said = run(base)
-        if rc != 2 or "found no .ts/.tsx source file" not in said:
-            print("  x rung 5: a fixture without sources must refuse rc 2 "
-                  "(rc=%r said=%r)" % (rc, said[-260:]), file=sys.stderr)
-            return 1
-        shell += 1
-        # rung 6 -- --self-test through argv passes ALL 12 cases and skips the nested
-        # ladder. Measured 243: this rung is what caught the nested case from rung 1's
-        # own _things/ fixture running INSIDE the sweep and failing -- an over-broad
-        # fixture, and the guard then masked it as "12/12 passed, ladder skipped".
-        root = build({"utils/settle-read.ts": OWN})
-        rc, said = run(root, "--self-test")
-        if (rc != 0 or "ladder re-entry from a nested --self-test: skipped" not in said
-                or "self-test: 12/12 passed" not in said):
-            print("  x rung 6: --self-test through argv must pass 12/12 and skip the "
-                  "nested ladder (rc=%r said=%r)" % (rc, said[-300:]), file=sys.stderr)
-            return 1
-        shell += 1
+        for rung in (_ladder_rung_1, _ladder_rung_2, _ladder_rung_3,
+                     _ladder_rung_4, _ladder_rung_5, _ladder_rung_6):
+            if not rung(fixtures, tmp):
+                return 1
+            shell += 1
 
     print("%s SHELL LADDER OK (%d cases through argv and root, "
           "no repository file touched)" % (CENSUS_NAME, shell))

@@ -2856,6 +2856,86 @@ mod doors {
     }
 
     #[tokio::test]
+    async fn a_manifest_server_error_is_refused_before_parsing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (app, _dir) = updater_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = [0u8; 512];
+            let _ = socket.read(&mut request).await;
+            let body = "upstream unavailable";
+            let response = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let url = format!("http://127.0.0.1:{port}/latest-android.json");
+        let result = check_app_update(OWNER.to_string(), Some(url), app.state::<AppState>()).await;
+        assert!(
+            matches!(result, Err(AppError::Internal(ref message)) if message.contains("HTTP 503")),
+            "a non-success response must be refused: {result:?}"
+        );
+    }
+    #[tokio::test]
+    async fn a_manifest_not_found_is_refused_before_parsing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (app, _dir) = updater_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = [0u8; 512];
+            let _ = socket.read(&mut request).await;
+            let body = "missing";
+            let response = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let url = format!("http://127.0.0.1:{port}/latest-android.json");
+        let result = check_app_update(OWNER.to_string(), Some(url), app.state::<AppState>()).await;
+        assert!(
+            matches!(result, Err(AppError::Internal(ref message)) if message.contains("HTTP 404")),
+            "a missing manifest must be refused: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_manifest_is_refused_before_json_parsing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (app, _dir) = updater_state();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = [0u8; 512];
+            let _ = socket.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_MANIFEST_BYTES + 1
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let url = format!("http://127.0.0.1:{port}/latest-android.json");
+        let result = check_app_update(OWNER.to_string(), Some(url), app.state::<AppState>()).await;
+        assert!(
+            matches!(result, Err(AppError::Internal(ref message)) if message.contains("Manifest exceeds")),
+            "oversized manifest must be refused: {result:?}"
+        );
+    }
+    #[tokio::test]
     async fn a_manifest_that_is_not_json_is_refused() {
         let (app, _dir) = updater_state();
         let state = app.state::<AppState>();

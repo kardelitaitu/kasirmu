@@ -188,7 +188,8 @@ pub(crate) enum MemoTickOutcome {
     Idle,
     /// Phase one swept and phase two pushed this many rows.
     Pushed { upserted: usize, deleted: usize },
-    /// Phase one swept; phase two could not reach the server.
+    /// Phase one swept; phase two could not reach the server, or
+    /// its acknowledgement was garbled.
     PushFailed,
 }
 
@@ -207,20 +208,27 @@ pub(crate) async fn memo_expiry_tick(
         return MemoTickOutcome::Idle;
     };
     match memo_push_phase_two(&config, &snapshot).await {
-        Ok(ack) if ack.upserted > 0 || ack.deleted > 0 => {
-            tracing::info!(
-                "memo cloud push: {} upserted, {} deleted",
-                ack.upserted,
-                ack.deleted
-            );
-            MemoTickOutcome::Pushed {
-                upserted: ack.upserted as usize,
-                deleted: ack.deleted as usize,
+        Ok(ack) => match (usize::try_from(ack.upserted), usize::try_from(ack.deleted)) {
+            (Ok(upserted), Ok(deleted)) => {
+                if upserted > 0 || deleted > 0 {
+                    tracing::info!("memo cloud push: {upserted} upserted, {deleted} deleted");
+                }
+                MemoTickOutcome::Pushed { upserted, deleted }
             }
-        }
-        Ok(_) => MemoTickOutcome::Pushed {
-            upserted: 0,
-            deleted: 0,
+            // The counts arrive as signed integers off the wire; a
+            // negative one is an acknowledgement no producer mints.
+            // Casting it to usize wrapped -1 into the largest
+            // possible count, and an all-negative ack read as a
+            // clean empty push. Refuse it as a failed push instead:
+            // the snapshot is idempotent and the next tick retries.
+            _ => {
+                tracing::warn!(
+                    upserted = ack.upserted,
+                    deleted = ack.deleted,
+                    "memo cloud push acknowledgement is garbled (retries next tick)"
+                );
+                MemoTickOutcome::PushFailed
+            }
         },
         Err(e) => {
             tracing::warn!(

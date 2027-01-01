@@ -126,6 +126,30 @@ fn usable_stored_rate(alias: &str) -> String {
     )
 }
 
+/// SQL predicate for a stored currency row a converter may use.
+///
+/// The schema carries no CHECK on `minor_exponent`, so a
+/// legacy/foreign writer can leave a negative, oversized, or
+/// type-corrupt exponent behind. That exponent scales every amount
+/// in the currency -- listing a `9` mis-scales money by orders of
+/// magnitude, and projecting a negative or TEXT/REAL exponent into
+/// `u32` turned the whole list into a Db error hiding the valid
+/// currencies beside it. ISO-4217 exponents run 0..=3 (see
+/// `foundation::money::Currency::minor_unit_exponent`), and a
+/// non-canonical code (`usd`, `ZZ`) names no currency a converter
+/// can match. BLOB name/symbol rows are likewise unusable. The list
+/// path and the exchange-rate write doors share this predicate so
+/// they cannot disagree on what a usable currency is: a rate must
+/// never be persisted for a currency the list refuses to offer.
+fn usable_stored_currency() -> &'static str {
+    "typeof(code) = 'text' \
+     AND code GLOB '[A-Z][A-Z][A-Z]' \
+     AND typeof(name) = 'text' \
+     AND typeof(symbol) = 'text' \
+     AND typeof(minor_exponent) = 'integer' \
+     AND minor_exponent BETWEEN 0 AND 3"
+}
+
 /// Database access repository for currency and exchange-rate data.
 pub struct CurrencyRepository<'a> {
     conn: &'a Connection,
@@ -140,29 +164,14 @@ impl<'a> CurrencyRepository<'a> {
     /// List all currencies from the ISO-4217 table, ordered by code.
     ///
     /// Unusable stored rows read as absent, mirroring
-    /// `usable_stored_rate`: the schema carries no CHECK on
-    /// `minor_exponent`, so a legacy/foreign writer can leave a
-    /// negative, oversized, or type-corrupt exponent behind. That
-    /// exponent scales every amount in the currency -- listing a
-    /// `9` mis-scales money by orders of magnitude, and projecting
-    /// a negative or TEXT/REAL exponent into `u32` turned the
-    /// whole list into a Db error hiding the valid currencies
-    /// beside it. ISO-4217 exponents run 0..=3 (see
-    /// `foundation::money::Currency::minor_unit_exponent`), and a
-    /// non-canonical code (`usd`, `ZZ`) names no currency a
-    /// converter can match. BLOB name/symbol rows are likewise
-    /// absent instead of breaking projection for every row.
+    /// `usable_stored_rate` -- see `usable_stored_currency`.
     pub fn list_currencies(&self) -> Result<Vec<CurrencyDto>, CurrencyError> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT code, name, minor_exponent, symbol FROM currencies
-             WHERE typeof(code) = 'text'
-               AND code GLOB '[A-Z][A-Z][A-Z]'
-               AND typeof(name) = 'text'
-               AND typeof(symbol) = 'text'
-               AND typeof(minor_exponent) = 'integer'
-               AND minor_exponent BETWEEN 0 AND 3
+             WHERE {usable}
              ORDER BY code",
-        )?;
+            usable = usable_stored_currency()
+        ))?;
         let rows = stmt.query_map([], |row| {
             Ok(CurrencyDto {
                 code: row.get(0)?,
@@ -399,8 +408,16 @@ impl<'a> CurrencyRepository<'a> {
     /// turns it into the `Validation { field }` the caller can act on, and
     /// costs one indexed lookup instead of a failed INSERT.
     fn currency_exists(&self, code: &str) -> Result<bool, CurrencyError> {
+        // Presence is not enough: a stored row the list deems
+        // unusable (exponent outside 0..=3, type-corrupt fields)
+        // must not denominate a new rate either, or the write door
+        // persists a conversion the picker can never offer and
+        // whose exponent would mis-scale the amount.
         let n: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM currencies WHERE code = ?1",
+            &format!(
+                "SELECT COUNT(*) FROM currencies WHERE code = ?1 AND {usable}",
+                usable = usable_stored_currency()
+            ),
             rusqlite::params![code],
             |row| row.get(0),
         )?;

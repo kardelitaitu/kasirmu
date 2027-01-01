@@ -26,7 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use kasirmu_core::error::CoreError;
-use kasirmu_core::topology::{semantic_branch_profile_id, validate_semantic_json};
+use kasirmu_core::topology::{
+    TOPOLOGY_CONTRACT_SCHEMA_VERSION, semantic_branch_profile_id, validate_semantic_json,
+};
 
 use crate::error::TopologyError;
 use crate::persistence::{
@@ -235,9 +237,33 @@ impl std::fmt::Debug for RemoteTopologyRevision {
 }
 
 /// Trusted signing key registry for additive key rotation (ADR-66 D4 & T10).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TrustedKeyRegistry {
     keys: HashMap<String, Vec<u8>>,
+}
+
+/// Redacted: the registry holds the HMAC secrets that authenticate
+/// replicated revisions, so key ids print for rotation diagnosis and
+/// key material never does -- in the registry or in any config that
+/// embeds it.
+impl std::fmt::Debug for TrustedKeyRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct RedactedKeys<'a>(&'a [&'a str]);
+        impl std::fmt::Debug for RedactedKeys<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let mut map = f.debug_map();
+                for key_id in self.0 {
+                    map.entry(key_id, &"<redacted>");
+                }
+                map.finish()
+            }
+        }
+        let mut key_ids: Vec<&str> = self.keys.keys().map(String::as_str).collect();
+        key_ids.sort_unstable();
+        f.debug_struct("TrustedKeyRegistry")
+            .field("keys", &RedactedKeys(&key_ids))
+            .finish()
+    }
 }
 
 impl TrustedKeyRegistry {
@@ -488,6 +514,30 @@ pub fn verify_remote_topology_revision<'a>(
     // before anything is stored (see the helper): first apply has
     // no stored row for the divergence check to compare against.
     check_unsigned_attribution_fields(item)?;
+
+    // 3c. Contract-axis gate: `contract_schema_version` is unsigned
+    // outer metadata (the canonical payload signs
+    // tenant/org/branch/revision/base/diagram only), so a mutated
+    // transport copy -- or a cloud producer ahead of this terminal --
+    // keeps a valid signature. A version above the contract this
+    // terminal implements may carry semantics the validator below
+    // never promised to check, and a non-positive version is one no
+    // producer mints; either would apply whole and then be stamped
+    // with the local contract version, falsifying the history.
+    // Older in-range versions still apply: a terminal upgraded ahead
+    // of the cloud must be able to catch up on rows minted before
+    // the upgrade, and the semantic gate below still judges the
+    // diagram itself.
+    let current_contract = TOPOLOGY_CONTRACT_SCHEMA_VERSION as i64;
+    if !(1..=current_contract).contains(&item.contract_schema_version) {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: format!(
+                "contract_schema_version {} is outside the supported range 1..={current_contract}",
+                item.contract_schema_version
+            ),
+        });
+    }
 
     // 4. Diagram presence (deflated revisions cannot be applied)
     let diagram = item

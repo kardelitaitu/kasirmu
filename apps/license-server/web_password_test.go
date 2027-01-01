@@ -344,7 +344,7 @@ func TestRegister_CreatesTenantAndSendsCode(t *testing.T) {
 
 	// The confirmation code is stored (hashed) for verify-otp.
 	webOtpStore.mu.Lock()
-	_, ok := webOtpStore.codes["newregister@example.com"]
+	_, ok := webOtpStore.codes[otpCodeKey(purposeLogin, "newregister@example.com")]
 	webOtpStore.mu.Unlock()
 	if !ok {
 		t.Error("expected a pending confirmation code to be stored")
@@ -423,7 +423,7 @@ func TestRegister_ExistingAccountUniformResponse(t *testing.T) {
 		t.Errorf("existing-account notice must go to the inbox owner, got %q", noticeTo)
 	}
 	webOtpStore.mu.Lock()
-	_, codeStored := webOtpStore.codes["existingacct001@example.com"]
+	_, codeStored := webOtpStore.codes[otpCodeKey(purposeLogin, "existingacct001@example.com")]
 	webOtpStore.mu.Unlock()
 	if codeStored {
 		t.Error("uniform register must not issue a confirmation code for an existing account")
@@ -1478,7 +1478,7 @@ func TestRequestPasswordReset_RefusalsAndRecovery(t *testing.T) {
 		t.Fatalf("delivery failure: expected 500, got %d: %s", rec.Code, rec.Body.String())
 	}
 	webOtpStore.mu.Lock()
-	_, stored := webOtpStore.codes["resetrefuse0001@example.com"]
+	_, stored := webOtpStore.codes[otpCodeKey(purposeLogin, "resetrefuse0001@example.com")]
 	webOtpStore.mu.Unlock()
 	if stored {
 		t.Error("a failed reset delivery must delete the stored code")
@@ -1752,7 +1752,7 @@ func assertEntropyResetRequestRefusal(t *testing.T, se *core.ServeEvent) {
 		`{"email":"entropypw000001@example.com"}`, "http://localhost:4321", "")
 	assertEntropy500(t, rec, "request-reset", "could not send a reset code")
 	webOtpStore.mu.Lock()
-	_, codeStored := webOtpStore.codes["entropypw000001@example.com"]
+	_, codeStored := webOtpStore.codes[otpCodeKey(purposeLogin, "entropypw000001@example.com")]
 	webOtpStore.mu.Unlock()
 	if codeStored {
 		t.Error("a failed reset-code mint must not store a code")

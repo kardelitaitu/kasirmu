@@ -1115,3 +1115,35 @@ fn eod_refuses_stored_garbage_collection_currency() {
         "expected currency validation refusal, got {err:?}"
     );
 }
+
+/// Mutation pin: the hourly body is ordered by hour ascending, with
+/// the currency code breaking same-hour ties. The fold sorts the
+/// body explicitly, but the suite only ever summed it, so reversing
+/// either key survived -- the printed hourly strip would run
+/// backwards or shuffle its same-hour currencies between runs.
+#[test]
+fn eod_hourly_breakdown_orders_by_hour_then_currency() {
+    let conn = temp_conn();
+    conn.execute_batch("UPDATE locations SET timezone = 'UTC';")
+        .unwrap();
+    seed_eod_sale_at_hour(&conn, "hour-14-usd", "USD", 3_000, "cash", 0, 14);
+    seed_eod_sale_at_hour(&conn, "hour-9-usd", "USD", 1_000, "cash", 0, 9);
+    seed_eod_sale_at_hour(&conn, "hour-9-idr", "IDR", 2_000, "cash", 0, 9);
+    seed_eod_sale_at_hour(&conn, "hour-9-eur", "EUR", 500, "cash", 0, 9);
+    let report = build_eod_report(&conn).unwrap();
+    let hourly: Vec<(i64, &str, i64, i64)> = report
+        .hourly_breakdown
+        .iter()
+        .map(|h| (h.hour, h.currency.as_str(), h.total_minor, h.sale_count))
+        .collect();
+    assert_eq!(
+        hourly,
+        vec![
+            (9, "EUR", 500, 1),
+            (9, "IDR", 2_000, 1),
+            (9, "USD", 1_000, 1),
+            (14, "USD", 3_000, 1),
+        ],
+        "hour ascending, currency code breaking same-hour ties"
+    );
+}

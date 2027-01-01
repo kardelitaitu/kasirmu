@@ -85,7 +85,7 @@ func TestRequestOTP_SendsCodeToActiveTenant(t *testing.T) {
 	}
 	// The code must be stored (hashed) so verify-otp can consume it.
 	webOtpStore.mu.Lock()
-	_, stored := webOtpStore.codes["webotptenant001@example.com"]
+	_, stored := webOtpStore.codes[otpCodeKey(purposeLogin, "webotptenant001@example.com")]
 	webOtpStore.mu.Unlock()
 	if !stored {
 		t.Error("expected a pending code to be stored for the tenant email")
@@ -128,7 +128,7 @@ func TestRequestOTP_SelfSignupCreatesTenantAndSendsCode(t *testing.T) {
 		t.Error("expected a self-signed tenant to start email_verified=false")
 	}
 	webOtpStore.mu.Lock()
-	_, stored := webOtpStore.codes["nobody@example.com"]
+	_, stored := webOtpStore.codes[otpCodeKey(purposeLogin, "nobody@example.com")]
 	webOtpStore.mu.Unlock()
 	if !stored {
 		t.Error("expected a pending code to be stored for the new email")
@@ -423,7 +423,7 @@ func TestMe_ReturnsTenantProfile(t *testing.T) {
 	const tenantID = "webotpme0000001"
 	seedTenant(t, app, tenantID, "webotpme000001", "active")
 	seedSubscription(t, app, tenantID, "premium", "active")
-	seedLicenseKey(t, app, "OZ-ME-KEY-000001", "premium", "activated", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-ME-KEY-000001", "premium", "activated", futureTestExpiryRFC3339())
 	// Bind the license key to the tenant via the activated_by relation.
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-ME-KEY-000001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
@@ -497,7 +497,7 @@ func TestMe_ShowsUnusedKeyViaSubscription(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("failed to set paddle_sub_id: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-UNUSED-KEY-0001", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-UNUSED-KEY-0001", "pro", "unused", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-UNUSED-KEY-0001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)
@@ -617,7 +617,7 @@ func TestMe_ShowsGracePeriodSubscription(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("failed to set paddle_sub_id: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-GRACE-KEY-0001", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-GRACE-KEY-0001", "pro", "unused", futureTestExpiryRFC3339())
 	keys, err := app.FindRecordsByFilter("license_keys", "key = 'OZ-GRACE-KEY-0001'", "", 1, 0, nil)
 	if err != nil || len(keys) == 0 {
 		t.Fatalf("seeded key not found: %v", err)
@@ -950,8 +950,8 @@ func TestOTPStore_SweepRemovesExpired(t *testing.T) {
 		codes:    make(map[string]*otpCode),
 		sessions: make(map[string]*webSession),
 	}
-	store.codes["expired@example.com"] = &otpCode{purpose: purposeLogin, hash: "x", expiresAt: time.Now().Add(-time.Minute)}
-	store.codes["fresh@example.com"] = &otpCode{purpose: purposeLogin, hash: "y", expiresAt: time.Now().Add(time.Hour)}
+	store.codes[otpCodeKey(purposeLogin, "expired@example.com")] = &otpCode{purpose: purposeLogin, hash: "x", expiresAt: time.Now().Add(-time.Minute)}
+	store.codes[otpCodeKey(purposeLogin, "fresh@example.com")] = &otpCode{purpose: purposeLogin, hash: "y", expiresAt: time.Now().Add(time.Hour)}
 	store.sessions["expiredhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(-time.Minute), absoluteExpiresAt: time.Now().Add(time.Hour)}
 	// Sliding expiry still fresh, absolute deadline passed: swept anyway.
 	store.sessions["absoluteexpiredhash"] = &webSession{tenantID: "t", expiresAt: time.Now().Add(time.Hour), absoluteExpiresAt: time.Now().Add(-time.Minute)}
@@ -959,10 +959,10 @@ func TestOTPStore_SweepRemovesExpired(t *testing.T) {
 
 	store.sweep()
 
-	if _, ok := store.codes["expired@example.com"]; ok {
+	if _, ok := store.codes[otpCodeKey(purposeLogin, "expired@example.com")]; ok {
 		t.Error("expired code should be swept")
 	}
-	if _, ok := store.codes["fresh@example.com"]; !ok {
+	if _, ok := store.codes[otpCodeKey(purposeLogin, "fresh@example.com")]; !ok {
 		t.Error("fresh code should remain")
 	}
 	if _, ok := store.sessions["expiredhash"]; ok {
@@ -1106,7 +1106,7 @@ func TestRequestOTP_ReservedAdminEmailCreatesNoRow(t *testing.T) {
 		t.Error("no tenants row may be created for the reserved admin address")
 	}
 	webOtpStore.mu.Lock()
-	_, stored := webOtpStore.codes[defaultAdminEmail]
+	_, stored := webOtpStore.codes[otpCodeKey(purposeLogin, defaultAdminEmail)]
 	webOtpStore.mu.Unlock()
 	if stored {
 		t.Error("no pending code may be stored for the reserved admin address")
@@ -1329,7 +1329,7 @@ func TestRequestOTP_SendFailurePinsKnownHazard_ActiveUnverifiedRowSquatsEmail(t 
 
 	// The failed send must not leave a dead code behind (deleteCode path).
 	webOtpStore.mu.Lock()
-	_, codeStored := webOtpStore.codes["otpfailpin@example.com"]
+	_, codeStored := webOtpStore.codes[otpCodeKey(purposeLogin, "otpfailpin@example.com")]
 	webOtpStore.mu.Unlock()
 	if codeStored {
 		t.Error("hazard pin: a failed send must not leave a pending code")

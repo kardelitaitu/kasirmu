@@ -1453,6 +1453,112 @@ fn snowflake_transport_errors_name_the_phase_that_failed() {
 }
 
 #[test]
+fn snowflake_export_splits_an_oversized_statement_body_by_bytes() {
+    // Row count alone does not bound a statement body: each row's
+    // whole JSON travels again as the report_data binding, so two
+    // large rows in one 50-row batch build a body far past any
+    // bounded request the warehouse will accept, and the batch
+    // fails whole -- every retry rebuilds the same oversized body.
+    // Batches must also split by estimated body bytes (the BigQuery
+    // twin's contract), while a single oversized row still travels
+    // alone for the warehouse to classify, never dropped.
+    let big_row = |seq: u64, bytes: usize| {
+        serde_json::json!({
+            "exported_at": "2026-12-27T00:00:00.000Z",
+            "tenant_id": "tenant-1",
+            "store_name": "Toko Uji",
+            "report_type": "daily_revenue",
+            "data": { "seq": seq, "blob": "x".repeat(bytes) },
+        })
+    };
+    let config = snowflake_inner(&sf_config("hunter2"));
+
+    let rows = vec![big_row(0, 6_000_000), big_row(1, 6_000_000)];
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((200, serde_json::json!({}))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http, &rows, &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 2);
+    let requests = http.requests();
+    assert_eq!(requests.len(), 3, "login plus two statements");
+    for (_, _, body) in &requests[1..] {
+        assert_eq!(
+            body["bindings"].as_object().unwrap().len(),
+            5,
+            "each oversized row travels in its own statement"
+        );
+    }
+
+    // A failure on a byte-split batch reports the confirmed prefix
+    // and sends nothing past it, like a row-count batch failure.
+    let rows = vec![
+        big_row(0, 6_000_000),
+        big_row(1, 6_000_000),
+        big_row(2, 6_000_000),
+    ];
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((200, serde_json::json!({}))),
+        Ok((500, serde_json::json!({ "message": "warehouse suspended" }))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http, &rows, &config,
+    ))
+    .unwrap();
+    assert!(!result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 1);
+    assert_eq!(
+        http.requests().len(),
+        3,
+        "later batches must not be sent past the failure"
+    );
+
+    // The estimate must count JSON escaping: report_data is a JSON
+    // text carried inside the body JSON, so quote-heavy rows expand
+    // well past their serialized length. Two rows whose serialized
+    // forms fit the budget together must still split once escaping
+    // is counted.
+    let rows = vec![
+        serde_json::json!({ "data": { "blob": "\"".repeat(1_200_000) } }),
+        serde_json::json!({ "data": { "blob": "\"".repeat(1_200_000) } }),
+    ];
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((200, serde_json::json!({}))),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http, &rows, &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 2);
+    assert_eq!(
+        http.requests().len(),
+        3,
+        "login plus two statements once escaping is counted"
+    );
+
+    // One row over the byte budget alone is still sent, alone.
+    let rows = vec![big_row(0, 9_500_000)];
+    let http = ScriptedHttp::new(vec![login_ok(), Ok((200, serde_json::json!({})))]);
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http, &rows, &config,
+    ))
+    .unwrap();
+    assert!(result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 1);
+    assert_eq!(http.requests().len(), 2, "login plus one statement");
+}
+
+#[test]
 fn bigquery_insert_sends_bearer_and_classifies_the_response() {
     let config = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
     let url = "https://bigquery.googleapis.com/bigquery/v2/projects/proj/datasets/ds/tables/tbl/insertAll";

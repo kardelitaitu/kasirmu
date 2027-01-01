@@ -249,7 +249,16 @@ impl<'a> SalesRepository<'a> {
     /// tax + tip + service is a negative discount -- an overcharge
     /// no field explains -- while at or below that sum stays
     /// legitimate (zero discount with exclusive tax at the bound;
-    /// a discount residual and/or inclusive tax below it).
+    /// a discount residual and/or inclusive tax below it). The
+    /// stated `discount_percent` bounds the residual from below
+    /// the same way: it is the percentage APPLIED, complement-
+    /// applied to the subtotal by the cart producer before
+    /// exclusive tax and charges are added, so the residual
+    /// (`subtotal + tax + tip + service - total`, which inclusive
+    /// tax and any further fixed/promotion reduction only widen)
+    /// must cover at least that percentage of the subtotal -- a
+    /// sale claiming half off while charging the full subtotal
+    /// stores a discount the customer never received.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         // The money/qty sign-and-ceiling class, shared with every other
         // sale door rather than restated: coherence alone (parts agreeing
@@ -449,6 +458,26 @@ impl<'a> SalesRepository<'a> {
                     "total {} exceeds subtotal + tax + tip + service ({explainable}): \
                      no non-negative discount explains it",
                     sale.total.minor_units
+                ),
+            ));
+        }
+        // The discount the header claims must be in the total:
+        // `discount_percent` is complement-applied to the subtotal
+        // by the cart producer, so the residual above must cover
+        // at least that share of the subtotal. Ceiling, not floor:
+        // the complement truncates (`floor(90% of 1_201) = 1_080`),
+        // so the granted discount is `ceil(10% of 1_201) = 121`.
+        // i128 for the same reason as `explainable` above.
+        let residual = explainable - i128::from(sale.total.minor_units);
+        let claimed =
+            (i128::from(sale.subtotal.minor_units) * i128::from(sale.discount_percent) + 99) / 100;
+        if residual < claimed {
+            return Err(SalesError::validation(
+                "discount_percent",
+                format!(
+                    "discount_percent {} claims {claimed} off the subtotal {} \
+                     but the total {} grants only {residual}",
+                    sale.discount_percent, sale.subtotal.minor_units, sale.total.minor_units
                 ),
             ));
         }

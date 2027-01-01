@@ -2498,3 +2498,272 @@ async fn disabling_a_printer_unbinds_it_live_on_tablet() {
         "disabling the main printer must not unbind the kitchen printer"
     );
 }
+
+// ── Scoped receipt / store / gateway / deployment doors ─────────
+//
+// These five doors measured dark while the helper funnels above were well
+// covered: the suite drove run_set_setting and run_get_receipt_settings but
+// never crossed a #[tauri::command]. Each door is four lines of session +
+// permission plumbing, so the gate is the whole assertion.
+
+/// Owner + staff on one store, so the settings:edit / settings:read gates have
+/// both a holder and a refusal in the same fixture.
+fn scoped_settings_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        kasirmu_core::Store::new(&conn)
+            .seed_default_roles()
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('cashier-owner', 'cashier-owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('cashier-staff', 'cashier-staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        StoreDatabaseManager::new(temp_dir.path().to_path_buf(), kasirmu_core::migrations::ALL);
+    seed_session(&mut state, "owner-token", "store-a", "cashier-owner");
+    seed_session(&mut state, "staff-token", "store-a", "cashier-staff");
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, temp_dir)
+}
+
+fn receipt_args() -> ReceiptSettingsDto {
+    ReceiptSettingsDto {
+        show_currency: false,
+        decimal_separator: "comma".into(),
+        show_tax: false,
+        footer: "Danke".into(),
+        paper_width: "narrow".into(),
+        show_table_number: true,
+        margin_top: 7,
+        margin_bottom: 8,
+        margin_left: 9,
+        margin_right: 10,
+        tax_rounding_mode: Some("truncate".into()),
+    }
+}
+
+#[tokio::test]
+async fn scoped_receipt_settings_roundtrip_and_gates() {
+    let (app, _dir) = scoped_settings_app();
+
+    set_receipt_settings_scoped("owner-token".into(), receipt_args(), app.state())
+        .await
+        .unwrap();
+    let read = get_receipt_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(read.footer, "Danke");
+    assert_eq!(read.paper_width, "narrow");
+    assert_eq!(read.decimal_separator, "comma");
+    assert!(
+        !read.show_currency,
+        "the write is the whole struct, not a delta"
+    );
+    assert_eq!((read.margin_top, read.margin_bottom), (7, 8));
+    assert_eq!((read.margin_left, read.margin_right), (9, 10));
+    assert_eq!(
+        read.tax_rounding_mode.as_deref(),
+        Some("truncate"),
+        "an explicit rounding mode is stored as written"
+    );
+
+    // role-staff holds sales:view/sales:process only: the write needs
+    // settings:edit and the read needs settings:read.
+    let refused =
+        set_receipt_settings_scoped("staff-token".into(), receipt_args(), app.state()).await;
+    assert!(matches!(refused, Err(AppError::PermissionDenied(_))));
+    let refused_read = get_receipt_settings_scoped("staff-token".into(), app.state()).await;
+    assert!(matches!(refused_read, Err(AppError::PermissionDenied(_))));
+    let ghost = get_receipt_settings_scoped("ghost".into(), app.state()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)));
+}
+
+#[tokio::test]
+async fn scoped_store_settings_roundtrip_and_gates() {
+    let (app, _dir) = scoped_settings_app();
+
+    set_store_settings_scoped(
+        "owner-token".into(),
+        StoreSettingsDto {
+            name: "Warung Uji".into(),
+            address: "12 Jalan Satu".into(),
+            tax_id: "TAX-9".into(),
+            currency: "MYR".into(),
+            branch: "Branch B".into(),
+            logo: String::new(),
+            thousands_separator: Some("dot".into()),
+        },
+        app.state(),
+    )
+    .await
+    .unwrap();
+
+    let read = get_store_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(read.name, "Warung Uji");
+    assert_eq!(read.currency, "MYR");
+    assert_eq!(read.branch, "Branch B");
+    // STORE-SEPARATOR-UNPERSISTED-01 (found 2026-12-31): the read path projects
+    // currency.thousands_separator, but run_set_store_settings never writes it,
+    // so a Some("dot") on the wire is silently dropped and the read answers the
+    // stored default. Pinned as-is: flipping this assertion is the fix, and the
+    // finding is recorded in the campaign doc rather than repaired inside a
+    // coverage slice (the write path is shared by both shells and changes what
+    // printed receipts group by).
+    assert_eq!(
+        read.thousands_separator.as_deref(),
+        Some("comma"),
+        "the separator field is READ-ONLY today: the write path drops it"
+    );
+    // Isolate the read path from the write path: storing the key directly is
+    // reflected, so the omission is the door's, not the projection's.
+    {
+        // The projection reads the SESSION STORE db, not the global one, so the
+        // direct write has to land where the door reads.
+        let state = app.state::<AppState>();
+        let store = state.db_manager.open_store("store-a").unwrap();
+        let conn = store.lock().unwrap();
+        kasirmu_core::Settings::set_currency_thousands_separator(&conn, "dot").unwrap();
+    }
+    let projected = get_store_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        projected.thousands_separator.as_deref(),
+        Some("dot"),
+        "the projection honours the stored key; only the door forgets to write it"
+    );
+
+    let refused = set_store_settings_scoped(
+        "staff-token".into(),
+        StoreSettingsDto {
+            name: "Nope".into(),
+            address: String::new(),
+            tax_id: String::new(),
+            currency: "IDR".into(),
+            branch: String::new(),
+            logo: String::new(),
+            thousands_separator: None,
+        },
+        app.state(),
+    )
+    .await;
+    assert!(matches!(refused, Err(AppError::PermissionDenied(_))));
+    let unchanged = get_store_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        unchanged.name, "Warung Uji",
+        "a refused write changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn gateway_status_reports_configured_from_the_stored_credentials() {
+    let (app, _dir) = scoped_settings_app();
+
+    let before = gateway_status(app.state()).await.unwrap();
+    assert_eq!(before.len(), 3);
+    assert!(
+        before
+            .iter()
+            .all(|entry| !entry.configured && !entry.online),
+        "a fresh install has no gateway credentials: {before:?}"
+    );
+    let names: Vec<&str> = before.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["Stripe", "Square", "QRIS (Midtrans)"]);
+
+    {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "stripe.api_key", "sk_test_123").unwrap();
+        // Whitespace is not a credential: the door trims before deciding.
+        kasirmu_core::Settings::set(&db, "square.api_key", "   ").unwrap();
+    }
+
+    let after = gateway_status(app.state()).await.unwrap();
+    assert!(after[0].configured && after[0].online);
+    assert!(
+        !after[1].configured,
+        "a whitespace-only value must not read as configured"
+    );
+    assert!(!after[2].configured);
+}
+
+#[tokio::test]
+async fn scoped_setting_write_then_read_roundtrip_and_gates() {
+    let (app, _dir) = scoped_settings_app();
+
+    set_setting_scoped(
+        "owner-token".into(),
+        "receipt.footer".into(),
+        "Line A".into(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let read = get_setting_scoped("owner-token".into(), "receipt.footer".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(read.as_deref(), Some("Line A"));
+    let missing = get_setting_scoped("owner-token".into(), "receipt.nope".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(missing, None, "an unwritten key reads as absent, not empty");
+
+    let refused_write = set_setting_scoped(
+        "staff-token".into(),
+        "receipt.footer".into(),
+        "Hijacked".into(),
+        app.state(),
+    )
+    .await;
+    assert!(matches!(refused_write, Err(AppError::PermissionDenied(_))));
+    let refused_read =
+        get_setting_scoped("staff-token".into(), "receipt.footer".into(), app.state()).await;
+    assert!(matches!(refused_read, Err(AppError::PermissionDenied(_))));
+    let ghost = set_setting_scoped(
+        "ghost".into(),
+        "receipt.footer".into(),
+        "x".into(),
+        app.state(),
+    )
+    .await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)));
+
+    let unchanged = get_setting_scoped("owner-token".into(), "receipt.footer".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        unchanged.as_deref(),
+        Some("Line A"),
+        "a refused write changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn deployment_info_needs_settings_read() {
+    let (app, _dir) = scoped_settings_app();
+
+    let owner = get_deployment_info("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        owner.app_version,
+        env!("CARGO_PKG_VERSION"),
+        "the door reports the running build, not a hardcoded release line"
+    );
+    let refused = get_deployment_info("staff-token".into(), app.state()).await;
+    assert!(matches!(refused, Err(AppError::PermissionDenied(_))));
+    let ghost = get_deployment_info("ghost".into(), app.state()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)));
+}

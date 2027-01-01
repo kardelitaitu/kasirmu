@@ -178,7 +178,7 @@ func handleLicenseRecover(app core.App) func(e *core.RequestEvent) error {
 
 		if sendErr := sendLicenseRecoveryEmail(body.Email, code); sendErr != nil {
 			// No orphan code outlives a failed delivery.
-			webOtpStore.deleteCode(body.Email)
+			webOtpStore.deleteCodeFor(purposeLogin, body.Email)
 			log.Printf("license recover: recovery email failed for tenant %q: %v", tenant.Id, sendErr)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "failed to send recovery email",

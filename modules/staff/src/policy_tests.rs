@@ -681,12 +681,17 @@ fn scope_policy_restricted_caller_arms() {
 fn role_dto_counts_grants_holders_and_references_separately() {
     // Kills: grant-count table filter inverted, so workspace grant
     // rows and account referrers would swap meanings in the DTO.
+    // Holder and grant counts are deliberately unequal (3 vs 2):
+    // at 2 vs 2 a holder_count/grant_count field swap in the DTO
+    // construction survived this crate's suite (mutation round,
+    // 2027-01-01), stating workspace grant rows as people.
     let conn = seeded();
     conn.execute_batch(
         "INSERT INTO role_workspace_types (role_id, type_key) VALUES ('role-lite', 'retail-pos');
          INSERT INTO role_workspaces (role_id, workspace_key) VALUES ('role-lite', 'retail-pos');
          INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
-            ('user-cashier-2', 'cashier2', 'hash', 'Cashier Two', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+            ('user-cashier-2', 'cashier2', 'hash', 'Cashier Two', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-cashier-3', 'cashier3', 'hash', 'Cashier Three', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
     )
     .unwrap();
     let store = Store::new(&conn);
@@ -694,14 +699,14 @@ fn role_dto_counts_grants_holders_and_references_separately() {
     let dto = role_dto(&store, lite).unwrap();
     assert_eq!(dto.permissions, vec!["sales:view".to_string()]);
     assert!(!dto.is_builtin);
-    // Two users + role_workspace_types + role_workspaces: the sum of
-    // per-table counts (4), not the number of referring tables (3) —
-    // a second holder in one table must move the total.
-    assert_eq!(dto.reference_count, 4);
+    // Three users + role_workspace_types + role_workspaces: the sum
+    // of per-table counts (5), not the number of referring tables
+    // (3) — a second holder in one table must move the total.
+    assert_eq!(dto.reference_count, 5);
     // Only the two workspace grant rows are grants.
     assert_eq!(dto.grant_count, 2);
-    // Both cashier accounts hold the role.
-    assert_eq!(dto.holder_count, 2);
+    // All three cashier accounts hold the role.
+    assert_eq!(dto.holder_count, 3);
 
     let owner = store.get_role("role-owner").unwrap().unwrap();
     assert!(role_dto(&store, owner).unwrap().is_builtin);
@@ -1900,4 +1905,173 @@ fn scoped_preset_assignment_does_not_confer_org_global_reach() {
     assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
     enforce_staff_scope_policy(&store, "user-admin", Some("user-outside"), None)
         .expect("org-wide admin reaches every branch");
+}
+
+#[test]
+fn trashed_or_missing_caller_role_holds_no_staff_reach() {
+    // A trashed role grants nothing at the authorize root, and the
+    // authoring ceiling, assignment policy and org-global exemption
+    // all read the caller's role through the live door. Restricted
+    // reach was the remaining twin: it returned the assignment of a
+    // caller whose effective role was trashed (or missing), so the
+    // scope policy alone still let that caller administer every
+    // account inside the assignment. Reach must fail closed the
+    // same way, with the single scope refusal.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-target', 'target', 'hash', 'Target', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-target',  'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-cashier', 'b1'), ('user-target', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-cashier', 'retail-pos'), ('user-target', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive control while the caller's effective role is live.
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some()
+    );
+    enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None)
+        .expect("live restricted caller reaches the covered target");
+
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    let denied = caller_staff_reach(&store, "user-cashier");
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "trashed caller role must hold no reach, got {denied:?}"
+    );
+    let denied = enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "trashed caller role must administer nobody, got {denied:?}"
+    );
+
+    // A missing effective role is the same unprovable caller, and an
+    // assignment row naming no user at all proves no holder either.
+    conn.execute_batch(
+        "UPDATE roles SET deleted_at = NULL WHERE id = 'role-lite';
+         PRAGMA foreign_keys = OFF;
+         UPDATE assignments SET role_id = 'role-ghost' WHERE user_id = 'user-cashier';
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+            VALUES ('user-ghost', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES ('user-ghost', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-ghost', 'retail-pos');",
+    )
+    .unwrap();
+    for caller in ["user-cashier", "user-ghost"] {
+        let denied = caller_staff_reach(&store, caller);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{caller}: unprovable caller must hold no reach, got {denied:?}"
+        );
+    }
+
+    // Restoring the live role restores reach: read live, not latched.
+    conn.execute(
+        "UPDATE assignments SET role_id = 'role-lite' WHERE user_id = 'user-cashier'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn global_assignment_never_renders_or_persists_as_list_restricted() {
+    // `global` mode ignores both dimensions at every gate
+    // (`matches_scope`, `dimension_flags`, `grants`): the account
+    // holds every branch and workspace whatever the raw flags and
+    // lists say. The spec boundary nevertheless accepted
+    // global + list flags + ids verbatim, the writer persisted
+    // them, and the DTO rendered them back — so the roster/editor
+    // showed a branch-restricted account that in fact grants
+    // all/all, and the stale list sat in the dimension tables
+    // ready to resurrect if the mode was later flipped to scoped.
+    // The same stale-list shape under an explicit `all` flag on a
+    // scoped row is not part of the grant either
+    // (`assignment_changed` already reads it that way). Both doors
+    // must carry the effective scope, never a narrower one.
+    let args = AssignmentArgs {
+        scope_mode: "global".into(),
+        branches_all: false,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    let spec = assignment_spec(&args).expect("global spec parses");
+    assert!(
+        spec.branches_all && spec.workspaces_all,
+        "global is all/all: {spec:?}"
+    );
+    assert!(
+        spec.branches.is_empty() && spec.workspaces.is_empty(),
+        "{spec:?}"
+    );
+
+    // A scoped row's explicit `all` likewise drops its stale list,
+    // while the list dimension beside it is kept verbatim.
+    let scoped = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: true,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into()],
+        ..args.clone()
+    };
+    let spec = assignment_spec(&scoped).expect("scoped spec parses");
+    assert!(spec.branches_all && spec.branches.is_empty(), "{spec:?}");
+    assert!(!spec.workspaces_all);
+    assert_eq!(spec.workspaces, vec!["retail-pos".to_string()]);
+
+    // A stored global row written before the boundary normalized
+    // (or crafted) renders its effective scope, not its raw lists.
+    let stored = Assignment {
+        user_id: "user-1".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Global,
+        branches_all: false,
+        branches: vec!["b1".into()],
+        workspaces_all: false,
+        workspaces: vec!["retail-pos".into()],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let dto = assignment_dto(Some(&stored));
+    assert_eq!(dto.scope_mode, "global");
+    assert!(dto.branches_all && dto.workspaces_all, "{dto:?}");
+    assert!(
+        dto.branch_ids.is_empty() && dto.workspace_keys.is_empty(),
+        "{dto:?}"
+    );
+
+    // Scoped rendering keeps the list dimension and drops only the
+    // stale list under `all`.
+    let stored_scoped = Assignment {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        ..stored
+    };
+    let dto = assignment_dto(Some(&stored_scoped));
+    assert!(dto.branches_all && dto.branch_ids.is_empty(), "{dto:?}");
+    assert!(!dto.workspaces_all);
+    assert_eq!(dto.workspace_keys, vec!["retail-pos".to_string()]);
 }

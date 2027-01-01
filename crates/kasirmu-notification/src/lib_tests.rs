@@ -454,3 +454,54 @@ fn currency_constructor_canonicalises_code_spelling() {
     assert_eq!(usd.amount_1000, Some(500_000));
     validate_template_request("order_confirmed", &[usd], Some("id")).unwrap();
 }
+
+#[test]
+fn template_parameter_control_characters_are_refused_in_both_arms() {
+    // Parity between the two rendered-text arms: a text parameter
+    // refuses newlines/tabs locally, but a carriage return (the
+    // other half of a CRLF line ending) and other control
+    // characters slipped through, and a currency parameter's
+    // fallback text -- rendered as parameter text on clients
+    // without the currency widget -- had no control check at all.
+    // Both shapes reached Meta verbatim and lost the message at
+    // the provider instead of refusing locally.
+    for text in ["a\rb", "a\u{b}b", "a\u{0}b"] {
+        let err = validate_template_request(
+            "order_confirmed",
+            &[TemplateParameter::text(text)],
+            Some("id"),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "text {text:?} -> {err:?}"
+        );
+    }
+    for fallback in ["50000\nIDR", "50000\rIDR", "50000\tIDR"] {
+        let param = TemplateParameter {
+            param_type: "currency".into(),
+            text: Some(fallback.into()),
+            currency_code: Some("IDR".into()),
+            amount_1000: Some(50_000_000),
+        };
+        let err = validate_template_request("order_confirmed", &[param], Some("id")).unwrap_err();
+        assert!(
+            matches!(err, NotificationError::InvalidRequest(_)),
+            "fallback {fallback:?} -> {err:?}"
+        );
+    }
+    // The well-formed counterparts still pass, so the refusals are
+    // about the control characters, not the parameter types.
+    validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::text("a b")],
+        Some("id"),
+    )
+    .unwrap();
+    validate_template_request(
+        "order_confirmed",
+        &[TemplateParameter::currency("IDR", 50_000)],
+        Some("id"),
+    )
+    .unwrap();
+}

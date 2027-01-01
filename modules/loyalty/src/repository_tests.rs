@@ -1230,3 +1230,65 @@ fn blob_stored_balance_propagates_as_error() {
         "BLOB current balance must error, not coerce to a balance"
     );
 }
+
+// ── Invariant: an invisible-only identity is still no identity ─────────
+//
+// The blank guards above key on `str::trim`, which only removes Unicode
+// whitespace. Format characters (the set the QRIS notification parser
+// already treats as invisible: U+00AD, U+200B..U+200D, U+2060, U+FEFF)
+// and control characters are not whitespace, so a row keyed by nothing
+// but invisible characters — sync/import corruption, the same source
+// as the whitespace-keyed rows — passes the guard and resolves its
+// balance to whoever presents that invisible string. For a gift card
+// the number is the bearer credential: an effectively blank credential
+// must never project a spendable balance, and the same holds for a
+// customer's points. An identity carrying a visible character alongside
+// a format character stays a real, byte-exact identity.
+#[test]
+fn invisible_only_identity_never_resolves_a_balance() {
+    let conn = fresh();
+    let invisibles = [
+        "\u{00ad}",
+        "\u{200b}",
+        "\u{200c}",
+        "\u{200d}",
+        "\u{2060}",
+        "\u{feff}",
+        "\u{0001}",
+        " \u{200b}\u{feff} ",
+    ];
+    for (i, blank) in invisibles.iter().enumerate() {
+        seed_customer(&conn, blank, "Invisible Blank");
+        seed_loyalty_account(&conn, &format!("acct-iblank-{i}"), blank, 999, 999);
+        seed_gift_card(&conn, &format!("gc-iblank-{i}"), blank, 90_000, "IDR");
+    }
+    // Visible character plus a format character: a real identity that
+    // must still resolve byte-exactly, never stripped onto a twin.
+    seed_customer(&conn, "cust-\u{200b}vis", "Visible");
+    seed_loyalty_account(&conn, "acct-vis", "cust-\u{200b}vis", 321, 4321);
+    seed_gift_card(&conn, "gc-vis", "GC-\u{200b}VIS", 12_300, "IDR");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for blank in invisibles {
+        assert!(
+            repo.get_account_by_customer(blank).unwrap().is_none(),
+            "invisible-only probe {blank:?} must not resolve an account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(blank).unwrap().is_none(),
+            "invisible-only probe {blank:?} must not resolve a gift card"
+        );
+    }
+    let acct = repo
+        .get_account_by_customer("cust-\u{200b}vis")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-vis");
+    assert_eq!(acct.points, 321);
+    let card = repo
+        .get_gift_card_by_number("GC-\u{200b}VIS")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.id, "gc-vis");
+    assert_eq!(card.current_balance_minor, 12_300);
+}

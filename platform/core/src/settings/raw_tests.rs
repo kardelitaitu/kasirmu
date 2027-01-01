@@ -184,7 +184,12 @@ fn set_batch_with_policy_writes_permitted_rows_and_skips_refused_ones() {
 /// `is_managed_key` to grep for: it was the duplicate, and it is deleted.
 #[test]
 fn manager_owned_prefixes_follow_the_policy() {
-    for key in ["local_api.enabled", "lan_server.bind", "local_api.secret"] {
+    for key in [
+        "local_api.enabled",
+        "lan_server.bind",
+        "local_api.secret",
+        "lan_client.server_addr",
+    ] {
         assert!(is_manager_owned_key(key), "{key} is manager-owned");
         assert!(!is_manager_owned_key(keys::STORE_NAME), "store.name is not");
         assert!(
@@ -1076,6 +1081,7 @@ fn drift_pin_manager_prefix_literals_still_match_the_key_constants() {
         keys::LOCAL_API_SECRET,
         keys::LAN_SERVER_PSK,
         keys::LAN_SERVER_BIND,
+        keys::LAN_CLIENT_NOISE_STATIC,
     ] {
         assert!(
             is_manager_owned_key(key),
@@ -2502,5 +2508,102 @@ fn standalone_delta_write_gives_up_after_the_bounded_retries_and_leaves_no_open_
         Settings::get(&conn, "probe.key").unwrap().as_deref(),
         Some("x"),
         "the connection must stay usable after the give-up"
+    );
+}
+
+/// The tablet LAN pairing family upstream (AGENT3-0938-RESIDUALS-01):
+/// `lan_client.noise_static` is the sealed Noise static secret the
+/// tablet presents on every LAN handshake, and `lan_client.server_addr`
+/// is where it dials and presents that identity. Neither was named by
+/// any upstream predicate — the credential deny list had no row for
+/// the identity slot and the manager-owned rule covered the desktop
+/// `lan_server.*` family only — so the canonical generic doors
+/// admitted both: the identity could be read back / exported /
+/// planted, and the dial target repointed at a chosen host. A
+/// settings-mirror-local refusal carried this meanwhile; this pin is
+/// the upstream rule that lets that mirror arm be deleted. Reads of
+/// non-credential family members stay open (manager-owned is a write
+/// rule, matching `lan_server.bind`); `TrustedLocal` still admits
+/// the family because the identity loader mints through it.
+#[test]
+fn lan_client_pairing_family_refuses_on_the_generic_doors() {
+    // Credential half: the sealed identity slot, folded like every
+    // deny-list row.
+    for key in ["lan_client.noise_static", "  LAN_CLIENT.NOISE_STATIC\t"] {
+        assert!(
+            keys::is_secret_setting_key(key),
+            "{key:?} is the sealed LAN identity and must be deny-listed"
+        );
+        assert!(
+            keys::is_non_exportable_setting_key(key),
+            "{key:?} must never leave the backend"
+        );
+    }
+    // Manager-owned half: the whole pairing family, folded, with the
+    // family boundary exact (no dot, no family).
+    for key in [
+        "lan_client.server_addr",
+        "lan_client.noise_static",
+        "lan_client.future_pairing_knob",
+        "  Lan_Client.Server_Addr\t",
+    ] {
+        assert!(is_manager_owned_key(key), "{key:?} is manager-owned");
+        assert!(
+            Settings::manager_owned_key_refusal(key, None).is_some(),
+            "{key:?} must refuse at the generic write door"
+        );
+        for policy in [IngestPolicy::PortablePackage, IngestPolicy::RemoteSync] {
+            assert!(!policy.admits(key), "{policy:?} must refuse {key:?}");
+        }
+        assert!(
+            IngestPolicy::TrustedLocal.admits(key),
+            "TrustedLocal mints/writes {key:?} itself and must admit it"
+        );
+    }
+    for key in ["lan_client", "lan_clientx.note"] {
+        assert!(!is_manager_owned_key(key), "{key:?} is not the family");
+        assert!(
+            !keys::is_secret_setting_key(key),
+            "{key:?} is not a credential"
+        );
+    }
+
+    // Door behaviour, not just predicates: untrusted writes land
+    // nothing, the tracked funnel errors on the identity slot, and
+    // export excludes seeded family rows.
+    let conn = fresh();
+    for policy in [IngestPolicy::PortablePackage, IngestPolicy::RemoteSync] {
+        for key in ["lan_client.server_addr", "lan_client.noise_static"] {
+            let written = Settings::set_with_policy(&conn, key, "planted", policy).unwrap();
+            assert!(!written, "{policy:?} must not write {key}");
+            assert_eq!(
+                Settings::get(&conn, key).unwrap(),
+                None,
+                "a refused {key} write must leave no row"
+            );
+        }
+    }
+    Settings::set_tracked(&conn, "lan_client.noise_static", "sealed-blob", "term-1")
+        .expect_err("the tracked funnel must refuse the sealed LAN identity");
+    assert_eq!(
+        Settings::get(&conn, "lan_client.noise_static").unwrap(),
+        None,
+        "the refused identity write must leave no row"
+    );
+    Settings::set(&conn, "lan_client.noise_static", "sealed-blob").unwrap();
+    Settings::set(&conn, "lan_client.server_addr", "192.0.2.1:7777").unwrap();
+    Settings::set(&conn, keys::STORE_NAME, "Warung").unwrap();
+    let exportable: Vec<String> = Settings::load_exportable(&conn)
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert!(
+        !exportable.iter().any(|key| key.starts_with("lan_client.")),
+        "no lan_client row may travel in a package, got {exportable:?}"
+    );
+    assert!(
+        exportable.iter().any(|key| key == keys::STORE_NAME),
+        "ordinary rows still export, got {exportable:?}"
     );
 }

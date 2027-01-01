@@ -147,6 +147,14 @@ mod doors {
         (format!("http://127.0.0.1:{port}"), handle)
     }
 
+    /// A believable pairing expiry: the server mints ten minutes
+    /// out, and the door now judges the stamp against this clock,
+    /// so a fixed calendar fixture rots into an expired session.
+    fn pairing_expiry() -> String {
+        (chrono::Utc::now() + chrono::Duration::minutes(10))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
+
     fn pre_session_app() -> tauri::App<tauri::test::MockRuntime> {
         let conn = migrations::fresh_db();
         let state = AppState::for_test_with_conn(conn);
@@ -223,7 +231,10 @@ mod doors {
         let (origin, server) = multi_shot_server(vec![
             (
                 "HTTP/1.1 200 OK",
-                r#"{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string(),
+                format!(
+                    r#"{{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"{}","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}}"#,
+                    pairing_expiry()
+                ),
             ),
             ("HTTP/1.1 200 OK", r#"{"status":"pending"}"#.to_string()),
         ]);
@@ -569,7 +580,8 @@ mod doors {
             )
         };
         let token = "b".repeat(64);
-        let expiry = "2026-10-04T12:00:00Z";
+        let expiry_owned = pairing_expiry();
+        let expiry = expiry_owned.as_str();
         let qr = "https://kasir.mu/pair?code=ABCD-1234";
         let cases = [
             (
@@ -589,6 +601,21 @@ mod doors {
             (
                 "garbage expiry",
                 body("ABCD-1234", &token, "not-a-date", qr),
+            ),
+            // A parseable expiry is not a believable one: the server
+            // mints ten minutes out, so an already-expired stamp
+            // renders a dead code the wizard immediately replaces
+            // (minting again every poll tick if the server keeps
+            // answering so), and a far-future stamp never expires
+            // locally -- the wizard polls a token the server buried
+            // after ten minutes, forever, with no refresh.
+            (
+                "expired expiry",
+                body("ABCD-1234", &token, "2000-01-01T00:00:00Z", qr),
+            ),
+            (
+                "far-future expiry",
+                body("ABCD-1234", &token, "2999-01-01T00:00:00Z", qr),
             ),
             (
                 "qr code mismatch",
@@ -714,7 +741,10 @@ mod doors {
     #[tokio::test]
     async fn a_pairing_start_never_sends_a_blank_or_garbled_device_name() {
         let _guard = env_lock().await;
-        let body = r#"{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"2026-10-04T12:00:00Z","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}"#.to_string();
+        let body = format!(
+            r#"{{"code":"ABCD-1234","poll_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires_at":"{}","qr_url":"https://kasir.mu/pair?code=ABCD-1234"}}"#,
+            pairing_expiry()
+        );
         let (origin, server) = multi_shot_server(vec![
             ("HTTP/1.1 200 OK", body.clone()),
             ("HTTP/1.1 200 OK", body.clone()),

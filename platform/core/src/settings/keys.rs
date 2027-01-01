@@ -189,6 +189,19 @@ pub const LAN_SERVER_BIND: &str = "lan_server.bind";
 /// Peers must send `{"op":"hello","psk":"<value>"}` as
 /// their first message or the connection is dropped.
 pub const LAN_SERVER_PSK: &str = "lan_server.psk";
+/// Sealed Noise static secret of the tablet LAN client identity
+/// (`apps/mobile-tauri/src/lan_identity.rs` mints and seals it; the
+/// desktop pins the tablet by the public half it presents). A
+/// credential in every respect, so it is on [`SECRET_KEY_DENY_LIST`]:
+/// never readable through the raw `get_setting` IPC, never
+/// replicated to a peer, never packaged. The whole `lan_client.*`
+/// pairing family is additionally manager-owned
+/// (`crate::settings::is_manager_owned_key`), because
+/// `lan_client.server_addr` is where the tablet dials and presents
+/// this identity — planting it repoints LAN replication at a chosen
+/// host. Declared here so the deny list is built from the constant,
+/// not a retyped literal.
+pub const LAN_CLIENT_NOISE_STATIC: &str = "lan_client.noise_static";
 
 // ── Media (images) settings ───────────────────────────────
 /// Media storage backend: `"local"` (Tauri filesystem) or `"object"`
@@ -326,6 +339,7 @@ pub const SECRET_KEY_DENY_LIST: &[&str] = &[
     REDIS_URL,
     RATE_SYNC_API_KEY,
     LAN_SERVER_PSK,
+    LAN_CLIENT_NOISE_STATIC,
     LOCAL_API_SECRET,
     LOCAL_API_LAN_TLS_KEY,
     SMTP_CONFIG,
@@ -504,9 +518,9 @@ pub fn is_peer_named_hazard_key(key: &str) -> bool {
 ///
 /// The candidate is normalised — never the lists and never the prefix literals
 /// — so [`SECRET_KEY_DENY_LIST`], [`NON_EXPORTABLE_DEVICE_KEYS`] and the
-/// `local_api.` / `lan_server.` prefixes stay exactly as declared (lowercase,
-/// untrimmed), and every comparison this key family makes against them goes
-/// through this one fold.
+/// `local_api.` / `lan_server.` / `lan_client.` prefixes stay exactly as
+/// declared (lowercase, untrimmed), and every comparison this key family
+/// makes against them goes through this one fold.
 ///
 /// Case-folding is ASCII-only on purpose: settings keys are ASCII identifiers,
 /// and a Unicode case fold would promise a normalisation the TEXT/BINARY
@@ -642,9 +656,10 @@ pub fn is_secret_setting_key(key: &str) -> bool {
 /// The egress rule is therefore exactly the OR of two identity answers, and
 /// this function is where a caller asks the “may it leave” verdict.
 ///
-/// Lifecycle-manager-owned prefixes (local_api.*, lan_server.*) are refused
-/// on top of this by the bridge lane, which owns the manager names; the
-/// tablet shell has no such manager surface, so this is the whole rule there.
+/// Lifecycle-manager-owned prefixes (local_api.*, lan_server.*,
+/// lan_client.*) are refused on top of this by
+/// [`crate::settings::is_manager_owned_key`] at both shells' generic
+/// doors and both untrusted ingest lanes.
 pub fn is_non_exportable_setting_key(key: &str) -> bool {
     credential_base(key).is_some() || device_base(key).is_some()
 }

@@ -90,6 +90,9 @@ live work.
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
 //! - [`promotion`] / [`promotion_engine`] — promotion rules and the pure, fail-closed discount engine
 //! - [`updater`] — Android update manifest contract and pure update decision
+//! - [`ledger_periods`] — accounting-period row shape and pure window validation
+//! - [`provisioning`] — first-run provisioning mode/kind/record value types (ADR #56)
+//! - [`supplier`] — supplier/vendor domain type
 
 #![deny(unsafe_code)]
 
@@ -123,6 +126,7 @@ pub mod inventory_transaction;
 pub mod kds;
 pub mod lan_passphrase;
 pub mod ledger;
+pub mod ledger_periods;
 pub mod ledger_stamp;
 pub mod loyalty;
 pub mod memo;
@@ -138,6 +142,7 @@ pub mod products_dto;
 pub mod profile;
 pub mod promotion;
 pub mod promotion_engine;
+pub mod provisioning;
 pub mod purchase_order;
 pub mod rate_limiter;
 pub mod receipt_code;
@@ -152,6 +157,7 @@ pub mod sku;
 pub mod staff_dto;
 pub mod stock_count;
 pub mod subscription_tier;
+pub mod supplier;
 pub mod sync_dto;
 pub mod sync_wire;
 pub mod tax;

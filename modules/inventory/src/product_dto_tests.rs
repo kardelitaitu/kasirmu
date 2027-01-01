@@ -686,10 +686,11 @@ fn map_products_to_dtos_refuses_duplicate_product_identity() {
         "the refusal must be a typed Validation naming sku, got: {err:?}"
     );
 
-    // Distinct id and SKU stay legitimate even under one name.
+    // Distinct id, SKU, and barcode stay legitimate even under one name.
     let mut other = latte.clone();
     other.product.id = "p9".to_string();
     other.product.sku = foundation::Sku::new("LATTE-DECAF");
+    other.product.barcode = None;
     let dtos = map_products_to_dtos(&store, vec![latte, other])
         .expect("distinct identities must still map");
     assert_eq!(dtos.len(), 2);
@@ -730,4 +731,50 @@ fn map_dto_refuses_an_over_ceiling_cost_instead_of_laundering_it() {
         .unwrap()
         .expect("the ceiling boundary cost must still map");
     assert_eq!(dto.cost_minor, foundation::money::MAX_MINOR_UNITS);
+}
+
+/// Scanner-identity twin of the duplicate id/SKU refusal above:
+/// `uq_products_barcode` makes a present barcode unique and the
+/// scanner doors (`get_product_by_barcode`,
+/// `lookup_product_with_details_by_barcode`) resolve one barcode
+/// with `query_row`, i.e. whichever matching row SQLite scans
+/// first. A restored/imported table rebuilt without that index,
+/// or a caller-constructed list, can carry two sellable entries
+/// under one barcode at different prices: the operator sees both
+/// in the catalog, but a scan silently sells (and deducts stock
+/// from) only the first-scanned one. Refuse by field name;
+/// absent barcodes and distinct barcodes stay legitimate.
+#[test]
+fn map_products_to_dtos_refuses_duplicate_barcode_identity() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        latte.product.barcode.as_ref().map(|b| b.as_str()),
+        Some("4901234567890")
+    );
+
+    // Same barcode, different id/SKU/price: ambiguous scan target.
+    let mut twin = latte.clone();
+    twin.product.id = "p1-alt".to_string();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    twin.product.price.minor_units = 999;
+    let err = map_products_to_dtos(&store, vec![latte.clone(), twin])
+        .expect_err("two products sharing one barcode must refuse, not both reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "barcode"),
+        "the refusal must be a typed Validation naming barcode, got: {err:?}"
+    );
+
+    // Absent barcodes are not an identity: many products carry none.
+    let mut no_barcode = latte.clone();
+    no_barcode.product.barcode = None;
+    let mut other = no_barcode.clone();
+    other.product.id = "p9".to_string();
+    other.product.sku = foundation::Sku::new("LATTE-DECAF");
+    let dtos = map_products_to_dtos(&store, vec![no_barcode, other])
+        .expect("two barcode-less products must still map");
+    assert_eq!(dtos.len(), 2);
+    assert!(dtos.iter().all(|d| d.barcode.is_none()));
 }

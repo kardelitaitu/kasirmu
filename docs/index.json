@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares deterministic event fails foundation governance grant granted handler kernel kernelerror langganan lib lifecycle manifest missing modules namespace order path phase platform runs src startup stop subscribe tests verify",
+   "keywords": "both calls contracts declare declares deterministic empty event fails governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps cannot cart claim desktop event frame holder identity kds lease mobile nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
+   "keywords": "announces apply apps broadcast cart claim desktop event frame holder identity kds lease mobile never nothing peer psk refused release setup src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2824,7 +2824,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 169,
+   "lines": 179,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2840,14 +2840,14 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping method open opname pajak payable payout pengguna pin pos post refused report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping open opname pajak payable payout pengguna pin pos post refused report screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1139,
+   "lines": 1144,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2878,7 +2878,7 @@
     "commands::kdsdevice (6)",
     "commands::kdsrouting (3)",
     "commands::lanpeers (3)",
-    "commands::ledger (11)",
+    "commands::ledger (14)",
     "commands::legalentities (4)",
     "commands::license (12)",
     "commands::localapi (10)",
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr any bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rate rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot cashier check count create default delete desktop device dinamis directly door every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table ticket token toko trashed update user validation variant windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings call cart case cashier dev diskon entry error every fail file function kasirmu key load log lua mode must name naming never pajak pos read refused refuses register scripts signature string tax v1 write",
+   "keywords": "any apply bindings bytes call cart case cashier dev diskon entry error every fail file function kasirmu key load log lua mode must name naming never pajak pos read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3609,7 +3609,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adr analytics audit both bundle cap cards cashier checkout client closed code contract count cta custom daily dashboard data default email end endpoints enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
+   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client closed code contract count cta custom daily dashboard data default email end endpoints enforce every fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -4051,7 +4051,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added adr advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust self shell sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android apps audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota leg list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust self sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -4198,7 +4198,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted apply apps back closed corrupt desktop device empty enrolment ephemeral error handshake identity list logs loopback open pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
+   "keywords": "accepted addr apply apps back cannot client closed corrupt desktop device handshake identity list logs loopback open pairing pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
    "audited": "2026-12-26"
   },
   {
@@ -16441,7 +16441,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 20885,
+   "lines": 20969,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -18769,13 +18769,14 @@
    "path": "docs/records/journal/JOURNAL-part-16.md",
    "class": "records",
    "title": "Engineering Journal - part 16",
-   "lines": 18,
+   "lines": 23,
    "headings": [
     "Engineering Journal - part 16",
     "2026-12-31 — Journal rotation: part 15 frozen, part 16 opened",
-    "2026-12-31 — Docs audit 19:25 WIB (scheduled)"
+    "2026-12-31 — Docs audit 19:25 WIB (scheduled)",
+    "2027-01-01 — Accounting-period IPC doors registered; census pins raised (PR #194)"
    ],
-   "keywords": "append cogs commit index lanes lines pajak refund retur reversal tax"
+   "keywords": "append cogs commit ledger lines pajak refund retur reversal scoped tax"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",

@@ -2054,3 +2054,96 @@ fn pinned_duplicate_replay_sets_pin_and_unpinned_replay_never_clears_it() {
         .unwrap();
     assert_eq!(pinned, 1, "unpinned replay must never clear a stored pin");
 }
+
+// The contract axis is unsigned outer metadata: the canonical payload
+// signs tenant/org/branch/revision/base/diagram only, so a mutated or
+// future-producer `contract_schema_version` keeps a valid signature.
+// Applying a revision minted under a contract this terminal does not
+// understand (or a non-positive version no producer mints) would route
+// sales by semantics the semantic validator never promised to check,
+// then stamp the row with the local contract version. Refuse whole
+// outside 1..=current; an older in-range version still applies so a
+// terminal upgraded ahead of the cloud can catch up on old rows.
+#[test]
+fn replicated_revision_with_unknown_contract_version_refuses_whole() {
+    let current = kasirmu_core::topology::TOPOLOGY_CONTRACT_SCHEMA_VERSION as i64;
+    for bad in [0, -1, current + 1, i64::MAX] {
+        let mut conn = fresh_conn();
+        let config = test_config("branch-main", "tenant-1");
+        let mut rev1 = create_signed_remote_revision(
+            "branch-main",
+            "tenant-1",
+            "org-hq",
+            1,
+            None,
+            TEST_KEY_ID,
+            TEST_KEY,
+        );
+        rev1.contract_schema_version = bad;
+        let err = apply_single_replicated_revision(&mut conn, &rev1, &config)
+            .expect_err("unknown contract version must refuse whole");
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "contract {bad}: got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "contract {bad}: refused revision must not advance the watermark"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "contract {bad}: no revision row may be stored");
+    }
+
+    // Boundary: the oldest producer version still applies.
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let mut rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    rev1.contract_schema_version = 1;
+    let outcome = apply_single_replicated_revision(&mut conn, &rev1, &config)
+        .expect("in-range older contract version must still apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}
+
+// The registry holds the HMAC secrets that authenticate replicated
+// topology revisions: anyone holding the material can sign a forged
+// revision this terminal will apply. Secret-bearing types get a
+// redacted hand-written Debug (owner ruling), so neither the registry
+// nor the config that embeds it may print key bytes in any form,
+// while key ids stay visible for rotation diagnosis.
+#[test]
+fn trusted_key_registry_debug_never_prints_key_material() {
+    let registry = TrustedKeyRegistry::new().with_key(TEST_KEY_ID, TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    for rendered in [format!("{:?}", config.trusted_keys), format!("{config:?}")] {
+        assert!(
+            !rendered.contains("secret-topology-signing-key"),
+            "key material leaked as text: {rendered}"
+        );
+        assert!(
+            !rendered.contains("115, 101, 99, 114, 101, 116"),
+            "key material leaked as bytes: {rendered}"
+        );
+        assert!(
+            rendered.contains(TEST_KEY_ID),
+            "key id must stay diagnosable: {rendered}"
+        );
+        assert!(
+            rendered.contains("<redacted>"),
+            "redaction must be explicit: {rendered}"
+        );
+    }
+}

@@ -573,7 +573,18 @@ describe('NodeTopologyEditor — wire bend editing', () => {
       ],
     });
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(2));
+    // Wait for the bend in the drawn wire geometry, not just the node
+    // count: the click below snapshots the canvas into history, so it
+    // must land on the fully settled loaded wire. Clicking while the
+    // saved bend is still merging in snapshots a bend-less wire, and
+    // the undo then restores that bend-less state — the handle never
+    // renders and no post-undo wait can bring it back (the CI flake
+    // this wait removes; same pattern as the authoritative-reload
+    // bend test below).
+    await waitFor(() => {
+      expect(getNodeCount()).toBe(2);
+      expect(document.querySelector('path.wire-path')?.getAttribute('d')).toContain('200 200');
+    });
 
     // Select the wire: the click cycles direction (one entry, dirties the
     // canvas). Undo the cycle to return to the CLEAN baseline — undo keeps
@@ -581,9 +592,20 @@ describe('NodeTopologyEditor — wire bend editing', () => {
     const hitbox = document.querySelector('.wire-hitbox') as Element;
     fireEvent.click(hitbox);
     openRackPanel('edit'); fireEvent.click(screen.getByText('Undo (Ctrl+Z)'));
-    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+    // Undo settles asynchronously: the dirty readout clears and the
+    // selected wire's bend handle re-renders in a later commit, so wait
+    // for both instead of reading the DOM in the same tick. The budget
+    // is explicit because the failing CI run was CPU-starved (mock
+    // invokes resolving in 1.2-1.6s during this test), which can eat
+    // waitFor's default 1s before the settle commit lands.
+    await waitFor(() => {
+      expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+      const settled = document.querySelector('.wire-bend-handle');
+      expect(settled).not.toBeNull();
+      expect(settled?.getAttribute('cx')).toBe('200');
+      expect(settled?.getAttribute('cy')).toBe('200');
+    }, { timeout: 5000 });
     const handle = document.querySelector('.wire-bend-handle') as Element;
-    expect(handle).not.toBeNull();
 
     // Drag the bend away and return the cursor to the exact start: the
     // bend lands back at (200, 200) — a completed no-op drag must pop the

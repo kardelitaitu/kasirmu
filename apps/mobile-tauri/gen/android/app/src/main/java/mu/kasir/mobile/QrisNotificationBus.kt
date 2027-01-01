@@ -81,17 +81,21 @@ object QrisNotificationBus {
     // U+0085 (NEL) included -- it is category Cc, so \p{Z} alone
     // misses it and a NEL-spelled re-delivery confirmed twice.
     //
-    // Invisible format characters (soft hyphen, zero-width space /
-    // non-joiner / joiner, word joiner, BOM) are ambiguous exactly
-    // as in the parser's keyword scan: stripped, one rejoins a
-    // split word ("ma\u200Bsuk" -> "masuk"); spaced, it separates
-    // joined words ("BUDI\u200BSANTOSO" -> "BUDI SANTOSO"). Both
-    // readings are identity variants and either matching dedupes:
-    // leaving the characters in the identity let a re-delivery
-    // carrying one confirm a second same-amount sale, while the
-    // parser had already accepted the text as the same payment.
-    private val FORMAT_CHARS_REGEX =
-        Regex("[\u00AD\u200B-\u200D\u2060\uFEFF]+")
+    // Invisible format characters are ambiguous exactly as in the
+    // parser's keyword scan: stripped, one rejoins a split word
+    // ("ma\u200Bsuk" -> "masuk"); spaced, it separates joined
+    // words ("BUDI\u200BSANTOSO" -> "BUDI SANTOSO"). Both readings
+    // are identity variants and either matching dedupes: leaving
+    // the characters in the identity let a re-delivery carrying
+    // one confirm a second same-amount sale, while the parser had
+    // already accepted the text as the same payment. Every Unicode
+    // format character (category Cf), not an enumerated zero-width
+    // list: the parser treats the left-to-right/right-to-left
+    // marks, bidi embeddings/isolates and the Arabic letter mark
+    // as invisible too, so a re-delivery carrying one of those
+    // parses as the same payment and must dedupe as one -- the
+    // enumerated list here let each of them confirm twice.
+    private val FORMAT_CHARS_REGEX = Regex("\\p{Cf}+")
 
     private fun normalizeVariants(text: String): List<String> =
         listOf(false, true).map { spaced ->

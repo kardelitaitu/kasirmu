@@ -1019,6 +1019,13 @@ BEGIN
             ('webhook_events', 'occurred_at', 'TEXT', NULL::text, true),
             ('webhook_events', 'body', 'TEXT', NULL::text, true),
             ('webhook_events', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('ledger_periods', 'id', 'TEXT', NULL::text, true),
+            ('ledger_periods', 'tenant_id', 'TEXT', NULL::text, true),
+            ('ledger_periods', 'currency', 'TEXT', NULL::text, true),
+            ('ledger_periods', 'starts_on', 'TEXT', NULL::text, true),
+            ('ledger_periods', 'ends_on', 'TEXT', NULL::text, true),
+            ('ledger_periods', 'closed_at', 'TEXT', NULL::text, false),
+            ('ledger_periods', 'closed_by', 'TEXT', NULL::text, false),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -3823,6 +3830,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_type_entity
     ON webhook_events(type, entity_id)
     WHERE type IN ('sale.completed', 'sale.voided', 'refund.created');
 
+CREATE TABLE IF NOT EXISTS ledger_periods (
+    id          TEXT PRIMARY KEY,
+    tenant_id   TEXT NOT NULL,
+    currency    TEXT NOT NULL,
+    starts_on   TEXT NOT NULL,
+    ends_on     TEXT NOT NULL,
+    closed_at   TEXT,
+    closed_by   TEXT,
+    CHECK (starts_on <= ends_on)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_periods_window
+    ON ledger_periods (tenant_id, currency, starts_on);
+
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,
     from_currency   TEXT NOT NULL REFERENCES currencies(code),
@@ -5219,6 +5240,9 @@ CREATE INDEX IF NOT EXISTS idx_ledger_lines_account ON ledger_lines(account_id, 
 
 CREATE INDEX IF NOT EXISTS idx_ledger_lines_journal ON ledger_lines(journal_id, id);
 
+CREATE INDEX IF NOT EXISTS idx_ledger_periods_closed
+    ON ledger_periods (tenant_id, currency, closed_at, starts_on, ends_on);
+
 CREATE INDEX IF NOT EXISTS idx_legal_entities_tenant
     ON legal_entities(tenant_id);
 
@@ -5666,6 +5690,7 @@ ON CONFLICT DO NOTHING;
 --   ledger_account_mappings — Phase 8 ledger configuration is terminal-local until account mapping CRUD and transactional sync are implemented; every local write stamps tenant_id and resolver queries exact tenant and currency
 --   ledger_accounts — Phase 8 ledger foundation; no cloud write path exists yet. The terminal schema reserves tenant_id, but ledger account CRUD and posting sync must land before enabling PG RLS; cover when those write paths stamp tenant_id
 --   ledger_journals — Phase 8 ledger foundation; no cloud write path exists yet. Journal posting is terminal-local until the transactional sync path is implemented; cover when journal writes and sync stamp tenant_id
+--   ledger_periods — Phase 8 accounting-period locks are terminal-local until the ledger posting sync path is implemented; every local write stamps tenant_id
 --   legal_entities — §G slice pending the cloud-sync decision; local CRUD paths exist but no PG write path is audited yet
 --   local_payment_methods — regional slice 6; desktop-local write paths only (Store CRUD via the scoped commands) — tenant_id stamped schema-side from birth, cover when its PG write path lands; parent legal_entities is itself exempt pending the cloud-sync decision
 --   media_assets — no writer anywhere in the repo — no INSERT/UPDATE exists outside the CREATE TABLE in 20260824_media_edc.sql; the zero-caller PLANNED stub module that named this table was retired 2026-12-25 and the image GC loop only DELETEs. RLS is an isolation guarantee only where the write path stamps tenant_id, so there is nothing for a policy to gate yet — move back to RLS_TABLES when the media pipeline writes it
@@ -5731,7 +5756,7 @@ DO $$
 DECLARE
     t text;
 BEGIN
-    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'ledger_account_mappings', 'ledger_accounts', 'ledger_journals', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
+    FOREACH t IN ARRAY ARRAY['document_number_sequences', 'fiscal_schemes', 'ledger_account_mappings', 'ledger_accounts', 'ledger_journals', 'ledger_periods', 'legal_entities', 'local_payment_methods', 'media_assets', 'media_thumbnails', 'memo_revisions', 'over_quota_markers', 'payable_payments', 'payables', 'payment_gateways', 'payment_settlements', 'provisioning', 'receipt_formats', 'receivable_payments', 'receivables', 'terminals', 'topology_revisions', 'user_location_access']
     LOOP
         EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
         EXECUTE format('ALTER TABLE %I DISABLE ROW LEVEL SECURITY', t);

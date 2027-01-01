@@ -547,7 +547,10 @@ function selfTest() {
 // to 104 unresolvable; qualifying seven shorthand citations to their
 // full in-tree paths (bundles, purchase_order, usePosState, sales_tests,
 // migrations, memo, legal_entities) measured 97, so the ratchet banks it.
-const UNRESOLVED_BASELINE = 97;
+// Lowered 97 -> 95 on 2027-01-01: qualifying the bare license.rs,
+// provisioning.rs and license_verification.rs citations to their full
+// in-tree paths measured 95, so the ratchet banks it.
+const UNRESOLVED_BASELINE = 95;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

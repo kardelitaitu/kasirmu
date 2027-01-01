@@ -44,6 +44,27 @@ func futureTestExpiryRFC3339() string {
 	return futureTestExpiry().Format(time.RFC3339)
 }
 
+// futureTestDate is futureTestExpiry in the date-only form the admin
+// renew/grant endpoints accept for expires_at.
+func futureTestDate() string {
+	return futureTestExpiry().Format("2006-01-02")
+}
+
+// beyondCapTestDate returns a date-only expiry beyond the admin
+// renew/grant 10-year horizon cap, for refusal fixtures. Relative for
+// the same reason as futureTestExpiry: a hard-coded far-future year
+// eventually stops being beyond the cap.
+func beyondCapTestDate() string {
+	return time.Now().UTC().AddDate(11, 0, 0).Format("2006-01-02")
+}
+
+// pastTestStartRFC3339 returns a subscription start one month ago, so
+// seeded terms keep a bounded length instead of stretching from a
+// hard-coded start date as the calendar moves.
+func pastTestStartRFC3339() string {
+	return time.Now().UTC().AddDate(0, -1, 0).Truncate(time.Second).Format(time.RFC3339)
+}
+
 // seedDashboardTenant creates a tenant + active subscription + machine and
 // issues a session token for the tenant.
 func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenantID string, token string) {
@@ -71,7 +92,7 @@ func seedDashboardTenant(t *testing.T, app *tests.TestApp, email string) (tenant
 	sub.Set("status", "active")
 	sub.Set("max_stores", 3)
 	sub.Set("max_pos_instances", 5)
-	sub.Set("starts_at", "2026-01-01T00:00:00Z")
+	sub.Set("starts_at", pastTestStartRFC3339())
 	sub.Set("expires_at", futureTestExpiryRFC3339())
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")

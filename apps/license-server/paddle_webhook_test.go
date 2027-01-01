@@ -1642,7 +1642,7 @@ func TestPaddleWebhook_BundleTamperRejected(t *testing.T) {
 func TestBuildReceiptEmail_RFC5322Headers(t *testing.T) {
 	msg := buildReceiptEmail(
 		"no-reply@kasir.mu", "buyer@example.com",
-		"OZ-PRO-XXXX-YYYY-ZZZZ", "pro", "2027-01-01T00:00:00Z",
+		"OZ-PRO-XXXX-YYYY-ZZZZ", "pro", futureTestExpiryRFC3339(),
 	)
 	s := string(msg)
 
@@ -1662,7 +1662,7 @@ func TestBuildReceiptEmail_RFC5322Headers(t *testing.T) {
 
 func TestBuildReceiptEmail_ContainsLicenseKey(t *testing.T) {
 	key := "OZ-PLUS-AAAA-BBBB-CCCC-DDDD"
-	msg := buildReceiptEmail("from@test.com", "to@test.com", key, "plus", "2027-06-01T00:00:00Z")
+	msg := buildReceiptEmail("from@test.com", "to@test.com", key, "plus", futureTestExpiryRFC3339())
 	s := string(msg)
 
 	if !strings.Contains(s, key) {
@@ -1671,19 +1671,20 @@ func TestBuildReceiptEmail_ContainsLicenseKey(t *testing.T) {
 }
 
 func TestBuildReceiptEmail_ContainsTierAndExpiry(t *testing.T) {
-	msg := buildReceiptEmail("from@test.com", "to@test.com", "KEY", "premium", "2028-12-31T23:59:59Z")
+	expiry := futureTestExpiryRFC3339()
+	msg := buildReceiptEmail("from@test.com", "to@test.com", "KEY", "premium", expiry)
 	s := string(msg)
 
 	if !strings.Contains(s, "premium") {
 		t.Error("receipt email must mention the tier name")
 	}
-	if !strings.Contains(s, "2028-12-31T23:59:59Z") {
+	if !strings.Contains(s, expiry) {
 		t.Error("receipt email must contain the expiry date")
 	}
 }
 
 func TestBuildReceiptEmail_RFC5322LineEndings(t *testing.T) {
-	msg := buildReceiptEmail("from@test.com", "to@test.com", "KEY", "plus", "2027-01-01")
+	msg := buildReceiptEmail("from@test.com", "to@test.com", "KEY", "plus", futureTestExpiryRFC3339())
 	s := string(msg)
 
 	// RFC 5322 requires \r\n line endings in headers.

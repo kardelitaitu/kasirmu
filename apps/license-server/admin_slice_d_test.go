@@ -63,7 +63,7 @@ func TestSliceD_RenewRejectsMalformedAndUnbounded(t *testing.T) {
 	tenantID, _ := seedDashboardTenant(t, app, "renew-sliced@test.com")
 	seededExpiry := formatDateField(findSubFor(t, app, tenantID), "expires_at")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
-	for _, body := range []string{`{oops`, `{"days":-5}`, `{"days":99999}`, `{"expires_at":"2999-01-01"}`} {
+	for _, body := range []string{`{oops`, `{"days":-5}`, `{"days":99999}`, "{\"expires_at\":\"" + beyondCapTestDate() + "\"}"} {
 		rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", sliceDAdmin, body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("renew body %s: got %d, want 400 (%s)", body, rec.Code, rec.Body.String())

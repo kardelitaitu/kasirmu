@@ -150,6 +150,16 @@ pub fn upsert_ledger_account_mapping(
     mapping: &LedgerAccountMapping,
 ) -> Result<(), LedgerMappingError> {
     let tx = conn.unchecked_transaction()?;
+    upsert_ledger_account_mapping_in_tx(&tx, mapping)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Insert or replace a mapping inside a caller-owned transaction.
+pub fn upsert_ledger_account_mapping_in_tx(
+    tx: &Transaction<'_>,
+    mapping: &LedgerAccountMapping,
+) -> Result<(), LedgerMappingError> {
     let (purpose, method) = validate_mapping(mapping)?;
     let currency = mapping.currency.trim().to_ascii_uppercase();
     let account_ok: Option<i64> = tx
@@ -184,7 +194,6 @@ pub fn upsert_ledger_account_mapping(
             i64::from(mapping.active),
         ],
     )?;
-    tx.commit()?;
     Ok(())
 }
 

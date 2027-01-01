@@ -142,6 +142,24 @@ fn register_duplicate_module_fails() {
     }
 }
 
+/// The empty id is the event bus anonymous-owner sentinel
+/// so a module registered under
+/// it would, on stop, unsubscribe every anonymous handler as if they
+/// were its own. The manifest door already rejects an empty id; the
+/// plain registration door must refuse it too, registering nothing.
+#[test]
+fn register_refuses_the_empty_module_id() {
+    let mut kernel = Kernel::new();
+    let result = kernel.register(Box::new(TestModule::new("")));
+    match result {
+        Err(KernelError::Internal(_)) => {}
+        other => panic!("expected Internal refusal for empty id, got {other:?}"),
+    }
+    assert_eq!(kernel.module_count(), 0);
+    assert!(!kernel.is_registered(""));
+    assert_eq!(kernel.module_status(""), None);
+}
+
 #[test]
 fn register_multiple_modules() {
     let mut kernel = Kernel::new();

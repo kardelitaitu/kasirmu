@@ -279,13 +279,12 @@ fn extra_tags_colliding_with_known_tags_fail_validation_like_the_parser() {
         matches!(validate(&p), Err(QrisError::DuplicateTag(TAG_AMOUNT))),
         "extra amount tag on a dynamic payload must fail validation"
     );
-    let wire = p.to_qris_string().unwrap();
+    // The serializer refuses to mint the duplicate wire at all
+    // (parser parity for a forged duplicate amount tag is pinned
+    // in payload_tests).
     assert!(
-        matches!(
-            QrisPayload::parse(&wire),
-            Err(QrisError::DuplicateTag(TAG_AMOUNT))
-        ),
-        "parser parity for duplicate amount tag"
+        matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(TAG_AMOUNT))),
+        "serializer must refuse the extra amount tag"
     );
 
     // Every known top-level tag, not just 54: 00/01 head, 26-51 merchant
@@ -310,10 +309,9 @@ fn extra_tags_colliding_with_known_tags_fail_validation_like_the_parser() {
         matches!(validate(&p), Err(QrisError::DuplicateTag(64))),
         "duplicate unknown extra tag must fail validation"
     );
-    let wire = p.to_qris_string().unwrap();
     assert!(
-        matches!(QrisPayload::parse(&wire), Err(QrisError::DuplicateTag(64))),
-        "parser parity for duplicate unknown tag"
+        matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(64))),
+        "serializer must refuse the duplicate unknown tag"
     );
 
     // Legitimate unknown extra tags stay legitimate and round-trip.
@@ -346,13 +344,12 @@ fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser(
         matches!(validate(&p), Err(QrisError::DuplicateTag(SUB_TAG_NMID))),
         "extra NMID sub-tag must fail validation"
     );
-    let wire = p.to_qris_string().unwrap();
     assert!(
         matches!(
-            QrisPayload::parse(&wire),
+            p.to_qris_string(),
             Err(QrisError::DuplicateTag(SUB_TAG_NMID))
         ),
-        "parser parity for duplicate NMID sub-tag"
+        "serializer must refuse the extra NMID sub-tag"
     );
 
     // Every known merchant-slot sub-tag (00 GUID, 01 PAN, 02 NMID,
@@ -407,13 +404,12 @@ fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser(
         ),
         "extra reference label must fail validation"
     );
-    let wire = p.to_qris_string().unwrap();
     assert!(
         matches!(
-            QrisPayload::parse(&wire),
+            p.to_qris_string(),
             Err(QrisError::DuplicateTag(SUB_TAG_REFERENCE_LABEL))
         ),
-        "parser parity for duplicate reference label"
+        "serializer must refuse the extra reference label"
     );
 
     // Legitimate unknown nested sub-tags stay legitimate and

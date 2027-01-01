@@ -771,6 +771,12 @@ export const commands = {
 	getLedgerJournalScoped: (journalId: string, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerJournalDetailDto | null>("get_ledger_journal_scoped", { journalId, sessionToken }, options),
 	/**  Post the reversal journal for one journal. Requires settings:edit. */
 	reverseLedgerJournalScoped: (args: ReverseLedgerJournalArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("reverse_ledger_journal_scoped", { args, sessionToken }, options),
+	/**  List accounting-period windows. Requires settings:read. */
+	listLedgerPeriodsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerPeriodDto_Serialize[]>("list_ledger_periods_scoped", { sessionToken }, options),
+	/**  Close an accounting period against new postings. Requires settings:edit. */
+	closeLedgerPeriodScoped: (args: CloseLedgerPeriodArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LedgerPeriodDto_Serialize>("close_ledger_period_scoped", { args, sessionToken }, options),
+	/**  Reopen a closed accounting period. Requires settings:edit. */
+	reopenLedgerPeriodScoped: (args: ReopenLedgerPeriodArgs, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("reopen_ledger_period_scoped", { args, sessionToken }, options),
 	/**  List receivables. Requires `receivables:view`. */
 	listReceivablesScoped: (status: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ReceivableDto_Serialize[]>("list_receivables_scoped", { status, sessionToken }, options),
 	/**  List receivables for a single customer. Requires `receivables:view`. */
@@ -3589,6 +3595,14 @@ export type CheckUsernameResult = {
 	 *  server log only, and the login endpoint reports a uniform failure.
 	 */
 	proceed: boolean,
+};
+
+/**  The inclusive window to close. */
+export type CloseLedgerPeriodArgs = {
+	/**  First day included, `YYYY-MM-DD`. */
+	startsOn: string,
+	/**  Last day included, `YYYY-MM-DD`. */
+	endsOn: string,
 };
 
 /**  Args for `close_shift_scoped` — without `user_id`. */
@@ -8256,6 +8270,37 @@ export type LedgerMappingDto = {
 	active: boolean,
 };
 
+/**  One accounting-period window on the wire. */
+export type LedgerPeriodDto = LedgerPeriodDto_Serialize | LedgerPeriodDto_Deserialize;
+
+/**  One accounting-period window on the wire. */
+export type LedgerPeriodDto_Deserialize = {
+	/**  Stable period identifier. */
+	id: string,
+	/**  First day included, `YYYY-MM-DD`. */
+	startsOn: string,
+	/**  Last day included, `YYYY-MM-DD`. */
+	endsOn: string,
+	/**  UTC instant the period was closed, or null while open. */
+	closedAt?: string | null,
+	/**  Operator who closed it, when recorded. */
+	closedBy?: string | null,
+};
+
+/**  One accounting-period window on the wire. */
+export type LedgerPeriodDto_Serialize = {
+	/**  Stable period identifier. */
+	id: string,
+	/**  First day included, `YYYY-MM-DD`. */
+	startsOn: string,
+	/**  Last day included, `YYYY-MM-DD`. */
+	endsOn: string,
+	/**  UTC instant the period was closed, or null while open. */
+	closedAt: string | null,
+	/**  Operator who closed it, when recorded. */
+	closedBy: string | null,
+};
+
 /**  JSON representation of a Legal Entity returned to the front-end. */
 export type LegalEntityDto = {
 	/**  Stable entity identifier. */
@@ -12427,6 +12472,12 @@ export type RemoteSyncFailureDto = {
 export type RemoveCountLineArgs = {
 	/**  Line identifier. */
 	lineId: string,
+};
+
+/**  The period window to reopen. */
+export type ReopenLedgerPeriodArgs = {
+	/**  Start date identifying the window, `YYYY-MM-DD`. */
+	startsOn: string,
 };
 
 /**

@@ -1886,3 +1886,56 @@ fn seed_lru_eviction_delete_failure_keeps_the_victim_tracked() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn run_cycle_evicts_over_budget_cache_when_no_images_are_referenced() {
+    // Cache housekeeping is local: seeding and budget eviction need
+    // no server and no catalog. But `run_cycle` returned early on an
+    // empty referenced set -- before seeding -- so a tablet whose
+    // product images were all removed (or whose catalog synced
+    // empty) never seeded the LRU, never retired crash-leftover
+    // temps, and kept an over-budget cache on disk forever, cycle
+    // after cycle. The budget bound must hold even when there is
+    // nothing to download.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    let older = tmp.join("images").join("aaaaaaaaaaaaaaaa.webp");
+    let newer = tmp.join("images").join("bbbbbbbbbbbbbbbb.webp");
+    std::fs::write(&older, vec![0u8; 80]).unwrap();
+    std::fs::write(&newer, vec![0u8; 80]).unwrap();
+    let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    set_mtime(&older, base);
+    set_mtime(&newer, base + std::time::Duration::from_secs(60));
+    {
+        // Sync configured and valid; only the catalog is empty.
+        let guard = db.lock().await;
+        kasirmu_core::settings::Settings::set_sync_enabled(&guard, true).unwrap();
+        kasirmu_core::settings::Settings::set_sync_server_url(&guard, "http://127.0.0.1:1")
+            .unwrap();
+        kasirmu_core::settings::Settings::set_sync_api_key(&guard, "sk-test").unwrap();
+    }
+
+    // Budget cannot hold both cached files; first cycle, so the
+    // seed scan is what must count and evict them.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(100);
+    assert!(!mgr.seeded, "fixture: seeding must run this cycle");
+
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(mgr.seeded, "an empty catalog must not skip LRU seeding");
+    assert!(
+        !older.exists(),
+        "the older cached file must be evicted to the budget"
+    );
+    assert!(newer.exists(), "the newer cached file survives eviction");
+    assert_eq!(mgr.lru.len(), 1, "only the surviving file remains tracked");
+    assert!(
+        mgr.lru.total_bytes() <= mgr.lru.budget_bytes(),
+        "tracked bytes {} must be within the {}-byte budget after the cycle",
+        mgr.lru.total_bytes(),
+        mgr.lru.budget_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

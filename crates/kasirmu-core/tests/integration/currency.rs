@@ -571,10 +571,10 @@ fn display_rate_trailing_zeros_trimmed() {
 #[test]
 fn display_rate_integer_only() {
     let conn = setup();
-    seed_currency(&conn, "BTC", "1000", "Bitcoin", 8, "\u{20bf}");
+    seed_currency(&conn, "KWD", "414", "Kuwaiti Dinar", 3, "KD");
     seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
     let row = repo(&conn)
-        .create_exchange_rate("BTC", "USD", 50_000_000, "market", "2026-06-20")
+        .create_exchange_rate("KWD", "USD", 50_000_000, "market", "2026-06-20")
         .unwrap();
     assert_eq!(row.display_rate(), "50");
 }

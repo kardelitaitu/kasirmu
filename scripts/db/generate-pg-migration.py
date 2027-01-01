@@ -1319,6 +1319,10 @@ RLS_EXEMPT = {
         "CRUD and transactional sync are implemented; every local write stamps "
         "tenant_id and resolver queries exact tenant and currency"
     ),
+    "ledger_periods": (
+        "Phase 8 accounting-period locks are terminal-local until the ledger "
+        "posting sync path is implemented; every local write stamps tenant_id"
+    ),
 }
 
 

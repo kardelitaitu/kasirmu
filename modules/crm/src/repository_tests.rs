@@ -1165,3 +1165,100 @@ fn get_customer_refuses_stored_garbage_or_inverted_stamps_and_canonicalises_offs
     assert_eq!(offset.loyalty_points, 40);
     assert_eq!(offset.total_spent_minor, 12345);
 }
+
+/// The create door refuses a blank or padded id, so the read door must
+/// not resolve a stored blank, padded, or control-bearing id either:
+/// such a row is legacy/mirrored material, and answering it hands every
+/// blank-id caller the same shared customer identity — loyalty points
+/// and lifetime spend included — so accrual or redemption keyed on a
+/// blank id lands on a stranger's balance. The create door must also
+/// refuse a control-bearing id instead of planting an identity no
+/// canonical reader can exact-match, splitting the balance beside the
+/// canonical row. A padded spelling naming no row still reads absent
+/// (exact-id lookup, pinned above); only a matching stored row refuses.
+#[test]
+fn stored_noncanonical_customer_id_refuses_and_create_refuses_control_id() {
+    let conn = fresh();
+    for id in ["", " cust-padded", "cust-padded ", "cust\tcontrol"] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 40, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["", " cust-padded", "cust-padded ", "cust\tcontrol"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for stored {id:?}, got {err:?}"
+        );
+    }
+    assert!(
+        repo.get_customer(" cust-absent ").unwrap().is_none(),
+        "a padded spelling naming no row stays absent, not an error"
+    );
+
+    for id in ["cust\ncontrol", "cust\u{7}control"] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "Control"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for create {id:?}, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM customers WHERE name = 'Control'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0, "no control-bearing id may plant a row");
+}
+
+/// The create door caps the trimmed name at 255 characters, so the read
+/// door must not project a stored overlong name verbatim: such a row is
+/// legacy/mirrored material no door here can plant, and the core update
+/// door refuses the same value, so projecting it presents an identity
+/// carrying loyalty points and lifetime spend that can never be re-saved
+/// as shown. Refuse by field name, the classification the create door
+/// gives the same value. The cap counts trimmed characters, not bytes
+/// or padding: a padded 255-character multibyte name projects trimmed,
+/// exactly as create would have stored it.
+#[test]
+fn get_customer_refuses_stored_overlong_name_and_counts_trimmed_chars() {
+    let conn = fresh();
+    let over_cap = "a".repeat(256);
+    let at_cap_padded = format!("  {}  ", "é".repeat(255));
+    for (id, name) in [
+        ("cust-name-over-stored", over_cap.as_str()),
+        ("cust-name-at-cap-stored", at_cap_padded.as_str()),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, ?2, 40, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            rusqlite::params![id, name],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    let err = repo.get_customer("cust-name-over-stored").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name for stored overlong name, got {err:?}"
+    );
+    let at_cap = repo
+        .get_customer("cust-name-at-cap-stored")
+        .unwrap()
+        .unwrap();
+    assert_eq!(at_cap.name.chars().count(), 255);
+    assert_eq!(at_cap.loyalty_points, 40);
+    assert_eq!(at_cap.total_spent_minor, 12345);
+}

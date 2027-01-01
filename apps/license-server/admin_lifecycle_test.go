@@ -828,11 +828,11 @@ func TestParseAllowedTypesJSON(t *testing.T) {
 
 // parseInclusiveDate lands on the end of the UTC day.
 func TestParseInclusiveDate(t *testing.T) {
-	got, err := parseInclusiveDate("2027-03-15")
+	got, err := parseInclusiveDate("2027-03-15") // fixed-date: parser input, not a validity window
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got.Format(time.RFC3339) != "2027-03-15T23:59:59Z" {
+	if got.Format(time.RFC3339) != "2027-03-15T23:59:59Z" { // fixed-date: parser expected output
 		t.Errorf("got %s", got.Format(time.RFC3339))
 	}
 	if _, err := parseInclusiveDate("15/03/2027"); err == nil {
@@ -857,7 +857,7 @@ func seedHealthFixture(t *testing.T, app core.App, email string) *core.Record {
 	sub.Set("status", "active")
 	sub.Set("max_stores", 3)
 	sub.Set("max_pos_instances", 5)
-	sub.Set("starts_at", "2026-01-01T00:00:00Z")
+	sub.Set("starts_at", pastTestStartRFC3339())
 	sub.Set("expires_at", futureTestExpiryRFC3339())
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")

@@ -28,7 +28,7 @@ func TestActivate_MachineLimitConflictRefusesNewMachine(t *testing.T) {
 	if _, err := registerMachine(app, "aaaaaaaaaaaaaaa", "activlimit00001", false); err != nil {
 		t.Fatalf("seed existing machine: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-LIMIT-FREE01", "free", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-LIMIT-FREE01", "free", "unused", futureTestExpiryRFC3339())
 
 	rec := servePost(t, se, "/api/v1/license/activate", "Bearer activlimitkey01", nil,
 		`{"key":"OZ-LIMIT-FREE01","email":"activlimit00001@example.com","machine_id":"bbbbbbbbbbbbbbb"}`)
@@ -54,7 +54,7 @@ func TestActivate_MachineLimitConflictRefusesNewMachine(t *testing.T) {
 	seedTenant(t, app, "activlimit00002", "activlimitkey02", "active")
 	seedSubscription(t, app, "activlimit00002", "free", "active")
 	seedActivatedLicenseKey(t, app, "OZ-LIMIT-REACT1", "free", "activated",
-		"2099-12-31 23:59:59.000Z", "activlimit00002")
+		futureTestExpiryRFC3339(), "activlimit00002")
 	if _, err := registerMachine(app, "ccccccccccccccc", "activlimit00002", false); err != nil {
 		t.Fatalf("seed existing machine: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestActivate_MachineLimitConflictRefusesNewMachine(t *testing.T) {
 		t.Error("a seat-refused re-activation must not rotate the api_key")
 	}
 	webOtpStore.mu.Lock()
-	_, codeStored := webOtpStore.codes["activlimit00002@example.com"]
+	_, codeStored := webOtpStore.codes[otpCodeKey(purposeLogin, "activlimit00002@example.com")]
 	webOtpStore.mu.Unlock()
 	if !codeStored {
 		t.Error("a seat-refused re-activation must not consume the recovery code")
@@ -116,7 +116,7 @@ func TestActivate_LegacyJSONArrayOwnersRecognized(t *testing.T) {
 
 	seedSubscription(t, app, "legacyown000001", "pro", "active")
 	seedActivatedLicenseKey(t, app, "OZ-LEGACY-OWN01", "pro", "activated",
-		"2099-12-31 23:59:59.000Z", "legacyown000001")
+		futureTestExpiryRFC3339(), "legacyown000001")
 	if _, err := app.DB().NewQuery(
 		"UPDATE license_keys SET activated_by = {:v} WHERE key = {:k}",
 	).Bind(map[string]any{"v": `["legacyown000001"]`, "k": "OZ-LEGACY-OWN01"}).Execute(); err != nil {
@@ -139,7 +139,7 @@ func TestActivate_TrialLockStoreMissingFailsClosed(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 	seedTenant(t, app, "triallockmiss01", "triallockkey001", "active")
-	seedTrialKey(t, app, "OZ-TRIAL-MISS01", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-MISS01", "plus", "unused", futureTestExpiryRFC3339())
 
 	coll, err := app.FindCollectionByNameOrId("trial_registrations")
 	if err != nil {
@@ -176,7 +176,7 @@ func TestActivate_MissingTenantsCollectionRefusesNewTenant(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectAppWithoutCollection(t, map[string]bool{"tenants": true})
 	defer app.Cleanup()
-	seedLicenseKey(t, app, "OZ-NOTENANTS001", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-NOTENANTS001", "pro", "unused", futureTestExpiryRFC3339())
 
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
 		`{"key":"OZ-NOTENANTS001","email":"newtenant@example.com","machine_id":"fffffffffffffff"}`)

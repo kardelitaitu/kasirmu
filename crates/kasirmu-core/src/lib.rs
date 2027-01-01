@@ -305,6 +305,7 @@ pub mod ledger_history;
 pub mod ledger_journals;
 /// Tenant and currency scoped account mappings for ledger posting.
 pub mod ledger_mapping;
+pub mod ledger_periods;
 /// Financial statements derived from posted journals.
 pub mod ledger_reports;
 /// Standard chart-of-accounts seeding for a tenant and currency.

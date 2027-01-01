@@ -4530,6 +4530,57 @@ fn a_remote_won_conflict_applies_the_winning_row_locally() {
     );
 }
 
+/// Same-id twin of the remote-won apply: the server row can carry
+/// the SAME item id as the local row (the echoed item, with the
+/// server's newer version of the payload). Winner classification
+/// keyed on the id alone read that as "local won" — the ids match
+/// the local side first — so the winning remote row was never
+/// applied and the local row was marked synced behind it, keeping
+/// the losing price forever.
+#[test]
+fn a_same_id_remote_won_conflict_applies_the_winning_row() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+
+    let local = queue
+        .enqueue(
+            &store,
+            "product.created",
+            r#"{"sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","initial_stock":0,"version":1}"#,
+        )
+        .unwrap();
+    let mut server_item = OfflineQueueItem::new(
+        "product.created",
+        r#"{"sku":"TEA","name":"Tea","price_minor":999,"currency":"USD","initial_stock":0,"version":2}"#,
+    );
+    server_item.id = local.id.clone();
+    server_item.created_at = local.created_at.clone();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    let product = store
+        .get_product("TEA")
+        .unwrap()
+        .expect("the winning same-id remote row must exist locally");
+    assert_eq!(
+        product.product.price.minor_units, 999,
+        "the same-id winner's price must land, not the losing 100"
+    );
+    let all = store.list_all_offline().unwrap();
+    assert!(
+        all[0]
+            .last_error
+            .as_deref()
+            .unwrap_or("")
+            .contains("resolved: conflict (remote won)"),
+        "a same-id remote win must be tagged remote won, got: {:?}",
+        all[0].last_error
+    );
+}
+
 /// Replay twin of the remote-won winner apply: a winner whose effect
 /// already landed through the pull lane (receipted under
 /// `sale:<id>:deduct`) must not deduct a second time when a push

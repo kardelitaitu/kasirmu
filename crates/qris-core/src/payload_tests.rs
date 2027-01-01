@@ -1181,3 +1181,131 @@ fn display_control_in_slot_51_is_attributed_to_the_sub_tag() {
         "got {err:?}"
     );
 }
+
+#[test]
+fn serializer_refuses_duplicate_and_known_tag_smuggling_like_the_parser() {
+    // Twin of the money-field serializer rule above, for tag
+    // identity: parse, validate() and the builder all refuse a
+    // known tag smuggled through an `extra` vec, a duplicated
+    // merchant slot, and a known nested sub-tag in an `extra` vec,
+    // because the emitted wire carries the typed field twice -- a
+    // second amount (54) or NMID (slot sub-tag 02) a payer app may
+    // honour first- or last-wins, settling a different amount to a
+    // different merchant than this crate reads. The serializer was
+    // the one door without the twin: public/serde-constructed
+    // payloads minted CRC-valid duplicates this crate itself
+    // refuses to parse back.
+    let dynamic = || {
+        QrisPayload::parse(&minimal_payload())
+            .unwrap()
+            .into_dynamic("50000")
+            .unwrap()
+    };
+
+    // A second amount through `extra`, and every other known
+    // top-level tag class (00/01 head, 26-51 slots, 52-62 typed
+    // fields, 63 CRC).
+    let mut p = dynamic();
+    p.extra.push((TAG_AMOUNT, "1".to_string()));
+    assert!(
+        matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(TAG_AMOUNT))),
+        "extra amount tag must not serialise"
+    );
+    for tag in [0u8, 1, 26, 51, 52, 62, 63] {
+        let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+        p.extra.push((tag, "x".to_string()));
+        assert!(
+            matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(t)) if t == tag),
+            "extra known tag {tag:02} must not serialise"
+        );
+    }
+    // A repeated unknown tag is refused by the parser too.
+    let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+    p.extra.push((64, "a".to_string()));
+    p.extra.push((64, "b".to_string()));
+    assert!(
+        matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(64))),
+        "duplicate unknown extra tag must not serialise"
+    );
+
+    // Duplicated merchant slot tag, and slot tags outside 26-51
+    // (25 is an unknown top-level tag, 52 is the MCC: either way
+    // the slot would not re-parse as a merchant account).
+    let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+    let dup = p.merchant_accounts[0].clone();
+    p.merchant_accounts.push(dup);
+    assert!(
+        matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(26))),
+        "duplicate merchant slot must not serialise"
+    );
+    for tag in [25u8, 52] {
+        let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+        p.merchant_accounts[0].tag = tag;
+        assert!(
+            matches!(
+                p.to_qris_string(),
+                Err(QrisError::InvalidTagValue { tag: t, .. }) if t == tag
+            ),
+            "slot tag {tag} outside 26-51 must not serialise"
+        );
+    }
+
+    // Known nested sub-tags through the extra vecs: a second NMID
+    // in a slot, a second reference label in tag 62.
+    for sub in [0u8, 1, 2, 3] {
+        let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+        p.merchant_accounts[0]
+            .extra_sub_tags
+            .push((sub, "ID1029999999999".to_string()));
+        assert!(
+            matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(t)) if t == sub),
+            "known slot sub-tag {sub:02} in extra_sub_tags must not serialise"
+        );
+    }
+    for sub in SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE {
+        let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+        p.additional_data = Some(AdditionalData {
+            reference_label: Some("REF-1".to_string()),
+            extra: vec![(sub, "smuggled".to_string())],
+            ..AdditionalData::default()
+        });
+        assert!(
+            matches!(p.to_qris_string(), Err(QrisError::DuplicateTag(t)) if t == sub),
+            "known additional-data sub-tag {sub:02} in extra must not serialise"
+        );
+    }
+
+    // Legitimate shapes still serialise and re-parse: distinct
+    // unknown top-level tags, a distinct second slot, and repeated
+    // unknown nested sub-tags (the nested parser preserves those
+    // verbatim, so the serializer must not refuse them either).
+    let mut p = dynamic();
+    p.extra.push((64, "top-ext".to_string()));
+    p.extra.push((65, "other".to_string()));
+    let mut second = p.merchant_accounts[0].clone();
+    second.tag = 51;
+    p.merchant_accounts.push(second);
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((9, "slot-extra".to_string()));
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((9, "slot-extra-2".to_string()));
+    p.additional_data = Some(AdditionalData {
+        terminal_label: Some("T-001".to_string()),
+        extra: vec![(9, "ad-extra".to_string()), (9, "ad-extra-2".to_string())],
+        ..AdditionalData::default()
+    });
+    let raw = p.to_qris_string().unwrap();
+    let reparsed = QrisPayload::parse(&raw).unwrap();
+    assert_eq!(reparsed.extra, p.extra);
+    assert_eq!(reparsed.merchant_accounts.len(), 2);
+    assert_eq!(
+        reparsed.merchant_accounts[0].extra_sub_tags,
+        p.merchant_accounts[0].extra_sub_tags
+    );
+    assert_eq!(
+        reparsed.additional_data.as_ref().map(|ad| &ad.extra),
+        p.additional_data.as_ref().map(|ad| &ad.extra)
+    );
+}

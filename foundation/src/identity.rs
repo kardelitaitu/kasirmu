@@ -240,6 +240,27 @@ pub fn classify_identity_allowing_whitespace(id: &str) -> Result<(), IdentityFau
     Ok(())
 }
 
+/// Whether an identity carries no visible character at all, and so
+/// names nothing. [`trimmed_identity_ref`] only removes Unicode
+/// whitespace; format characters (the invisible set the QRIS
+/// notification parser already strips: U+00AD, U+200B..U+200D,
+/// U+2060, U+FEFF) and control characters survive it, so a stored row
+/// keyed by invisible characters alone would resolve to whoever
+/// presents that effectively blank credential. For exact-match
+/// lookup doors that must not trim a real identity into a twin: any
+/// visible character makes it a real identity again, matched
+/// byte-exactly as spelled.
+pub fn is_blank_identity(identity: &str) -> bool {
+    identity.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+            )
+    })
+}
+
 /// Whether a replicated CRDT batch belongs to this store, judged on
 /// EVERY item in the batch.
 ///

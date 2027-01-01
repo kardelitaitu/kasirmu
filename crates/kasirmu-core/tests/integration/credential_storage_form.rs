@@ -7,9 +7,10 @@
 //! credential except `smtp_config`. Which cases now exercise what — the file
 //! is a map of the doors, not a list of accidents:
 //!
-//! - The 15 per-key cases and both count tests are untouched: they write
+//! - The 16 per-key cases and both count tests are untouched: they write
 //!   through the ordinary typed setters, plain `Settings::set`, or (for
-//!   `local_api.lan_tls_key`) the writer's seal-then-set, none of which
+//!   `local_api.lan_tls_key` and `lan_client.noise_static`) the writer's
+//!   seal-then-set, none of which
 //!   carry a refusal, so they still measure the stored form.
 //! - The three former funnel cases moved to the doors that still accept the
 //!   write, assertions intact, door in the name: the unfiltered
@@ -172,6 +173,8 @@ fn family_decrypt(key: &str, raw: &str) -> Option<String> {
         "rate_sync.api_key" => c::decrypt_rate_api_key(raw).ok(),
         "local_api.secret" => c::decrypt_local_api_secret(raw).ok(),
         "local_api.lan_tls_key" => c::decrypt_lan_tls_key(raw).ok(),
+        // Sealed by its writer under the LAN PSK family (see SPEC row).
+        "lan_client.noise_static" => c::decrypt_lan_psk(raw).ok(),
         _ => None,
     }
 }
@@ -248,6 +251,14 @@ fn w_local_api_lan_tls_key(conn: &Connection, v: &str) -> Result<(), kasirmu_cor
     let sealed = kasirmu_core::crypto::encrypt_lan_tls_key(v)?;
     Settings::set(conn, "local_api.lan_tls_key", &sealed)
 }
+/// No typed `Settings` setter exists for this key either: the ordinary
+/// writer (mobile `lan_identity`) mints the Noise static secret, seals it
+/// with `encrypt_lan_psk`, then stores the sealed value through the
+/// generic `Settings::set`. Mirror that door exactly.
+fn w_lan_client_noise_static(conn: &Connection, v: &str) -> Result<(), kasirmu_core::CoreError> {
+    let sealed = kasirmu_core::crypto::encrypt_lan_psk(v)?;
+    Settings::set(conn, "lan_client.noise_static", &sealed)
+}
 fn w_redis_url(conn: &Connection, v: &str) -> Result<(), kasirmu_core::CoreError> {
     Settings::set_redis_url(conn, v)
 }
@@ -263,9 +274,10 @@ fn w_smtp_config(conn: &Connection, v: &str) -> Result<(), kasirmu_core::CoreErr
     Store::new(conn).save_smtp_config(&cfg)
 }
 
-/// The 15 keys named by the census: the original 14 in the order the task
+/// The 16 keys named by the census: the original 14 in the order the task
 /// listed them, plus `local_api.lan_tls_key` appended when ADR-88 put it
-/// on the deny list.
+/// on the deny list, plus `lan_client.noise_static` appended when the
+/// tablet LAN client identity joined it.
 const SPEC: &[Spec] = &[
     // typed encrypting setter EXISTS (Settings::set_sync_api_key)
     Spec {
@@ -384,6 +396,17 @@ const SPEC: &[Spec] = &[
         typed: Some(w_local_api_lan_tls_key),
         expected: Form::Ciphertext,
     },
+    // NO typed Settings setter; the ordinary writer in mobile-tauri
+    // (`lan_identity`) seals the minted Noise static secret under the LAN
+    // PSK at-rest family (`encrypt_lan_psk`) before the generic
+    // `Settings::set` — sealed from birth, like the TLS key above, so a
+    // plaintext row is corruption or a transplant, never a legacy form.
+    Spec {
+        key: "lan_client.noise_static",
+        setter: "no typed setter; writer seals before Settings::set",
+        typed: Some(w_lan_client_noise_static),
+        expected: Form::Ciphertext,
+    },
 ];
 
 fn setup() -> Connection {
@@ -456,6 +479,7 @@ key_case!(hardware_fingerprint_form, 11);
 key_case!(sync_auth_token_form, 12);
 key_case!(smtp_config_form, 13);
 key_case!(local_api_lan_tls_key_form, 14);
+key_case!(lan_client_noise_static_form, 15);
 
 /// The smtp_config verdict is only meaningful if the credential really is
 /// sealed inside the blob: a JSON document whose password field is still
@@ -485,7 +509,7 @@ fn smtp_config_blob_seals_only_its_password_field() {
 /// (`0f26a4b29`, pinned by the refusal case below), so the plaintext census
 /// runs through the door that still accepts the write: the unfiltered
 /// `Settings::set`, the UNENCRYPTING writer the funnel itself calls after
-/// its guard. Same 15 keys, same at-rest claim — every one of them lands as
+/// its guard. Same 16 keys, same at-rest claim — every one of them lands as
 /// plaintext in `settings.value`. The ledger claim changed WITH the door:
 /// the tracked funnel copied each value into `setting_updated`, the
 /// unfiltered set feeds it nothing, so the cleartext sits in exactly one
@@ -602,9 +626,11 @@ fn the_funnel_refuses_every_deny_listed_credential_except_smtp_config() {
 /// lander is `local_api.secret`, which arrived with C14a; before it the
 /// count was four. The sixth is `local_api.lan_tls_key`, sealed from
 /// birth under its own family (ADR-88 D3) — by the writer sealing
-/// explicitly, not by a typed setter.
+/// explicitly, not by a typed setter. The seventh is
+/// `lan_client.noise_static`, sealed from birth under the LAN PSK family
+/// by its writer the same way.
 #[test]
-fn exactly_six_keys_land_in_ciphertext_form() {
+fn exactly_seven_keys_land_in_ciphertext_form() {
     let (mut ciphertext, mut plaintext, mut blob) = (0, 0, 0);
     let mut other = Vec::new();
     for spec in SPEC {
@@ -616,7 +642,7 @@ fn exactly_six_keys_land_in_ciphertext_form() {
         }
     }
     assert!(other.is_empty(), "unclassifiable storage forms: {other:?}");
-    assert_eq!(ciphertext, 6, "keys whose settings.value is ciphertext");
+    assert_eq!(ciphertext, 7, "keys whose settings.value is ciphertext");
     assert_eq!(blob, 1, "keys whose settings.value is a JSON blob");
     assert_eq!(plaintext, 8, "keys whose settings.value is cleartext");
     assert_eq!(
@@ -627,9 +653,10 @@ fn exactly_six_keys_land_in_ciphertext_form() {
 }
 
 /// The same census through the unfiltered set: zero — `Settings::set` never
-/// encrypts, whoever calls it. (The six ciphertext landers arrive only
-/// through their encrypting doors (typed setters, plus the LAN TLS
-/// writer sealing before its set), which the count test above
+/// encrypts, whoever calls it. (The seven ciphertext landers arrive only
+/// through their encrypting doors (typed setters, plus the LAN TLS and
+/// LAN client identity writers sealing before their sets), which the
+/// count test above
 /// measures; the unfiltered writer this case uses is not one of them.)
 #[test]
 fn zero_keys_land_in_ciphertext_form_through_the_unfiltered_set() {

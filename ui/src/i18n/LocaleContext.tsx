@@ -51,8 +51,12 @@ const SUPPORTED_LOCALES: LocaleCode[] = ['en', 'id'];
  *    match is found.
  */
 function resolveInitialLocale(): LocaleCode {
-  const stored = readStoredLocale();
-  if (stored === 'en' || stored === 'id') return stored;
+  // Narrowed by primary subtag like every other input: the stored value
+  // is not guaranteed to be the bare code `setLocale` writes today (the
+  // legacy-key migration copies its value verbatim), and a full tag
+  // read as "never chose" would hand the choice to the org default.
+  const stored = toSupportedLocale(readStoredLocale());
+  if (stored) return stored;
 
   if (typeof navigator !== 'undefined') {
     const languages = [navigator.language, ...(navigator.languages ?? [])];
@@ -75,8 +79,7 @@ function resolveInitialLocale(): LocaleCode {
  * the negotiation — an explicit choice always wins).
  */
 function storedUserLocale(): LocaleCode | null {
-  const stored = readStoredLocale();
-  return stored === 'en' || stored === 'id' ? stored : null;
+  return toSupportedLocale(readStoredLocale());
 }
 
 /**

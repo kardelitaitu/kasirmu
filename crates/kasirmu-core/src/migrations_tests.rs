@@ -888,6 +888,9 @@ fn init_sql_creates_complete_schema_surface() {
     // disable-window ledger (authoritative only in the global DB,
     // empty where unused, no tenant_id), with its one endpoint
     // index moving the index pin below by exactly one.
+    // 20261233_ledger_periods.sql adds ledger_periods (+1, 2027-01-01),
+    // the terminal-local accounting-period lock table; it stays outside
+    // cloud RLS until the ledger sync writer lands.
     // 20261230_webhook_stock_product_events.sql rebuilds
     // webhook_events in place (ADR-89 section 9 v1.1 types): same
     // table, same index names, so this pin moves by zero.
@@ -896,7 +899,7 @@ fn init_sql_creates_complete_schema_surface() {
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        139,
+        140,
         "table surface drifted"
     );
     assert_eq!(
@@ -1021,11 +1024,13 @@ fn init_sql_creates_complete_schema_surface() {
         // 20261230_webhook_disabled_intervals.sql adds 1
         // (2026-12-30): idx_webhook_disabled_intervals_endpoint,
         // the ADR-89 D4 fan-out interval lookup (+1).
+        // 20261233_ledger_periods.sql adds two named indexes: the unique period
+        // window key and the closed-period lookup (+2).
         // 20261230_webhook_stock_product_events.sql recreates
         // idx_webhook_events_type_entity narrowed to the money
         // types and idx_webhook_events_occurred_id verbatim: this
         // pin moves by zero.
-        216,
+        218,
         "index surface drifted"
     );
     assert_eq!(
@@ -1628,7 +1633,7 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        139,
+        140,
         "table surface must be unchanged after upgrade"
     );
 }

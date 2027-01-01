@@ -939,7 +939,7 @@ func TestSliceM_LifecycleRefusals(t *testing.T) {
 		{"grant malformed expires_at", http.MethodPost, base + tenantID + "/grant-subscription", sliceMAdmin,
 			`{"tier_key":"pro","expires_at":"next year","reason":"transfer"}`, http.StatusBadRequest},
 		{"grant expires_at beyond 10 years", http.MethodPost, base + tenantID + "/grant-subscription", sliceMAdmin,
-			`{"tier_key":"pro","expires_at":"2999-01-01","reason":"transfer"}`, http.StatusBadRequest},
+			"{\"tier_key\":\"pro\",\"expires_at\":\"" + beyondCapTestDate() + "\",\"reason\":\"transfer\"}", http.StatusBadRequest},
 		{"delete missing tenant", http.MethodDelete, base + missing, sliceMAdmin,
 			`{"confirm_email":"liferefuse@test.com"}`, http.StatusNotFound},
 	}

@@ -325,7 +325,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 		webOtpStore.storeCode(email, hashOtpCode(code))
 		if err := sendOTPEmail(email, code); err != nil {
 			log.Printf("/web/register: confirmation email failed for tenant %q: %v", tenant.Id, err)
-			webOtpStore.deleteCode(email) // don't leave a dead code behind
+			webOtpStore.deleteCodeFor(purposeLogin, email) // don't leave a dead code behind
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "could not deliver the confirmation code, please try again later",
 			})
@@ -752,7 +752,7 @@ func handleRequestPasswordReset(app core.App) func(e *core.RequestEvent) error {
 		webOtpStore.storeCode(email, hashOtpCode(code))
 		if err := sendOTPEmail(email, code); err != nil {
 			log.Printf("/web/request-password-reset: email send failed for tenant %q: %v", tenant.Id, err)
-			webOtpStore.deleteCode(email)
+			webOtpStore.deleteCodeFor(purposeLogin, email)
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "could not deliver the reset code, please try again later",
 			})

@@ -221,7 +221,7 @@ Lua scripts run in a hardened sandbox:
   if the discount, hook, callback or unsubscribe had taken effect.
   The pending-discount queue behind `oz.apply_discount` is likewise
   bounded: at 64 queued discounts, further calls are refused with a
-  "queue is full" error
+  "queue is full" error. `oz.log` is bounded the same way: a `level` over **128 bytes** is refused at the binding as a catchable Lua error naming only the size (`oz.log: level must be at most 128 bytes, got N` — the level is never echoed into the error or the log), exactly 128 bytes is accepted, a short unknown level still degrades to info, and the message is capped at 2,048 characters. Plugin error strings the host retains are likewise capped: a load or hook error over 4,096 bytes reaches the host cut on a char boundary with a `... [truncated]` marker, so keep plugin error messages short and put the detail first.
 - **Isolated environments**: each plugin loads into its own `_ENV`, with `_G`
   pointed at that environment — a plugin writing `_G.foo = ...` cannot affect
   any other plugin
@@ -233,7 +233,7 @@ plugin's declared permissions (see above).
 
 | Function | Permission | Description |
 |----------|------------|-------------|
-| `oz.log(level, message)` | `log:write` | Log a message (`level`: "info", "warn", "error", "debug") |
+| `oz.log(level, message)` | `log:write` | Log a message (`level`: "info", "warn", "error", "debug"; see caps below) |
 | `oz.get_time()` | `system:time` | Current time table: `wday`, `hour`, `min`, `sec`, `month`, `day`, `year` |
 | `oz.apply_discount(target, percent)` | `cart:write` | Queue a discount: `"cart"` or `"line:<SKU>"`; `percent` must be 0–100 |
 | `oz.register_hook(event, function_name)` | `cart:read` | Register a hook by **function name** (string), resolved in this plugin's environment |

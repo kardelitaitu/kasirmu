@@ -147,8 +147,8 @@ impl<'a> SettingsRepository<'a> {
     /// (`Settings::settings_capacity_refusal`): a table at its key,
     /// namespace, or total-bytes cap refuses growth here, while
     /// overwriting an existing row still lands. Manager-owned keys
-    /// (`local_api.*`, `lan_server.*`, the audit-sweep marker) refuse
-    /// on write too, asking platform-core's
+    /// (`local_api.*`, `lan_server.*`, `lan_client.*`, the
+    /// audit-sweep marker) refuse on write too, asking platform-core's
     /// `manager_owned_key_refusal` exactly as the generic doors on
     /// both shells do. Device-bound identity keys
     /// (`sync_terminal_id`, `machine_id`, `hardware_fingerprint`)
@@ -192,10 +192,16 @@ impl<'a> SettingsRepository<'a> {
     /// `get_refuses_deny_listed_credential_key_even_if_row_exists` in
     /// `repository_tests.rs`, walking the authoritative deny list.
     ///
-    /// The write opens an explicit rusqlite transaction (AGENTS.md
-    /// section 3: every SQLite write sits inside one), pinned by a source
-    /// pin in `repository_tests.rs` because a single-statement UPSERT is
-    /// atomic in autocommit too and no runtime assertion can tell them apart.
+    /// The write opens an explicit `BEGIN IMMEDIATE` transaction
+    /// (AGENTS.md section 3: every SQLite write sits inside one),
+    /// pinned by a source pin in `repository_tests.rs` because a
+    /// single-statement UPSERT is atomic in autocommit too and no
+    /// runtime assertion can tell them apart. IMMEDIATE, not deferred,
+    /// for the tracked funnel's reason: the capacity scan reads before
+    /// the write, and a deferred read-to-write upgrade fails
+    /// busy-snapshot under a concurrent writer instead of serialising
+    /// (pinned behaviourally by
+    /// `set_holds_the_write_lock_before_its_capacity_scan`).
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
         Self::validate_key(key)?;
         // Manager-owned keys refuse on write, as on every generic
@@ -273,7 +279,14 @@ impl<'a> SettingsRepository<'a> {
         // connection here. The capability set is this module's own manifest,
         // which names only read:settings / write:settings, so the rebuild
         // grants nothing this repository did not already hold.
-        let tx = self.ns.conn().unchecked_transaction()?;
+        // IMMEDIATE: the capacity scan below reads before the write,
+        // and a deferred read-to-write upgrade deadlocks/fails
+        // busy-snapshot under concurrent writers — the same reason
+        // `Settings::set_tracked` begins immediate.
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.ns.conn(),
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         // Capacity is asked inside the transaction, on the canonical
         // value, exactly as `set_tracked_in_tx` asks it, and a
         // refusal drops the transaction with nothing written. A scan

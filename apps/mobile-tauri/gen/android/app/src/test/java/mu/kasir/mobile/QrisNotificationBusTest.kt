@@ -339,6 +339,63 @@ class QrisNotificationBusTest {
         }
     }
 
+    // Format characters beyond the enumerated zero-width set --
+    // the left-to-right / right-to-left marks (U+200E/U+200F),
+    // bidi isolates (U+2066-U+2069) and the Arabic letter mark
+    // (U+061C) -- are just as invisible, and the parser now treats
+    // every Unicode format character (category Cf) as invisible,
+    // so a settled text carrying one parses as the same payment.
+    // The dedupe identity listed only U+00AD/U+200B-U+200D/U+2060/
+    // U+FEFF, so a re-delivery carrying e.g. an LRM inside a word,
+    // an RLM as the only separator, or a bidi isolate inside the
+    // sender name read as a different notification and confirmed
+    // a second same-amount sale. Every Cf character gets the same
+    // stripped/spaced readings; a genuinely different sender of
+    // the same amount in the same millisecond still passes.
+    @Test
+    fun dedupeIgnoresFormatCharactersBeyondZeroWidthSet() {
+        val raw = uniqueRaw("FMTFULL")
+        val now = System.currentTimeMillis()
+        var deliveries = 0
+        val unsub = QrisNotificationBus.subscribe { deliveries++ }
+        try {
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "BUDI SANTOSO")
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("masuk", "ma\u200Esuk"),
+                    timestamp = now,
+                    senderName = "BUDI SANTOSO"
+                )
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("dari FMTFULL", "dari\u200FFMTFULL"),
+                    timestamp = now,
+                    senderName = "BUDI SANTOSO"
+                )
+            )
+            QrisNotificationBus.post(
+                event(
+                    raw.replace("Rp", "Rp\u061C"),
+                    timestamp = now,
+                    senderName = "BUDI SANTOSO"
+                )
+            )
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "BUDI\u2066SANTOSO")
+            )
+            assertEquals(1, deliveries)
+            QrisNotificationBus.post(
+                event(raw, timestamp = now, senderName = "SITI")
+            )
+            assertEquals(2, deliveries)
+        } finally {
+            unsub()
+        }
+    }
+
     // The WebView auto-confirm fingerprint includes senderName, and
     // the bus deliberately lets distinct same-amount/same-millisecond
     // payments from different senders both pass. The forwarding

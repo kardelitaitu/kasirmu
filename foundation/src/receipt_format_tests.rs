@@ -300,3 +300,40 @@ fn receipt_format_wire_shape_is_camel_case_with_absent_optionals_skipped() {
     assert_eq!(wire["layoutSource"], "terminal");
     assert_eq!(wire["layout"]["paperWidthMm"], 80);
 }
+
+#[test]
+fn submission_args_deserialize_camel_case_with_tax_defaults() {
+    // The Args wire types moved here with the record types they submit;
+    // pin the exact IPC spelling at the new home: camelCase keys, the
+    // optional tax fields defaulting when absent, and a legacy
+    // statutoryRounding key dropped rather than refused.
+    let layout: ReceiptLayoutArgs = serde_json::from_value(serde_json::json!({
+        "paperWidthMm": 80,
+        "marginTopMm": null,
+        "marginBottomMm": null,
+        "marginLeftMm": null,
+        "marginRightMm": null,
+        "showLogo": true,
+        "printCopies": 2,
+        "showTableNumber": null,
+        "footerNote": "thanks",
+    }))
+    .unwrap();
+    assert_eq!(layout.paper_width_mm, Some(80));
+    assert_eq!(layout.show_logo, Some(true));
+    assert_eq!(layout.footer_note.as_deref(), Some("thanks"));
+
+    let content: ReceiptContentArgs = serde_json::from_value(serde_json::json!({
+        "requiredFields": ["store_name", "total"],
+        "footerText": "",
+        "showTax": true,
+        "showCurrency": false,
+        "decimalSeparator": "comma",
+        "statutoryRounding": "half_up",
+    }))
+    .unwrap();
+    assert_eq!(content.required_fields, ["store_name", "total"]);
+    assert_eq!(content.decimal_separator, "comma");
+    assert_eq!(content.tax_id_label, None);
+    assert_eq!(content.tax_regime, None);
+}

@@ -835,3 +835,149 @@ fn get_terminal_exact_match_ignores_column_collation() {
     let exact = repo.get_terminal("t-3").unwrap().unwrap();
     assert_eq!(exact.terminal_secret.as_deref(), Some("exact-secret"));
 }
+
+/// The exact-id match must not loosen through column affinity
+/// either, the twin of the collation pin above: a rebuilt/restored
+/// table declaring `id NUMERIC` stores a minted `00123` as the
+/// integer 123, after which BOTH spellings match the row in SQL —
+/// `COLLATE BINARY` pins the comparison, not the affinity that
+/// converted the stored value or the bound spelling. What withholds
+/// the secret is the projection refusing a non-TEXT stored id
+/// naming the column; casting or stringifying the id projection
+/// would present the credential to the `123` spelling, a terminal
+/// the row never named. A text id on the same rebuilt schema still
+/// resolves, so the refusal is the stored type, not the schema. A
+/// no-affinity column storing the integer 123 resolves for no text
+/// spelling at all.
+#[test]
+fn get_terminal_exact_match_ignores_column_affinity() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id NUMERIC, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('00123', 'POS', 'dev-a', 'numeric-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-9', 'POS', 'dev-b', 'text-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    // Setup proof, so the pin cannot pass vacuously: affinity really
+    // converted the minted spelling to an integer at rest.
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(id) FROM terminals WHERE device_id = 'dev-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "integer");
+    let repo = TerminalRepository::new(&conn);
+
+    for spelling in ["123", "00123"] {
+        let err = repo.get_terminal(spelling).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Namespace(_) | TerminalError::Db(_))
+                && format!("{err}").contains("id"),
+            "{spelling}: numeric-stored id must refuse naming the column, got {err:?}"
+        );
+    }
+    let exact = repo.get_terminal("t-9").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("text-secret"));
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             (123, 'POS', 'dev-a', 'integer-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-9', 'POS', 'dev-b', 'text-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    assert!(
+        repo.get_terminal("123").unwrap().is_none(),
+        "an integer-stored id must resolve for no text spelling"
+    );
+    let exact = repo.get_terminal("t-9").unwrap().unwrap();
+    assert_eq!(exact.terminal_secret.as_deref(), Some("text-secret"));
+}
+
+/// An invisible-only identity is a blank identity in another
+/// spelling: format characters (zero-width space, BOM, word joiner)
+/// are neither Unicode whitespace nor control, so they survive the
+/// exact-identity seam, yet a caller presenting one presents nothing
+/// visible — resolving a stored row keyed by them hands the shared
+/// blank identity, secret included, to whoever sends the invisible
+/// spelling, exactly what the blank refusal above withholds. The
+/// loyalty balance doors refuse this spelling via the foundation
+/// `is_blank_identity` seam; this door must not be looser. Stored
+/// name/device identities made only of invisible characters refuse
+/// the same way, an invisible-only stored secret reads absent like
+/// a blank one, and a spelling with any visible character stays a
+/// real identity that exact-matches verbatim.
+#[test]
+fn get_terminal_refuses_invisible_only_identity() {
+    let conn = fresh();
+    for (id, name, device, secret) in [
+        ("\u{200b}", "POS-invisible-id", "dev-a", "shared-secret"),
+        ("t-invisible-name", "\u{feff}", "dev-b", "shared-secret"),
+        (
+            "t-invisible-device",
+            "POS",
+            "\u{2060}\u{200d}",
+            "shared-secret",
+        ),
+        ("t-invisible-secret", "POS", "dev-d", "\u{200b} \u{feff}"),
+        ("t\u{200b}1", "POS-visible", "dev-e", "visible-secret"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![id, name, device, secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["\u{200b}", "\u{feff}", " \u{200b}"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "invisible-only id {id:?}: expected Validation on id, got {err:?}"
+        );
+    }
+    for (id, field) in [
+        ("t-invisible-name", "name"),
+        ("t-invisible-device", "device_id"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected Validation on {field}, got {err:?}"
+        );
+    }
+
+    let no_secret = repo.get_terminal("t-invisible-secret").unwrap().unwrap();
+    assert_eq!(
+        no_secret.terminal_secret, None,
+        "an invisible-only stored secret is no credential, reads absent"
+    );
+    assert!(no_secret.is_active);
+
+    // Any visible character makes it a real identity again, matched
+    // byte-exactly as spelled.
+    let visible = repo.get_terminal("t\u{200b}1").unwrap().unwrap();
+    assert_eq!(visible.name, "POS-visible");
+    assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
+}

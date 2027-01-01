@@ -315,3 +315,84 @@ fn map_sale_to_detail_carries_every_detail_field() {
     assert_eq!(detail.service_charge_minor, 500);
     assert_eq!(detail.refunded_qty_by_line.get("line-1"), Some(&1));
 }
+
+// ── Stored-currency twin hunt (EOD b39203e7a / margin b5a3b2b44 /
+// menu 7468296d3): history DTOs carry typed Money, so garbage cannot
+// be summed here — but the mapping passed Currency bytes through
+// verbatim. A non-canonical code (`idr`) is not equal to the parsed
+// currency and reports the wrong minor-unit exponent (2, not 0), so
+// any in-memory formatting of the DTO misplaces the decimal point.
+// The mapping canonicalises spelling; garbage bytes stay garbage so
+// serialisation still refuses them instead of listing money in no
+// currency (or silently defaulting it to USD).
+
+#[test]
+fn map_sale_to_item_canonicalises_noncanonical_currency() {
+    let mut sale = make_sale();
+    sale.total.currency = Currency(*b"idr");
+    let item = map_sale_to_item(sale, None, None);
+    assert_eq!(item.total.currency, "IDR".parse::<Currency>().unwrap());
+    assert_eq!(
+        item.total.currency.minor_unit_exponent(),
+        0,
+        "IDR has no minor unit; lowercase bytes must not format as exponent 2"
+    );
+    assert_eq!(item.total.minor_units, 10000, "amount is not converted");
+}
+
+#[test]
+fn map_sale_to_detail_canonicalises_every_money_currency() {
+    let mut sale = make_sale();
+    sale.total.currency = Currency(*b"UsD");
+    sale.subtotal.currency = Currency(*b"uSd");
+    sale.tax_total.currency = Currency(*b"usD");
+    for line in &mut sale.lines {
+        line.unit_price.currency = Currency(*b"usd");
+        line.line_total.currency = Currency(*b"uSD");
+        line.tax_amount.currency = Currency(*b"Usd");
+    }
+    let detail = map_sale_to_detail(sale, None, None, None, None, Default::default());
+    assert_eq!(detail.total.currency, usd());
+    assert_eq!(detail.subtotal.currency, usd());
+    assert_eq!(detail.tax_total.currency, usd());
+    assert_eq!(detail.lines[0].unit_price.currency, usd());
+    assert_eq!(detail.lines[0].line_total.currency, usd());
+    assert_eq!(detail.lines[0].tax_amount.currency, usd());
+}
+
+#[test]
+fn history_dtos_refuse_garbage_currency_at_serialisation() {
+    let mut sale = make_sale();
+    sale.total.currency = Currency(*b"U1D");
+    let item = map_sale_to_item(sale, None, None);
+    assert!(
+        serde_json::to_value(&item).is_err(),
+        "garbage total currency must not list as money in no currency"
+    );
+
+    let mut sale = make_sale();
+    sale.lines[0].line_total.currency = Currency([0, 0, 0]);
+    let detail = map_sale_to_detail(sale, None, None, None, None, Default::default());
+    assert!(
+        serde_json::to_value(&detail).is_err(),
+        "garbage line currency must not list under a valid header total"
+    );
+}
+
+#[test]
+fn map_sale_to_detail_preserves_mixed_valid_currencies_unconverted() {
+    let mut sale = make_sale();
+    let eur: Currency = "EUR".parse().unwrap();
+    for line in &mut sale.lines {
+        line.unit_price.currency = eur;
+        line.line_total.currency = eur;
+        line.tax_amount.currency = eur;
+    }
+    let detail = map_sale_to_detail(sale, None, None, None, None, Default::default());
+    assert_eq!(detail.total.currency, usd(), "header keeps its currency");
+    assert_eq!(
+        detail.lines[0].line_total.currency, eur,
+        "lines are listed in their own currency, never netted into the header"
+    );
+    assert_eq!(detail.lines[0].line_total.minor_units, 10000);
+}

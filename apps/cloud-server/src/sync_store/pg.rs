@@ -26,7 +26,12 @@ use kasirmu_core::offline::{OfflineQueueItem, OfflineQueueStatus, SyncPriority};
 use platform_sync::transport::PushOutcome;
 
 use super::MULTIROW_CHUNK;
-use super::materialize::{LocationMaterialize, parse_location_item};
+use super::materialize::{
+    LocationMaterialize, materialize_ledger_account_pg, materialize_ledger_journal_pg,
+    materialize_ledger_mapping_pg, materialize_ledger_period_pg, parse_ledger_account_item,
+    parse_ledger_journal_item, parse_ledger_mapping_item, parse_ledger_period_item,
+    parse_location_item,
+};
 
 /// PostgreSQL multi-row fast path for
 /// [`SyncStore::push_batch`](super::SyncStore::push_batch).
@@ -183,6 +188,30 @@ pub(super) async fn dispatch_location_pg(
     tenant_id: &str,
     item: &OfflineQueueItem,
 ) -> Result<(), PgDispatchError> {
+    if let Some(parsed) = parse_ledger_account_item(&item.action, &item.payload) {
+        let p = parsed.map_err(PgDispatchError::Malformed)?;
+        return materialize_ledger_account_pg(tx, tenant_id, &p)
+            .await
+            .map_err(PgDispatchError::Db);
+    }
+    if let Some(parsed) = parse_ledger_mapping_item(&item.action, &item.payload) {
+        let p = parsed.map_err(PgDispatchError::Malformed)?;
+        return materialize_ledger_mapping_pg(tx, tenant_id, &p)
+            .await
+            .map_err(PgDispatchError::Db);
+    }
+    if let Some(parsed) = parse_ledger_period_item(&item.action, &item.payload) {
+        let p = parsed.map_err(PgDispatchError::Malformed)?;
+        return materialize_ledger_period_pg(tx, tenant_id, &p)
+            .await
+            .map_err(PgDispatchError::Db);
+    }
+    if let Some(parsed) = parse_ledger_journal_item(&item.action, &item.payload) {
+        let journal = parsed.map_err(PgDispatchError::Malformed)?;
+        return materialize_ledger_journal_pg(tx, tenant_id, &journal)
+            .await
+            .map_err(PgDispatchError::Db);
+    }
     let Some(parsed) = parse_location_item(&item.action, &item.payload) else {
         return Ok(());
     };

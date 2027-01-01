@@ -2753,9 +2753,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         try {
           const parsed = JSON.parse(customRaw);
           if (Array.isArray(parsed)) {
-            customSections = parsed.filter(
-              (s): s is string => typeof s === 'string' && s.trim().length > 0,
-            );
+            // Trim, do not just judge blankness: every writer stores the
+            // trimmed name, so a padded entry kept verbatim is a duplicate
+            // chip matching no table row, and the add-section duplicate
+            // guard (comparing trimmed input) would let it be added again.
+            customSections = parsed
+              .filter((s): s is string => typeof s === 'string')
+              .map((s) => s.trim())
+              .filter((s) => s.length > 0);
           }
         } catch {
           // ignore invalid json in custom sections

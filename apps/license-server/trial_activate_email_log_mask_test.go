@@ -195,7 +195,7 @@ func trialActivateRecipientMaskArms(t *testing.T) {
 		}
 		seedSubscription(t, app, "secretactiv0001", "pro", "active")
 		seedActivatedLicenseKey(t, app, "OZ-SECRET-ACT01", "pro", "activated",
-			"2099-12-31 23:59:59.000Z", "secretactiv0001")
+			futureTestExpiryRFC3339(), "secretactiv0001")
 		var recCode int
 		out := captureTrialActivateLog(t, func() {
 			rec := servePost(t, se, "/api/v1/license/activate", "Bearer secretactivkey1", nil,

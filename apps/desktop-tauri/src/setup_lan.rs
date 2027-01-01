@@ -1039,8 +1039,13 @@ fn kds_snapshot_status_known(status: &str) -> bool {
 /// a positive header count, a display number from the daily
 /// counter (or `None` legacy), a non-negative prep time, header
 /// and line statuses in the kitchen vocabulary, every line naming
-/// this ticket as its parent, and quantities of at least 1 whose
-/// sum fits `i64` -- because publishing a ticket the peer refuses
+/// this ticket as its parent, quantities of at least 1 whose
+/// sum fits `i64`, and believable header stamps (`received_at`
+/// is the peer board's text ordering key and the progress stamps
+/// feed its merge/recall text comparisons, so a garbled,
+/// pre-floor, or far-future stamp is refused whole there; a
+/// blank optional stamp is the legacy spelling of absent) --
+/// because publishing a ticket the peer refuses
 /// whole drops it on reconnect instead of keeping the last
 /// trustworthy snapshot here. The header count is not required to
 /// equal the quantity sum: a summary-only update can set it
@@ -1053,6 +1058,18 @@ pub(crate) fn kds_snapshot_ticket_plausible(ticket: &crate::lan_server::KdsQueue
         sum.checked_add(item.qty)
     });
     foundation::identity::classify_identity(&order.id).is_ok()
+        && foundation::timestamp::bounded_stamp(&order.received_at).is_ok()
+        && [
+            order.started_at.as_deref(),
+            order.ready_at.as_deref(),
+            order.served_at.as_deref(),
+        ]
+        .iter()
+        .all(|stamp| {
+            stamp.is_none_or(|stamp| {
+                stamp.trim().is_empty() || foundation::timestamp::bounded_stamp(stamp).is_ok()
+            })
+        })
         && order.item_count >= 1
         && order.display_number.is_none_or(|n| n >= 1)
         && order.prep_time_seconds >= 0

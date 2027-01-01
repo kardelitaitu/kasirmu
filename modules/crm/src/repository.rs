@@ -126,18 +126,42 @@ impl<'a> CrmRepository<'a> {
                 // an unambiguous legacy spelling (lowercase, padded)
                 // canonicalises exactly as create canonicalises it.
                 let customer_id: String = row.get(0)?;
+                // The id is the identity the balances below attach to,
+                // so a stored blank, padded, or control-bearing id
+                // must not resolve: the create door refuses the same
+                // value by field name, and answering it would hand
+                // every blank-id caller the same shared customer —
+                // loyalty points and lifetime spend included. A
+                // padded spelling naming no row still reads absent
+                // (exact-id lookup); only a matching stored row
+                // refuses, through the same identity seam the
+                // terminal/inventory lookups use.
+                foundation::validate_identity_exact("id", &customer_id).map_err(|err| {
+                    CrmError::validation(err.field, format!("customer {}", err.message))
+                })?;
                 // The name is the identity the balances below attach to,
-                // so a stored blank name must not project as an unnamed
-                // customer: the create door refuses the same value by
-                // field name. A padded spelling canonicalises trimmed,
-                // exactly as create stores it, rather than reading as a
-                // second identity beside the trimmed one.
+                // so a stored blank or overlong name must not project as
+                // a customer no door can plant or re-save: the create
+                // door refuses the same values by field name. A padded
+                // spelling canonicalises trimmed, exactly as create
+                // stores it, rather than reading as a second identity
+                // beside the trimmed one, and the cap counts the
+                // trimmed characters create counts.
                 let stored_name: String = row.get(1)?;
                 let name = stored_name.trim();
                 if name.is_empty() {
                     return Err(CrmError::validation(
                         "name",
                         format!("customer {customer_id} carries a blank stored name"),
+                    ));
+                }
+                if name.chars().count() > 255 {
+                    return Err(CrmError::validation(
+                        "name",
+                        format!(
+                            "customer {customer_id} carries a stored name of {} characters; a customer name must not exceed 255 characters",
+                            name.chars().count()
+                        ),
                     ));
                 }
                 let name = name.to_owned();
@@ -242,17 +266,14 @@ impl<'a> CrmRepository<'a> {
                 ),
             ));
         }
-        // Twin parity with the kasirmu-core and bridge create doors: a blank
-        // or padded id plants an unreachable or duplicate identity, a blank
-        // or overlong name plants an unnamed customer, and `currency` labels
+        // Twin parity with the kasirmu-core and bridge create doors: a blank,
+        // padded, or control-bearing id plants an unreachable or duplicate
+        // identity, a blank or overlong name plants an unnamed customer,
+        // and `currency` labels
         // `total_spent_minor`, so it is stored as the canonical uppercase
         // code or refused — never verbatim garbage.
-        if customer.id.trim().is_empty() || customer.id.trim() != customer.id {
-            return Err(CrmError::validation(
-                "id",
-                "customer id must not be empty or whitespace-padded",
-            ));
-        }
+        foundation::validate_identity_exact("id", &customer.id)
+            .map_err(|err| CrmError::validation(err.field, format!("customer {}", err.message)))?;
         let name = customer.name.trim();
         if name.is_empty() {
             return Err(CrmError::validation(

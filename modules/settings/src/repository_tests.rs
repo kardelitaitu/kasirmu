@@ -166,8 +166,8 @@ fn set_writes_inside_a_transaction() {
         .split_once("pub fn set(")
         .expect("repository.rs still defines set");
     let open = body
-        .find("unchecked_transaction()")
-        .expect("set must open a transaction (SET-WRITE-TX-01)");
+        .find("TransactionBehavior::Immediate")
+        .expect("set must open an immediate transaction (SET-WRITE-TX-01)");
     let write = body
         .find("INSERT INTO settings")
         .expect("set must still issue its UPSERT");
@@ -1244,4 +1244,167 @@ fn set_refuses_peer_named_hazard_keys_but_typed_credit_still_writes() {
         Some("7500")
     );
     repo.set("credit.reminder_interval", "24").unwrap();
+}
+
+#[test]
+fn lan_client_pairing_keys_refuse_on_the_mirror() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+
+    // The tablet LAN pairing family is owned by the pairing controls,
+    // exactly as `lan_server.*` is manager-owned on the desktop:
+    // `server_addr` is where the tablet dials and presents its Noise
+    // identity, and `noise_static` is the sealed static secret itself.
+    // Upstream now names both halves (the credential deny list holds
+    // the identity slot; the manager-owned rule holds the family), so
+    // this mirror carries no arm of its own — this pin guards the twin:
+    // the mirror (no permission check) must keep asking those
+    // predicates and refuse here, not just on the generic doors.
+    for key in [
+        "lan_client.server_addr",
+        "lan_client.noise_static",
+        "lan_client.future_pairing_knob",
+        // The shared fold: a case variant names the same family.
+        "LAN_Client.Server_Addr",
+        "Lan_Client.Noise_Static",
+    ] {
+        let err = repo
+            .set(key, "planted.example:9999")
+            .expect_err("lan_client pairing key must refuse on the mirror write door");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {key}, got {err:?}"
+        );
+    }
+
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no lan_client row may land through the mirror");
+
+    // The sealed identity must not read back through this door either,
+    // even when another door seeded the row.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params!["lan_client.noise_static", "sealed-blob", "2027-01-01"],
+    )
+    .unwrap();
+    let err = repo
+        .get("lan_client.noise_static")
+        .expect_err("sealed LAN identity must not read back through the mirror");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "key", .. }),
+        "expected key-field validation refusal, got {err:?}"
+    );
+
+    // The destination itself stays readable, matching the other
+    // hazard families, and a merely similar prefix is not collateral.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)",
+        rusqlite::params!["lan_client.server_addr", "192.0.2.1:7777", "2027-01-01"],
+    )
+    .unwrap();
+    assert_eq!(
+        repo.get("lan_client.server_addr").unwrap().as_deref(),
+        Some("192.0.2.1:7777")
+    );
+    repo.set("lan_clientx.note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("lan_clientx.note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
+
+/// The canonical tracked funnel opens `BEGIN IMMEDIATE` because its
+/// capacity scan reads before the write: under a deferred transaction
+/// a concurrent writer can take the reserved lock during that scan,
+/// and the mirror's read-to-write upgrade then fails with
+/// SQLITE_BUSY_SNAPSHOT (which no busy timeout retries) instead of
+/// serialising — two writers that both passed the capacity scan also
+/// race the caps the scan just checked. The mirror asks the same
+/// capacity question inside its transaction, so it must hold the
+/// write lock before the scan starts, exactly as `set_tracked` does.
+///
+/// Deterministic probe, no threads or sleeps: a progress handler on
+/// the mirror connection fires during the capacity scan (seeded long
+/// enough to trip it many times) and a rival connection tries
+/// `BEGIN IMMEDIATE` at each firing. The rival can only take the
+/// reserved lock while the mirror holds merely a shared read lock —
+/// i.e. while its transaction is still deferred.
+#[test]
+fn set_holds_the_write_lock_before_its_capacity_scan() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-settings-mirror-lock-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.sqlite");
+    let _ = std::fs::remove_file(&path);
+
+    let mut conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            origin_created_at TEXT,
+            origin_terminal_id TEXT
+        )",
+    )
+    .unwrap();
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        let mut stmt = tx
+            .prepare("INSERT INTO settings (key, value, updated_at) VALUES (?1, 'v', '2027-01-01')")
+            .unwrap();
+        for i in 0..1500 {
+            stmt.execute([format!("probe.{i}")]).unwrap();
+        }
+        drop(stmt);
+        tx.commit().unwrap();
+    }
+
+    let rival = Connection::open(&path).unwrap();
+    rival.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let rival_took_write_lock = Arc::new(AtomicBool::new(false));
+    let probes = Arc::new(AtomicUsize::new(0));
+    let flag = Arc::clone(&rival_took_write_lock);
+    let counter = Arc::clone(&probes);
+    conn.progress_handler(
+        100,
+        Some(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            if rival.execute_batch("BEGIN IMMEDIATE").is_ok() {
+                flag.store(true, Ordering::Relaxed);
+                let _ = rival.execute_batch("ROLLBACK");
+            }
+            false
+        }),
+    )
+    .unwrap();
+
+    let repo = SettingsRepository::new(&conn);
+    repo.set("probe.new", "v").unwrap();
+    drop(repo);
+    conn.progress_handler::<fn() -> bool>(0, None).unwrap();
+
+    assert!(
+        probes.load(Ordering::Relaxed) > 0,
+        "the probe must actually fire during the write, or this pin is vacuous"
+    );
+    assert!(
+        !rival_took_write_lock.load(Ordering::Relaxed),
+        "a rival writer took the reserved lock during the mirror write: \
+         the transaction is deferred while its capacity scan reads, so the \
+         read-to-write upgrade can fail busy-snapshot instead of serialising \
+         like the canonical tracked funnel"
+    );
+    let repo = SettingsRepository::new(&conn);
+    assert_eq!(repo.get("probe.new").unwrap().as_deref(), Some("v"));
+    drop(repo);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
 }

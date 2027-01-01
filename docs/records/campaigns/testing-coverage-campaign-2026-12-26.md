@@ -20882,3 +20882,87 @@ The `#[path]` sibling rule makes the port mechanical: the block goes in a nested
 `mod doors` that imports `crate::commands::<module>::*` (a ported block cannot
 reuse the file's `use super::*;`), and a fixture whose mock app outlives the
 TemporaryDirectory needs the kept path, not the live guard.
+
+### Round 454 — tablet settings doors cross the command boundary
+
+The long tablet `settings_tests.rs` suite already covered DTOs and private bridge
+funnels, but none of the registered settings commands. A same-filter probe
+gave `apps/mobile-tauri/src/commands/settings.rs` **201/274 = 73.36%** before
+and **254/274 = 92.70%** after, with zero test failures. The new focused suite
+went from 66 to 71 matching tests; the final commit is `765cda4a1`.
+
+The cases cover receipt settings read/write and both permission gates, store
+settings read/write and refusal persistence, gateway status projection from
+stored credentials (including whitespace-only values), generic setting write/read
+with missing-key and ghost-token arms, and deployment info with the settings read
+gate. The owner session uses `role-owner`; the staff session is deliberately
+limited to the seeded sales permissions, so the refusal paths prove the command
+gate rather than only the bridge body.
+
+One product finding was pinned instead of silently corrected: `StoreSettingsDto`
+has `thousands_separator`, and the read projection returns the stored session-store
+value, but `run_set_store_settings` does not write that field. A write of `Some("dot")`
+therefore reads back the default `Some("comma")`; writing the key directly in the
+session store changes the projection to `Some("dot")`. The test documents this
+current behavior so a future product fix has a precise assertion to update.
+
+The remaining 20 dark lines are command decorators and thin signature/continuation
+lines (`settings.rs`:77, 92, 130, 158, 171, 185, 198, 212, 228, 242, 255, 271,
+288, 319, 333, 349, 365, 379, 397, 415); the command bodies and gates are now
+exercised.
+
+### Round 455 — updater manifest failure arms
+
+The tablet updater already had strong helper coverage and a loopback success case, but its command-level non-success HTTP branch and manifest size guard were uncalled. Three loopback cases were added to `apps/mobile-tauri/src/commands/updater_tests.rs`:
+
+- HTTP 503 returns `AppError::Internal` naming `HTTP 503` before JSON parsing.
+- HTTP 404 returns the same fail-closed result for a missing manifest.
+- A declared body over `MAX_MANIFEST_BYTES` is refused before parsing.
+
+The same-filter pair for `apps/mobile-tauri/src/commands/updater.rs` was **463/750 = 61.73%** before and **467/750 = 62.27%** after. The focused suite passed 103 tests before and 106 after. Commit `8644ffe91` contains the test slice; the remaining dark lines are primarily the concrete `AppHandle` download/install bodies and decorator or continuation lines.
+
+### Round 456 — tablet product and recipe doors
+
+The tablet product suite had a green helper-heavy baseline, but the registered create-product and recipe doors were not called. Added `create_product_and_recipe_doors_round_trip_through_the_store` to `apps/mobile-tauri/src/commands/products_tests.rs`.
+
+The test creates a product through `create_product_scoped`, confirms it through `list_products_scoped`, writes and reads a recipe, then deletes the recipe. The first attempt exposed a fixture defect: `products_owner_app` did not seed the default tenant subscription, so the command returned `AppError::Internal("default tenant subscription not found")`. The fixture now calls `migrations::seed_provisioned_baseline(&conn)` before creating the owner session.
+
+Same-filter pair for `apps/mobile-tauri/src/commands/products.rs`: **460/581 = 79.17%** before and **537/581 = 92.43%** after. Focused tests passed 43 before and 44 after.
+
+The coverage commit is `e4efc6e4c`. The commit also rebanked concurrent foreign drift required by the commit-tree gates: shell bridge 25394→25413, core total 43752→43805 and non-db 11739→11943, a reviewed `ledger_store.rs` 1016-line exception, and three provisioning transaction baseline line moves. These changes are attributed to concurrent ledger/provisioning lanes; they are not products logic.
+
+### Round 457 — tablet sync wrapper refusal arms
+
+The tablet sync module already had deep tests for push and pull internals, but six registered session wrappers were never called directly: settings read/update, sync run, token request, plan read, and scoped connection test.
+
+Added `scoped_sync_wrappers_reject_an_unknown_session_before_the_body` to `apps/mobile-tauri/src/commands/sync_tests.rs`. It calls all six wrappers with one unknown token and asserts `AppError::InvalidSession` for each, proving the session gate runs before network or store work.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/sync.rs` was **42/134 = 31.34%** before and **93/134 = 69.40%** after. Focused tests were 33 before and 34 after, all passing. The first pair attempt was discarded because a concurrent `.git/index.lock` made its checkout fail; the rerun succeeded after the lock cleared.
+
+Commit: `737391a57`.
+
+### Round 458 — tablet device ID command seam
+
+The tablet health suite already tested `resolve_device_id` and its persistence helpers, but the registered `get_device_id` command itself was never called. Added `get_device_id_command_returns_and_caches_a_persistent_id` to `apps/mobile-tauri/src/commands/health_tests.rs`.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/health.rs` was **85/158 = 53.80%** before and **91/158 = 57.59%** after. Focused tests were **27 → 28**, all passing. The test proves the command returns a non-empty identity and reuses the cached value on its second call.
+
+Commit: `0ee80c09e`.
+
+### Round 461 — tablet preset feature command
+
+Added `get_preset_features_command_returns_known_keys_and_rejects_unknown_presets` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The command now runs through the tablet shell boundary for a known `simple-retail` preset and confirms an unknown preset refuses. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **10/55 = 18.18%** to **20/55 = 36.36%**, with identical denominators and ten newly covered lines. Commit `214adf53a` contains the test.
+
+### Round 462 — tablet first-run state command
+
+Added `get_first_run_state_command_reports_unprovisioned_fresh_install` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The command now runs through the tablet shell on a fresh migrated database and proves the wire state is `unprovisioned`. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **20/55 = 36.36%** to **30/55 = 54.55%**, identical denominators and ten newly covered lines. Commit `f565d8a6e` contains the test.
+
+### Round 463 — tablet enabled-features command
+
+Added `get_enabled_features_command_reads_a_fresh_registry` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The registered command now runs through the tablet shell against a fresh migrated database and confirms the empty feature registry response. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **30/55 = 54.55%** to **39/55 = 70.91%**, identical denominators and nine newly covered lines. Commit `e3a10a41c` contains the test.

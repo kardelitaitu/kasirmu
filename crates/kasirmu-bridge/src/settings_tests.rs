@@ -931,6 +931,10 @@ fn is_credential_family(name: &str) -> bool {
         // `*_TLS_*` setting is not swept in before anyone decides it.
         "LOCAL_API_LAN_TLS_KEY",
         "LOCAL_API_LAN_TLS_CERT",
+        // The tablet LAN client Noise static secret: a credential whose
+        // name carries no SECRET/API_KEY/PASSWORD marker. Full constant
+        // name, narrowed like the TLS pair above.
+        "LAN_CLIENT_NOISE_STATIC",
     ];
     MARKERS.iter().any(|marker| name.contains(marker))
 }
@@ -1139,7 +1143,7 @@ fn every_credential_family_key_declared_in_keys_rs_is_blocked() {
 /// parsing the registry: name -> constant -> both verdicts.
 #[test]
 fn credential_table_is_blocked_by_both_surfaces() {
-    let table: [(&str, &str); 22] = [
+    let table: [(&str, &str); 23] = [
         ("SYNC_API_KEY", keys::SYNC_API_KEY),
         ("AUTH_TOKEN", keys::AUTH_TOKEN),
         ("SYNC_TERMINAL_SECRET", keys::SYNC_TERMINAL_SECRET),
@@ -1147,6 +1151,7 @@ fn credential_table_is_blocked_by_both_surfaces() {
         ("REDIS_URL", keys::REDIS_URL),
         ("RATE_SYNC_API_KEY", keys::RATE_SYNC_API_KEY),
         ("LAN_SERVER_PSK", keys::LAN_SERVER_PSK),
+        ("LAN_CLIENT_NOISE_STATIC", keys::LAN_CLIENT_NOISE_STATIC),
         ("LOCAL_API_SECRET", keys::LOCAL_API_SECRET),
         ("SMTP_CONFIG", keys::SMTP_CONFIG),
         ("LICENSE_API_KEY", keys::LICENSE_API_KEY),

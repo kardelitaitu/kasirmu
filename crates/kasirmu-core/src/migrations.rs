@@ -787,6 +787,10 @@ pub const ALL: &[Migration] = &[
         id: "20261232_ledger_cogs_mappings.sql",
         sql: include_str!("../migrations/20261232_ledger_cogs_mappings.sql"),
     },
+    Migration {
+        id: "20261233_ledger_periods.sql",
+        sql: include_str!("../migrations/20261233_ledger_periods.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

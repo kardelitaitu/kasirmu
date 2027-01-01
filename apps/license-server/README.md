@@ -70,6 +70,8 @@ raises an elevation prompt; regenerate it with `go generate ./...`.
 
 ## Invariants
 
+- **OTP codes are keyed by purpose and email.** Login-family codes (web sign-in, register confirmation, password reset, licence recovery — all `purposeLogin`) and device-link codes (`purposeLink`) for one address coexist instead of the later mint destroying the earlier; a remint within one purpose still replaces that purpose's code, so login-family flows still supersede each other. Each code is single-use and expires 15 minutes after mint (`webOtpTTL`); presenting a code at the wrong purpose's door refuses and leaves it in place; a delivery failure deletes only the code just minted for that purpose, while an account rename or tenant purge deletes both purposes.
+
 - **`OZ_LICENSE_PRIVATE_KEY` is required.** Without it the server calls
   `log.Fatal` — it fails closed, not open (AGENTS.md §4).
 - **The schema is imported idempotently on first boot.** A fresh `pb_data` volume

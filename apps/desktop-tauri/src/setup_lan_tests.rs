@@ -560,6 +560,54 @@ fn recall_with_an_implausible_target_status_moves_nothing() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn recalled_event_at(occurred_at: &str) -> crate::lan_server::KdsSyncEvent {
+    let crate::lan_server::KdsSyncEvent::Recalled(mut recalled) = recalled_event(None) else {
+        unreachable!("recalled_event builds a Recalled event")
+    };
+    recalled.occurred_at = occurred_at.to_string();
+    crate::lan_server::KdsSyncEvent::Recalled(recalled)
+}
+
+#[test]
+fn recall_with_an_unbelievable_stamp_moves_nothing() {
+    // The stamp is the stale-recall guard's only input: core
+    // discards a recall no newer than `served_at`, and an
+    // unreadable stamp counts as not newer. A far-future stamp
+    // defeats that guard outright -- a recall generated before
+    // the ticket was served, buffered by a peer whose clock is
+    // broken far ahead, reads as newer than any `served_at` and
+    // un-serves the finished ticket. The pending -> preparing
+    // spelling has no core stamp check at all, so a garbled or
+    // pre-floor stamp moved that ticket too. No producer mints
+    // such a stamp; refuse whole, like the placed-ticket and
+    // table-claim doors. The foundation default tolerance (24h)
+    // applies: a peer clock minutes fast still recalls.
+    for stamp in [
+        "9999-12-31T23:59:59Z",
+        "not-a-timestamp",
+        "1999-12-31T23:59:59Z",
+        "",
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        apply_uplink_kds_event(&db, &recalled_event_at(stamp));
+        assert_eq!(
+            ticket_status(&db),
+            "served",
+            "stamp {stamp:?} must not un-serve the ticket"
+        );
+
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_pending_line(&db);
+        apply_uplink_kds_event(&db, &recalled_event_at(stamp));
+        assert_eq!(
+            ticket_status(&db),
+            "pending",
+            "stamp {stamp:?} must not move a pending ticket"
+        );
+    }
+}
+
 fn seed_pending_line(db: &rusqlite::Connection) {
     seed_served_ticket(db);
     db.execute_batch(
@@ -1144,6 +1192,58 @@ fn peer_refused_kds_snapshot_rebuild_preserves_existing_tickets() {
     let mut ticket = cached_ticket();
     ticket.order.display_number = None;
     ticket.line_items[0].item_status = "cancelled".to_string();
+    assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]));
+    assert_eq!(cache.read().unwrap().tickets.len(), 1);
+}
+
+#[test]
+fn unbelievable_stamp_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Publish-side twin of the mobile discovered-ticket stamp
+    // gate: the peer refuses a snapshot ticket whole when
+    // `received_at` is garbled, pre-floor, or far-future, or a
+    // non-blank progress stamp is unbelievable, because
+    // `received_at` is its board text ordering key and the
+    // progress stamps feed text comparisons in its merge and
+    // recall doors. This rebuild checked identities, positions,
+    // counts, and statuses but no stamps, so a copied/restored
+    // store DB carrying such a header replaced the last
+    // trustworthy snapshot with a ticket the peer then drops on
+    // discovery. Refuse the rebuild like a duplicate-bearing
+    // one; a blank optional stamp is the legacy spelling of
+    // absent and still publishes.
+    for poison in [
+        "garbled-received",
+        "pre-floor-received",
+        "far-future-received",
+        "garbled-started",
+        "far-future-ready",
+        "garbled-served",
+    ] {
+        let cache = seeded_cache();
+        let mut ticket = cached_ticket();
+        match poison {
+            "garbled-received" => ticket.order.received_at = "not-a-timestamp".to_string(),
+            "pre-floor-received" => ticket.order.received_at = "1999-12-31T23:59:59Z".to_string(),
+            "far-future-received" => ticket.order.received_at = "9999-12-31T23:59:59Z".to_string(),
+            "garbled-started" => ticket.order.started_at = Some("not-a-timestamp".to_string()),
+            "far-future-ready" => ticket.order.ready_at = Some("9999-12-31T23:59:59Z".to_string()),
+            _ => ticket.order.served_at = Some("not-a-timestamp".to_string()),
+        }
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]),
+            "{poison}: unbelievable-stamp rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(
+            guard.tickets[0].order.received_at, "2026-12-28T09:00:00Z",
+            "{poison}"
+        );
+    }
+    let cache = seeded_cache();
+    let mut ticket = cached_ticket();
+    ticket.order.started_at = Some(String::new());
     assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]));
     assert_eq!(cache.read().unwrap().tickets.len(), 1);
 }

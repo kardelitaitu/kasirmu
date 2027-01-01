@@ -395,6 +395,22 @@ fn provisioning_a_terminal_end_to_end_leaves_a_working_terminal() {
     assert_eq!(out.record.tenant_id, None);
     assert_eq!(out.record.home_region, "global");
 
+    let account_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ledger_accounts WHERE tenant_id = 'default' AND currency = 'IDR'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(account_count, 16, "onboarding seeds the standard chart");
+    let mapping_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ledger_account_mappings WHERE tenant_id = 'default' AND currency = 'IDR'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        mapping_count, 6,
+        "onboarding maps every standard tender rail"
+    );
+
     // The location, and the workspaces that reference it (they are one step).
     let location: String = conn
         .query_row(
@@ -773,7 +789,7 @@ fn a_linked_provision_leaves_no_bootstrap_subscription_row() {
 /// allows, because `get_license_status` reports `Valid`/`free` with no payload
 /// and so satisfies `bootAllowed` without any activation. A release build
 /// routes through `LicenseActivationScreen` first, and activation writes tenant
-/// `default` via `INSERT OR REPLACE` (`license.rs:177`), so the row exists by
+/// `default` via `INSERT OR REPLACE` (`crates/kasirmu-core/src/license_cache.rs:148`), so the row exists by
 /// the time provisioning runs.
 ///
 /// Recorded because nothing pinned it: the only linked-side test was the

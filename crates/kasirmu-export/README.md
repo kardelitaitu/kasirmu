@@ -103,6 +103,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   never carries unselected data into a future renderer or another
   consumer. Naming either section in `report_types` keeps it in the
   bundle (cloud-selection vocabulary) but does not email it.
+- Snowflake INSERT batches are bounded by both 50 rows and an estimated 9,000,000 statement-body bytes (JSON-escaped bind values plus 64 bytes per binding, `report_data` re-escaping charged), mirroring the BigQuery bound; a single row over the byte budget travels alone.
 - Snowflake completion is HTTP 200 only: a 202 (statement still
   executing), any other non-200, or a post-dispatch transport error
   stops at the first non-completing batch and returns a failed result
@@ -111,14 +112,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   stopped batch is unknown — check the warehouse/statement before
   retrying, or the retry duplicates the confirmed prefix. Auth-step
   transport errors remain errors, since nothing was inserted.
-- BigQuery sends all selected rows in one `insertAll` request, so a
-  post-dispatch transport error is an unknown outcome for every row:
-  it returns a failed result with `rows_exported: 0` (no response
-  confirmed any row), never a bare error. Every row carries a
-  deterministic `insertId` (hash of the row's canonical JSON plus its
-  position), so retrying the same bundle deduplicates instead of
-  landing rows twice; a regenerated bundle is a new snapshot with new
-  ids. Auth-step transport errors remain errors.
+- BigQuery sends selected rows in sequential `insertAll` chunks of at most 500 rows and an estimated 9,000,000 payload bytes each (Google rejects insertAll payloads over 10 MB; the estimate charges each row its serialized size plus 128 bytes for its `insertId` and envelope), stopping at the first chunk that does not fully land — a non-2xx, a partial `insertErrors` chunk, or a post-dispatch transport error, whose outcome is unknown for that chunk's rows. Later chunks are never sent past an outcome the operator has not seen. A stopped export returns a failed result whose `rows_exported` is the confirmed prefix (earlier chunks plus any rows the failed chunk itself confirmed), with the message naming how many rows earlier batches already exported, never a bare error or a zero an operator reads as "nothing was exported" and retries into duplicates; check the warehouse before retrying. A single row over the byte budget still travels alone — BigQuery classifies it — rather than being dropped or blocking every later row, and an empty selection succeeds with zero rows and sends no request. Every row carries a deterministic `insertId` (hash of the row's canonical JSON plus its global position in the bundle, kept global across chunks so identical rows in different chunks stay distinct), so retrying the same bundle deduplicates instead of landing rows twice; a regenerated bundle is a new snapshot with new ids. Auth-step transport errors remain errors, since nothing was inserted.
 
 ## How to test
 

@@ -43,6 +43,8 @@ Callers must gate: nothing here resolves a session or checks a permission.
 
 A blank, padded, whitespace- or control-bearing KDS target names no display and never fires a ticket. In a runtime plan it is a non-route: `runtime_kds_target_instances` and `runtime_kds_hardware_targets` skip such target/hardware ids exactly like missing or non-string ones, so a blank-only plan routes nowhere and creates no unreachable ticket or unclaimable chit job (pinned by `blank_instance_ids_in_plan_are_not_routes`). At the direct door, `create_from_sale` refuses any such entry in `runtime_targets` as `KitchenError::Validation` on `target_instance_id` before creating anything, leaving the sale unconsumed for a corrected retry (pinned by `blank_target_instance_refuses_and_creates_no_unreachable_ticket`).
 
+Auto-print fires only for active tickets (`pending`, `preparing`, `ready`): both auto-print doors skip served/cancelled tickets (and any unknown status, fail-closed), so a retried create-from-sale returning an already-served ticket cannot re-fire its chit and invite re-cooking; manual reprint doors stay ungated. Pinned by `auto_print_skips_terminal_tickets_but_manual_reprint_still_works`.
+
 ## Remaining promotion work
 
 The `kitchen-display` disable guard in `kasirmu_core::features` still

@@ -18,6 +18,7 @@ use kasirmu_core::ledger_mapping::{
     LedgerAccountMapping, LedgerMappingKey, list_ledger_account_mappings,
     set_ledger_account_mapping_active, upsert_ledger_account_mapping,
 };
+use kasirmu_core::ledger_periods::{LedgerPeriod, close_period, list_periods, reopen_period};
 use kasirmu_core::ledger_reports::{
     BalanceSheet, IncomeStatement, TrialBalanceRow, balance_sheet, income_statement, trial_balance,
 };
@@ -694,6 +695,112 @@ pub async fn reverse_ledger_journal_scoped(
     let status =
         reverse_journal(&db, &args.journal_id, args.reason.as_deref()).map_err(ledger_error)?;
     Ok(matches!(status, PostStatus::Posted))
+}
+
+/// One accounting-period window on the wire.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerPeriodDto {
+    /// Stable period identifier.
+    pub id: String,
+    /// First day included, `YYYY-MM-DD`.
+    pub starts_on: String,
+    /// Last day included, `YYYY-MM-DD`.
+    pub ends_on: String,
+    /// UTC instant the period was closed, or null while open.
+    pub closed_at: Option<String>,
+    /// Operator who closed it, when recorded.
+    pub closed_by: Option<String>,
+}
+
+/// The inclusive window to close.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseLedgerPeriodArgs {
+    /// First day included, `YYYY-MM-DD`.
+    pub starts_on: String,
+    /// Last day included, `YYYY-MM-DD`.
+    pub ends_on: String,
+}
+
+/// The period window to reopen.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReopenLedgerPeriodArgs {
+    /// Start date identifying the window, `YYYY-MM-DD`.
+    pub starts_on: String,
+}
+
+impl LedgerPeriodDto {
+    fn from_period(period: LedgerPeriod) -> Self {
+        Self {
+            id: period.id,
+            starts_on: period.starts_on,
+            ends_on: period.ends_on,
+            closed_at: period.closed_at,
+            closed_by: period.closed_by,
+        }
+    }
+}
+
+/// List accounting-period windows for the store currency.
+pub async fn list_ledger_periods_scoped(
+    ctx: &BridgeCtx<'_>,
+    session_token: &str,
+) -> Result<Vec<LedgerPeriodDto>, BridgeError> {
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+        .await?;
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let currency = store_currency(&db)?;
+    let periods = list_periods(&db, DEFAULT_TENANT_ID, &currency).map_err(ledger_error)?;
+    Ok(periods
+        .into_iter()
+        .map(LedgerPeriodDto::from_period)
+        .collect())
+}
+
+/// Close an inclusive accounting period so new postings into it are refused.
+pub async fn close_ledger_period_scoped(
+    ctx: &BridgeCtx<'_>,
+    args: CloseLedgerPeriodArgs,
+    session_token: &str,
+) -> Result<LedgerPeriodDto, BridgeError> {
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)
+        .await?;
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let currency = store_currency(&db)?;
+    let period = close_period(
+        &db,
+        DEFAULT_TENANT_ID,
+        &currency,
+        &args.starts_on,
+        &args.ends_on,
+        Some(&session.user_id),
+    )
+    .map_err(ledger_error)?;
+    Ok(LedgerPeriodDto::from_period(period))
+}
+
+/// Reopen a closed accounting period; false when it was already open.
+pub async fn reopen_ledger_period_scoped(
+    ctx: &BridgeCtx<'_>,
+    args: ReopenLedgerPeriodArgs,
+    session_token: &str,
+) -> Result<bool, BridgeError> {
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    ctx.require_session_permission(&session, permissions::SETTINGS_EDIT)
+        .await?;
+    let db = conn
+        .lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    let currency = store_currency(&db)?;
+    reopen_period(&db, DEFAULT_TENANT_ID, &currency, &args.starts_on).map_err(ledger_error)
 }
 
 #[cfg(test)]

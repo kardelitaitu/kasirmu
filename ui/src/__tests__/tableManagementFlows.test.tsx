@@ -1341,6 +1341,31 @@ describe('TableManagementScreen — the event bus, the settings, and the refused
     expect(document.body.textContent).not.toContain('42');
   });
 
+  it('normalises a padded stored section name so one section is one entry', async () => {
+    // Every writer trims section names (add/rename/table save), so a padded
+    // entry in the stored list is the same section as its trimmed twin, not
+    // a second one: kept verbatim it renders a duplicate chip whose exact
+    // name matches no table row, and the duplicate-name guard (which compares
+    // the trimmed input) lets the operator add it yet again.
+    mockListSections.mockResolvedValue(['Patio']);
+    mockGetSetting.mockImplementation((_token: string, key: string) => {
+      if (key === 'restaurant.table_sections') return Promise.resolve('[" Patio ","  "]');
+      return Promise.resolve(null);
+    });
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByTestId('tables-manage-sections-btn')).toBeDefined());
+    await userEvent.click(screen.getByTestId('tables-manage-sections-btn'));
+    await waitFor(() =>
+      expect(document.querySelector('[data-testid="tables-manage-section-Patio"]')).not.toBeNull(),
+    );
+    expect(
+      document.querySelector('[data-testid="tables-manage-section- Patio "]'),
+    ).toBeNull();
+    // Main + Patio only: the padded spelling must not add a third entry.
+    expect(document.querySelectorAll('.tables-manage-section-item').length).toBe(2);
+  });
+
   it('falls back to the Main section when a section read throws before returning', async () => {
     // The screen guards each read with its own catch, so the only way to reach
     // the outer catch is a SYNCHRONOUS throw from the scoped wrapper itself.

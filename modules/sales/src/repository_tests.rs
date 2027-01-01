@@ -1384,20 +1384,33 @@ fn create_sale_tx_refuses_money_the_core_twin_refuses() {
         assert_eq!(count_rows(&conn, "sale_lines"), 0, "{seat}: lines written");
     }
 
-    // Boundary control: the ceiling itself and a 100% discount are
-    // legitimate, so the guard must not refuse at-or-inside values.
-    // The ceiling total is carried coherently (lines and subtotal
-    // scaled to it), so only the ceiling is under test here.
+    // Boundary controls: the ceiling itself and a 100% discount
+    // are legitimate, so the guard must not refuse at-or-inside
+    // values. Each is carried coherently on its own sale — the
+    // ceiling total with lines and subtotal scaled to it, the
+    // 100% discount with the zero total it grants — so only the
+    // boundary under test can refuse.
     let mut conn = fresh();
     let mut sale = sample_sale();
     sale.lines[0].line_total.minor_units = foundation::money::MAX_MINOR_UNITS - 500;
     sale.subtotal.minor_units = foundation::money::MAX_MINOR_UNITS;
     sale.total.minor_units = foundation::money::MAX_MINOR_UNITS;
-    sale.discount_percent = 100;
     let tx = conn.transaction().unwrap();
     SalesRepository::new(&tx)
         .create_sale_tx(&tx, &sale)
-        .expect("ceiling-exact total and 100% discount must persist");
+        .expect("ceiling-exact total must persist");
+    tx.commit().unwrap();
+    assert_eq!(count_rows(&conn, "sales"), 1);
+    assert_eq!(count_rows(&conn, "sale_lines"), 2);
+
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.discount_percent = 100;
+    sale.total.minor_units = 0;
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect("100% discount with its zero total must persist");
     tx.commit().unwrap();
     assert_eq!(count_rows(&conn, "sales"), 1);
     assert_eq!(count_rows(&conn, "sale_lines"), 2);
@@ -1787,4 +1800,99 @@ fn create_sale_tx_refuses_modifiers_json_the_kds_fanout_cannot_read() {
             "modifiers must roundtrip verbatim"
         );
     }
+}
+
+#[test]
+fn create_sale_tx_refuses_discount_percent_the_total_never_granted() {
+    // `discount_percent` is documented as the discount percentage
+    // APPLIED, and the cart producer applies it to the subtotal
+    // (`Cart::total` complement-applies it to the sum of line
+    // totals) before exclusive tax, tip and service are added.
+    // The residual `subtotal + tax + tip + service - total` must
+    // therefore cover at least that percentage of the subtotal
+    // (inclusive tax and any further fixed/promotion reduction
+    // only widen the residual). Persisting a sale that claims,
+    // say, 50% off while charging the full subtotal stores a
+    // receipt/reporting discount the customer never received.
+    for (label, percent, total) in [
+        ("half off claimed, full price charged", 50, 1_200),
+        ("fully comped claimed, full price charged", 100, 1_200),
+        // One minor unit short of the exact 10% of 1_200.
+        ("one minor unit short of the discount", 10, 1_081),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.discount_percent = percent;
+        sale.total.minor_units = total;
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a discount the total never granted must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "discount_percent",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `discount_percent`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: the exact discounted total, a further reduction
+    // below it (fixed/promotion money on top of the percentage),
+    // and the rounding edge — 10% off a 1_201 subtotal leaves
+    // floor(90% of 1_201) = 1_080, a 121 discount, so 1_081 is
+    // one short while 1_080 is exact.
+    for (label, percent, subtotal, total) in [
+        ("exact percentage discount", 10, 1_200, 1_080),
+        ("further reduction below the percentage", 10, 1_200, 900),
+        ("rounding edge, exact complement", 10, 1_201, 1_080),
+        ("no discount claimed, full price", 0, 1_200, 1_200),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.discount_percent = percent;
+        if subtotal != 1_200 {
+            sale.lines[0].line_total.minor_units += subtotal - 1_200;
+            sale.subtotal.minor_units = subtotal;
+        }
+        sale.total.minor_units = total;
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("{label} must persist: {e:?}"));
+        tx.commit().unwrap();
+        assert_eq!(count_rows(&conn, "sales"), 1, "{label}");
+    }
+
+    // The rounding-edge twin: one minor unit above the exact
+    // complement of an odd subtotal is refused, pinning the
+    // ceiling (not floor) of the percentage amount.
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.discount_percent = 10;
+    sale.lines[0].line_total.minor_units += 1;
+    sale.subtotal.minor_units = 1_201;
+    sale.total.minor_units = 1_081;
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("one minor unit above the exact complement must be refused");
+    tx.commit().unwrap();
+    assert!(
+        matches!(
+            &err,
+            SalesError::Validation {
+                field: "discount_percent",
+                ..
+            }
+        ),
+        "expected a Validation error on `discount_percent`, got {err:?}"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 0);
 }

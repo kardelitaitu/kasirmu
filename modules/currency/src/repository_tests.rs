@@ -2248,3 +2248,82 @@ fn legacy_corrupt_currency_rows_are_never_listed_as_usable() {
         "only canonical currencies with a real ISO exponent may be listed"
     );
 }
+
+#[test]
+fn rate_write_doors_refuse_a_currency_list_currencies_deems_unusable() {
+    // Invariant: the write doors and the currency list must agree on
+    // what a usable currency is. list_currencies hides a stored row
+    // whose minor_exponent is outside 0..=3 or type-corrupt, because
+    // that exponent scales every amount in the currency -- but the
+    // membership check behind create/upsert counted ANY row, so a
+    // rate could be persisted for a currency no picker can offer and
+    // whose exponent would mis-scale a conversion by orders of
+    // magnitude. Refuse it naming the field, like an unknown code.
+    let conn = fresh();
+    conn.execute("DELETE FROM currencies", []).unwrap();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    seed_currency(&conn, "KWD", "414", "Kuwaiti Dinar", 3, "KD");
+    conn.execute_batch(
+        "INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZB', '902', 'Oversized exponent', 9, 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZC', '903', 'Text exponent', 'two', 'Z');
+         INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol)
+         VALUES ('ZZE', '907', x'6c6567616379', 2, 'Z');",
+    )
+    .unwrap();
+    let repo = CurrencyRepository::new(&conn);
+
+    let err = repo
+        .create_exchange_rate("USD", "ZZB", 920_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "to_currency",
+                ..
+            }
+        ),
+        "create into an exponent-9 currency must refuse naming to_currency, got {err:?}"
+    );
+    let err = repo
+        .upsert_exchange_rate("ZZC", "USD", 920_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "from_currency",
+                ..
+            }
+        ),
+        "upsert from a text-exponent currency must refuse naming from_currency, got {err:?}"
+    );
+    let err = repo
+        .create_exchange_rate("ZZE", "USD", 920_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "from_currency",
+                ..
+            }
+        ),
+        "create from a blob-name currency must refuse naming from_currency, got {err:?}"
+    );
+    assert!(
+        repo.list_exchange_rates().unwrap().is_empty(),
+        "refused rates store nothing"
+    );
+
+    // Boundary exponents stay usable: 0 (JPY) and 3 (KWD) are real
+    // ISO-4217 exponents, so both doors must still accept them.
+    repo.create_exchange_rate("USD", "JPY", 149_500_000, "ecb", "2026-01-01")
+        .unwrap();
+    repo.upsert_exchange_rate("USD", "KWD", 310_000, "ecb", "2026-01-01")
+        .unwrap();
+    assert_eq!(repo.list_exchange_rates().unwrap().len(), 2);
+}

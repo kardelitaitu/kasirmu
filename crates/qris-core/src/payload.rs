@@ -315,6 +315,52 @@ impl QrisPayload {
             }
             _ => {}
         }
+        // Tag-identity twin of the same rule: a known tag smuggled
+        // through an `extra` vec, a duplicated or out-of-range
+        // merchant slot, or a known nested sub-tag in an `extra`
+        // vec emits the typed field twice -- a second amount (54)
+        // or NMID (slot sub-tag 02) a payer app may honour first-
+        // or last-wins, settling a different amount to a different
+        // merchant than this crate reads. Parse, validate() and
+        // the builder all refuse these shapes; the serializer was
+        // the one door without the twin. Repeated unknown nested
+        // sub-tags stay legitimate: the nested parser preserves
+        // them verbatim.
+        let mut seen_slot_tags: Vec<u8> = Vec::new();
+        for slot in &self.merchant_accounts {
+            if !(TAG_MERCHANT_INFO_START..=TAG_MERCHANT_INFO_END).contains(&slot.tag) {
+                return Err(QrisError::InvalidTagValue {
+                    tag: slot.tag,
+                    value: slot.nmid.clone(),
+                    reason: "merchant account slot tag must be within 26-51",
+                });
+            }
+            if seen_slot_tags.contains(&slot.tag) {
+                return Err(QrisError::DuplicateTag(slot.tag));
+            }
+            seen_slot_tags.push(slot.tag);
+            for (sub, _) in &slot.extra_sub_tags {
+                if matches!(*sub, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
+                    return Err(QrisError::DuplicateTag(*sub));
+                }
+            }
+        }
+        if let Some(ad) = &self.additional_data {
+            for (sub, _) in &ad.extra {
+                if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(sub) {
+                    return Err(QrisError::DuplicateTag(*sub));
+                }
+            }
+        }
+        let mut seen_extra_tags: Vec<u8> = Vec::new();
+        for (tag, _) in &self.extra {
+            let known = matches!(*tag, TAG_PAYLOAD_FORMAT | TAG_INITIATION_METHOD)
+                || (TAG_MERCHANT_INFO_START..=TAG_CRC).contains(tag);
+            if known || seen_extra_tags.contains(tag) {
+                return Err(QrisError::DuplicateTag(*tag));
+            }
+            seen_extra_tags.push(*tag);
+        }
 
         let mut out = String::new();
 

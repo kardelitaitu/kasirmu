@@ -211,9 +211,13 @@ fn validate_template_parameter(param: &TemplateParameter) -> NotificationResult<
                 .text
                 .as_deref()
                 .ok_or_else(|| invalid("text parameter has no text"))?;
-            if text.trim().is_empty() || text.contains(['\n', '\t']) {
+            // Meta refuses newlines/tabs in template parameters; a
+            // carriage return is the other half of a CRLF line
+            // ending and the remaining controls render as nothing
+            // just the same, so refuse the whole control class.
+            if text.trim().is_empty() || text.chars().any(char::is_control) {
                 return Err(invalid(
-                    "text parameter must be non-empty without newlines/tabs",
+                    "text parameter must be non-empty without control characters",
                 ));
             }
         }
@@ -239,8 +243,19 @@ fn validate_template_parameter(param: &TemplateParameter) -> NotificationResult<
                 }
                 Some(_) => {}
             }
-            if param.text.as_deref().is_none_or(|t| t.trim().is_empty()) {
-                return Err(invalid("currency parameter has no fallback text"));
+            // The fallback renders as parameter text on clients
+            // without the currency widget, so it carries the same
+            // rule as a text parameter: a newline/tab/control
+            // character in it loses the message at Meta exactly
+            // like one in a text parameter.
+            if param
+                .text
+                .as_deref()
+                .is_none_or(|t| t.trim().is_empty() || t.chars().any(char::is_control))
+            {
+                return Err(invalid(
+                    "currency parameter fallback must be non-empty without control characters",
+                ));
             }
         }
         other => {
