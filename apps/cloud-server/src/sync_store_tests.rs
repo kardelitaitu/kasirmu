@@ -170,6 +170,63 @@ async fn throwaway_pool() -> Option<(deadpool_postgres::Pool, String)> {
     Some((pool, db_name))
 }
 
+#[tokio::test]
+async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
+    let conn = fresh_db();
+    {
+        let db = conn.lock().await;
+        db.execute(
+            "INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency) VALUES (?1, ?2, '1000', 'Cash', 'asset', 'IDR'), (?3, ?2, '4000', 'Revenue', 'revenue', 'IDR')",
+            rusqlite::params!["cash-a", "tenant-a", "revenue-a"],
+        )
+        .unwrap();
+    }
+    let payload = serde_json::json!({
+        "id": "journal-a",
+        "source_type": "sale",
+        "source_id": "sale-a",
+        "description": "Sale",
+        "currency": "IDR",
+        "lines": [
+            {"id":"line-a","account_id":"cash-a","direction":"debit","amount_minor":100,"currency":"IDR"},
+            {"id":"line-b","account_id":"revenue-a","direction":"credit","amount_minor":100,"currency":"IDR"}
+        ]
+    }).to_string();
+    let item = OfflineQueueItem {
+        action: "ledger.journal.upsert".into(),
+        payload,
+        ..sample_item("ledger-a")
+    };
+    let store = SyncStore::sqlite(conn.clone());
+    assert!(matches!(
+        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    assert!(matches!(
+        store.push_batch(&[item], "tenant-a").await.unwrap()[0],
+        PushOutcome::Rejected { .. }
+    ));
+    let db = conn.lock().await;
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_journals WHERE tenant_id = 'tenant-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM ledger_lines WHERE journal_id = 'journal-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+}
+
 fn sample_item(id: &str) -> OfflineQueueItem {
     OfflineQueueItem {
         id: id.to_owned(),
