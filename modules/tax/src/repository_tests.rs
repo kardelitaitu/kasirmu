@@ -349,3 +349,60 @@ fn list_tax_rates_projects_default_and_inclusive_unswapped() {
         "inclusive-only row must list as inclusive, not default"
     );
 }
+
+/// Stored `is_active` outside {0, 1} must refuse on both repository
+/// doors, never silently hide the rate: the SQL `is_active = 1`
+/// filter treats a tampered/restored 2 or -1 exactly like an
+/// archived row, so a corrupt DEFAULT rate would vanish from every
+/// read and sales would fall back untaxed with no error anywhere —
+/// while the sibling flags `is_default`/`is_inclusive` already
+/// refuse the same corruption via `exact_bool`. A genuinely
+/// archived row (0) stays hidden, and its other columns are not
+/// projected, so garbage parked on a retired row cannot block the
+/// live listing either.
+#[test]
+fn non_boolean_is_active_refuses_on_get_and_list_instead_of_hiding_rate() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "VAT", 1100, true, true);
+    seed_tax_rate(&conn, "t-arch", "Old VAT", 500, false, false);
+    // Garbage on the archived row only: hidden rows are not
+    // projected, so this must not refuse the live reads below.
+    conn.execute(
+        "UPDATE tax_rates SET rate_bps = 9999999 WHERE id = 't-arch'",
+        [],
+    )
+    .unwrap();
+    let repo = TaxRepository::new(&conn);
+    assert_eq!(repo.list_tax_rates().unwrap().len(), 1);
+
+    // The 20261229 boolean CHECK refuses planting a corrupt row;
+    // bypass it to prove the door still refuses a tampered one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE tax_rates SET is_active = ?1 WHERE id = 't-1'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo.get_tax_rate("t-1").unwrap_err();
+        assert!(
+            matches!(&err, TaxError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} must refuse on get, got {err:?}"
+        );
+        let err = repo.list_tax_rates().unwrap_err();
+        assert!(
+            matches!(&err, TaxError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} must refuse on list, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    conn.execute("UPDATE tax_rates SET is_active = 1 WHERE id = 't-1'", [])
+        .unwrap();
+    let rate = repo.get_tax_rate("t-1").unwrap().unwrap();
+    assert!(rate.is_default);
+    let rates = repo.list_tax_rates().unwrap();
+    assert_eq!(rates.len(), 1, "archived row stays hidden");
+    assert_eq!(rates[0].id, "t-1");
+}
