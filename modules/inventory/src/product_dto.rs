@@ -79,16 +79,16 @@ pub fn map_products_to_dtos(
                 ),
             });
         }
-        if let Some(barcode) = &pwd.product.barcode {
-            if !seen_barcodes.insert(barcode.as_str()) {
-                return Err(CoreError::Validation {
-                    field: "barcode",
-                    message: format!(
-                        "multiple products share barcode {}; refusing to forward an ambiguous catalog",
-                        barcode.as_str()
-                    ),
-                });
-            }
+        if let Some(barcode) = &pwd.product.barcode
+            && !seen_barcodes.insert(barcode.as_str())
+        {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message: format!(
+                    "multiple products share barcode {}; refusing to forward an ambiguous catalog",
+                    barcode.as_str()
+                ),
+            });
         }
     }
     let skus: Vec<String> = products

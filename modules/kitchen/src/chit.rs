@@ -140,7 +140,7 @@ fn is_active_ticket(order: &KdsOrder) -> bool {
 
 /// Print every routed chit for a batch of orders (best effort, no errors).
 /// Terminal (served/cancelled) tickets are skipped — see
-/// [`is_active_ticket`].
+/// `is_active_ticket`.
 pub async fn try_auto_print_kds_chit_jobs(
     orders: &[KdsOrder],
     kds_instance_ids: &[String],
@@ -183,7 +183,7 @@ pub async fn print_kds_chit_jobs(
 ///
 /// Best-effort: logs failures but does not return errors.
 /// Called automatically after KDS order creation; terminal
-/// (served/cancelled) tickets are skipped — see [`is_active_ticket`].
+/// (served/cancelled) tickets are skipped — see `is_active_ticket`.
 pub async fn try_auto_print_kds_chits(
     orders: &[KdsOrder],
     registry: &kasirmu_hal::DriverRegistry,
