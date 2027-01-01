@@ -92,9 +92,13 @@ fn carried_identity(value: &str) -> Option<String> {
 /// [`carried_identity`] over the station routing list. A malformed
 /// entry refuses the whole frame rather than being dropped:
 /// dropping every entry would turn a routed ticket into a
-/// broadcast (empty stations), widening its audience.
-fn carried_stations(stations: Vec<String>) -> Option<Vec<String>> {
-    stations.iter().map(|s| carried_identity(s)).collect()
+/// broadcast (empty stations), widening its audience. So does a
+/// FAILED station read (`None`): empty stations is the broadcast
+/// spelling, so a read failure folded to `vec![]` widened a routed
+/// ticket to every station. Only a successful read may carry the
+/// empty list that legitimately means broadcast.
+fn carried_stations(stations: Option<Vec<String>>) -> Option<Vec<String>> {
+    stations?.iter().map(|s| carried_identity(s)).collect()
 }
 
 /// [`carried_identity`] for an optional identity: absent stays
@@ -114,7 +118,7 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 /// two are recalls.
 fn kds_status_event(
     order: &KdsOrder,
-    stations: Vec<String>,
+    stations: Option<Vec<String>>,
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
@@ -158,7 +162,7 @@ fn kds_status_event(
 /// ingest stores, like the trimmed identities above.
 fn kds_placed_event(
     order: &KdsOrder,
-    stations: Vec<String>,
+    stations: Option<Vec<String>>,
     mut items: Vec<kasirmu_core::KdsLineItem>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
@@ -220,7 +224,7 @@ fn kds_placed_event(
 fn kds_line_bumped_event(
     item: &kasirmu_core::KdsLineItem,
     sale_id: &str,
-    stations: Vec<String>,
+    stations: Option<Vec<String>>,
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
@@ -417,7 +421,7 @@ pub async fn update_kds_status_scoped(
         // All bridge awaits complete before the kernel lock is taken.
         let stations = resolve_kds_targets(&ctx, &session_token, &order.id)
             .await
-            .unwrap_or_default();
+            .ok();
         // Normalise the cached identity like the table-lease doors:
         // the cache can hold a legacy provisioning row verbatim, and
         // peers bind the claimed bumper exactly, so a padded spelling
@@ -428,7 +432,7 @@ pub async fn update_kds_status_scoped(
             Some(event) => publish_kds_sync(&state, event).await,
             None => tracing::warn!(
                 kds_order_id = %order.id,
-                "kds.sync status frame skipped: blank or garbled carried identity"
+                "kds.sync status frame skipped: station read failed or blank/garbled carried identity"
             ),
         }
     }
@@ -462,7 +466,7 @@ pub async fn create_kds_order_from_sale_scoped(
         for order in &orders {
             let stations = resolve_kds_targets(&ctx, &session_token, &order.id)
                 .await
-                .unwrap_or_default();
+                .ok();
             let items = bridge_kds_lines(&ctx, &session_token, &order.id)
                 .await
                 .unwrap_or_default();
@@ -470,7 +474,7 @@ pub async fn create_kds_order_from_sale_scoped(
                 Some(event) => publish_kds_sync(&state, event).await,
                 None => tracing::warn!(
                     kds_order_id = %order.id,
-                    "kds.sync order_placed skipped: blank or garbled carried identity or implausible ticket shape"
+                    "kds.sync order_placed skipped: station read failed, blank/garbled carried identity, or implausible ticket shape"
                 ),
             }
         }
@@ -575,7 +579,7 @@ pub async fn update_kds_line_item_status_scoped(
     .await?;
     let stations = resolve_kds_targets(&ctx, &session_token, &item.kds_order_id)
         .await
-        .unwrap_or_default();
+        .ok();
     match kasirmu_bridge::kds::get_kds_order_scoped(&ctx, &session_token, &item.kds_order_id).await
     {
         Ok(Some(parent)) => {
@@ -590,7 +594,7 @@ pub async fn update_kds_line_item_status_scoped(
                 Some(event) => publish_kds_sync(&state, event).await,
                 None => tracing::warn!(
                     kds_order_id = %item.kds_order_id,
-                    "kds.sync line_item_bumped skipped: blank or garbled carried identity"
+                    "kds.sync line_item_bumped skipped: station read failed or blank/garbled carried identity"
                 ),
             }
         }

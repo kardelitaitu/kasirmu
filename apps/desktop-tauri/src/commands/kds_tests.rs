@@ -1429,7 +1429,7 @@ fn carried_identities_are_normalised_in_every_frame() {
 
     match kds_status_event(
         &order,
-        stations.clone(),
+        Some(stations.clone()),
         Some("desktop-7".into()),
         "2027-01-01T01:16:00Z".into(),
     ) {
@@ -1447,7 +1447,7 @@ fn carried_identities_are_normalised_in_every_frame() {
     line.sku = "  NASI-GORENG  ".into();
     match kds_placed_event(
         &order,
-        stations.clone(),
+        Some(stations.clone()),
         vec![line.clone()],
         "2027-01-01T01:16:00Z".into(),
     ) {
@@ -1466,7 +1466,7 @@ fn carried_identities_are_normalised_in_every_frame() {
     match kds_line_bumped_event(
         &line,
         "  sale-1  ",
-        stations,
+        Some(stations),
         Some("desktop-7".into()),
         "2027-01-01T01:16:00Z".into(),
     ) {
@@ -1491,19 +1491,19 @@ fn blank_or_garbled_carried_identity_publishes_no_frame() {
         let mut order = carried_order("preparing");
         order.id = bad.into();
         assert!(
-            kds_status_event(&order, vec![], None, at.clone()).is_none(),
+            kds_status_event(&order, Some(vec![]), None, at.clone()).is_none(),
             "ticket {bad:?} must publish no status frame"
         );
         let mut order = carried_order("pending");
         order.store_id = Some(bad.into());
         assert!(
-            kds_placed_event(&order, vec![], vec![carried_line()], at.clone()).is_none(),
+            kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_none(),
             "store {bad:?} must publish no placed frame"
         );
         assert!(
             kds_status_event(
                 &carried_order("ready"),
-                vec![bad.to_string()],
+                Some(vec![bad.to_string()]),
                 None,
                 at.clone()
             )
@@ -1513,13 +1513,19 @@ fn blank_or_garbled_carried_identity_publishes_no_frame() {
         let mut line = carried_line();
         line.id = bad.into();
         assert!(
-            kds_line_bumped_event(&line, "sale-1", vec![], None, at.clone()).is_none(),
+            kds_line_bumped_event(&line, "sale-1", Some(vec![]), None, at.clone()).is_none(),
             "line {bad:?} must publish no bump frame"
         );
         let mut line = carried_line();
         line.sku = bad.into();
         assert!(
-            kds_placed_event(&carried_order("pending"), vec![], vec![line], at.clone()).is_none(),
+            kds_placed_event(
+                &carried_order("pending"),
+                Some(vec![]),
+                vec![line],
+                at.clone()
+            )
+            .is_none(),
             "sku {bad:?} must publish no placed frame"
         );
     }
@@ -1528,10 +1534,10 @@ fn blank_or_garbled_carried_identity_publishes_no_frame() {
     // broadcast), and a line naming another ticket refuses whole.
     let mut order = carried_order("pending");
     order.store_id = None;
-    assert!(kds_placed_event(&order, vec![], vec![carried_line()], at.clone()).is_some());
+    assert!(kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_some());
     let mut foreign = carried_line();
     foreign.kds_order_id = "kds-other".into();
-    assert!(kds_placed_event(&order, vec![], vec![foreign], at).is_none());
+    assert!(kds_placed_event(&order, Some(vec![]), vec![foreign], at).is_none());
 }
 
 /// Peer ingest refuses a placed ticket whole when its lines cannot
@@ -1546,14 +1552,14 @@ fn implausible_placed_shape_publishes_no_frame() {
     let at = "2027-01-01T01:16:00Z".to_string();
     let order = carried_order("pending");
     assert!(
-        kds_placed_event(&order, vec![], vec![], at.clone()).is_none(),
+        kds_placed_event(&order, Some(vec![]), vec![], at.clone()).is_none(),
         "a lineless placed frame must not publish"
     );
     for qty in [0, -1] {
         let mut line = carried_line();
         line.qty = qty;
         assert!(
-            kds_placed_event(&order, vec![], vec![line], at.clone()).is_none(),
+            kds_placed_event(&order, Some(vec![]), vec![line], at.clone()).is_none(),
             "qty {qty} must publish no placed frame"
         );
     }
@@ -1563,45 +1569,145 @@ fn implausible_placed_shape_publishes_no_frame() {
     second.id = "line-10".into();
     second.line_position = 1;
     assert!(
-        kds_placed_event(&order, vec![], vec![overflow, second], at.clone()).is_none(),
+        kds_placed_event(&order, Some(vec![]), vec![overflow, second], at.clone()).is_none(),
         "quantities summing past i64 must publish no placed frame"
     );
     let mut dup_id = carried_line();
     dup_id.line_position = 1;
     assert!(
-        kds_placed_event(&order, vec![], vec![carried_line(), dup_id], at.clone()).is_none(),
+        kds_placed_event(
+            &order,
+            Some(vec![]),
+            vec![carried_line(), dup_id],
+            at.clone()
+        )
+        .is_none(),
         "one line id carried twice must publish no placed frame"
     );
     let mut dup_pos = carried_line();
     dup_pos.id = "line-10".into();
     assert!(
-        kds_placed_event(&order, vec![], vec![carried_line(), dup_pos], at.clone()).is_none(),
+        kds_placed_event(
+            &order,
+            Some(vec![]),
+            vec![carried_line(), dup_pos],
+            at.clone()
+        )
+        .is_none(),
         "one line position carried twice must publish no placed frame"
     );
     let mut negative_pos = carried_line();
     negative_pos.line_position = -1;
     assert!(
-        kds_placed_event(&order, vec![], vec![negative_pos], at.clone()).is_none(),
+        kds_placed_event(&order, Some(vec![]), vec![negative_pos], at.clone()).is_none(),
         "a negative line position must publish no placed frame"
     );
     let mut bad_display = carried_order("pending");
     bad_display.display_number = Some(0);
     assert!(
-        kds_placed_event(&bad_display, vec![], vec![carried_line()], at.clone()).is_none(),
+        kds_placed_event(&bad_display, Some(vec![]), vec![carried_line()], at.clone()).is_none(),
         "a non-positive display number must publish no placed frame"
     );
     for created_at in ["", "not-a-stamp", "2999-01-01T00:00:00Z"] {
         let mut line = carried_line();
         line.created_at = created_at.into();
         assert!(
-            kds_placed_event(&order, vec![], vec![line], at.clone()).is_none(),
+            kds_placed_event(&order, Some(vec![]), vec![line], at.clone()).is_none(),
             "line created_at {created_at:?} must publish no placed frame"
         );
     }
     let mut garbled_progress = carried_line();
     garbled_progress.started_at = Some("not-a-stamp".into());
     assert!(
-        kds_placed_event(&order, vec![], vec![garbled_progress], at).is_none(),
+        kds_placed_event(&order, Some(vec![]), vec![garbled_progress], at).is_none(),
         "a garbled line progress stamp must publish no placed frame"
     );
+}
+
+/// Empty `stations` is the broadcast spelling peers honour, so a
+/// FAILED station read must never reach a frame as `vec![]`: that
+/// widened a routed ticket to every station. Dropping the
+/// routing-rules table fails only `resolve_kds_targets`; the local
+/// transitions still commit and answer Ok, but no status, placed,
+/// or line-bump frame may publish. (A successful read returning
+/// no stations stays legitimate broadcast -- pinned by the frame
+/// tests above.)
+#[tokio::test]
+async fn failed_station_read_publishes_no_broadcast_frame() {
+    struct Capture(Arc<std::sync::Mutex<Vec<KdsSyncEvent>>>);
+    impl foundation::contracts::EventHandler<KdsSyncEvent> for Capture {
+        fn handle(&self, event: &KdsSyncEvent) -> foundation::contracts::ModuleResult {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        }
+    }
+
+    let (state, _temp_dir) = kds_state();
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    state
+        .kernel
+        .lock()
+        .await
+        .event_bus()
+        .subscribe("kds.sync", Box::new(Capture(captured.clone())));
+    let app = kds_mock_app(state);
+    let state = app.state::<AppState>();
+    {
+        let conn = state.inner().db_manager.open_store(KDS_STORE).unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch("DROP TABLE kds_routing_rules;").unwrap();
+    }
+
+    kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    kds_ok(
+        "update_kds_line_item_status_scoped",
+        update_kds_line_item_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-l1".into(),
+            "preparing".into(),
+            state.clone(),
+        )
+        .await,
+    );
+    let placed = kds_ok(
+        "create_kds_order_from_sale_scoped",
+        create_kds_order_from_sale_scoped(KDS_TOKEN.into(), "sale-kds-2".into(), state.clone())
+            .await,
+    );
+    assert_eq!(
+        placed.len(),
+        1,
+        "the local fan-out still creates its ticket"
+    );
+
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "a failed station read must publish nothing, not a broadcast frame: {:?}",
+        captured.lock().unwrap()
+    );
+}
+
+/// The builder contract behind the door test above: `None` (a
+/// failed station read) refuses every frame, while `Some(vec![])`
+/// (a successful read naming no station) still publishes the
+/// legitimate broadcast.
+#[test]
+fn failed_station_read_refuses_frame_but_empty_read_broadcasts() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    let order = carried_order("ready");
+    assert!(kds_status_event(&order, None, None, at.clone()).is_none());
+    assert!(kds_status_event(&order, Some(vec![]), None, at.clone()).is_some());
+    assert!(kds_placed_event(&order, None, vec![carried_line()], at.clone()).is_none());
+    assert!(kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_some());
+    assert!(kds_line_bumped_event(&carried_line(), "sale-1", None, None, at.clone()).is_none());
+    assert!(kds_line_bumped_event(&carried_line(), "sale-1", Some(vec![]), None, at).is_some());
 }
