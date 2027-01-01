@@ -59,13 +59,13 @@ fn unknown_action_quarantines_unreceipted_and_requeueable() {
 }
 
 #[test]
-fn legacy_dispatcher_refuses_unknown_instead_of_log_and_skip() {
+fn atomic_dispatcher_refuses_unknown_instead_of_log_and_skip() {
     let conn = migrations::fresh_db();
     let store = Store::new(&conn);
-    let item = unknown("unknown-legacy", "2026-12-22T11:00:00Z");
+    let item = unknown("unknown-atomic", "2026-12-22T11:00:00Z");
     assert!(
-        SyncQueue::new().apply_remote(&store, &item).is_err(),
-        "legacy apply_remote must refuse unknown actions like the atomic path"
+        SyncQueue::new().apply_remote_atomic(&store, &item).is_err(),
+        "atomic apply_remote must refuse unknown actions"
     );
 }
 

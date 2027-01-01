@@ -38,7 +38,7 @@ fn apply(conn: &rusqlite::Connection) -> Store<'_> {
         .enqueue(&store, "refund_sale", REFUND_PAYLOAD)
         .unwrap();
     let item = queue.list_pending(&store).unwrap().remove(0);
-    queue.apply_remote(&store, &item).unwrap();
+    queue.apply_remote_atomic(&store, &item).unwrap();
     store
 }
 

@@ -83,7 +83,7 @@ fn a_redelivered_refund_credits_stock_once() {
         .unwrap();
     let item = queue.list_pending(&store).unwrap().remove(0);
 
-    queue.apply_remote(&store, &item).unwrap();
+    queue.apply_remote_atomic(&store, &item).unwrap();
     assert_eq!(
         stock(&conn),
         2,
@@ -91,7 +91,7 @@ fn a_redelivered_refund_credits_stock_once() {
     );
 
     // The crash window: the effect committed, the receipt did not advance.
-    queue.apply_remote(&store, &item).unwrap();
+    queue.apply_remote_atomic(&store, &item).unwrap();
     assert_eq!(
         stock(&conn),
         2,
@@ -116,8 +116,8 @@ fn a_different_item_carrying_the_same_refund_is_refused_too() {
     let items = queue.list_pending(&store).unwrap();
     assert_eq!(items.len(), 2, "the queue keeps both deliveries pending");
 
-    queue.apply_remote(&store, &items[0]).unwrap();
-    queue.apply_remote(&store, &items[1]).unwrap();
+    queue.apply_remote_atomic(&store, &items[0]).unwrap();
+    queue.apply_remote_atomic(&store, &items[1]).unwrap();
     assert_eq!(
         stock(&conn),
         2,
