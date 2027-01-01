@@ -1613,6 +1613,7 @@ async fn a_whitespace_bearing_stored_secret_is_not_reused_and_re_pairs() {
 async fn spawn_refusing_mint_server(
     stale_status: u16,
     requests: usize,
+    refuse_every_mint: bool,
 ) -> (
     String,
     std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -1659,7 +1660,7 @@ async fn spawn_refusing_mint_server(
                         "{{\"terminal_id\":\"{id}\",\"device_secret\":\"dev-secret-rotated\"}}"
                     ),
                 )
-            } else if request.contains("stale-secret") {
+            } else if refuse_every_mint || request.contains("stale-secret") {
                 (
                     stale_status,
                     "{\"error\":\"invalid client credentials\"}".to_string(),
@@ -1706,7 +1707,7 @@ async fn a_stored_pairing_the_server_refuses_is_repaired_by_re_pairing() {
     // auto-provisions even though the server answers and registration
     // would rotate a working secret. A refused mint must re-pair once
     // and mint with the rotated secret.
-    let (url, paths, server) = spawn_refusing_mint_server(401, 4).await;
+    let (url, paths, server) = spawn_refusing_mint_server(401, 4, false).await;
     let db = Arc::new(Mutex::new(migrations::fresh_db()));
     let row_id = seed_refused_stored_pairing(&db).await;
 
@@ -1752,7 +1753,7 @@ async fn a_transient_mint_failure_never_rotates_a_stored_pairing() {
     // that lands while the mint endpoint is down still leaves sync
     // unprovisioned). Only a credential refusal (401/403) re-pairs;
     // anything else keeps the stored pairing and retries as before.
-    let (url, paths, server) = spawn_refusing_mint_server(500, 6).await;
+    let (url, paths, server) = spawn_refusing_mint_server(500, 6, false).await;
     let db = Arc::new(Mutex::new(migrations::fresh_db()));
     let row_id = seed_refused_stored_pairing(&db).await;
 
@@ -1776,6 +1777,49 @@ async fn a_transient_mint_failure_never_rotates_a_stored_pairing() {
             .as_deref(),
         Some("stale-secret"),
         "the stored secret must not be rotated by a transient failure"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap(),
+        None,
+        "no token was minted, so nothing may be provisioned"
+    );
+}
+
+#[tokio::test]
+async fn a_fresh_pairing_refused_at_mint_is_not_re_registered_within_the_run() {
+    // A pairing registered in this bootstrap run whose mint is refused
+    // (401) is not a stale stored secret: re-registering cannot repair
+    // a refusal of a secret the server issued seconds earlier, it only
+    // rotates the device secret again. The retry loop must not turn
+    // the fresh pairing into a "stored" one on the next attempt and
+    // re-register on every attempt -- three rotations per launch,
+    // every launch, while the refusal persists. One registration per
+    // run; the install stays unconfigured (no label-mint lock-in over
+    // the refused pairing) so a later launch retries cleanly.
+    let (url, paths, server) = spawn_refusing_mint_server(401, 11, true).await;
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    server.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().filter(|p| *p == "/api/v1/terminals").count(),
+        1,
+        "a fresh pairing refused at mint must register exactly once per run: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("dev-secret-rotated"),
+        "the freshly registered secret stays stored for the next launch"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        None,
+        "a refused fresh pairing must not provision via label mint"
     );
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap(),

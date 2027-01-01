@@ -168,6 +168,12 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
     // 2. Bounded probe + token request against the local dev server. The
     //    retry absorbs a cold-start docker container that is still warming
     //    up when the app boots.
+    //    One registration per run, fresh or repair: a pairing registered
+    //    in an earlier attempt reads as "stored" on the next one, so
+    //    without this a refused mint re-registers (rotating the secret)
+    //    on every attempt, even though a refusal of a secret issued
+    //    seconds earlier is not a stale stored secret.
+    let mut registered_this_run = false;
     for attempt in 1..=PROBE_ATTEMPTS {
         let ping = sync_client::ping_server(server_url).await;
         if ping.ok {
@@ -187,7 +193,10 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
             // when the server does not support registration.
             let client_credentials =
                 match resolve_terminal_credentials(&db, server_url, false).await {
-                    CredentialResolution::Paired(credentials) => Some(credentials),
+                    CredentialResolution::Paired(credentials) => {
+                        registered_this_run |= !credentials.reused_stored;
+                        Some(credentials)
+                    }
                     CredentialResolution::LabelMintFallback => None,
                     // A pairing the server accepted could not be persisted
                     // locally. Label-minting anyway would persist the URL
@@ -227,6 +236,7 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
             // and a pairing registered in this same attempt is not
             // re-registered: its refusal is not a stale stored secret.
             if !token.ok
+                && !registered_this_run
                 && client_credentials
                     .as_ref()
                     .is_some_and(|credentials| credentials.reused_stored)
@@ -237,6 +247,7 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
                 );
                 match resolve_terminal_credentials(&db, server_url, true).await {
                     CredentialResolution::Paired(repaired) => {
+                        registered_this_run = true;
                         token = sync_client::request_token_client_credentials(
                             server_url,
                             &repaired.terminal_id,
