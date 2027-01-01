@@ -1093,3 +1093,56 @@ fn get_terminal_refusals_never_disclose_the_stored_secret() {
     );
     assert_no_secret(&err, "t-dup");
 }
+
+/// `device_id` is UNIQUE in the schema and is the identity a physical
+/// device presents to bind to a terminal row, so two rows carrying
+/// the same exact `device_id` are rebuilt/restored material whose
+/// device binding is ambiguous: the rows can disagree on the secret
+/// and active flag, and a device presenting that id matches both.
+/// Answering either row by id would present a secret and active flag
+/// for a device identity two registers claim — a deactivated
+/// register's device could bind through the live row, or the live
+/// device through the dead one. Both rows refuse, naming
+/// `device_id` and neither secret. The ambiguity is exact-match
+/// only: a case-variant `device_id` is a distinct identity under the
+/// schema's BINARY unique index and still resolves, as does a
+/// singly-claimed device on the same rebuilt schema.
+#[test]
+fn get_terminal_refuses_duplicate_device_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-live', 'POS', 'dev-shared', 'live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-dead', 'POS', 'dev-shared', 'dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-case', 'POS', 'DEV-SHARED', 'case-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-single', 'POS', 'dev-only', 'only-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["t-live", "t-dead"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "device_id"),
+            "{id}: duplicate device_id rows must refuse as ambiguous binding, got {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains("live-secret")
+                && !format!("{err} {err:?}").contains("dead-secret"),
+            "{id}: refusal must not disclose either secret, got {err:?}"
+        );
+    }
+
+    let case = repo.get_terminal("t-case").unwrap().unwrap();
+    assert_eq!(case.terminal_secret.as_deref(), Some("case-secret"));
+    let single = repo.get_terminal("t-single").unwrap().unwrap();
+    assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
+}
