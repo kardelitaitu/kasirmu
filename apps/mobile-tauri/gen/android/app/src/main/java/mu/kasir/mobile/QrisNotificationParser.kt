@@ -760,24 +760,33 @@ object QrisNotificationParser {
     }
 
     /**
-     * Whether the figure at [span] is the trailing group of a
-     * space-grouped amount in suffix form (`50 500 Rp` captured as
-     * `500`): a plain three-digit figure immediately preceded by a
-     * one-to-three-digit group and a grouping space. A figure after
+     * Whether the figure at [span] is a trailing group of a larger
+     * grouped amount rather than the amount itself: either glued to
+     * the preceding group (see [hasGluedGroupingPrefix]) or the
+     * trailing three-digit group of a space-grouped amount in
+     * suffix form (`50 500 Rp` captured as `500`). A figure after
      * `Rp ` or a word is not grouped.
      */
-    private fun hasSpaceGroupedPrefix(text: String, span: IntRange): Boolean {
-        // Separator-grouped or exponent suffix form (`50/500 Rp`
-        // captured as `500`, `5e4 Rp` as `4`): a grouping separator
-        // or exponent marker immediately before the figure, itself
-        // preceded by a digit. The separator set mirrors
-        // SEPARATOR_GROUPED_SUFFIX_REGEX -- any punctuation or
-        // symbol character except the figure-internal dot/comma
-        // (the hyphen forms are already poisoned as signed
-        // figures) -- and a non-ASCII digit immediately before
-        // the figure is a group continuing in another script.
-        // A prefix-form figure is preceded by the currency token
-        // or whitespace, never by this shape.
+    private fun hasSpaceGroupedPrefix(text: String, span: IntRange): Boolean =
+        hasGluedGroupingPrefix(text, span) ||
+            isTrailingSpaceGroup(text, span)
+
+    /**
+     * Whether the figure at [span] is glued to a preceding group:
+     * separator-grouped or exponent suffix form (`50/500 Rp`
+     * captured as `500`, `5e4 Rp` as `4`), i.e. a grouping
+     * separator or exponent marker immediately before the figure,
+     * itself preceded by a digit. The separator set mirrors
+     * SEPARATOR_GROUPED_SUFFIX_REGEX -- any punctuation or symbol
+     * character except the figure-internal dot/comma (the hyphen
+     * forms are already poisoned as signed figures) -- and a
+     * non-ASCII digit immediately before the figure is a group
+     * continuing in another script. A format character between a
+     * digit and the figure glues the same way. A prefix-form
+     * figure is preceded by the currency token or whitespace,
+     * never by this shape.
+     */
+    private fun hasGluedGroupingPrefix(text: String, span: IntRange): Boolean {
         val beforeIndex = span.first - 1
         if (beforeIndex >= 0 && isNonAsciiNumber(text[beforeIndex])) {
             return true
@@ -789,12 +798,19 @@ object QrisNotificationParser {
         ) {
             return true
         }
-        val sepIndex = span.first - 1
-        if (sepIndex >= 1 && isFormatChar(text[sepIndex]) &&
-            text[sepIndex - 1].isDigit()
-        ) {
-            return true
-        }
+        return beforeIndex >= 1 && isFormatChar(text[beforeIndex]) &&
+            text[beforeIndex - 1].isDigit()
+    }
+
+    /**
+     * Whether the figure at [span] is the trailing group of a
+     * space-grouped amount in suffix form (`50 500 Rp` captured as
+     * `500`): a plain three-digit figure immediately preceded by a
+     * one-to-three-digit group and a grouping space (a format
+     * character glues the group the same way). A figure after
+     * `Rp ` or a word is not grouped.
+     */
+    private fun isTrailingSpaceGroup(text: String, span: IntRange): Boolean {
         val figure = text.substring(span)
         if (figure.length != 3 || figure.any { !it.isDigit() }) return false
         val spaceIndex = span.first - 1
