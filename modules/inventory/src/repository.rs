@@ -130,6 +130,34 @@ impl<'a> InventoryRepository<'a> {
         let sku_str: String = row.get(1)?;
         let sku = Sku::try_new(sku_str)
             .ok_or_else(|| InventoryError::validation("sku", "invalid SKU"))?;
+        // Stored-name guard, same fail-closed shape as the price
+        // arms above: every producer door (create, update,
+        // snapshot sync-apply, PG create) refuses a blank name
+        // and caps it at 255 chars, but `products.name` is
+        // unconstrained TEXT with no CHECK, so a restored or
+        // imported row can still carry either shape. Forwarding
+        // a blank name hands the operator a sellable but
+        // unidentifiable tile/receipt line — the wrong item,
+        // price, and stock can be rung up under it — and an
+        // overlong name breaks the receipt/grid layout every
+        // producer already bounds. The 255-char boundary (chars,
+        // not bytes, like the write doors) stays legitimate.
+        let name: String = row.get(2)?;
+        if name.trim().is_empty() {
+            return Err(InventoryError::validation(
+                "name",
+                "product name must not be empty",
+            ));
+        }
+        if name.chars().count() > 255 {
+            return Err(InventoryError::validation(
+                "name",
+                format!(
+                    "product name must not exceed 255 characters, got {}",
+                    name.chars().count()
+                ),
+            ));
+        }
 
         let barcode_str: Option<String> = row.get(6)?;
         let barcode = barcode_str.and_then(|b| Barcode::new(b).ok());
@@ -161,7 +189,7 @@ impl<'a> InventoryRepository<'a> {
         Ok(Product {
             id: row.get(0)?,
             sku,
-            name: row.get(2)?,
+            name,
             price: Money {
                 minor_units: price_minor,
                 currency,

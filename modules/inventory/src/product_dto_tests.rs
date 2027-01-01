@@ -778,3 +778,55 @@ fn map_products_to_dtos_refuses_duplicate_barcode_identity() {
     assert_eq!(dtos.len(), 2);
     assert!(dtos.iter().all(|d| d.barcode.is_none()));
 }
+
+/// Stored-name twin of the price/cost refusals above: every
+/// producer door (create, update, snapshot sync-apply, PG create)
+/// refuses a blank product name and caps it at 255 chars, but
+/// `products.name` is unconstrained TEXT with no CHECK, so a
+/// restored/imported row (or a caller-constructed input) can
+/// still carry either shape. Forwarding a blank name puts a
+/// sellable but unidentifiable tile/receipt line on the wire
+/// (the wrong item, price, and stock can be rung up under it);
+/// an overlong name breaks the receipt/grid layout every
+/// producer already bounds. Refuse by field name on both
+/// mapping paths; the 255-char boundary (chars, not bytes,
+/// like the write doors) stays legitimate.
+#[test]
+fn map_dto_refuses_a_blank_or_overlong_product_name() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["", "   ", "\t"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.name = bad.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a blank product name must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "the refusal must be a typed Validation naming name, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a blank name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "the batch refusal must name name, got: {err:?}"
+        );
+    }
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "\u{00E9}".repeat(256);
+    let err = map_pwd_to_dto(&store, Some(pwd))
+        .expect_err("an overlong product name must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+        "the refusal must be a typed Validation naming name, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "\u{00E9}".repeat(255);
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a 255-char name must still map");
+    assert_eq!(dto.name.chars().count(), 255);
+}

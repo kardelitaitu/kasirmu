@@ -31,7 +31,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// read fails; a failed read must not degrade into empty
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
-/// code rather than relabelling the price, and a negative or
+/// code rather than relabelling the price, and a blank or
+/// overlong name, a negative or
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
@@ -113,7 +114,8 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency, a negative or over-ceiling price, a
+/// price currency, a blank or overlong name, a negative or
+/// over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, or an out-of-range /
 /// duplicate image slot the same way.
@@ -133,7 +135,8 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `price` when it is
+/// Refuses with [`CoreError::Validation`] naming `name` when it
+/// is blank or over 255 chars, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
@@ -150,6 +153,34 @@ fn product_dto(
     pwd: ProductWithDetails,
     tax_rate_ids: Vec<String>,
 ) -> Result<ProductDto, CoreError> {
+    // Stored-name guard, same fail-closed shape as the money
+    // guards below: every producer door (create, update,
+    // snapshot sync-apply, PG create) refuses a blank name and
+    // caps it at 255 chars, but `products.name` is
+    // unconstrained TEXT with no CHECK, so a restored or
+    // imported row (or a caller-constructed input) can still
+    // carry either shape. Forwarding a blank name puts a
+    // sellable but unidentifiable tile/receipt line on the
+    // wire — the wrong item, price, and stock can be rung up
+    // under it — and an overlong name breaks the receipt/grid
+    // layout every producer already bounds. The 255-char
+    // boundary (chars, not bytes, like the write doors) stays
+    // legitimate.
+    if pwd.product.name.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field: "name",
+            message: "product name must not be empty".to_string(),
+        });
+    }
+    if pwd.product.name.chars().count() > 255 {
+        return Err(CoreError::Validation {
+            field: "name",
+            message: format!(
+                "product name must not exceed 255 characters, got {}",
+                pwd.product.name.chars().count()
+            ),
+        });
+    }
     // Money-sign guard, same fail-closed shape as the currency
     // refusal below: every write door refuses a negative price and
     // a negative cost (COST-SIGN-01), but `products.cost_minor`
