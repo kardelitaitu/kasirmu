@@ -1694,3 +1694,82 @@ fn corrupt_expiry_date_projects_verbatim_never_as_no_expiry() {
         "BLOB expiry_date must error, not project a card with a coerced or dropped expiry"
     );
 }
+
+// ── Invariant: bidi/format-control-only identities never resolve ────
+//
+// The invisible-only pins above cover the format characters the
+// foundation predicate and this module's supplement already name, but
+// the supplement jumps U+2064 -> U+206A and neither set names the
+// bidirectional format controls at all: LRM/RLM (U+200E/U+200F),
+// embeddings and overrides (U+202A..=U+202E) and isolates
+// (U+2066..=U+2069) are default-ignorable format characters that
+// render as nothing, as are the Mongolian free variation selectors
+// (U+180B..=U+180D, U+180F), shorthand format controls
+// (U+1BCA0..=U+1BCA3) and musical format controls
+// (U+1D173..=U+1D17A). An identity built only from them passed the
+// blank guard and resolved its stored balance: for a gift card the
+// number is the bearer credential, so an effectively blank credential
+// must never project a spendable balance, and the same holds for a
+// customer's points. A visible character alongside one stays a real,
+// byte-exact identity.
+#[test]
+fn bidi_and_format_control_only_identities_never_resolve_a_balance() {
+    let conn = fresh();
+    let invisibles = [
+        "\u{200e}",
+        "\u{200f}",
+        "\u{202a}",
+        "\u{202b}",
+        "\u{202c}",
+        "\u{202d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{2067}",
+        "\u{2068}",
+        "\u{2069}",
+        "\u{180b}",
+        "\u{180c}",
+        "\u{180d}",
+        "\u{180f}",
+        "\u{1bca0}",
+        "\u{1bca3}",
+        "\u{1d173}",
+        "\u{1d17a}",
+        " \u{202e}\u{200e} ",
+        "\u{200b}\u{2066}",
+    ];
+    for (i, blank) in invisibles.iter().enumerate() {
+        seed_customer(&conn, blank, "Format Blank");
+        seed_loyalty_account(&conn, &format!("acct-fblank-{i}"), blank, 999, 999);
+        seed_gift_card(&conn, &format!("gc-fblank-{i}"), blank, 90_000, "IDR");
+    }
+    // Visible character plus a bidi override: a real identity that
+    // must still resolve byte-exactly, never stripped onto a twin.
+    seed_customer(&conn, "cust-\u{202e}vis", "Visible");
+    seed_loyalty_account(&conn, "acct-fvis", "cust-\u{202e}vis", 321, 4321);
+    seed_gift_card(&conn, "gc-fvis", "GC-\u{202e}VIS", 12_300, "IDR");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for blank in invisibles {
+        assert!(
+            repo.get_account_by_customer(blank).unwrap().is_none(),
+            "format-control-only probe {blank:?} must not resolve an account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(blank).unwrap().is_none(),
+            "format-control-only probe {blank:?} must not resolve a gift card"
+        );
+    }
+    let acct = repo
+        .get_account_by_customer("cust-\u{202e}vis")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-fvis");
+    assert_eq!(acct.points, 321);
+    let card = repo
+        .get_gift_card_by_number("GC-\u{202e}VIS")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.id, "gc-fvis");
+    assert_eq!(card.current_balance_minor, 12_300);
+}
