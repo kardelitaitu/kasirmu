@@ -238,6 +238,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **QRIS serializer refuses duplicate and known-tag smuggling**: `to_qris_string` now refuses a known or repeated top-level tag in `extra`, a duplicated or out-of-range merchant slot, and known nested sub-tags smuggled through an `extra` vec, matching parse, `validate()`, and the builder instead of minting a CRC-valid payload with a duplicate amount or NMID a payer app could honour first- or last-wins; repeated unknown nested sub-tags still round-trip.
 
+- **Stored locale choice honoured over the org default**: a stored full BCP-47 tag such as `en-US` now counts as the user's explicit language choice (narrowed by primary subtag, like every locale input) instead of reading as never-chosen and letting the org default override it.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
