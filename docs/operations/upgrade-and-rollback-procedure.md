@@ -57,7 +57,7 @@ Upgrades are designed to be non-destructive to user state, settings, and busines
      Tauri `app_data_dir()` + `kasir.db`; `app_data_dir()` is `data_dir()`, which on
      Windows is the ROAMING AppData folder). The one directory migration is from the
      pre-identifier-change `%APPDATA%\com.ozpos.app\oz-pos.db`, copied to the new
-     location on first boot when the new database is absent (in `prepare_db_path`, called by `resolve_db_path`). A non-directory app-data path, or a non-regular legacy `oz-pos.db` while `kasir.db` is absent, refuses by name before any copy — fix the path shape rather than retrying the boot.
+     location on first boot when the new database is absent (in `prepare_db_path`, called by `resolve_db_path`). A non-directory app-data path, or a non-regular legacy `oz-pos.db` while `kasir.db` is absent, refuses by name before any copy — fix the path shape rather than retrying the boot. A canonical `kasir.db` that exists but is not a regular file (directory, FIFO, device, broken symlink, or a symlink to one) likewise refuses by name before any copy or open, on desktop and tablet alike; a missing file and a symlink to a regular database are fine.
    - **Android Tablet:** `/data/user/0/mu.kasir.mobile/kasir.db` (Tauri `app_data_dir()`
      resolves to Android's `getDataDir`, which is the package directory itself, not
      its `files/` child).
