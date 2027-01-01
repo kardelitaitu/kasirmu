@@ -12,7 +12,18 @@ use super::*;
 /// kitchen board refetches the tickets that just landed.
 #[test]
 fn attempted_queue_ingest_is_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 3);
+    let mut second = snapshot_ticket();
+    second.order.id = "kds-2".into();
+    second.order.sale_id = "sale-2".into();
+    second.line_items[0].id = "line-2".into();
+    second.line_items[0].kds_order_id = "kds-2".into();
+    let mut third = snapshot_ticket();
+    third.order.id = "kds-3".into();
+    third.order.sale_id = "sale-3".into();
+    third.line_items[0].id = "line-3".into();
+    third.line_items[0].kds_order_id = "kds-3".into();
+    let outcome =
+        DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket(), second, third]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
     assert!(
         outcome.should_announce(),
@@ -24,7 +35,7 @@ fn attempted_queue_ingest_is_announced() {
 /// board, so it must not announce a board change.
 #[test]
 fn empty_queue_snapshot_is_not_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 0);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::EmptySnapshot));
     assert!(
         !outcome.should_announce(),
@@ -36,7 +47,7 @@ fn empty_queue_snapshot_is_not_announced() {
 /// many tickets it carries, so nothing may be announced.
 #[test]
 fn queue_without_app_state_is_not_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(false, 3);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(false, &[snapshot_ticket()]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::NoAppState));
     assert!(
         !outcome.should_announce(),
@@ -48,7 +59,7 @@ fn queue_without_app_state_is_not_announced() {
 /// could land, and either way nothing is announced.
 #[test]
 fn empty_queue_without_app_state_is_not_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(false, 0);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(false, &[]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::NoAppState));
     assert!(
         !outcome.should_announce(),
@@ -101,7 +112,7 @@ fn failed_table_snapshot_is_not_announced_and_preserves_error() {
 /// board permanently stale, so exactly one must still announce.
 #[test]
 fn single_ticket_queue_snapshot_is_announced() {
-    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 1);
+    let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket()]);
     assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
     assert!(
         outcome.should_announce(),
@@ -170,8 +181,7 @@ fn snapshot_ticket() -> kasirmu_lan::KdsQueueTicket {
     }
 }
 
-/// A clean snapshot ticket is announced, exactly as the count-only
-/// decision announced it.
+/// A clean snapshot ticket is announced.
 #[test]
 fn clean_snapshot_ticket_is_announced() {
     let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[snapshot_ticket()]);
@@ -312,8 +322,7 @@ fn mixed_snapshot_with_one_clean_ticket_is_announced() {
     );
 }
 
-/// The ticket-aware decision keeps the count decision's other arms:
-/// empty stays empty, and missing `AppState` outranks ticket content.
+/// Empty stays empty, and missing `AppState` outranks ticket content.
 #[test]
 fn ticket_aware_decision_keeps_empty_and_no_app_state_arms() {
     let empty = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[]);

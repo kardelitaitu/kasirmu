@@ -43,24 +43,11 @@ pub(crate) enum DiscoveredQueueOutcome {
     /// No `AppState` was available, so nothing could be ingested.
     NoAppState,
     /// A non-empty snapshot whose every ticket would be refused
-    /// before or at ingest, so nothing could land. The allow is
-    /// until the daemon passes tickets instead of a count.
-    #[allow(dead_code)]
+    /// before or at ingest, so nothing could land.
     AllRefused,
 }
 
 impl DiscoveredQueueOutcome {
-    /// Classify one received queue snapshot before ingest.
-    pub(crate) fn from_snapshot(has_app_state: bool, ticket_count: usize) -> Self {
-        if !has_app_state {
-            return DiscoveredQueueOutcome::NoAppState;
-        }
-        if ticket_count == 0 {
-            return DiscoveredQueueOutcome::EmptySnapshot;
-        }
-        DiscoveredQueueOutcome::Attempted
-    }
-
     /// Classify one received queue snapshot by its tickets, mirroring
     /// the refusals `apply_discovered_queue` and ingest apply: a
     /// duplicated ticket id or a line id carried by two tickets
@@ -73,11 +60,6 @@ impl DiscoveredQueueOutcome {
     /// treats them, and a header-only legacy ticket stays plausible.
     /// Apply still runs either way — plausibility gates the
     /// announcement, never the ingest.
-    ///
-    /// The allow is until the daemon in `setup_lan` passes the
-    /// snapshot's tickets here instead of their count to
-    /// `from_snapshot`; that wiring is another lane's file this run.
-    #[allow(dead_code)]
     pub(crate) fn from_snapshot_tickets(
         has_app_state: bool,
         tickets: &[kasirmu_lan::KdsQueueTicket],

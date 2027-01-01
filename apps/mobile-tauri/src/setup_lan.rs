@@ -453,7 +453,8 @@ pub(crate) fn configure<R: tauri::Runtime>(
                             // emits used to run whenever a snapshot field
                             // was present, so a failed table apply, a
                             // zero-row table
-                            // snapshot, and an empty queue all announced
+                            // snapshot, an empty queue, and a queue whose
+                            // every ticket ingest would refuse all announced
                             // a change that never landed. The decisions
                             // live in `lan_discovery`.
                             if let Some(queue) = discovery.active_queue {
@@ -466,7 +467,10 @@ pub(crate) fn configure<R: tauri::Runtime>(
                                     // so impossible quantities would land
                                     // verbatim on the kitchen queue.
                                     crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
-                                    DiscoveredQueueOutcome::from_snapshot(true, queue.tickets.len())
+                                    DiscoveredQueueOutcome::from_snapshot_tickets(
+                                        true,
+                                        &queue.tickets,
+                                    )
                                 };
                                 if outcome.should_announce() {
                                     crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
