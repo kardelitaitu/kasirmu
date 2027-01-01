@@ -3782,6 +3782,19 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
         ("math.max", "local n = math.max(1, 2)"),
         ("math.ult", "local b = math.ult(1, 2)"),
         ("math.random", "local n = math.random(1, 6)"),
+        // The compat math functions this Lua build also exposes
+        // (census of the sandbox `math` table) coerce string
+        // arguments through the same C parser, so they ride the
+        // same door; they were missing from the guard list while
+        // the guard doc claimed the whole library.
+        ("math.atan2", "local n = math.atan2(1, 1)"),
+        ("math.cosh", "local n = math.cosh(0)"),
+        ("math.frexp", "local n = math.frexp(8)"),
+        ("math.ldexp", "local n = math.ldexp(1, 3)"),
+        ("math.log10", "local n = math.log10(100)"),
+        ("math.pow", "local n = math.pow(2, 3)"),
+        ("math.sinh", "local n = math.sinh(0)"),
+        ("math.tanh", "local n = math.tanh(0)"),
         ("string.char", "local s = string.char(65)"),
         ("utf8.char", "local s = utf8.char(65)"),
         (
@@ -3818,6 +3831,11 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
          assert(math.max(1, 2) == 2 and math.min(1, 2) == 1) \
          assert(math.ult(1, 2) == true) \
          local r = math.random(1, 6) assert(r >= 1 and r <= 6) \
+         assert(math.atan2(0, 1) == 0) assert(math.cosh(0) == 1) \
+         assert(math.frexp(8) == 0.5) assert(math.ldexp(1, 3) == 8) \
+         assert(math.abs(math.log10(100) - 2) < 1e-9) \
+         assert(math.pow(2, 3) == 8) assert(math.pow(\"2\", \"3\") == 8) \
+         assert(math.sinh(0) == 0) assert(math.tanh(0) == 0) \
          assert(string.char(65) == \"A\") \
          assert(utf8.char(65) == \"A\") \
          assert(type(os.time()) == \"number\") \
