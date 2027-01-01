@@ -21323,3 +21323,11 @@ Added the missing malformed address [::1 to the existing LAN dial matrix in apps
 Focused LAN dial suite: 13/13 passed. Clean same-filter pair (lan_dial::tests) closed lan_dial.rs from 47/48 (97.92%) to 48/48 (100%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair117-dial/before.json and /Volumes/External/kasirmu-tmp/pair117-dial/after.json.
 
 Open objectives: continue improving test coverage.
+
+## Round 118 — terminal bound-instance database failure (2027-01-02, mobile)
+
+Added require_bound_instance_surfaces_a_store_database_failure to apps/mobile-tauri/src/commands/terminals_tests.rs. The fixture drops workspace_instances, releases the store mutex, and verifies require_bound_instance_in_bound_store maps the resulting database error to AppError::Core.
+
+Focused terminal doors: 8/8 before and 9/9 after passed. Clean same-filter pair (commands::terminals::tests::doors) closed terminals.rs from 341/477 (71.49%) to 342/477 (71.70%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair118-term/{before,after}.json.
+
+Open objectives: continue improving test coverage.
