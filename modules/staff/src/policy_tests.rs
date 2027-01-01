@@ -2641,3 +2641,78 @@ fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
     assert_eq!(member.role_id, "role-lite");
     assert_eq!(member.role_name, "Lite");
 }
+
+#[test]
+fn scope_policy_restricted_caller_must_not_narrow_sole_effective_owner() {
+    // Twin arm of `scope_policy_must_not_narrow_sole_effective_owner`:
+    // that test drives org-global callers only, so deleting the
+    // restricted arm's closing `refuse_narrowing_sole_effective_owner`
+    // call survived it. A restricted caller scoped all/all over the
+    // organization covers the sole Owner's org-wide assignment and
+    // can grant a branch list, so without that closing check a
+    // scoped holder of `staff:update` + `staff:manage_roles` (the
+    // assignment policy passes: the Owner role spelling is unchanged)
+    // could re-scope the last effective Owner to one branch and
+    // leave nobody able to administer the org.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'all', 'all', 'organization', NULL),
+            ('user-owner', 'role-owner', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some(),
+        "scoped all/all Lite caller is restricted, not org-global"
+    );
+
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect_err("restricted caller must not narrow the sole effective Owner");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+
+    // Control: the same restricted caller narrowing a non-Owner
+    // within its reach is ordinary scope work.
+    enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-cashier"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing a non-Owner stays allowed for a restricted caller");
+
+    // Control: with a second effective Owner the same narrowing of
+    // the first is legitimate — one org-global Owner remains.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing one of two effective Owners is allowed");
+}
