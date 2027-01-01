@@ -962,6 +962,18 @@ pub(crate) fn materialize_ledger_journal_sqlite(
 ) -> Result<(), rusqlite::Error> {
     let currency =
         validate_ledger_journal(journal).map_err(rusqlite::Error::InvalidParameterName)?;
+    let journal_owner: Option<String> = conn
+        .query_row(
+            "SELECT tenant_id FROM ledger_journals WHERE id = ?1",
+            params![journal.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if journal_owner.is_some_and(|existing| existing != tenant_id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger journal ID belongs to another tenant".into(),
+        ));
+    }
     let existing: Option<(String, String, String, String)> = conn.query_row("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = ?1 AND tenant_id = ?2", params![journal.id, tenant_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
     if let Some((source_type, source_id, description, existing_currency)) = existing {
         if source_type == journal.source_type
@@ -1140,6 +1152,18 @@ pub(crate) fn materialize_ledger_account_sqlite(
 ) -> Result<(), rusqlite::Error> {
     let currency =
         validate_ledger_account(p).map_err(|e| rusqlite::Error::InvalidParameterName(e.into()))?;
+    let owner: Option<String> = conn
+        .query_row(
+            "SELECT tenant_id FROM ledger_accounts WHERE id = ?1",
+            params![p.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if owner.is_some_and(|existing| existing != tenant_id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger account ID belongs to another tenant".into(),
+        ));
+    }
     if p.parent_id.as_deref() == Some(p.id.as_str()) {
         return Err(rusqlite::Error::InvalidParameterName(
             "ledger account cannot parent itself".into(),
@@ -1205,6 +1229,21 @@ pub(crate) async fn materialize_ledger_account_pg(
                 .map(|_| ());
         }
     };
+    let owner = tx
+        .query_opt(
+            "SELECT tenant_id FROM ledger_accounts WHERE id = $1",
+            &[&p.id],
+        )
+        .await?;
+    if owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger account ID belongs to another tenant"],
+            )
+            .await
+            .map(|_| ());
+    }
     if p.parent_id.as_deref() == Some(p.id.as_str()) {
         return tx
             .execute(
@@ -1292,6 +1331,21 @@ pub(crate) async fn materialize_ledger_journal_pg(
                 .map(|_| ());
         }
     };
+    let journal_owner = tx
+        .query_opt(
+            "SELECT tenant_id FROM ledger_journals WHERE id = $1",
+            &[&journal.id],
+        )
+        .await?;
+    if journal_owner.is_some_and(|row| row.get::<_, String>(0) != tenant_id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger journal ID belongs to another tenant"],
+            )
+            .await
+            .map(|_| ());
+    }
     let existing = tx.query_opt("SELECT source_type, source_id, description, currency FROM ledger_journals WHERE id = $1 AND tenant_id = $2", &[&journal.id, &tenant_id]).await?;
     if let Some(row) = existing {
         let matches = row.get::<_, String>(0) == journal.source_type

@@ -1085,6 +1085,15 @@ fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
             .unwrap(),
         2
     );
+    let mut other_tenant = journal.clone();
+    other_tenant.source_id = "s-tenant-b".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-b", &other_tenant).is_err());
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -1195,6 +1204,14 @@ fn ledger_account_materializer_rejects_invalid_type_and_missing_parent() {
         ..invalid.clone()
     };
     assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &child).is_err());
+    let valid = LedgerAccountPayload {
+        account_type: "asset".into(),
+        ..invalid.clone()
+    };
+    materialize_ledger_account_sqlite(&conn, "tenant-a", &valid).unwrap();
+    let mut other_tenant = valid.clone();
+    other_tenant.code = "2000".into();
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-b", &other_tenant).is_err());
     let self_parent = LedgerAccountPayload {
         parent_id: Some("a".into()),
         ..invalid
