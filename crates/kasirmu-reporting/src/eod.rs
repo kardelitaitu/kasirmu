@@ -144,19 +144,36 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
     // and void/collection lines in other spellings are filtered off the
     // sheet. The hourly body folds to one row per (hour, currency) for
     // the same reason, with checked sums like every other fold here.
-    let normalise = |code: &mut String| *code = code.trim().to_ascii_uppercase();
+    // Normalising is not validating: a blank or garbage stored code
+    // (`""`, `US1`) would become its own slice — headlining the sheet
+    // when largest, flipping `mixed_currency`, or filtering a
+    // collection off the receivable block — money denominated in no
+    // currency. Refuse it by field name, the menu-engineering/margin
+    // stored-currency classification, on every money door (sales,
+    // voids, collections, hourly) before any fold keys on it.
+    let normalise = |code: &mut String| -> Result<(), EodError> {
+        let trimmed = code.trim();
+        trimmed.parse::<kasirmu_core::Currency>().map_err(|_| {
+            EodError::Core(CoreError::Validation {
+                field: "currency",
+                message: format!("EOD report row carries invalid stored currency code {code:?}"),
+            })
+        })?;
+        *code = trimmed.to_ascii_uppercase();
+        Ok(())
+    };
     for row in &mut breakdown {
-        normalise(&mut row.currency);
+        normalise(&mut row.currency)?;
     }
     for row in &mut voids {
-        normalise(&mut row.currency);
+        normalise(&mut row.currency)?;
     }
     for row in &mut collections {
-        normalise(&mut row.currency);
+        normalise(&mut row.currency)?;
     }
     let mut folded_hourly: Vec<SalesByHourRow> = Vec::new();
     for mut row in hourly {
-        normalise(&mut row.currency);
+        normalise(&mut row.currency)?;
         match folded_hourly
             .iter_mut()
             .find(|h| h.hour == row.hour && h.currency == row.currency)
