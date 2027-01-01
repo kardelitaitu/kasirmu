@@ -1119,6 +1119,36 @@ async fn memo_expiry_tick_reports_what_the_push_acknowledged() {
 }
 
 #[tokio::test]
+async fn memo_expiry_tick_refuses_a_garbled_acknowledgement() {
+    // The ack counts arrive as signed integers off the wire, so a
+    // garbled server answer can carry a negative count. Casting it
+    // straight to usize wrapped -1 into the largest possible count
+    // and reported a successful push of quintillions of rows; an
+    // all-negative ack fell into the zero arm and reported a clean
+    // empty push. A count no producer can mint is a failed push:
+    // the snapshot is idempotent, so the next tick retries it.
+    for body in [
+        r#"{"upserted":-1,"deleted":2}"#,
+        r#"{"upserted":0,"deleted":-3}"#,
+    ] {
+        let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
+        let (url, server) = one_shot_http("200 OK", body).await;
+        {
+            let conn = db.lock().await;
+            kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+            kasirmu_core::Settings::set_sync_server_url(&conn, &url).expect("url");
+        }
+
+        assert_eq!(
+            memo_expiry_tick(&db, NOW).await,
+            MemoTickOutcome::PushFailed,
+            "a negative ack count is garbled, not a push: {body}"
+        );
+        let _ = server.await;
+    }
+}
+
+#[tokio::test]
 async fn memo_expiry_tick_survives_a_rejected_push_and_retries_next_tick() {
     let db = memo_db_with(&memo_row("memo-push", "published", "", ""));
     let (url, server) = one_shot_http("500 Internal Server Error", r#"{"error":"boom"}"#).await;
