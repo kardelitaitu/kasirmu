@@ -1094,6 +1094,9 @@ fn ledger_sqlite_materializer_is_idempotent_and_rejects_conflicting_replay() {
             .unwrap(),
         1
     );
+    let mut source_collision = journal.clone();
+    source_collision.id = "j-source-conflict".into();
+    assert!(materialize_ledger_journal_sqlite(&conn, "tenant-a", &source_collision).is_err());
     let mut line_collision = journal.clone();
     line_collision.id = "j-tenant-b".into();
     line_collision.source_id = "s-line-tenant-b".into();
@@ -1225,6 +1228,9 @@ fn ledger_account_materializer_rejects_invalid_type_and_missing_parent() {
         ..invalid.clone()
     };
     materialize_ledger_account_sqlite(&conn, "tenant-a", &valid).unwrap();
+    let mut code_collision = valid.clone();
+    code_collision.id = "different-id".into();
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &code_collision).is_err());
     let mut other_tenant = valid.clone();
     other_tenant.code = "2000".into();
     assert!(materialize_ledger_account_sqlite(&conn, "tenant-b", &other_tenant).is_err());
