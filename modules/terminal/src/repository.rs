@@ -67,10 +67,12 @@ impl<'a> TerminalRepository<'a> {
     /// character makes the spelling a real identity again, matched
     /// byte-exactly. The remaining renders-as-nothing spellings the
     /// foundation blank set does not name (braille blank, Hangul
-    /// fillers, variation selectors, tag characters, and kin) refuse
-    /// the same way, as the loyalty balance doors already apply:
-    /// a device identity presenting nothing visible must never
-    /// resolve the credential bound to it.
+    /// fillers, bidirectional marks, embeddings, overrides and
+    /// isolates, shorthand and musical format controls, variation
+    /// selectors, tag characters, and kin) refuse the same way, as
+    /// the loyalty balance doors already apply: a device identity
+    /// presenting nothing visible must never resolve the credential
+    /// bound to it.
     ///
     /// A blank stored `terminal_secret` reads as absent (`None`), never
     /// `Some("")`: the core register/update doors land a blank secret
@@ -234,10 +236,12 @@ fn validate_terminal_identity(field: &'static str, value: &str) -> Result<(), Te
 /// controls and the common format characters, but not every
 /// character that renders as nothing: braille blank, Hangul
 /// fillers, combining grapheme joiner, Arabic letter mark,
-/// Mongolian vowel separator, invisible operators, deprecated
-/// format controls, Khmer inherent vowels, interlinear annotation
-/// anchors, variation selectors and tag characters are neither
-/// whitespace nor controls in Rust, so an identity built only from
+/// Mongolian vowel separator and free variation selectors,
+/// bidirectional marks, embeddings, overrides and isolates,
+/// invisible operators, deprecated format controls, shorthand and
+/// musical format controls, Khmer inherent vowels, interlinear
+/// annotation anchors, variation selectors and tag characters
+/// are neither whitespace nor controls in Rust, so an identity built only from
 /// them resolved its stored row, secret included, and a secret
 /// built only from them read as a present credential. Stripping
 /// those characters and re-asking the foundation predicate keeps
@@ -255,9 +259,13 @@ fn is_blank_terminal_identity(identity: &str) -> bool {
                 | '\u{1160}'
                 | '\u{17b4}'
                 | '\u{17b5}'
-                | '\u{180e}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
                 | '\u{2061}'..='\u{2064}'
-                | '\u{206a}'..='\u{206f}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
                 | '\u{2800}'
                 | '\u{3164}'
                 | '\u{fe00}'..='\u{fe0f}'

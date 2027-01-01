@@ -982,6 +982,82 @@ fn get_terminal_refuses_invisible_only_identity() {
     assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
 }
 
+/// Bidirectional and format-control characters render as nothing
+/// too: bidi marks, embeddings, overrides and isolates
+/// (U+200E/U+200F, U+202A..U+202E, U+2066..U+2069), Mongolian free
+/// variation selectors (U+180B..U+180D, U+180F), shorthand format
+/// controls (U+1BCA0..U+1BCA3) and musical format controls
+/// (U+1D173..U+1D17A) are neither whitespace nor control, so they
+/// survive the exact-identity seam and the foundation blank set.
+/// The loyalty balance doors widened their renders-as-nothing
+/// supplement to name them (a64f54e99); this door kept the narrower
+/// set, so a terminal keyed by a bidi-only id resolved — secret
+/// included — to whoever presented the invisible spelling, a
+/// stored bidi-only name/device projected the same shared blank
+/// identity, and a format-control-only stored secret read as a
+/// present credential any blank presentation could match. Any
+/// visible character stays a real identity, matched byte-exactly.
+#[test]
+fn get_terminal_refuses_bidi_and_format_control_only_identity() {
+    let conn = fresh();
+    for (id, name, device, secret) in [
+        ("\u{202e}", "POS-bidi-id", "dev-a", "shared-secret"),
+        ("t-bidi-name", "\u{200e}\u{2066}", "dev-b", "shared-secret"),
+        ("t-bidi-device", "POS", "\u{2069}\u{202a}", "shared-secret"),
+        (
+            "t-format-secret",
+            "POS",
+            "dev-d",
+            "\u{1bca0}\u{1d173}\u{180b}",
+        ),
+        ("t\u{202e}1", "POS-visible", "dev-e", "visible-secret"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![id, name, device, secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in [
+        "\u{202e}",
+        "\u{200f}",
+        "\u{202a}",
+        "\u{2067}",
+        "\u{180d}",
+        "\u{180f}",
+        "\u{1bca3}",
+        "\u{1d17a}",
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "bidi/format-control-only id {id:?}: expected Validation on id, got {err:?}"
+        );
+    }
+    for (id, field) in [("t-bidi-name", "name"), ("t-bidi-device", "device_id")] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected Validation on {field}, got {err:?}"
+        );
+    }
+
+    let no_secret = repo.get_terminal("t-format-secret").unwrap().unwrap();
+    assert_eq!(
+        no_secret.terminal_secret, None,
+        "a format-control-only stored secret is no credential, reads absent"
+    );
+    assert!(no_secret.is_active);
+
+    // Any visible character makes it a real identity again, matched
+    // byte-exactly as spelled.
+    let visible = repo.get_terminal("t\u{202e}1").unwrap().unwrap();
+    assert_eq!(visible.name, "POS-visible");
+    assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
+}
+
 /// A refusal must never disclose the stored secret: this lookup
 /// withholds the credential on every refusal door, but an error
 /// that embedded the row (or the secret) for operator context
