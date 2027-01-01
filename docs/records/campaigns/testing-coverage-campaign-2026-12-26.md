@@ -21002,3 +21002,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/ledger.rs` rose f
 Added `apps/mobile-tauri/src/commands/products_images_tests.rs` and mounted it from `products_images.rs`. The test drives set, clear, and list image commands with an unknown token and proves the session boundary is reached before media access; the set door reports its headless media-root refusal while clear/list return InvalidSession.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/products_images.rs` rose from **0/51 = 0.00%** to **38/51 = 74.51%**, with identical denominators and thirty-eight newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/pi468-before.json` and `/Volumes/External/kasirmu-tmp/pi468-after.json`.
+
+### Round 470 — tablet subscription scoped session gates
+
+Added `subscription_scoped_doors_reject_an_unknown_session` to `apps/mobile-tauri/src/commands/subscription_tests.rs`. The test drives the feature-verdict and both over-quota scoped command doors with a ghost token and proves they fail closed before database access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` rose from **24/66 = 36.36%** to **46/66 = 69.70%**, with identical denominators and twenty-two newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/sub469-before.json` and `/Volumes/External/kasirmu-tmp/sub469-after.json`.

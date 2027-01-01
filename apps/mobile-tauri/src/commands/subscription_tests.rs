@@ -53,6 +53,27 @@ async fn subscription_capabilities_command_returns_fail_closed_caps_on_a_fresh_d
     assert_eq!(caps.state, "unavailable");
 }
 
+#[tokio::test]
+async fn subscription_scoped_doors_reject_an_unknown_session() {
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    assert!(matches!(
+        explain_feature_availability_scoped("ghost".into(), "locations".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_over_quota_report("ghost".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+    assert!(matches!(
+        get_over_quota_report_scoped("ghost".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
 #[test]
 fn verdict_rejects_unknown_keys_fail_closed() {
     let conn = fresh_db();
