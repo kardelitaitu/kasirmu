@@ -1613,6 +1613,26 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
         ("control character in published_by", |r| {
             r.published_by = "admin\u{7}actor".to_string();
         }),
+        // Invisible-only attribution is blank provenance with a
+        // non-empty spelling: it survives the empty/trim/control
+        // checks (format and bidi controls are neither whitespace
+        // nor `char::is_control`), renders as nobody in the
+        // immutable history, and -- stored on first apply -- makes
+        // the legitimate replay refuse as divergent forever. The
+        // mixed case pins that format and bidi characters together
+        // still name nobody.
+        ("invisible-only actor", |r| {
+            r.actor = "\u{200b}\u{feff}".to_string();
+        }),
+        ("bidi-control-only actor", |r| {
+            r.actor = "\u{202e}\u{2066}".to_string();
+        }),
+        ("invisible-only published_by", |r| {
+            r.published_by = "\u{00ad}\u{2060}".to_string();
+        }),
+        ("mixed invisible and bidi-only published_by", |r| {
+            r.published_by = "\u{200d}\u{061c}\u{200f}".to_string();
+        }),
     ];
 
     for (label, mutate) in poisons {

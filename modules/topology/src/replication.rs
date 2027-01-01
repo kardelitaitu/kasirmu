@@ -522,8 +522,9 @@ fn check_key_id_exact_if_present(
 /// value the producer could never have minted: counts are `usize`
 /// at the producer, the change note is stored in the publish
 /// door canonical (trimmed, length-capped) form, and attribution
-/// identities are non-blank, unpadded, and control-free. Reasons
-/// name the field, never the attacker-controlled value.
+/// identities name somebody visible: non-blank (invisible-only
+/// included), unpadded, and control-free. Reasons name the field,
+/// never the attacker-controlled value.
 fn check_unsigned_attribution_fields(
     item: &RemoteTopologyRevision,
 ) -> Result<(), TopologyReplicationError> {
@@ -545,8 +546,30 @@ fn check_unsigned_attribution_fields(
         _ => return Err(refuse("change_note")),
     }
     for (field, value) in [("actor", &item.actor), ("published_by", &item.published_by)] {
-        if value.is_empty() || value.trim() != value.as_str() || value.chars().any(char::is_control)
-        {
+        // Invisible-only attribution names nobody, however
+        // non-empty its spelling: format characters are neither
+        // whitespace nor `char::is_control`, so they survive the
+        // empty/trim/control checks, render as blank provenance
+        // in the immutable history, and stored on first apply
+        // make the legitimate replay refuse as divergent forever.
+        // Judged per character through the foundation blank seam
+        // plus the bidi marks/controls that seam omits, so a
+        // mixture of format and bidi characters still names
+        // nobody; any visible character makes it a real
+        // attribution again, judged as spelled below.
+        let names_nobody = value.chars().all(|c| {
+            let mut buf = [0u8; 4];
+            foundation::identity::is_blank_identity(c.encode_utf8(&mut buf))
+                || matches!(
+                    c,
+                    '\u{061c}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+        });
+        if names_nobody || value.trim() != value.as_str() || value.chars().any(char::is_control) {
             return Err(refuse(field));
         }
     }
