@@ -53,7 +53,7 @@ impl DiscoveredQueueOutcome {
     /// duplicated ticket id or a line id carried by two tickets
     /// refuses every carrier, `discovered_ticket_plausible` refuses
     /// impossible quantities/statuses/positions and unbelievable
-    /// header stamps, and ingest refuses
+    /// header or line stamps, and ingest refuses
     /// blank, padded, or control-bearing order, sale, store, target,
     /// station, line, and sku identities whole. One ticket that could
     /// land makes the snapshot attempted; none makes it all-refused.

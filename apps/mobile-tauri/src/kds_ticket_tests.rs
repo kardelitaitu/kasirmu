@@ -998,3 +998,115 @@ fn discovered_ticket_stamps_are_stored_in_the_canonical_spelling() {
     );
     assert_eq!(stored.ready_at, None);
 }
+
+#[test]
+fn placed_ticket_with_unbelievable_line_stamps_is_refused() {
+    // Line-level twin of the header stamp gate: ingest stores line
+    // stamps verbatim and the progress merge fills a NULL from the
+    // other side but never replaces a stamped value, so a garbled,
+    // pre-floor, or far-future line stamp wedges that line -- a
+    // later legitimate stamp cannot displace it, and text
+    // comparisons against it order by the garbage. No producer
+    // mints such a stamp; refuse whole. A blank optional stamp is
+    // the legacy spelling of absent; `created_at` is required, so
+    // blank there is drift like a blank `received_at`.
+    for stamp in [
+        "not-a-timestamp",
+        "zzzzzzzzzzzzzzzzzzzz",
+        "1999-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
+        "",
+        " 2026-12-28T10:00:00Z",
+    ] {
+        let mut item = line("l-1", 1);
+        item.created_at = stamp.into();
+        assert!(
+            order_from_placed(&placed(vec![item])).is_none(),
+            "line created_at {stamp:?} must refuse the ticket whole"
+        );
+    }
+    for stamp in ["not-a-timestamp", "9999-12-31T23:59:59Z"] {
+        let mut started = line("l-1", 1);
+        started.started_at = Some(stamp.into());
+        assert!(order_from_placed(&placed(vec![started])).is_none());
+        let mut ready = line("l-1", 1);
+        ready.ready_at = Some(stamp.into());
+        assert!(order_from_placed(&placed(vec![ready])).is_none());
+        let mut served = line("l-1", 1);
+        served.served_at = Some(stamp.into());
+        assert!(order_from_placed(&placed(vec![served])).is_none());
+    }
+    let mut legacy = line("l-1", 1);
+    legacy.started_at = Some(String::new());
+    assert!(order_from_placed(&placed(vec![legacy])).is_some());
+}
+
+#[test]
+fn discovered_ticket_with_unbelievable_line_stamps_is_refused() {
+    // Discovery twin of the placed line-stamp gate: a snapshot line
+    // reaches ingest whole, so its stamps land verbatim and wedge
+    // the line the same way.
+    for stamp in [
+        "not-a-timestamp",
+        "1999-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
+        "",
+    ] {
+        let mut item = line("l-1", 1);
+        item.created_at = stamp.into();
+        assert!(
+            !discovered_ticket_plausible(&discovered(1), &[item]),
+            "line created_at {stamp:?} must refuse the ticket whole"
+        );
+    }
+    for stamp in ["not-a-timestamp", "9999-12-31T23:59:59Z"] {
+        let mut started = line("l-1", 1);
+        started.started_at = Some(stamp.into());
+        assert!(!discovered_ticket_plausible(&discovered(1), &[started]));
+        let mut ready = line("l-1", 1);
+        ready.ready_at = Some(stamp.into());
+        assert!(!discovered_ticket_plausible(&discovered(1), &[ready]));
+        let mut served = line("l-1", 1);
+        served.served_at = Some(stamp.into());
+        assert!(!discovered_ticket_plausible(&discovered(1), &[served]));
+    }
+    let mut legacy = line("l-1", 1);
+    legacy.ready_at = Some(String::new());
+    assert!(discovered_ticket_plausible(&discovered(1), &[legacy]));
+}
+
+#[test]
+fn line_stamps_are_stored_in_the_canonical_spelling() {
+    // Believable line stamps land in the canonical UTC rendering on
+    // both doors, never the offset spelling the wire used, and a
+    // blank optional stamp lands absent.
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut item = line("l-1", 1);
+    item.created_at = "2026-12-28T17:00:00+07:00".into();
+    item.started_at = Some(String::new());
+    apply_placed(&db, &placed(vec![item]));
+    let stored = kasirmu_core::db::Store::new(&db)
+        .get_kds_order_lines("kds-1")
+        .unwrap();
+    assert_eq!(stored.len(), 1, "a believable placed ticket ingests");
+    assert_eq!(stored[0].created_at, "2026-12-28T10:00:00.000Z");
+    assert_eq!(stored[0].started_at, None);
+
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut ticket = queue_ticket("kds-a", "sale-a", "1x Soup", 1, "line-a", 1, "grill");
+    ticket.line_items[0].item_status = "preparing".into();
+    ticket.line_items[0].created_at = "2026-12-28T17:00:00+07:00".into();
+    ticket.line_items[0].started_at = Some("2026-12-28T17:05:00+07:00".into());
+    ticket.line_items[0].ready_at = Some(String::new());
+    apply_discovered_queue(&db, &[ticket]);
+    let stored = kasirmu_core::db::Store::new(&db)
+        .get_kds_order_lines("kds-a")
+        .unwrap();
+    assert_eq!(stored.len(), 1, "a believable discovered ticket ingests");
+    assert_eq!(stored[0].created_at, "2026-12-28T10:00:00.000Z");
+    assert_eq!(
+        stored[0].started_at.as_deref(),
+        Some("2026-12-28T10:05:00.000Z")
+    );
+    assert_eq!(stored[0].ready_at, None);
+}

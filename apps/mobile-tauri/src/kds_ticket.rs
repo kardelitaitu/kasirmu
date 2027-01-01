@@ -52,7 +52,13 @@ use rusqlite::OptionalExtension as _;
 /// regardless, so the ticket landed with the wedge in it). A
 /// believable stamp is stored in the canonical UTC spelling, never
 /// the offset spelling the wire used, which would misorder against
-/// every locally stamped row.
+/// every locally stamped row. The same judgement covers the lines'
+/// own stamps (`created_at` required, the progress stamps blank-or-
+/// believable): ingest stores them verbatim and the progress merge
+/// never replaces a stamped value, so a garbled or far-future line
+/// stamp would wedge that line against every later legitimate
+/// stamp, and a believable one lands canonical, never in the wire
+/// spelling.
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
     let mut line_positions = std::collections::HashSet::with_capacity(placed.items.len());
@@ -61,6 +67,7 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
             i.kds_order_id != placed.kds_order_id
                 || i.item_status != "pending"
                 || i.line_position < 0
+                || !line_stamps_believable(i)
                 || !line_ids.insert(i.id.as_str())
                 || !line_positions.insert(i.line_position)
         })
@@ -140,7 +147,10 @@ pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
         return;
     }
     let store = kasirmu_core::db::Store::new(db);
-    if let Err(e) = store.ingest_kds_order(&order, &placed.items, &placed.stations) {
+    // Plausibility bounded the line stamps; land their canonical
+    // spelling, never the wire's, as the header stamp above.
+    let items: Vec<KdsLineItem> = placed.items.iter().map(canonical_line).collect();
+    if let Err(e) = store.ingest_kds_order(&order, &items, &placed.stations) {
         tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
     }
 }
@@ -363,7 +373,8 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
         order.ready_at = foundation::timestamp::canonical_optional_stamp(order.ready_at.as_deref());
         order.served_at =
             foundation::timestamp::canonical_optional_stamp(order.served_at.as_deref());
-        if let Err(e) = store.ingest_kds_order(&order, &ticket.line_items, &ticket.stations) {
+        let line_items: Vec<KdsLineItem> = ticket.line_items.iter().map(canonical_line).collect();
+        if let Err(e) = store.ingest_kds_order(&order, &line_items, &ticket.stations) {
             tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
         }
     }
@@ -412,7 +423,12 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// and the progress stamps feed text comparisons in the merge
 /// and recall doors, so a garbled, pre-floor, or far-future
 /// stamp wedges the ticket exactly as on the placed-event door;
-/// a blank optional stamp is the legacy spelling of absent).
+/// a blank optional stamp is the legacy spelling of absent), or
+/// an unbelievable line stamp (the lines' `created_at` and
+/// progress stamps reach ingest verbatim and the progress merge
+/// never replaces a stamped value, so a garbled or far-future
+/// line stamp wedges that line exactly as a header stamp wedges
+/// the ticket; believable line stamps land canonical).
 /// The foundation default tolerance (24h) applies, as there: a
 /// snapshot is a kitchen queue, and refusing a real ticket over
 /// a peer clock minutes fast loses the dish.
@@ -444,10 +460,46 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
             l.kds_order_id == order.id
                 && kds_status_known(&l.item_status)
                 && l.line_position >= 0
+                && line_stamps_believable(l)
                 && line_ids.insert(l.id.as_str())
                 && line_positions.insert(l.line_position)
         })
         && line_item_count(lines).is_some()
+}
+
+/// Whether a line's own stamps can be believed: `created_at` is
+/// required (the producer mints it, the column is NOT NULL), so it
+/// must bound like a header `received_at`; the progress stamps are
+/// blank-or-absent legacy or must bound, like the header's. The
+/// foundation default tolerance (24h) applies, as on both doors.
+fn line_stamps_believable(line: &KdsLineItem) -> bool {
+    foundation::timestamp::bounded_stamp(&line.created_at).is_ok()
+        && [
+            line.started_at.as_deref(),
+            line.ready_at.as_deref(),
+            line.served_at.as_deref(),
+        ]
+        .iter()
+        .all(|stamp| {
+            stamp.is_none_or(|stamp| {
+                stamp.trim().is_empty() || foundation::timestamp::bounded_stamp(stamp).is_ok()
+            })
+        })
+}
+
+/// The line with its stamps in the canonical spelling to store:
+/// `created_at` re-rendered (the gate already bounded it), a blank
+/// optional stamp absent. Callers gate with
+/// [`line_stamps_believable`] first.
+fn canonical_line(line: &KdsLineItem) -> KdsLineItem {
+    let mut line = line.clone();
+    if let Ok(created_at) = foundation::timestamp::bounded_stamp(&line.created_at) {
+        line.created_at = created_at;
+    }
+    line.started_at = foundation::timestamp::canonical_optional_stamp(line.started_at.as_deref());
+    line.ready_at = foundation::timestamp::canonical_optional_stamp(line.ready_at.as_deref());
+    line.served_at = foundation::timestamp::canonical_optional_stamp(line.served_at.as_deref());
+    line
 }
 
 /// Whether a wire status is in the kitchen vocabulary a producer
