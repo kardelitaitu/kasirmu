@@ -110,9 +110,44 @@ fn barcode_code128_starts_with_gs_h() {
 #[test]
 fn barcode_ean13_command_format() {
     let cmd = barcode(BarcodeType::Ean13, b"123456789012");
-    // GS k 02 n 12-digit data
-    assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 2, 12]));
+    // GS k 67 n 12-digit data (Function B selector; 2 is the
+    // NUL-terminated Function A form this builder does not emit)
+    assert!(cmd.windows(4).any(|w| w == [0x1D, 0x6B, 67, 12]));
     assert!(cmd.windows(12).any(|w| w == b"123456789012"));
+}
+
+#[test]
+fn barcode_every_symbology_uses_function_b_framing() {
+    // GS k has two framings: Function A (m 0-6) is data + NUL with NO
+    // length byte, Function B (m 65-73) is m + length + data. This
+    // builder always emits the length byte, so every symbology must
+    // carry its Function B selector: with a Function A selector the
+    // printer reads the length byte as the first data character and
+    // then keeps consuming following receipt bytes as barcode data
+    // until a NUL happens by (the cut command supplies one), so the
+    // barcode is wrong and the commands after it are swallowed.
+    let cases: [(BarcodeType, u8, &[u8]); 7] = [
+        (BarcodeType::UpcA, 65, b"12345678901"),
+        (BarcodeType::UpcE, 66, b"012345"),
+        (BarcodeType::Ean13, 67, b"123456789012"),
+        (BarcodeType::Ean8, 68, b"1234567"),
+        (BarcodeType::Code39, 69, b"ABC-123"),
+        (BarcodeType::Itf, 70, b"1234"),
+        (BarcodeType::Code128, 73, b"REC-001"),
+    ];
+    for (kind, selector, data) in cases {
+        let cmd = barcode(kind, data);
+        let header = [0x1D, 0x6B, selector, data.len() as u8];
+        assert!(
+            cmd.windows(4).any(|w| w == header),
+            "{kind:?} must emit GS k {selector} {}: {cmd:02X?}",
+            data.len()
+        );
+        assert!(
+            cmd.ends_with(data),
+            "{kind:?} command must end with its data, nothing swallowed or appended: {cmd:02X?}"
+        );
+    }
 }
 
 #[test]

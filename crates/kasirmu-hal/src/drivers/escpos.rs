@@ -108,22 +108,30 @@ pub const DBL_BOTH: &[u8] = &[0x1D, 0x21, 0x11];
 
 // ── Barcode (GS k) ────────────────────────────────────────────
 
-/// Barcode symbology identifiers (GS k m).
+/// Barcode symbology identifiers (GS k m), Function B selectors.
+///
+/// GS k has two framings: Function A (m 0-6) is data + NUL with
+/// no length byte, Function B (m 65-73) is length + data. The
+/// barcode builder always emits the length byte, so these must be
+/// the Function B selectors: a Function A selector made the
+/// printer read the length byte as the first data character and keep consuming following
+/// receipt bytes as barcode data until a NUL happened by, printing
+/// a wrong barcode and swallowing the commands after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum BarcodeType {
     /// UPC-A (11+1 numeric digits).
-    UpcA = 0,
+    UpcA = 65,
     /// UPC-E (6+1 numeric digits).
-    UpcE = 1,
+    UpcE = 66,
     /// EAN-13 (12+1 numeric digits).
-    Ean13 = 2,
+    Ean13 = 67,
     /// EAN-8 (7+1 numeric digits).
-    Ean8 = 3,
+    Ean8 = 68,
     /// Code 39 (alphanumeric, variable length).
-    Code39 = 4,
+    Code39 = 69,
     /// ITF (Interleaved 2 of 5, numeric even digits).
-    Itf = 5,
+    Itf = 70,
     /// Code 128 (full ASCII, variable length).
     Code128 = 73,
 }
