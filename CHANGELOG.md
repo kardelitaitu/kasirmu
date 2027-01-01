@@ -180,7 +180,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Pairing refuses unbelievable expiry stamps on both shells**: a pairing-start expiry that is already past or more than 15 minutes out (10-minute TTL plus 5-minute skew) is refused as a malformed session instead of rendering a dead code that re-mints every poll tick or a code that never expires locally and polls a buried token forever.
 
-- **Android QRIS parser treats every Unicode format character as invisible**: keyword-scan normalisation, the amount guards, and the attached-sign check now use the full category-Cf set (LRM/RLM, bidi embeddings/isolates, Arabic letter mark included) instead of an enumerated zero-width list, so a reject/outgoing phrase or a signed figure hidden behind any invisible format character falls back to manual confirmation. Android parser only: the Rust twin and the dedupe identity still enumerate the six zero-width/soft-hyphen/BOM characters.
+- **Android QRIS parser treats every Unicode format character as invisible**: keyword-scan normalisation, the amount guards, and the attached-sign check now use the full category-Cf set (LRM/RLM, bidi embeddings/isolates, Arabic letter mark included) instead of an enumerated zero-width list, so a reject/outgoing phrase or a signed figure hidden behind any invisible format character falls back to manual confirmation. The Android dedupe identity likewise compares sender and raw text over the full category-Cf set, so a re-delivery carrying any invisible format character dedupes instead of double-confirming; the Rust twin still enumerates the six zero-width/soft-hyphen/BOM characters.
 
 - **Accounting periods close and reopen**: a new `ledger_periods` table (migration `20261233`) backs inclusive close/reopen windows per tenant/currency; posting dated inside a closed window refuses and rolls the mutation back (posting date is today, UTC), re-closing the same start updates the window, and reopening an already-open period returns `false`.
 
@@ -203,6 +203,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **Runner-commands gate now grades PowerShell `-File` script references**: `powershell`/`pwsh -File scripts\…\*.ps1` (quoted or backslash-spelled) resolves like every other runner reference, so renaming a `.ps1` script can no longer leave the gate green over a dangling step; commented usage lines remain documentation.
 
 - **Desktop memo push refuses a garbled acknowledgement**: a cloud memo-sync ack carrying a negative `upserted` or `deleted` count is treated as a failed push and retried next tick, instead of wrapping to a quintillion-row success or reading as a clean empty push.
+
+- **Tablet refuses placed KDS tickets with unbelievable stamps**: a replicated ticket whose `occurred_at` is unparseable, before the 2000-01-01 stamp floor, or more than 24 hours ahead of the tablet clock is refused whole instead of landing with a `received_at` that buries or front-jumps it in the board's text ordering; a believable stamp is stored in canonical UTC spelling, never the offset spelling the wire used.
 
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
