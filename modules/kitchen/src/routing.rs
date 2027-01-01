@@ -38,10 +38,14 @@ use crate::error::KitchenError;
 ///
 /// Returns [`KitchenError::OrderNotFound`] when the order does not
 /// exist, [`KitchenError::Validation`] when stored active rules
-/// contradict at equal rank for a line of this order (the save door
-/// refuses such a set, but a set stored before that gate or written
-/// by another path must not route by list-order coin flip), and
-/// propagates [`KitchenError::Core`] from the store reads.
+/// contradict at equal rank for a line of this order, or carry a
+/// padded/control matcher or station spelling that bears on a line
+/// of this order (the save door refuses both shapes, but a set
+/// stored before those gates or written by another path must not
+/// route by list-order coin flip, silently fall back to the zone
+/// default, or broadcast to every display through the
+/// unclaimed-station catch-all), and propagates
+/// [`KitchenError::Core`] from the store reads.
 pub fn resolve_targets(
     conn: &Connection,
     restaurant_pos_id: &str,
@@ -93,19 +97,59 @@ pub fn resolve_targets(
         }
     }
 
-    // Stored-set contradiction gate, mirroring the save door for
-    // sets already in the table: per line, the top-ranked active
-    // matching rules (priority, then matcher specificity — the pure
-    // router's ranking) must agree on the station. If they do not,
-    // the router's remaining tie-break is list order over
-    // created_at and the id tail, so the same stored set could send
-    // the line to either station and the loser never sees it.
-    // Refuse instead; a contradiction about an item not on this
-    // order, an inactive twin, and a lower-ranked disagreement all
-    // stay legitimate because none of them can win the line.
+    // Stored-set gates, mirroring the save door for sets already
+    // in the table. Two shapes must not reach the pure router when
+    // they bear on a line of this order:
+    //
+    // 1. An inexact (padded/control) matcher spelling whose trimmed
+    //    form names this line's SKU or category. It never matches
+    //    verbatim, so the line would silently fall back to the zone
+    //    default and the station the operator named never sees the
+    //    ticket. A matcher that matches nothing on this order, an
+    //    inactive one, and a Tag rule (never matches while tags are
+    //    unmodeled) stay legitimate.
+    // 2. Contradictory or inexact-station winners: per line, the
+    //    top-ranked active matching rules (priority, then matcher
+    //    specificity — the pure router's ranking) must agree on the
+    //    station, and that station must be spelled exactly. On a
+    //    contradiction the router's remaining tie-break is list
+    //    order over created_at and the id tail, so the same stored
+    //    set could send the line to either station and the loser
+    //    never sees it; an inexact station matches no device, so
+    //    the unclaimed-station catch-all would broadcast the ticket
+    //    to every display instead of the named station. A
+    //    lower-ranked disagreement or inexact station stays
+    //    legitimate because it cannot win the line.
     for item in &line_items {
-        let matching = rules.iter().filter(|rule| rule.is_active).filter(|rule| {
-            match rule.matcher {
+        for rule in rules.iter().filter(|rule| rule.is_active) {
+            let fact = match rule.matcher {
+                KdsRuleMatcher::Sku => Some(item.sku.as_str()),
+                KdsRuleMatcher::Category => sku_to_category
+                    .get(&item.sku)
+                    .and_then(|category| category.as_deref()),
+                KdsRuleMatcher::Tag => None,
+            };
+            if let Some(fact) = fact
+                && rule.matcher_value.trim() == fact
+                && foundation::identity::validate_identity_exact(
+                    "matcher_value",
+                    &rule.matcher_value,
+                )
+                .is_err()
+            {
+                return Err(KitchenError::Validation {
+                    field: "matcher_value",
+                    message: format!(
+                        "stored routing rule matcher for {} is padded or control-bearing and can never match; re-save the rule set with the exact spelling",
+                        item.sku
+                    ),
+                });
+            }
+        }
+        let matching: Vec<&KdsRoutingRule> = rules
+            .iter()
+            .filter(|rule| rule.is_active)
+            .filter(|rule| match rule.matcher {
                 KdsRuleMatcher::Sku => rule.matcher_value == item.sku,
                 KdsRuleMatcher::Category => sku_to_category
                     .get(&item.sku)
@@ -115,8 +159,8 @@ pub fn resolve_targets(
                 // Tags are not modeled in the catalog yet, exactly as
                 // in the pure router: a Tag rule never matches.
                 KdsRuleMatcher::Tag => false,
-            }
-        });
+            })
+            .collect();
         let rank = |rule: &KdsRoutingRule| {
             (
                 rule.priority,
@@ -127,10 +171,30 @@ pub fn resolve_targets(
                 },
             )
         };
-        let Some(top) = matching.clone().map(rank).min() else {
+        let Some(top) = matching.iter().map(|rule| rank(rule)).min() else {
             continue;
         };
+        if matching
+            .iter()
+            .filter(|rule| rank(rule) == top)
+            .any(|rule| {
+                foundation::identity::validate_identity_exact(
+                    "target_station",
+                    &rule.target_station,
+                )
+                .is_err()
+            })
+        {
+            return Err(KitchenError::Validation {
+                field: "target_station",
+                message: format!(
+                    "stored routing rule station for {} is blank, padded or control-bearing and matches no device; re-save the rule set with the exact spelling",
+                    item.sku
+                ),
+            });
+        }
         let mut stations = matching
+            .iter()
             .filter(|rule| rank(rule) == top)
             .map(|rule| rule.target_station.as_str());
         if let Some(first) = stations.next()
