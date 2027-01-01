@@ -127,6 +127,39 @@ fn configure_without_managed_state_fails_loudly_at_boot() {
     let _ = configure(&mut app);
 }
 
+#[tokio::test]
+async fn a_configured_server_loads_the_static_identity_only_when_dialling() {
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db()));
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "127.0.0.1:9180")
+            .expect("store a dialable address");
+    }
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some(" tablet-1 ".into())));
+    let (mut psk_logged, mut config_logged, mut malformed_logged, mut identity_logged) =
+        (false, false, false, false);
+
+    let config = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await
+    .expect("dialable stored server yields a LAN config");
+
+    assert_eq!(config.server_addr, "127.0.0.1:9180");
+    assert_eq!(config.device_id.as_deref(), Some("tablet-1"));
+    assert!(
+        config.psk.is_none(),
+        "unset PSK remains an unauthenticated LAN"
+    );
+    assert!(config.noise_static_secret_hex.is_some());
+    assert!(!config_logged && !malformed_logged && !psk_logged && !identity_logged);
+}
+
 #[test]
 fn configure_with_managed_state_starts_the_lan_daemons() {
     let state = AppState::for_test();
