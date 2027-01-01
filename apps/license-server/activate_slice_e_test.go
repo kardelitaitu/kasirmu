@@ -76,7 +76,7 @@ func TestActivate_MachineLimitConflictRefusesNewMachine(t *testing.T) {
 		t.Error("a seat-refused re-activation must not rotate the api_key")
 	}
 	webOtpStore.mu.Lock()
-	_, codeStored := webOtpStore.codes["activlimit00002@example.com"]
+	_, codeStored := webOtpStore.codes[otpCodeKey(purposeLogin, "activlimit00002@example.com")]
 	webOtpStore.mu.Unlock()
 	if !codeStored {
 		t.Error("a seat-refused re-activation must not consume the recovery code")

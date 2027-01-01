@@ -445,7 +445,7 @@ func TestLicenseRecover_SendFailureDeletesCode(t *testing.T) {
 		t.Fatalf("send failure: expected 500, got %d: %s", rec.Code, rec.Body.String())
 	}
 	webOtpStore.mu.Lock()
-	_, stored := webOtpStore.codes[ownerEmail]
+	_, stored := webOtpStore.codes[otpCodeKey(purposeLogin, ownerEmail)]
 	webOtpStore.mu.Unlock()
 	if stored {
 		t.Error("a failed delivery must delete the stored code (no orphan)")
@@ -467,7 +467,7 @@ func TestLicenseRecover_SendFailureDeletesCode(t *testing.T) {
 		t.Errorf("expected a 6-digit code, got %q", deliveredCode)
 	}
 	webOtpStore.mu.Lock()
-	entry, stored := webOtpStore.codes[ownerEmail]
+	entry, stored := webOtpStore.codes[otpCodeKey(purposeLogin, ownerEmail)]
 	webOtpStore.mu.Unlock()
 	if !stored || entry == nil || entry.hash != hashOtpCode(deliveredCode) {
 		t.Error("the emailed code's hash must be the stored recovery code")

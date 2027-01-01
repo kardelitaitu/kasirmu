@@ -140,7 +140,7 @@ func TestWindowLimiter_RemainingSecondsEdges(t *testing.T) {
 // what must run the sweep, so it is exercised directly.
 func TestSweepLoop_RunsSweepPerTickAndStopsOnClose(t *testing.T) {
 	webOtpStore.mu.Lock()
-	webOtpStore.codes["expired@example.com"] = &otpCode{
+	webOtpStore.codes[otpCodeKey(purposeLogin, "expired@example.com")] = &otpCode{
 		hash: "x", purpose: purposeLogin, expiresAt: time.Now().Add(-time.Minute),
 	}
 	webOtpStore.mu.Unlock()
@@ -151,7 +151,7 @@ func TestSweepLoop_RunsSweepPerTickAndStopsOnClose(t *testing.T) {
 	sweepLoop(ticks, webOtpStore.sweep)
 
 	webOtpStore.mu.Lock()
-	_, exists := webOtpStore.codes["expired@example.com"]
+	_, exists := webOtpStore.codes[otpCodeKey(purposeLogin, "expired@example.com")]
 	webOtpStore.mu.Unlock()
 	if exists {
 		t.Error("a sweep tick must drop the expired code")

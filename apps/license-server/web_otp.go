@@ -98,13 +98,22 @@ type webSession struct {
 // guarded by one mutex; they are tiny (bounded by rate limiting + sweep).
 type otpStore struct {
 	mu       sync.Mutex
-	codes    map[string]*otpCode    // key: normalized email
+	codes    map[string]*otpCode    // key: otpCodeKey(purpose, normalized email)
 	sessions map[string]*webSession // key: sha256(token)
 }
 
 var webOtpStore = &otpStore{
 	codes:    make(map[string]*otpCode),
 	sessions: make(map[string]*webSession),
+}
+
+// otpCodeKey is the codes-map key: purpose and email together, so a
+// login code and a link code for one address coexist instead of the
+// later mint silently destroying the earlier pending code. The NUL
+// separator cannot appear in a normalized email or a purpose value,
+// so no two (purpose, email) pairs share a key.
+func otpCodeKey(purpose otpPurpose, email string) string {
+	return string(purpose) + "\x00" + email
 }
 
 // storeCode records a pending LOGIN code for the email.
@@ -116,7 +125,7 @@ func (s *otpStore) storeCode(email, codeHash string) {
 func (s *otpStore) storeCodeFor(purpose otpPurpose, email, codeHash string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.codes[email] = &otpCode{hash: codeHash, purpose: purpose, expiresAt: time.Now().Add(webOtpTTL)}
+	s.codes[otpCodeKey(purpose, email)] = &otpCode{hash: codeHash, purpose: purpose, expiresAt: time.Now().Add(webOtpTTL)}
 }
 
 // takeCode atomically reads and deletes the code for the email.
@@ -133,24 +142,37 @@ func (s *otpStore) takeCode(email string) (hash string, ok bool) {
 func (s *otpStore) takeCodeFor(purpose otpPurpose, email string) (hash string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, exists := s.codes[email]
+	key := otpCodeKey(purpose, email)
+	c, exists := s.codes[key]
 	if !exists || c.purpose != purpose {
 		return "", false
 	}
 	if time.Now().After(c.expiresAt) {
-		delete(s.codes, email)
+		delete(s.codes, key)
 		return "", false
 	}
-	delete(s.codes, email) // single-use
+	delete(s.codes, key) // single-use
 	return c.hash, true
 }
 
-// deleteCode removes a pending code (used when email delivery fails so
-// no orphan code outlives the failure). Idempotent.
+// deleteCodeFor removes the pending code for one purpose (used when
+// email delivery fails so no orphan code outlives the failure, without
+// destroying a coexisting code minted for the other purpose).
+// Idempotent.
+func (s *otpStore) deleteCodeFor(purpose otpPurpose, email string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.codes, otpCodeKey(purpose, email))
+}
+
+// deleteCode removes every pending code for the email, both purposes
+// (account rename and tenant purge: no code minted for the old
+// identity may survive). Idempotent.
 func (s *otpStore) deleteCode(email string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.codes, email)
+	delete(s.codes, otpCodeKey(purposeLogin, email))
+	delete(s.codes, otpCodeKey(purposeLink, email))
 }
 
 // createSession stores a new session and returns its expiry.
@@ -280,9 +302,9 @@ func (s *otpStore) sweep() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	for email, c := range s.codes {
+	for key, c := range s.codes {
 		if now.After(c.expiresAt) {
-			delete(s.codes, email)
+			delete(s.codes, key)
 		}
 	}
 	for hash, sess := range s.sessions {
@@ -866,7 +888,7 @@ func handleRequestOTP(app core.App) func(e *core.RequestEvent) error {
 
 		if err := sendOTPEmail(email, code); err != nil {
 			log.Printf("/web/request-otp: email send failed for tenant %q: %v", tenant.Id, err)
-			webOtpStore.deleteCode(email) // don't leave a dead code behind
+			webOtpStore.deleteCodeFor(purposeLogin, email) // don't leave a dead code behind
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "could not deliver the code, please try again later",
 			})
