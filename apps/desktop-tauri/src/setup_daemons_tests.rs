@@ -1318,3 +1318,62 @@ async fn memo_phase_one_is_idle_when_the_sync_config_cannot_be_read() {
         "an unreadable sync config is a skipped tick"
     );
 }
+
+#[tokio::test]
+async fn memo_phase_one_sweeps_before_it_snapshots_for_the_cloud() {
+    // The snapshot is the cloud's truth and it deletes by omission, so
+    // the three local sweeps must land BEFORE the snapshot is taken:
+    // a memo whose archive aged past the retention window is deleted
+    // locally and must be absent from the push (its absence is what
+    // deletes the cloud copy), and a memo that expired since the last
+    // tick must travel as `archived`, not as the stale `published`
+    // row a snapshot-first ordering would send. A live memo rides
+    // along untouched either way.
+    let rows = [
+        memo_row("memo-gone", "archived", "", PAST),
+        memo_row("memo-expired", "published", PAST, ""),
+        memo_row("memo-live", "published", "", ""),
+    ]
+    .concat();
+    let db = memo_db_with(&rows);
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example").expect("url");
+    }
+
+    let (_config, snapshot) = memo_sweep_phase_one(&db, NOW)
+        .await
+        .expect("a configured install pushes its post-sweep memo state");
+    let status_of = |id: &str| {
+        snapshot
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.status.as_str())
+    };
+    assert_eq!(
+        status_of("memo-gone"),
+        None,
+        "a retention-deleted memo must be omitted so the cloud deletes its copy"
+    );
+    assert_eq!(
+        status_of("memo-expired"),
+        Some("archived"),
+        "an expired memo must be swept before the snapshot, not pushed as published"
+    );
+    assert_eq!(
+        status_of("memo-live"),
+        Some("published"),
+        "a live memo is pushed untouched"
+    );
+
+    let conn = db.lock().await;
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memos WHERE id = 'memo-gone'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(remaining, 0, "the aged archive is deleted locally too");
+}
