@@ -175,7 +175,7 @@ pub(super) fn dispatch_location_sqlite(
         return materialize_ledger_period_sqlite(conn, tenant_id, &p);
     }
     if let Some(parsed) = parse_ledger_journal_item(&item.action, &item.payload) {
-        let journal = parsed.map_err(|e| rusqlite::Error::InvalidParameterName(e))?;
+        let journal = parsed.map_err(rusqlite::Error::InvalidParameterName)?;
         return materialize_ledger_journal_sqlite(conn, tenant_id, &journal);
     }
     let Some(parsed) = parse_location_item(&item.action, &item.payload) else {
