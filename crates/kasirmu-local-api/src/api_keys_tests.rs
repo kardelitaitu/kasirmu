@@ -865,3 +865,57 @@ fn verify_judges_stored_expiry_as_instant_not_text() {
         "offset expiry still future must stay Valid"
     );
 }
+
+/// Metadata is the operator inventory of what a key grants, so it
+/// must show the effective grant, not the raw stored list: a
+/// parseable-but-ungrantable stored list (never-grantable key,
+/// wildcard, or a valid key mixed with an ungrantable one) fails
+/// verify closed as a whole, yet listed verbatim it reads as a
+/// live grant -- a wildcard row would audit as full access the
+/// key can never exercise, and the mixed row as a partial grant
+/// verify never gives. Like unparseable permissions, it lists as
+/// none and stays revocable. Duplicates list deduped, as verify
+/// grants them.
+#[test]
+fn ungrantable_stored_permissions_list_as_none_not_a_grant() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    for corrupt in [
+        r#"["sales:void"]"#,
+        r#"["*"]"#,
+        r#"["sales:view","sales:void"]"#,
+    ] {
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE api_keys SET permissions = ?1 WHERE id = ?2",
+                rusqlite::params![corrupt, created.metadata.id],
+            )
+            .unwrap();
+        }
+        assert!(
+            store.verify(&created.plaintext, now()).is_err(),
+            "ungrantable permissions {corrupt:?} must fail closed"
+        );
+        let listed = store.list().unwrap();
+        assert_eq!(listed.len(), 1, "row stays listable: {listed:?}");
+        assert!(
+            listed[0].permissions.is_empty(),
+            "ungrantable permissions {corrupt:?} list as none, never a grant: {listed:?}"
+        );
+    }
+    {
+        let conn = store.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE api_keys SET permissions = ?1 WHERE id = ?2",
+            rusqlite::params![r#"["sales:view","sales:view"]"#, created.metadata.id],
+        )
+        .unwrap();
+    }
+    let listed = store.list().unwrap();
+    assert_eq!(
+        listed[0].permissions,
+        vec!["sales:view".to_string()],
+        "duplicates list deduped, as verify grants them"
+    );
+}

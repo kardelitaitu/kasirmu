@@ -238,11 +238,13 @@ pub struct ApiKeyMetadata {
     pub store_id: String,
     /// First [`KEY_PREFIX_LEN`] characters of the plaintext.
     pub key_prefix: String,
-    /// Granted permission keys. Empty when the stored value is
-    /// corrupt: metadata is operator inventory, not authorization
-    /// (verify re-validates and fails closed), and a corrupt row
-    /// must stay listable and revocable instead of bricking the
-    /// inventory for every store.
+    /// Granted permission keys, as verify would grant them
+    /// (deduped). Empty when the stored value is corrupt or
+    /// ungrantable: metadata is operator inventory, not
+    /// authorization (verify re-validates and fails closed), a
+    /// corrupt row must stay listable and revocable instead of
+    /// bricking the inventory for every store, and a parseable
+    /// but never-grantable list must not read as a live grant.
     pub permissions: Vec<String>,
     /// Creation timestamp, schema format (`...T...Z`).
     pub created_at: String,
@@ -589,7 +591,13 @@ fn metadata_from_row(row: &rusqlite::Row<'_>) -> Result<ApiKeyMetadata, ApiKeyEr
         name: row.get(1)?,
         store_id: row.get(2)?,
         key_prefix: row.get(3)?,
-        permissions: parse_permissions(&permissions).unwrap_or_default(),
+        // Effective grant only: parseable-but-ungrantable stored
+        // permissions fail verify closed as a whole, so listing
+        // them verbatim would show a grant (even a wildcard) the
+        // key can never exercise.
+        permissions: parse_permissions(&permissions)
+            .and_then(|parsed| validate_permissions(&parsed))
+            .unwrap_or_default(),
         created_at: row.get(5)?,
         expires_at: row.get(6)?,
         revoked_at: row.get(7)?,
