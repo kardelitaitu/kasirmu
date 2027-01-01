@@ -819,3 +819,69 @@ fn error_source_chain_and_owned_validation_text() {
         "borrowed validation text must be carried verbatim"
     );
 }
+
+/// The manifest capability list is pinned as strings above, but strings
+/// alone do not prove what the kernel actually grants this module at
+/// boot: `declare_from_manifest` parses each entry and registers it as
+/// both required and granted, `load_all` refuses to load when a
+/// requirement is ungranted, and the context handed to the module is
+/// scoped to exactly that set. Pin the whole path for the shipped
+/// manifest, mirroring the promotions stub: purchasing may read the
+/// inventory levels a receipt will adjust and read/write its own
+/// namespace, but it must never hold `write:inventory` (a receiving
+/// module writing stock rows directly would bypass the stock ledger
+/// and the single-transaction receipt invariant its promotion path
+/// promises), the `purchasing:receive` *permission* must not leak
+/// into the capability context, and none of the grant may bleed into
+/// the inventory module's own context.
+#[test]
+fn manifest_capabilities_grant_exactly_the_declared_context() {
+    use foundation::contracts::ModuleContext as _;
+    use platform_kernel::ModuleManifest;
+
+    let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
+        .expect("manifest.json must parse as a kernel ModuleManifest");
+
+    let mut kernel = kernel_with_deps();
+    kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect("register purchasing");
+    kernel
+        .declare_from_manifest(MODULE_ID, &manifest.capabilities)
+        .expect("shipped manifest capabilities must declare cleanly");
+
+    // Load verifies every declared requirement is granted before any
+    // on_load runs, so a clean load/start proves the declared set is
+    // satisfiable as shipped, not merely well-formed text.
+    kernel
+        .load_all()
+        .expect("load_all with declared capabilities");
+    kernel
+        .start_all()
+        .expect("start_all with declared capabilities");
+
+    let ctx = kernel.context_for(MODULE_ID);
+    assert_eq!(
+        ctx.granted_capabilities(),
+        ["read:inventory", "read:purchasing", "write:purchasing"],
+        "kernel must grant exactly the manifest capability set"
+    );
+    assert!(ctx.has_capability("read:inventory"));
+    assert!(
+        !ctx.has_capability("write:inventory"),
+        "purchasing must never hold a write grant over inventory"
+    );
+    assert!(
+        !ctx.has_capability("purchasing:receive"),
+        "manifest permissions are not capabilities and must not be granted as such"
+    );
+    assert!(!ctx.has_capability("read:sales"));
+
+    let inventory_ctx = kernel.context_for("inventory");
+    assert!(
+        inventory_ctx.granted_capabilities().is_empty(),
+        "purchasing grant must not bleed into the inventory context"
+    );
+
+    kernel.stop_all().expect("stop_all");
+}
