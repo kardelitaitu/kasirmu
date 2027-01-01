@@ -20930,3 +20930,13 @@ The test creates a product through `create_product_scoped`, confirms it through 
 Same-filter pair for `apps/mobile-tauri/src/commands/products.rs`: **460/581 = 79.17%** before and **537/581 = 92.43%** after. Focused tests passed 43 before and 44 after.
 
 The coverage commit is `e4efc6e4c`. The commit also rebanked concurrent foreign drift required by the commit-tree gates: shell bridge 25394→25413, core total 43752→43805 and non-db 11739→11943, a reviewed `ledger_store.rs` 1016-line exception, and three provisioning transaction baseline line moves. These changes are attributed to concurrent ledger/provisioning lanes; they are not products logic.
+
+### Round 457 — tablet sync wrapper refusal arms
+
+The tablet sync module already had deep tests for push and pull internals, but six registered session wrappers were never called directly: settings read/update, sync run, token request, plan read, and scoped connection test.
+
+Added `scoped_sync_wrappers_reject_an_unknown_session_before_the_body` to `apps/mobile-tauri/src/commands/sync_tests.rs`. It calls all six wrappers with one unknown token and asserts `AppError::InvalidSession` for each, proving the session gate runs before network or store work.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/sync.rs` was **42/134 = 31.34%** before and **93/134 = 69.40%** after. Focused tests were 33 before and 34 after, all passing. The first pair attempt was discarded because a concurrent `.git/index.lock` made its checkout fail; the rerun succeeded after the lock cleared.
+
+Commit: `737391a57`.
