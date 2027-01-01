@@ -110,7 +110,7 @@ The algorithm is RSA-2048 PKCS1v15/SHA-256; verification refuses any configured 
 declared permission set, and every resolved script's relative path and exact
 bytes. The scripts are included deliberately — a signature over `plugin.toml`
 alone would be decorative, because anyone could rewrite `discount.lua` and leave
-a valid manifest signature in place.
+a valid manifest signature in place. Scripts are hashed in **manifest declaration order, never sorted**: they execute into one shared environment in that order, so reordering the `scripts` list changes which definition wins and therefore invalidates the signature even when the same files and bytes are present. (Permissions, by contrast, are canonicalised — order and duplicates there cannot change behaviour.) Signatures minted before this rule for plugins whose declaration order differed from path order must be re-signed.
 
 **The rules the loader enforces, and they fail closed:**
 
