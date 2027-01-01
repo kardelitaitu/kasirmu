@@ -80,6 +80,25 @@ use crate::PluginError;
 /// disagree with this one.
 pub const MAX_QUERY_ROWS: usize = 10_000;
 
+/// Maximum encoded size, in bytes, of one plugin `query` result.
+///
+/// The row ceiling alone does not bound memory: a single row can carry a
+/// multi-megabyte TEXT/BLOB cell (stored, or generated in the statement
+/// itself, e.g. `zeroblob(...)`), and 10 000 such rows would grow the host
+/// far past the 10 MiB Lua VM budget the row cap is sized against before
+/// the result string ever crossed into the VM. This ceiling is therefore
+/// charged on the ENCODED JSON size — escaped text, base64 blobs, keys and
+/// punctuation included — cumulatively across every row and cell, and is
+/// checked from the borrowed SQLite value BEFORE that cell is copied,
+/// base64-expanded, or inserted into the result tree. Like the row cap it
+/// errors ([`PluginError::PermissionDenied`]) instead of truncating, so a
+/// hook never computes over a silently shortened result. 8 MiB leaves
+/// headroom inside the VM budget for the script's own tables while staying
+/// far beyond a legitimate hook result. Accounting counts every cell the
+/// engine produces, including duplicate column names that later collapse
+/// into one JSON key, so no statement shape can under-report its size.
+pub const MAX_QUERY_RESULT_BYTES: usize = 8 * 1024 * 1024;
+
 /// A validated, namespace-isolated database handle for a single plugin.
 ///
 /// Wraps a shared `rusqlite::Connection` behind `Arc<Mutex<>>` so that
@@ -159,6 +178,8 @@ impl PluginDb {
     /// more fails with [`PluginError::PermissionDenied`] rather than returning a
     /// truncated prefix — see that constant for why the cap exists and why it
     /// errors instead of truncating.
+    /// The encoded result is likewise capped at
+    /// [`MAX_QUERY_RESULT_BYTES`], charged cumulatively while reading.
     ///
     /// The row ceiling is enforced by COUNTING rows as they are read, never by
     /// rewriting the plugin's SQL. A rewrite would have to append to a
@@ -194,6 +215,12 @@ impl PluginDb {
         // allocation per distinct name per query instead of one per cell.
         let column_names: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let mut owned_keys: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();
+        // Escaped key sizes are charged per row below; resolve them once
+        // alongside the names instead of rescanning per cell.
+        let key_encoded_lens: Vec<usize> = column_names
+            .iter()
+            .map(|name| json_escaped_len(name.as_bytes()) + 2)
+            .collect();
 
         let mut rows: Vec<serde_json::Value> = Vec::with_capacity(MAX_QUERY_ROWS.min(256));
 
@@ -202,6 +229,8 @@ impl PluginDb {
                 .query([])
                 .map_err(|e| PluginError::Internal(format!("query error: {e}")))?;
             let mut seen: usize = 0;
+            // Encoded JSON bytes charged so far, starting with `[]`.
+            let mut result_bytes: usize = 2;
             while let Some(row) = row_iter
                 .next()
                 .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?
@@ -215,6 +244,8 @@ impl PluginDb {
                     )));
                 }
                 seen += 1;
+                // `{}` plus the comma separating this row from the last.
+                result_bytes = result_bytes.saturating_add(2 + usize::from(seen > 1));
 
                 if owned_keys.is_empty() {
                     // First row: build every owning key once.
@@ -227,6 +258,25 @@ impl PluginDb {
 
                 let mut obj = serde_json::Map::new();
                 for (i, key_buf) in owned_keys.iter().enumerate() {
+                    // Charge this cell's encoded size from the BORROWED
+                    // value and refuse before copying/base64-expanding it
+                    // into the result tree (see MAX_QUERY_RESULT_BYTES).
+                    let borrowed = row
+                        .get_ref(i)
+                        .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?;
+                    let cell_bytes = usize::from(i > 0)
+                        .saturating_add(key_encoded_lens[i])
+                        .saturating_add(1)
+                        .saturating_add(encoded_value_len(borrowed));
+                    result_bytes = result_bytes.saturating_add(cell_bytes);
+                    if result_bytes > MAX_QUERY_RESULT_BYTES {
+                        return Err(PluginError::PermissionDenied(format!(
+                            "query result exceeds {MAX_QUERY_RESULT_BYTES} encoded bytes \
+                             — plugin query results are capped at \
+                             {MAX_QUERY_RESULT_BYTES} bytes; select fewer or narrower \
+                             columns, add a LIMIT, or page through the data"
+                        )));
+                    }
                     let val: rusqlite::types::Value = row
                         .get::<_, rusqlite::types::Value>(i)
                         .map_err(|e| PluginError::Internal(format!("row read error: {e}")))?;
@@ -1389,6 +1439,53 @@ fn parse_cte_list(sql: &str, with_start: usize, with_end: usize, scopes: &mut Ve
             continue;
         }
         return;
+    }
+}
+
+/// Length of `bytes` after JSON string escaping, excluding the quotes.
+/// Mirrors `serde_json`: quote, backslash and the short escapes cost 2,
+/// other control characters cost 6 (`\u00XX`), everything else passes
+/// through byte-for-byte.
+fn json_escaped_len(bytes: &[u8]) -> usize {
+    bytes.iter().fold(0usize, |acc, &b| {
+        acc.saturating_add(match b {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0C => 2,
+            0x00..=0x1F => 6,
+            _ => 1,
+        })
+    })
+}
+
+/// Encoded JSON length of one borrowed SQLite value, as
+/// [`sqlite_value_to_json`] will emit it. Numbers are charged at their
+/// widest spelling (i64 / f64) so the total is an upper bound; text and
+/// blob (base64) sizes are exact.
+fn encoded_value_len(val: rusqlite::types::ValueRef<'_>) -> usize {
+    use rusqlite::types::ValueRef;
+    match val {
+        ValueRef::Null => 4,
+        ValueRef::Integer(_) => 20,
+        ValueRef::Real(_) => 24,
+        ValueRef::Text(bytes) => {
+            if std::str::from_utf8(bytes).is_ok() {
+                json_escaped_len(bytes).saturating_add(2)
+            } else {
+                // Invalid UTF-8 is lossy-converted on its way into the
+                // JSON string: one invalid byte becomes the 3-byte
+                // replacement character, so raw length under-counts the
+                // encoded size. Charge the per-byte upper bound instead
+                // of materialising the lossy copy to measure it.
+                bytes.iter().fold(2usize, |acc, &b| {
+                    acc.saturating_add(match b {
+                        b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0C => 2,
+                        0x00..=0x1F => 6,
+                        0x80..=0xFF => 3,
+                        _ => 1,
+                    })
+                })
+            }
+        }
+        ValueRef::Blob(bytes) => bytes.len().div_ceil(3).saturating_mul(4).saturating_add(2),
     }
 }
 
