@@ -362,13 +362,22 @@ pub fn classify_license_health(
         // reporting `degraded` is degraded.
         Some(parsed) => {
             let broken = parsed.broken_subsystems();
-            if parsed.status == "ok" && broken.is_empty() {
+            // Operational needs every signal to agree: the producer
+            // answers 503 only with a degraded body, so an "ok"
+            // payload on a non-2xx is contradictory -- a wrong
+            // service or an intercepting proxy carrying a
+            // health-shaped body -- and must not render as
+            // connected. It stays Degraded, not Unavailable: a
+            // parsable payload still means a service talked.
+            if (200..300).contains(&status) && parsed.status == "ok" && broken.is_empty() {
                 (HealthState::Operational, None)
             } else {
-                let cause = if broken.is_empty() {
+                let cause = if !broken.is_empty() {
+                    broken.join(", ")
+                } else if parsed.status != "ok" {
                     format!("server reported {}", parsed.status)
                 } else {
-                    broken.join(", ")
+                    format!("HTTP {status}")
                 };
                 (HealthState::Degraded, Some(cause))
             }
