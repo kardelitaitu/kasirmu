@@ -21293,3 +21293,10 @@ A clean git-archive same-filter pair for `commands::health::tests` passed 30 tes
 Added `get_local_ip_command_returns_a_nonempty_address` to `apps/mobile-tauri/src/commands/health_tests.rs`. The command-level test validates the returned address is nonempty and parses as an IP address.
 
 A clean git-archive same-filter pair for `commands::health::tests` passed 31 tests before and 32 after. `health.rs` moved from 116/164 (70.73%) to 122/164 (74.39%), identical denominators, closing 6 lines. Reports: `/Volumes/External/kasirmu-tmp/pair112-ip/before.json` and `/Volumes/External/kasirmu-tmp/pair112-ip/after.json`.
+
+
+## Round 113 — mobile LAN malformed address refusal
+
+Added `malformed_server_address_is_skipped_and_logged_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. The test stores an invalid LAN server address, verifies `read_lan_config` returns no dial configuration, and confirms the malformed-address warning is only marked once across repeated reads.
+
+A clean git-archive same-filter pair for `setup_lan::tests` passed 18 tests before and 19 after. `setup_lan.rs` moved from 164/375 (43.73%) to 165/375 (44.00%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair113-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair113-lan/after.json`.
