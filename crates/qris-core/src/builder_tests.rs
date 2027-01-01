@@ -984,3 +984,33 @@ fn builder_refuses_whitespace_only_known_fields_like_empty_ones() {
         "whitespace-only extra-slot GUID"
     );
 }
+
+#[test]
+fn builder_refuses_payload_over_total_size_cap_like_the_parser() {
+    // A payload carried through from_payload with many distinct
+    // unknown extras serialises past the 4096-byte cap the parser
+    // refuses; build() must refuse it where the caller can fix the
+    // input instead of returning a payload that cannot re-parse.
+    let build_minimal = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+            .build()
+            .unwrap()
+    };
+    let mut p = build_minimal();
+    for tag in (2..=25u8).chain(64..=99) {
+        p.extra.push((tag, "A".repeat(99)));
+    }
+    let expected = build_minimal().to_qris_string().unwrap().len() + 60 * 103;
+    assert!(expected > 4096);
+    assert!(
+        matches!(
+            p.into_builder().build(),
+            Err(QrisError::TooLong { max: 4096, got }) if got == expected
+        ),
+        "builder oversize extras must refuse with TooLong"
+    );
+}

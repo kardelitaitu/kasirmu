@@ -872,3 +872,32 @@ fn nested_aggregate_of_exactly_100_bytes_fails_validation() {
         "100-byte merchant-slot aggregate must fail validation"
     );
 }
+
+#[test]
+fn validate_refuses_payload_over_total_size_cap_like_the_parser() {
+    // Constructed twin of the parser cap: many distinct unknown
+    // extras are each field-legal, but their total serialises past
+    // the 4096-byte cap parse refuses, so validation must not
+    // bless a payload that cannot re-parse. It is the only error:
+    // no field is individually wrong.
+    let mut p = valid();
+    for tag in (2..=25u8).chain(64..=99) {
+        p.extra.push((tag, "A".repeat(99)));
+    }
+    let expected = valid().to_qris_string().unwrap().len() + 60 * 103;
+    assert!(expected > 4096);
+    let errors = validate_all(&p);
+    assert_eq!(errors.len(), 1, "only the total-size error: {errors:?}");
+    assert!(
+        matches!(
+            errors[0],
+            QrisError::TooLong { max: 4096, got } if got == expected
+        ),
+        "got {:?}",
+        errors[0]
+    );
+    assert!(matches!(
+        validate(&p),
+        Err(QrisError::TooLong { max: 4096, got }) if got == expected
+    ));
+}

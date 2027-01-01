@@ -9,13 +9,18 @@ use crate::{
     tlv,
 };
 
-/// Largest QRIS payload [`QrisPayload::parse`] will look at, in bytes.
+/// Largest QRIS payload, in bytes, that [`QrisPayload::parse`] will
+/// look at — and that any construction door (serializer, builder,
+/// [`QrisPayload::validate`], [`QrisPayload::into_dynamic`]) will
+/// emit or bless.
 ///
 /// A real QRIS string is a few hundred bytes, and even the densest QR
 /// symbol (version 40, lowest error correction) holds under 3,000
 /// bytes — so nothing scannable is refused. The cap exists so an
 /// untrusted multi-megabyte string is refused by length alone, before
-/// CRC verification or TLV parsing spend work proportional to it.
+/// CRC verification or TLV parsing spend work proportional to it;
+/// the construction doors refuse the same total so this crate never
+/// mints a CRC-valid payload it would itself refuse to parse back.
 pub const MAX_QRIS_PAYLOAD_BYTES: usize = 4096;
 
 /// A convenience-fee block embedded in tags 55–57.
@@ -239,6 +244,8 @@ impl QrisPayload {
     ///
     /// # Errors
     /// [`QrisError::InvalidAmount`] if `amount` is not a valid decimal string.
+    /// [`QrisError::TooLong`] if stamping the amount pushes the wire
+    /// form past [`MAX_QRIS_PAYLOAD_BYTES`].
     pub fn into_dynamic(mut self, amount: impl Into<String>) -> Result<Self, QrisError> {
         let a = amount.into();
         // Same wire rule as the parser, so the stamped payload re-parses.
@@ -247,6 +254,12 @@ impl QrisPayload {
         }
         self.amount = Some(a);
         self.initiation = InitiationMethod::Dynamic;
+        // Same total-size rule as the parser: stamping an amount
+        // onto a near-cap static payload must not mint a dynamic
+        // payload that no longer re-parses.
+        if let Some(e) = crate::validate::total_size_error(&self) {
+            return Err(e);
+        }
         Ok(self)
     }
 
@@ -273,7 +286,8 @@ impl QrisPayload {
     /// 99-byte length limit. This used to be an `assert!` inside
     /// `encode_field` (QRIS-B), so an over-long merchant name panicked here
     /// even though neither this signature nor `QrisBuilder::build` warned the
-    /// caller.
+    /// caller. [`QrisError::TooLong`] when the whole wire form would
+    /// exceed [`MAX_QRIS_PAYLOAD_BYTES`], the total the parser refuses.
     pub fn to_qris_string(&self) -> Result<String, QrisError> {
         // Money-field twin of the parser rule, like the display-
         // control and unemittable-tag twins in encode_field: fields
@@ -478,6 +492,15 @@ impl QrisPayload {
                     });
                 }
             }
+        }
+
+        // Total-size twin of the parser cap, checked before
+        // building the string: many distinct unknown extras are
+        // each field-legal yet sum past the cap, and emitting them
+        // minted a CRC-valid QR this crate refuses to parse back
+        // and no QR symbol can hold.
+        if let Some(e) = crate::validate::total_size_error(self) {
+            return Err(e);
         }
 
         let mut out = String::new();

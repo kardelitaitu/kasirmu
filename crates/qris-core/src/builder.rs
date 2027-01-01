@@ -276,6 +276,8 @@ impl QrisBuilder {
     ///   merchant name/city past the EMVCo 25/15-character caps (refused,
     ///   never silently truncated)
     /// - [`QrisError::InvalidAmount`] — amount string is not a valid decimal
+    /// - [`QrisError::TooLong`] — the built payload's wire form would
+    ///   exceed the total-size cap the parser refuses
     pub fn build(self) -> Result<QrisPayload, QrisError> {
         // Empty strings are missing values, and malformed MCC/currency/
         // country would build payloads the strict parser (and scanners)
@@ -661,7 +663,7 @@ impl QrisBuilder {
             Some(self.additional_data)
         };
 
-        Ok(QrisPayload {
+        let payload = QrisPayload {
             initiation,
             merchant_accounts,
             merchant_category_code,
@@ -674,7 +676,15 @@ impl QrisBuilder {
             postal_code: self.postal_code,
             additional_data,
             extra: self.extra,
-        })
+        };
+        // Total-size twin of the parser cap: extras carried through
+        // from_payload can sum past the cap while each field is
+        // legal, and build() must not return a payload that cannot
+        // re-parse.
+        if let Some(e) = crate::validate::total_size_error(&payload) {
+            return Err(e);
+        }
+        Ok(payload)
     }
 }
 

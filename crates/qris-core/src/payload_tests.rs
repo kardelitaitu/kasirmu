@@ -1519,3 +1519,105 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
     p.additional_data = Some(AdditionalData::default());
     assert_eq!(p.to_qris_string().unwrap(), minimal_payload());
 }
+
+#[test]
+fn serializer_and_into_dynamic_refuse_payload_over_total_size_cap_like_the_parser() {
+    // Twin of the parser total-size cap: parse refuses a wire string
+    // over 4096 bytes, but a constructed payload carrying many
+    // distinct unknown extras used to serialise past the cap into a
+    // CRC-valid QR this crate itself refuses to parse back (and no
+    // QR symbol can hold). validate() blessed it too. Every
+    // construction door must refuse the same total the parser does,
+    // while exactly 4096 bytes stays legitimate.
+    let mut partial = minimal_partial();
+    let mut remaining = MAX_QRIS_PAYLOAD_BYTES - 8 - partial.len();
+    for tag in (2..=25u8).chain(64..=99) {
+        if remaining == 0 {
+            break;
+        }
+        let vlen = if remaining <= 103 {
+            remaining - 4
+        } else if remaining - 103 < 4 {
+            99 - (4 - (remaining - 103))
+        } else {
+            99
+        };
+        partial.push_str(&format!("{tag:02}{vlen:02}{}", "A".repeat(vlen)));
+        remaining -= vlen + 4;
+    }
+    assert_eq!(remaining, 0, "padding must land exactly on the cap");
+    let at_cap = QrisPayload::parse(&reforge(&partial)).unwrap();
+    assert!(at_cap.validate().is_ok(), "exactly 4096 bytes validates");
+    assert_eq!(
+        at_cap.to_qris_string().unwrap().len(),
+        MAX_QRIS_PAYLOAD_BYTES,
+        "exactly 4096 bytes serialises"
+    );
+
+    // One byte past the cap refuses at both doors with the exact
+    // would-be wire length.
+    let mut over = at_cap.clone();
+    over.extra
+        .iter_mut()
+        .find(|(_, v)| v.len() < 99)
+        .expect("boundary fixture has a short extra value")
+        .1
+        .push('A');
+    assert!(
+        matches!(
+            over.to_qris_string(),
+            Err(QrisError::TooLong {
+                max: 4096,
+                got: 4097
+            })
+        ),
+        "serializer one byte over the cap must refuse"
+    );
+    assert!(
+        matches!(
+            over.validate(),
+            Err(QrisError::TooLong {
+                max: 4096,
+                got: 4097
+            })
+        ),
+        "validate one byte over the cap must refuse"
+    );
+
+    // Stamping an amount onto an at-cap static payload adds the
+    // 9-byte tag-54 field and must refuse instead of minting a
+    // dynamic payload that no longer re-parses.
+    assert!(
+        matches!(
+            at_cap.into_dynamic("50000"),
+            Err(QrisError::TooLong {
+                max: 4096,
+                got: 4105
+            })
+        ),
+        "into_dynamic past the cap must refuse"
+    );
+
+    // The register shape: many distinct unknown extras at the
+    // 99-byte field ceiling, each individually legitimate.
+    let mut p = QrisPayload::parse(&minimal_payload()).unwrap();
+    for tag in (2..=25u8).chain(64..=99) {
+        p.extra.push((tag, "A".repeat(99)));
+    }
+    let expected = minimal_payload().len() + 60 * 103;
+    assert!(expected > MAX_QRIS_PAYLOAD_BYTES);
+    assert!(
+        matches!(
+            p.to_qris_string(),
+            Err(QrisError::TooLong { max: 4096, got }) if got == expected
+        ),
+        "serializer oversize extras must refuse"
+    );
+    assert!(
+        matches!(
+            p.validate(),
+            Err(QrisError::TooLong { max: 4096, got }) if got == expected
+        ),
+        "validate oversize extras must refuse"
+    );
+}
