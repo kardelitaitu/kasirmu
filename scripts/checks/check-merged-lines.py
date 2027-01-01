@@ -28,7 +28,8 @@ WHAT IT CHECKS
 ==============
 
 TWO STATEMENTS ON ONE LINE, in `.ts`/`.tsx` under `ui/src`, reported when the first
-half ENDS a statement and the second half BEGINS a declaration or a call. The
+half ENDS a statement and the second half BEGINS a declaration, a call, an
+assignment, or an update. The
 two-sided shape is what separates a real merge from prose that quotes code, which
 is the only false-positive class observed: three JSDoc/doc-comment lines in
 `ui/src/__tests__` mention code after a comment marker and are NOT findings, so a
