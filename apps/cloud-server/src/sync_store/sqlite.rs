@@ -18,7 +18,7 @@ use platform_sync::transport::PushOutcome;
 use rusqlite::{Connection, params};
 
 use super::MULTIROW_CHUNK;
-use super::materialize::{LocationMaterialize, parse_location_item};
+use super::materialize::{LocationMaterialize, materialize_ledger_journal_sqlite, parse_ledger_journal_item, parse_location_item};
 
 /// Exact boolean from a stored SQLite integer, the `pg_bool` twin:
 /// rusqlite's bool conversion is `i != 0`, so a corrupt 2/-1 would
@@ -157,6 +157,10 @@ pub(super) fn dispatch_location_sqlite(
     tenant_id: &str,
     item: &OfflineQueueItem,
 ) -> Result<(), rusqlite::Error> {
+    if let Some(parsed) = parse_ledger_journal_item(&item.action, &item.payload) {
+        let journal = parsed.map_err(|e| rusqlite::Error::InvalidParameterName(e))?;
+        return materialize_ledger_journal_sqlite(conn, tenant_id, &journal);
+    }
     let Some(parsed) = parse_location_item(&item.action, &item.payload) else {
         return Ok(());
     };
