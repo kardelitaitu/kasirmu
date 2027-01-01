@@ -2328,3 +2328,71 @@ fn menu_engineering_refuses_bounds_with_no_representable_instant_edge() {
         "the first representable local day stays legitimate"
     );
 }
+
+/// Stored garbage currency must not project as a menu row: the row's
+/// revenue/margin would be denominated in a code that is not money in
+/// any currency, and an empty code reformats as the workspace default
+/// on screen. Twin of the margin stored-garbage refusal; spelling
+/// variants of a real code stay legitimate (pinned above).
+#[test]
+fn menu_engineering_refuses_stored_garbage_line_currency() {
+    for garbage in ["", "US1", "USDD"] {
+        let conn = fresh();
+        seed_product(&conn, "ME-GARBAGE", 700, 40);
+        seed_sale_with_line(&conn, "me-garbage", "ME-GARBAGE", "USD", 700);
+        conn.execute(
+            "UPDATE sale_lines SET currency = ?1 WHERE sale_id = 'me-garbage'",
+            params![garbage],
+        )
+        .unwrap();
+
+        let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+            .expect_err("garbage line currency must not project menu money");
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "currency",
+                    ..
+                }
+            ),
+            "expected currency validation refusal for {garbage:?}, got {err:?}"
+        );
+    }
+}
+
+/// A refund line in a garbage currency matches no sale row, so it
+/// silently never nets: the refunded unit keeps counting as sold at
+/// full margin. Refuse by field name instead of overstating volume,
+/// revenue and margin.
+#[test]
+fn menu_engineering_refuses_stored_garbage_refund_currency() {
+    let conn = fresh();
+    seed_product(&conn, "ME-RF-GARBAGE", 700, 40);
+    seed_sale_with_line(&conn, "me-rf-garbage", "ME-RF-GARBAGE", "USD", 700);
+    conn.execute(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, processed_by)
+         VALUES ('rf-garbage', 'me-rf-garbage', 700, 'USD', 'damaged', 'u1')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+         VALUES ('rfl-garbage', 'rf-garbage', 'sl-me-rf-garbage', 'ME-RF-GARBAGE', 1, 700, 700, 'US1')",
+        [],
+    )
+    .unwrap();
+
+    let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+        .expect_err("garbage refund currency must not silently skip netting");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "currency",
+                ..
+            }
+        ),
+        "expected currency validation refusal, got {err:?}"
+    );
+}

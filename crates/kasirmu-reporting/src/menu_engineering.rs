@@ -98,8 +98,9 @@ pub struct MenuEngineeringRow {
     /// USD line and an IDR line produced one total that was not money in any
     /// currency — and the screen, having no code to read, formatted it with
     /// the workspace default. Rows are now grouped per (product, currency)
-    /// and this field is what lets the UI label them correctly. It is always
-    /// non-empty: `sale_lines.currency` is NOT NULL.
+    /// and this field is what lets the UI label them correctly. It is a
+    /// validated ISO-4217 code: a stored garbage code refuses the report
+    /// rather than denominating the row's money in no currency.
     pub currency: String,
 }
 
@@ -260,6 +261,21 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS prod
          WHERE r.created_at >= ?1 AND r.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, rl.sku), UPPER(TRIM(rl.currency)), rl.sku";
 
+/// Refuse a stored currency code that is not a real ISO-4217 shape
+/// (three ASCII letters, the `Currency::from_str` rule) instead of
+/// projecting or silently unmatching the money it denominates.
+fn validate_stored_currency(currency: &str, sku: &str) -> Result<(), CoreError> {
+    currency
+        .parse::<kasirmu_core::Currency>()
+        .map(|_| ())
+        .map_err(|_| CoreError::Validation {
+            field: "currency",
+            message: format!(
+                "menu engineering row for {sku} carries invalid stored currency code {currency:?}"
+            ),
+        })
+}
+
 /// Subtract the refunds processed in the window from the sold totals.
 ///
 /// Only rows the sales aggregate already produced are adjusted: a refund whose
@@ -285,6 +301,13 @@ fn subtract_refunds(
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    // A garbage refund code matches no sale row and would silently
+    // never net, leaving the refunded unit counted as sold at full
+    // margin; refuse it like a garbage sale-line code.
+    for (_, sku, currency, ..) in &refunds {
+        validate_stored_currency(currency, sku)?;
+    }
 
     for row in rows.iter_mut() {
         for (product_id, sku, currency, volume, revenue, cost) in &refunds {
@@ -396,6 +419,15 @@ pub fn query_menu_engineering(
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    // The SQL normalises spelling (`UPPER(TRIM(...))`) but cannot
+    // judge validity: a blank or garbage stored code would project
+    // as a row denominated in no currency (and an empty code
+    // reformats as the workspace default on screen). Refuse by
+    // field name, the margin/CRM stored-currency classification.
+    for row in &rows {
+        validate_stored_currency(&row.currency, &row.sku)?;
+    }
 
     // Merge rows for the same product (same product sold at different prices).
     // Note: merge_same_product_rows already returns rows sorted by total_revenue_minor descending,
