@@ -250,6 +250,38 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
 }
 
 #[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_account_hierarchy_cycle() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    for (id, code) in [("account-cycle-a", "1000"), ("account-cycle-b", "1010")] {
+        let item = OfflineQueueItem {
+            action: "ledger.account.upsert".into(),
+            payload: serde_json::json!({"id": id, "code": code, "name": id, "account_type": "asset", "currency": "IDR", "parent_id": null, "active": true}).to_string(),
+            ..sample_item(&format!("ledger-{id}"))
+        };
+        assert!(matches!(
+            store.push_batch(&[item], "tenant-cycle").await.unwrap()[0],
+            PushOutcome::Accepted
+        ));
+    }
+    let update_a = OfflineQueueItem {
+        action: "ledger.account.upsert".into(),
+        payload: serde_json::json!({"id": "account-cycle-a", "code": "1000", "name": "account-cycle-a", "account_type": "asset", "currency": "IDR", "parent_id": "account-cycle-b", "active": true}).to_string(),
+        ..sample_item("ledger-cycle-update-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[update_a], "tenant-cycle").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let update_b = OfflineQueueItem {
+        action: "ledger.account.upsert".into(),
+        payload: serde_json::json!({"id": "account-cycle-b", "code": "1010", "name": "account-cycle-b", "account_type": "asset", "currency": "IDR", "parent_id": "account-cycle-a", "active": true}).to_string(),
+        ..sample_item("ledger-cycle-update-b")
+    };
+    assert!(store.push_batch(&[update_b], "tenant-cycle").await.is_err());
+}
+
+#[tokio::test]
 async fn sqlite_push_batch_rejects_ledger_account_code_collision() {
     let conn = fresh_db();
     let store = SyncStore::sqlite(conn.clone());

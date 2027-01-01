@@ -1194,6 +1194,18 @@ pub(crate) fn materialize_ledger_account_sqlite(
                 "ledger parent missing or mismatched".into(),
             ));
         }
+        let cycle: Option<i64> = conn
+            .query_row(
+                "WITH RECURSIVE ancestors(id) AS (SELECT ?1 UNION ALL SELECT parent_id FROM ledger_accounts JOIN ancestors ON ledger_accounts.id = ancestors.id WHERE ledger_accounts.tenant_id = ?2 AND ledger_accounts.currency = ?3 AND parent_id IS NOT NULL) SELECT 1 FROM ancestors WHERE id = ?4 LIMIT 1",
+                params![parent_id, tenant_id, currency, p.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if cycle.is_some() {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "ledger account hierarchy cycle".into(),
+            ));
+        }
     }
     let code_owner: Option<String> = conn
         .query_row(
@@ -1337,6 +1349,21 @@ pub(crate) async fn materialize_ledger_account_pg(
                 .execute(
                     "SELECT CAST($1 AS integer)",
                     &[&"ledger parent missing or mismatched"],
+                )
+                .await
+                .map(|_| ());
+        }
+        let cycle = tx
+            .query_opt(
+                "WITH RECURSIVE ancestors(id) AS (SELECT $1::text UNION ALL SELECT parent_id FROM ledger_accounts JOIN ancestors ON ledger_accounts.id = ancestors.id WHERE ledger_accounts.tenant_id = $2 AND ledger_accounts.currency = $3 AND parent_id IS NOT NULL) SELECT 1 FROM ancestors WHERE id = $4 LIMIT 1",
+                &[parent_id, &tenant_id, &currency, &p.id],
+            )
+            .await?;
+        if cycle.is_some() {
+            return tx
+                .execute(
+                    "SELECT CAST($1 AS integer)",
+                    &[&"ledger account hierarchy cycle"],
                 )
                 .await
                 .map(|_| ());
