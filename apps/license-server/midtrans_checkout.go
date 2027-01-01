@@ -278,11 +278,21 @@ func handleMidtransSnap(app core.App) func(e *core.RequestEvent) error {
 			Period  string `json:"period"`
 			Bundle  string `json:"bundle"`
 		}
-		if !decodeStrictJSONBody(http.MaxBytesReader(e.Response, e.Request.Body, 16*1024), &req, "tier_key", "period", "bundle") {
+		fields, ok := decodeStrictJSONBodyFields(http.MaxBytesReader(e.Response, e.Request.Body, 16*1024), &req, "tier_key", "period", "bundle")
+		if !ok {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "malformed JSON"})
 		}
 		tier := strings.ToLower(strings.TrimSpace(req.TierKey))
 		period := strings.ToLower(strings.TrimSpace(req.Period))
+		if _, present := fields["period"]; present && period == "" {
+			// A present null/blank period is not the omitted shape
+			// below: it names the field and gives it no value, and
+			// decoding it to "" took the yearly default -- a
+			// checkout whose period failed to serialise charged
+			// the yearly amount and persisted a yearly intent.
+			// The website producer always sends monthly/yearly.
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "period must not be null or blank (omit it for the yearly default)"})
+		}
 		bundle := normalizeBundleID(req.Bundle)
 		if period == "" {
 			period = "year"

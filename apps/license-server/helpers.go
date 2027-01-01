@@ -81,13 +81,23 @@ func jsonMarshal(v any) ([]byte, error) {
 // (web pause's body tenant_id). The caller caps the body size
 // (MaxBytesReader) before calling.
 func decodeStrictJSONBody(body io.Reader, dst any, allowed ...string) bool {
+	_, ok := decodeStrictJSONBodyFields(body, dst, allowed...)
+	return ok
+}
+
+// decodeStrictJSONBodyFields is decodeStrictJSONBody plus the raw
+// field map, for callers that must distinguish an absent field (a
+// deliberate default) from a present null/blank one (an instruction
+// that failed to serialise): both decode to the zero value, so the
+// struct alone cannot tell them apart.
+func decodeStrictJSONBodyFields(body io.Reader, dst any, allowed ...string) (map[string]json.RawMessage, bool) {
 	raw, err := io.ReadAll(body)
 	if err != nil || strings.TrimSpace(string(raw)) == "" {
-		return false
+		return nil, false
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return false
+		return nil, false
 	}
 	known := make(map[string]bool, len(allowed))
 	for _, name := range allowed {
@@ -95,15 +105,18 @@ func decodeStrictJSONBody(body io.Reader, dst any, allowed ...string) bool {
 	}
 	for name := range fields {
 		if !known[name] {
-			return false
+			return nil, false
 		}
 	}
 	if duplicateJSONKey(raw) != "" {
-		return false
+		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	return dec.Decode(dst) == nil
+	if dec.Decode(dst) != nil {
+		return nil, false
+	}
+	return fields, true
 }
 
 // generateAPIKey returns a 32-byte hex-encoded random string used as the
