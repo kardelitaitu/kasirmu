@@ -945,6 +945,58 @@ fn plugin_watcher_on_missing_dir_is_none_not_panic() {
 }
 
 #[test]
+fn plugin_watch_errors_and_reads_are_not_refused_changes() {
+    use notify::event::{
+        AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind, RemoveKind,
+    };
+
+    let refused = AtomicU64::new(0);
+    let dir = Path::new("/plugins");
+
+    // A watcher error (queue overflow, vanished directory) is not a
+    // plugin change that was refused: counting it as one claims the
+    // change was seen and held back when it may never have been seen.
+    record_plugin_watch_event(
+        &refused,
+        dir,
+        Err(notify::Error::generic("watch queue overflow")),
+    );
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        0,
+        "watcher error must not count as a refused plugin change"
+    );
+
+    // Reading a plugin file mutates nothing; platforms that report
+    // access events must not trip the refusal counter (or its error
+    // log) for a plain read.
+    for kind in [
+        EventKind::Access(AccessKind::Open(AccessMode::Read)),
+        EventKind::Access(AccessKind::Close(AccessMode::Read)),
+    ] {
+        record_plugin_watch_event(&refused, dir, Ok(notify::Event::new(kind)));
+    }
+    assert_eq!(
+        refused.load(Ordering::SeqCst),
+        0,
+        "non-mutating access must not count as a refused plugin change"
+    );
+
+    // Anything that may have changed the set still counts, including
+    // the unknown/imprecise kind: an unclassifiable delivery fails
+    // loud rather than passing as no change.
+    for kind in [
+        EventKind::Create(CreateKind::File),
+        EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+        EventKind::Remove(RemoveKind::File),
+        EventKind::Any,
+    ] {
+        record_plugin_watch_event(&refused, dir, Ok(notify::Event::new(kind)));
+    }
+    assert_eq!(refused.load(Ordering::SeqCst), 4);
+}
+
+#[test]
 fn seed_primary_store_errors_without_locations_table() {
     let mut conn = Connection::open_in_memory().unwrap();
     assert!(

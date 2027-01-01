@@ -1139,6 +1139,46 @@ impl AppState {
     }
 }
 
+/// Record one plugin-watcher delivery in `refused`.
+///
+/// Split from the `notify` closure so the counting rule is testable
+/// without a live watcher: only a delivery that says the plugin set
+/// may have changed counts as a refused change.
+fn record_plugin_watch_event(
+    refused: &AtomicU64,
+    watched: &Path,
+    res: Result<notify::Event, notify::Error>,
+) {
+    match res {
+        // Non-mutating access (open/read/close) changes no plugin
+        // bytes; counting it would report a refused change that
+        // never happened on platforms that deliver access events.
+        Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => {
+            tracing::debug!(?event, dir = %watched.display(), "plugin access ignored");
+        }
+        Ok(event) => {
+            let count = refused.fetch_add(1, Ordering::SeqCst) + 1;
+            tracing::error!(
+                ?event,
+                dir = %watched.display(),
+                refusals = count,
+                "plugin change REFUSED: the plugin host does not hot-swap an unverified \
+                 plugin set. The running plugins are unchanged; restart the app to load \
+                 the new set."
+            );
+        }
+        // A watcher error is not a refused change: the delivery
+        // failed, so a change may have gone unobserved entirely.
+        // Counting it would claim the change was seen and held back.
+        Err(e) => tracing::error!(
+            error = %e,
+            dir = %watched.display(),
+            "plugin watcher error: a plugin change may have gone unobserved; \
+             the running plugins are unchanged"
+        ),
+    }
+}
+
 /// Watch `plugins_dir` for changes and REFUSE to apply them (C2).
 ///
 /// This function used to hot-reload: a `.lua` file appearing in the plugins
@@ -1164,23 +1204,7 @@ fn start_plugin_watcher(
     let watched = plugins_dir.clone();
     let mut watcher = match notify::RecommendedWatcher::new(
         move |res: Result<notify::Event, notify::Error>| {
-            let count = refused.fetch_add(1, Ordering::SeqCst) + 1;
-            match res {
-                Ok(event) => tracing::error!(
-                    ?event,
-                    dir = %watched.display(),
-                    refusals = count,
-                    "plugin change REFUSED: the plugin host does not hot-swap an unverified \
-                     plugin set. The running plugins are unchanged; restart the app to load \
-                     the new set."
-                ),
-                Err(e) => tracing::error!(
-                    error = %e,
-                    dir = %watched.display(),
-                    refusals = count,
-                    "plugin watcher error"
-                ),
-            }
+            record_plugin_watch_event(&refused, &watched, res);
         },
         notify::Config::default(),
     ) {
