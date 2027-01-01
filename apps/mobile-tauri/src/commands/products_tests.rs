@@ -802,6 +802,7 @@ VALUES ('p-latte', '01926b3a-0000-7000-8000-000000000001', 10);
 fn products_owner_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     use tauri::Manager as _;
     let conn = fresh_conn();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
     {
         let store = Store::new(&conn);
         store.seed_default_roles().unwrap();
@@ -1203,4 +1204,102 @@ async fn a_stock_adjustment_normalises_the_session_terminal_identity() {
     );
     assert_eq!(stamped(6), None, "blank identity is absent, not shared");
     assert_eq!(stamped(7), None, "control identity is absent, not stamped");
+}
+
+// ── Command bodies still uncalled by the lifecycle suite ─────────────
+
+#[tokio::test]
+async fn create_product_and_recipe_doors_round_trip_through_the_store() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+
+    let created = create_product_scoped(
+        "owner-token".into(),
+        CreateProductScopedArgs {
+            sku: "NEW-DOOR".into(),
+            name: "New Door Product".into(),
+            price_minor: 700,
+            currency: "USD".into(),
+            category_id: None,
+            barcode: Some("4901234567999".into()),
+            initial_stock: 0,
+            tax_rate_ids: vec![],
+            product_type: "retail".into(),
+            cost_minor: 0,
+            brand: None,
+            rack_location: None,
+            notes: None,
+            unit: None,
+            is_active: true,
+            default_supplier_id: None,
+        },
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.sku, "NEW-DOOR");
+    let listed = list_products_scoped("owner-token".into(), None, None, app.state())
+        .await
+        .unwrap();
+    assert!(listed.iter().any(|p| p.sku == "NEW-DOOR"));
+
+    let parent = app
+        .state::<AppState>()
+        .db_manager
+        .open_store("store-a")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row("SELECT id FROM products WHERE sku = 'LATTE'", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+    let ingredient = app
+        .state::<AppState>()
+        .db_manager
+        .open_store("store-a")
+        .unwrap()
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM products WHERE sku = 'TRACKED-ONE'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap();
+    let recipe = set_recipe_scoped(
+        "owner-token".into(),
+        SetRecipeScopedArgs {
+            parent_product_id: parent.clone(),
+            ingredients: vec![RecipeIngredientInputDto {
+                ingredient_product_id: ingredient,
+                quantity_required: 2,
+                unit: "pcs".into(),
+            }],
+        },
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recipe.len(), 1);
+    assert_eq!(recipe[0].quantity_required, 2);
+    assert_eq!(
+        get_recipe_scoped("owner-token".into(), parent.clone(), app.state())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        delete_recipe_scoped("owner-token".into(), parent.clone(), app.state())
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(
+        get_recipe_scoped("owner-token".into(), parent, app.state())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
