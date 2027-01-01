@@ -1154,9 +1154,14 @@ fn ledger_account_materializer_rejects_invalid_type_and_missing_parent() {
     let child = LedgerAccountPayload {
         account_type: "asset".into(),
         parent_id: Some("missing".into()),
-        ..invalid
+        ..invalid.clone()
     };
     assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &child).is_err());
+    let self_parent = LedgerAccountPayload {
+        parent_id: Some("a".into()),
+        ..invalid
+    };
+    assert!(materialize_ledger_account_sqlite(&conn, "tenant-a", &self_parent).is_err());
 }
 
 #[test]

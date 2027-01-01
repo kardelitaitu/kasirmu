@@ -1133,6 +1133,11 @@ pub(crate) fn materialize_ledger_account_sqlite(
 ) -> Result<(), rusqlite::Error> {
     let currency =
         validate_ledger_account(p).map_err(|e| rusqlite::Error::InvalidParameterName(e.into()))?;
+    if p.parent_id.as_deref() == Some(p.id.as_str()) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger account cannot parent itself".into(),
+        ));
+    }
     if let Some(parent_id) = &p.parent_id {
         let parent_ok: Option<i64> = conn
             .query_row(
@@ -1192,6 +1197,15 @@ pub(crate) async fn materialize_ledger_account_pg(
                 .map(|_| ());
         }
     };
+    if p.parent_id.as_deref() == Some(p.id.as_str()) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger account cannot parent itself"],
+            )
+            .await
+            .map(|_| ());
+    }
     if let Some(parent_id) = &p.parent_id {
         let parent = tx
             .query_opt(
