@@ -2606,3 +2606,96 @@ fn legacy_wrong_exponent_currency_rows_are_never_usable() {
         assert_eq!(rows[0].rate_millionths, 920_000);
     }
 }
+
+#[test]
+fn currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous() {
+    // The getters promise a closed vocabulary ("symbol"/"code",
+    // "prefix"/"suffix", "dot"/"comma",
+    // "comma"/"dot"/"space"/"none"), and downstream parsers match it
+    // exactly: the receipt grouping parser treats anything
+    // unrecognised as no grouping, so a stored garbage thousands
+    // separator silently ungroups large receipt amounts instead of
+    // being refused at the write. Like set_default_currency, the
+    // setters must refuse a value outside the vocabulary naming the
+    // field and leave the previous value untouched; a padded or
+    // upper-case spelling of a real value canonicalises instead of
+    // storing a spelling no exact-match reader recognises.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    repo.set_currency_format("code").unwrap();
+    repo.set_currency_symbol_position("suffix").unwrap();
+    repo.set_currency_decimal_separator("comma").unwrap();
+    repo.set_currency_thousands_separator("dot").unwrap();
+
+    for bad in ["", "  ", "banana", "codes"] {
+        let err = repo.set_currency_format(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_format",
+                    ..
+                }
+            ),
+            "format {bad:?} must refuse naming currency_format, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_format().unwrap(), "code");
+    }
+    for bad in ["", "before", "prefixes"] {
+        let err = repo.set_currency_symbol_position(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_symbol_position",
+                    ..
+                }
+            ),
+            "position {bad:?} must refuse naming the field, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_symbol_position().unwrap(), "suffix");
+    }
+    // "none" is a thousands-separator value, not a decimal one: the
+    // vocabularies differ per setting and must not be shared.
+    for bad in ["", "none", "space", "period"] {
+        let err = repo.set_currency_decimal_separator(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_decimal_separator",
+                    ..
+                }
+            ),
+            "decimal separator {bad:?} must refuse naming the field, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_decimal_separator().unwrap(), "comma");
+    }
+    for bad in ["", "underscore", "dots"] {
+        let err = repo.set_currency_thousands_separator(bad).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "currency_thousands_separator",
+                    ..
+                }
+            ),
+            "thousands separator {bad:?} must refuse naming the field, got {err:?}"
+        );
+        assert_eq!(repo.get_currency_thousands_separator().unwrap(), "dot");
+    }
+
+    // Every documented value still round-trips, and a padded
+    // upper-case spelling stores the canonical form readers match.
+    repo.set_currency_format(" SYMBOL ").unwrap();
+    assert_eq!(repo.get_currency_format().unwrap(), "symbol");
+    repo.set_currency_symbol_position("Prefix").unwrap();
+    assert_eq!(repo.get_currency_symbol_position().unwrap(), "prefix");
+    repo.set_currency_decimal_separator("DOT").unwrap();
+    assert_eq!(repo.get_currency_decimal_separator().unwrap(), "dot");
+    repo.set_currency_thousands_separator(" none ").unwrap();
+    assert_eq!(repo.get_currency_thousands_separator().unwrap(), "none");
+    repo.set_currency_thousands_separator("space").unwrap();
+    assert_eq!(repo.get_currency_thousands_separator().unwrap(), "space");
+}

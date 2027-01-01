@@ -180,6 +180,33 @@ fn usable_stored_currency(alias: &str) -> String {
     )
 }
 
+/// Canonical form of a currency-format setting value, or a validation
+/// refusal naming the field.
+///
+/// The format getters promise a closed vocabulary, and downstream
+/// parsers match it exactly (the receipt grouping parser treats
+/// anything unrecognised as no grouping), so storing a value outside
+/// the vocabulary does not fail at the write -- it silently changes
+/// how amounts are grouped and read later. Refuse it here, like
+/// `set_default_currency` refuses a malformed code, leaving the
+/// previous value untouched. A padded or upper-case spelling of a
+/// real value canonicalises to the form exact-match readers expect.
+fn canonical_format_setting(
+    field: &'static str,
+    raw: &str,
+    allowed: &[&str],
+) -> Result<String, CurrencyError> {
+    let canonical = raw.trim().to_ascii_lowercase();
+    if allowed.contains(&canonical.as_str()) {
+        Ok(canonical)
+    } else {
+        Err(CurrencyError::validation(
+            field,
+            format!("{field} must be one of {}; got {raw:?}", allowed.join("/")),
+        ))
+    }
+}
+
 /// Database access repository for currency and exchange-rate data.
 pub struct CurrencyRepository<'a> {
     conn: &'a Connection,
@@ -760,7 +787,8 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Set the currency display format.
     pub fn set_currency_format(&self, fmt: &str) -> Result<(), CurrencyError> {
-        platform_core::settings::Settings::set_currency_format(self.conn, fmt)?;
+        let fmt = canonical_format_setting("currency_format", fmt, &["symbol", "code"])?;
+        platform_core::settings::Settings::set_currency_format(self.conn, &fmt)?;
         Ok(())
     }
 
@@ -772,7 +800,8 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Set the currency symbol position.
     pub fn set_currency_symbol_position(&self, pos: &str) -> Result<(), CurrencyError> {
-        platform_core::settings::Settings::set_currency_symbol_position(self.conn, pos)?;
+        let pos = canonical_format_setting("currency_symbol_position", pos, &["prefix", "suffix"])?;
+        platform_core::settings::Settings::set_currency_symbol_position(self.conn, &pos)?;
         Ok(())
     }
 
@@ -784,7 +813,8 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Set the decimal separator.
     pub fn set_currency_decimal_separator(&self, sep: &str) -> Result<(), CurrencyError> {
-        platform_core::settings::Settings::set_currency_decimal_separator(self.conn, sep)?;
+        let sep = canonical_format_setting("currency_decimal_separator", sep, &["dot", "comma"])?;
+        platform_core::settings::Settings::set_currency_decimal_separator(self.conn, &sep)?;
         Ok(())
     }
 
@@ -796,7 +826,12 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Set the thousands separator.
     pub fn set_currency_thousands_separator(&self, sep: &str) -> Result<(), CurrencyError> {
-        platform_core::settings::Settings::set_currency_thousands_separator(self.conn, sep)?;
+        let sep = canonical_format_setting(
+            "currency_thousands_separator",
+            sep,
+            &["comma", "dot", "space", "none"],
+        )?;
+        platform_core::settings::Settings::set_currency_thousands_separator(self.conn, &sep)?;
         Ok(())
     }
 }
