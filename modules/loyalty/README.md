@@ -149,3 +149,5 @@ NOT re-measured: runtime earn/redeem behaviour, and the point-expiry work the li
 paragraph still promises.
 
 > last audited 09-12-26 by docs-auditor
+
+A non-canonical stored gift-card `status` (upper-case, padded, empty, or BLOB) projects verbatim and is never laundered into a spendable status. Pinned by `noncanonical_status_projects_verbatim_never_as_spendable`.
