@@ -145,15 +145,33 @@ fn is_credential_field(name: &str) -> bool {
 
 /// Append `value` with control characters escaped (`\n`, `\r`, `\t`,
 /// other controls as `\u{..}`), so it cannot forge extra log lines or
-/// smuggle terminal escapes. Printable text, including non-ASCII,
-/// passes through unchanged.
+/// smuggle terminal escapes. The Unicode line/paragraph separators
+/// (U+2028/U+2029, rendered as line breaks by log viewers) and the
+/// bidi controls (embeddings/override, isolates, and the directional
+/// marks) escape the same way: none of them is a Cc control, so
+/// `is_control` alone let a formatted-in name forge a second line or
+/// visually reorder the real one. Printable text, including
+/// non-ASCII, passes through unchanged.
 fn push_escaped(out: &mut String, value: &str) {
     for ch in value.chars() {
         match ch {
             '\n' => out.push_str(r"\n"),
             '\r' => out.push_str(r"\r"),
             '\t' => out.push_str(r"\t"),
-            ch if ch.is_control() => out.push_str(&format!("\\u{{{:x}}}", ch as u32)),
+            ch if ch.is_control()
+                || matches!(
+                    ch,
+                    '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                        | '\u{200e}'
+                        | '\u{200f}'
+                        | '\u{61c}'
+                ) =>
+            {
+                out.push_str(&format!("\\u{{{:x}}}", ch as u32))
+            }
             ch => out.push(ch),
         }
     }
