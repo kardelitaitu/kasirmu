@@ -105,7 +105,12 @@ fn canonical_effective_date(raw: &str) -> Result<String, CurrencyError> {
 /// same for BLOB text columns, and for non-canonical codes: the
 /// raw-string pair comparison let a stored `usd`->`USD` doubling
 /// row (or a space-padded code no pair lookup can match) surface
-/// on the list paths while `get_latest` could not see it.
+/// on the list paths while `get_latest` could not see it. The
+/// codes must also be codes at all -- three uppercase letters,
+/// the shape `usable_stored_currency` requires -- or a stored
+/// `ZZ`->`EUR`, `USDD`->`EUR`, or empty-code row is offered as a
+/// current conversion in a currency that does not exist, which
+/// the write doors refuse to create.
 fn usable_stored_rate(alias: &str) -> String {
     format!(
         "typeof({alias}rate_millionths) = 'integer' \
@@ -115,6 +120,8 @@ fn usable_stored_rate(alias: &str) -> String {
          AND typeof({alias}created_at) = 'text' \
          AND typeof({alias}from_currency) = 'text' \
          AND typeof({alias}to_currency) = 'text' \
+         AND {alias}from_currency GLOB '[A-Z][A-Z][A-Z]' \
+         AND {alias}to_currency GLOB '[A-Z][A-Z][A-Z]' \
          AND {alias}from_currency = upper(trim({alias}from_currency)) \
          AND {alias}to_currency = upper(trim({alias}to_currency)) \
          AND {alias}from_currency <> {alias}to_currency \
