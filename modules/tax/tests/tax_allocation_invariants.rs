@@ -54,6 +54,10 @@
 //!    actually disagree, so the pin cannot pass vacuously on inputs
 //!    where both modes coincide.
 //!
+//! 10. **qty x unit_price line taxes** — a qty x unit_price line taxes on its
+//!     line total, never per unit and never on the unit price alone,
+//!     in preview and receipt alike (every earlier sweep is qty = 1).
+//!
 //! Deterministic seeded loops instead of proptest: `modules-tax` has no
 //! proptest dev-dependency, and a fixed seed keeps failures reproducible
 //! without adding a dependency for one test file.
@@ -1092,4 +1096,117 @@ fn statutory_directive_rounds_only_its_own_contribution_over_seeded_sweep() {
         assert_breakdown_stamps_with_modes(&sale.lines[0], &stamps, base);
         assert_conservation(&sale, base, 0, 0);
     }
+}
+
+// ── 10. Quantity grouping: per-line, never per-unit ──────────────────
+
+/// Every earlier sweep prices `qty = 1` lines, so two money-moving
+/// mutants survive them: preview tax computed on the unit price alone
+/// (quantity ignored — the customer is quoted tax on one unit and
+/// charged on all of them), and tax rounded per unit then multiplied
+/// (`qty * round(unit * bps)` instead of `round(qty * unit * bps)` —
+/// rounding error amplified by quantity, preview and receipt alike).
+/// The tax basis is the line total, so a `qty x unit_price` line must
+/// tax exactly like a single line of `qty * unit_price`, in the cart
+/// preview and on the receipt, under both rounding modes and both
+/// inclusive/exclusive arms. The sweep counts the lines where the
+/// per-unit and quantity-ignored answers actually differ from the
+/// per-line oracle, so the pin cannot pass vacuously.
+#[test]
+fn quantity_lines_tax_on_line_total_not_per_unit_over_seeded_sweep() {
+    let configs: [(i64, bool, RoundingMode); 8] = [
+        (1100, false, RoundingMode::HalfUp),
+        (1100, false, RoundingMode::Truncate),
+        (1100, true, RoundingMode::HalfUp),
+        (1100, true, RoundingMode::Truncate),
+        (525, false, RoundingMode::HalfUp),
+        (1000, true, RoundingMode::Truncate),
+        (2500, false, RoundingMode::Truncate),
+        (700, true, RoundingMode::HalfUp),
+    ];
+    let mut rng = Rng(0x5EED_2027_0101_0708);
+    let mut per_unit_distinguishing = 0usize;
+    let mut qty_ignored_distinguishing = 0usize;
+
+    for (bps, inclusive, mode) in configs {
+        let conn = fresh_db();
+        let store = Store::new(&conn);
+        store
+            .create_tax_rate("Qty VAT", bps, true, inclusive)
+            .unwrap();
+
+        // Small odd unit prices with real quantities: exactly where
+        // per-unit rounding and per-line rounding part ways.
+        let qty_prices: Vec<(i64, i64)> = (0..60)
+            .map(|_| {
+                let qty = 1 + rng.below(37) as i64;
+                let unit_price = 1 + rng.below(999) as i64;
+                (qty, unit_price)
+            })
+            .collect();
+        let bases: Vec<i64> = qty_prices.iter().map(|(q, p)| q * p).collect();
+        let initial_total: i64 = bases.iter().sum();
+
+        let lines: Vec<(&str, i64)> = bases.iter().map(|b| ("SKU-QTY", *b)).collect();
+        let mut sale = make_sale(&lines, initial_total, 0, 0);
+        for (line, (qty, unit_price)) in sale.lines.iter_mut().zip(&qty_prices) {
+            line.qty = *qty;
+            line.unit_price = money(*unit_price);
+        }
+        store.compute_sale_tax(&mut sale, &[], mode).unwrap();
+
+        let mut expected_total: i128 = 0;
+        for (line, ((qty, unit_price), base)) in
+            sale.lines.iter().zip(qty_prices.iter().zip(&bases))
+        {
+            let expected = oracle_tax(*base, bps, inclusive, mode);
+            expected_total += expected;
+            assert_eq!(
+                i128::from(line.tax_amount.minor_units),
+                expected,
+                "line tax must round on qty*unit_price={base}, not per unit \
+                 (qty={qty} unit={unit_price} bps={bps} inclusive={inclusive} mode={mode:?})"
+            );
+            if i128::from(*qty) * oracle_tax(*unit_price, bps, inclusive, mode) != expected {
+                per_unit_distinguishing += 1;
+            }
+            if oracle_tax(*unit_price, bps, inclusive, mode) != expected {
+                qty_ignored_distinguishing += 1;
+            }
+        }
+        assert_eq!(
+            i128::from(sale.tax_total.minor_units),
+            expected_total,
+            "sale tax_total must be the sum of per-line-total oracle amounts"
+        );
+        assert_conservation(&sale, initial_total, 0, 0);
+
+        // Preview parity at quantity: the quote taxes the same line
+        // totals the receipt does.
+        let cart_lines: Vec<CartLineTaxInput> = qty_prices
+            .iter()
+            .map(|(qty, unit_price)| CartLineTaxInput {
+                sku: "SKU-QTY".into(),
+                qty: *qty,
+                unit_price_minor: *unit_price,
+            })
+            .collect();
+        let preview = store.compute_cart_tax(&cart_lines, idr(), mode).unwrap();
+        assert_eq!(
+            i128::from(preview.tax_minor),
+            expected_total,
+            "cart preview must tax qty*unit_price per line \
+             (bps={bps} inclusive={inclusive} mode={mode:?})"
+        );
+        assert_eq!(preview.has_exclusive, !inclusive);
+    }
+
+    assert!(
+        per_unit_distinguishing > 20,
+        "sweep must separate per-line from per-unit rounding, got {per_unit_distinguishing}"
+    );
+    assert!(
+        qty_ignored_distinguishing > 20,
+        "sweep must separate line-total from unit-price tax, got {qty_ignored_distinguishing}"
+    );
 }
