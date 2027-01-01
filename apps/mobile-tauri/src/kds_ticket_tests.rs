@@ -1201,3 +1201,48 @@ fn discovered_snapshot_of_only_a_residency_refused_carrier_lands_nothing() {
         "the carrier of a board-resident line id is refused"
     );
 }
+
+#[test]
+fn lines_without_a_believable_display_name_refuse_the_whole_ticket() {
+    // The producer mints a line's display_name from the product row
+    // (core complete_sale_to_kds_fanout: product_name_by_sku, falling
+    // back to the sku), and every product write path stores the name
+    // trimmed, non-empty, and at most 255 characters (sku at most
+    // 50). A blank, padded, or longer name is a shape no producer
+    // emits: ingested whole it put an unnamed dish on the board
+    // (summary "2x "), and a re-place carrying one overwrote a real
+    // ticket's stored line name and summary with the blank. Refuse
+    // the ticket whole on both doors, like the other line gates.
+    for name in ["", "   ", " Soup", "Soup ", &"x".repeat(256)] {
+        let mut item = line("l-1", 1);
+        item.display_name = name.into();
+        assert!(
+            order_from_placed(&placed(vec![item.clone()])).is_none(),
+            "placed display_name {name:?} must refuse the ticket whole"
+        );
+        assert!(
+            !discovered_ticket_plausible(&discovered(1), &[item]),
+            "discovered display_name {name:?} must refuse the ticket whole"
+        );
+    }
+    // The producer's own ceiling still applies: a 255-character
+    // product name is a real dish and lands on both doors.
+    let mut item = line("l-1", 1);
+    item.display_name = "x".repeat(255);
+    assert!(order_from_placed(&placed(vec![item.clone()])).is_some());
+    assert!(discovered_ticket_plausible(&discovered(1), &[item]));
+    // And a refused re-place leaves the resident ticket's name and
+    // summary untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    assert!(apply_placed(&db, &placed(vec![line("l-1", 2)])));
+    let mut blank = line("l-1", 2);
+    blank.display_name = String::new();
+    assert!(!apply_placed(&db, &placed(vec![blank])));
+    let store = kasirmu_core::db::Store::new(&db);
+    let stored = store.get_kds_order_lines("kds-1").unwrap();
+    assert_eq!(stored[0].display_name, "Soup");
+    assert_eq!(
+        store.get_kds_order("kds-1").unwrap().unwrap().items_summary,
+        "2x Soup"
+    );
+}
