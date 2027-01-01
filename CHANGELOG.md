@@ -52,6 +52,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and reviewed before tagging; not yet present).
 
+- **Desktop restore archives before the swap**: the request is retired to `.restore-request.json.done` (unique `.done-<pid>-<nanos>` sibling if occupied, never overwriting an earlier archive) before swapping, an unarchivable request refuses with the live database intact, and a non-regular candidate (FIFO/device/directory) refuses before hashing. Tablet image-cache housekeeping (LRU seeding, budget eviction) now runs even when sync is disabled/unconfigured or the catalog is empty; only downloads wait for a usable config, and a failed referenced-images read still aborts the cycle.
+- **Invisible-only terminal identity refuses** like a blank one (secret included never resolves); **exchange-rate writes refuse** a stored currency row the currency list deems unusable; **a blank stored credential is cleared, never sealed over** by rewrap; **log escaping** covers U+2028/U+2029 and bidi controls, and JSON credential-key redaction covers the full credential key set.
+- **Corrupt API-key permissions do not brick inventory**: list/get report an unparseable stored `permissions` as empty and the row stays revocable, while verification still fails closed. **ESC/POS barcodes** use GS k Function B selectors for every symbology. **Lua `string.format`** counts all table/userdata `%s` conversions toward the 8-object budget when any conversion carries `__tostring`.
+- **Sync/cloud/licence/QRIS**: the HTTP sync daemon surfaces a non-advancing pull cursor as `sync_error` instead of a clean cycle; cloud ledger replay compares lines and account/mapping/period upserts validate on SQLite and PostgreSQL alike; admin tier-override recomputes `grace_until` from the new tier; QRIS construction doors refuse typed fields the parser refuses and payloads over the 4096-byte cap. **Media `compress` to WebP encodes** (lossless re-encode under ingestion limits) instead of passing source bytes through.
+
 - **Arrange inspector steps tapped before a redraw both count**: rapid width/height (or shape) taps in arrange mode now build on the previous tap's size instead of the pre-tap row, so two quick width steps move a table two steps instead of silently losing one.
 
 - **Custom-report date bounds on dateless datasets refuse**: supplying `start_date`/`end_date` for inventory, staff or tax-rate reports refuses `Validation` naming the bound instead of exporting the whole table as if date-scoped.
@@ -88,7 +93,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Custom reports refuse an inverted date range**: on the date-filtered datasets (`sales`, `customers`, `shifts`), `start_date` after `end_date` refuses `Validation` on `start_date` before querying instead of returning an empty report that reads as "no rows in range"; equal bounds stay a single-day report.
 
-- **Truncated JPEGs refuse at the media decode door**: a JPEG missing its EOI marker (or carrying trailing non-whitespace payload) refuses `InvalidImage` in the pipeline, crop, thumbnail, and JPEG/PNG compress doors instead of being grey-filled and re-encoded; trailing whitespace stays accepted and the WebP pass-through is unchanged.
+- **Truncated JPEGs refuse at the media decode door**: a JPEG missing its EOI marker (or carrying trailing non-whitespace payload) refuses `InvalidImage` in the pipeline, crop, thumbnail, and JPEG/PNG compress doors instead of being grey-filled and re-encoded; trailing whitespace stays accepted and the WebP output is now a lossless re-encode under the ingestion limits (see the media entry above).
 
 - **Promotion preview refuses a control-bearing SKU**: the lines-based preview answers `Invalid` (`sku must not contain control characters`) instead of panicking; a padded real SKU previews under its trimmed identity.
 
@@ -196,7 +201,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Sales-history money canonicalises currency spelling**: parseable codes (`idr` → `IDR`) canonicalise on history totals and line amounts; garbage codes pass through and refuse at serialization.
 
-- **Cloud ledger mirror receiver**: the sync receiver materializes ledger account/mapping/period/journal upserts with journal balance/account validation and header-identical replay as a no-op. Receiver only — no terminal producer enqueues these actions yet, so ledgers do not sync end to end.
+- **Cloud ledger mirror receiver**: the sync receiver materializes ledger account/mapping/period/journal upserts with journal balance/account validation and header- and line-identical replay as a no-op, altered lines refused; account type/parent, mapping ownership, and period dates validated on both stores. Receiver only — no terminal producer enqueues these actions yet, so ledgers do not sync end to end.
 
 - **Padded stored table section names normalise on read**: a section stored with surrounding whitespace (e.g. `" Patio "`) now reads as the same section as its trimmed name instead of rendering a duplicate chip that matches no table row and that the add-section duplicate guard would let the operator add again; blank entries still drop, and the stored setting is not rewritten.
 
@@ -265,7 +270,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **In-memory keyring never prints secrets, and blank legacy entries stay unconfigured**: `InMemoryKeyring` `Debug` renders `<redacted>`; rotation no longer archives a blank legacy key over a real `-prev` slot, and a blank `-created-at` companion reads as absent.
 - **WhatsApp template parameters refuse whitespace-only text**: text parameters and currency fallback text that are whitespace-only refuse locally before any network call.
 - **Whitespace WhatsApp message id is no acceptance signal**: a 2xx body with a missing or whitespace-only message id is an error, not a sent message.
-- **Tablet image download surfaces failed store reads**: a failed sync-config or referenced-images read warns and sits the cycle out for retry instead of reading as sync-disabled or an empty catalog, which silently downloaded nothing forever; only a genuinely absent config is the quiet no-op.
+- **Tablet image download surfaces failed store reads**: a failed referenced-images read warns and aborts the cycle instead of reading as an empty catalog (a failed/absent config only disables downloads; housekeeping still runs), which silently downloaded nothing forever; only a genuinely absent config is the quiet no-op.
 - **Tablet image LRU seed retries partial scans**: a mid-scan entry error, or a hash-named cache file whose metadata/mtime cannot be read, now applies nothing and retries next cycle instead of seeding the readable subset as the whole cache, which left unscanned files uncounted and unevictable for the life of the process.
 - **Tablet image eviction keeps failed deletes tracked**: a failed eviction delete (seed-time or cycle-end, other than NotFound) restores the victim at its LRU rank with a warning, so its bytes stay counted and the next eviction retries it first instead of leaking outside the cache budget.
 - **Mobile variant price refuses half a price**: `price_minor` and `currency` must be sent together on mobile variant create/update; exactly one present refuses instead of silently dropping the price, and on update the refusal lands before the lookup so no other field applies. Both absent remains no price override.
@@ -280,7 +285,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 - **Mobile device binding is scope-gated on both stores**: `set_device_binding_scoped` validates identities, then requires scope-aware `terminals:edit` for the session store and the bound store before reading the named terminal, matching the desktop/bridge door.
 - **Gift-card numbers stay out of new ledger notes and Debug output**: issue/top-up notes carry the amount only (legacy stored notes are not scrubbed), and `GiftCardTransaction` Debug redacts `notes` whole, including through nested wrappers.
 - **Warehouse stock metadata is validated on every tier**: present numeric `stock`/`capacity`/`lowStockThreshold` that is negative or non-finite refuses topology Apply with `warehouse-invalid-capacity-metadata` before any tier check.
-- **Media byte-level decodes enforce default ingestion limits**: `compress`, `auto_crop` and `generate_thumbnail` header-probe against `MediaLimits::default()` (20 MiB / 8192 px / 40 MP) before decoding; WebP pass-through stays unlimited.
+- **Media byte-level decodes enforce default ingestion limits**: `compress`, `auto_crop` and `generate_thumbnail` header-probe against `MediaLimits::default()` (20 MiB / 8192 px / 40 MP) before decoding; WebP compress now decodes under the same limits and re-encodes.
 - **Loopback EDC sale ids are always capturable**: an unusable reference is no longer spliced into the minted id, and same-reference retries stay distinct via the attempt suffix.
 - **Notification dedupe window restarts at provider acceptance**: the 600 s suppression window no longer runs from claim time, so slow queueing cannot let a redelivery duplicate an accepted message.
 - **Kernel registration and capability declaration are boot-phase acts**: after `load_all`, late registration/declaration refuse until `stop_all`, and started services are stopped by instance, never by id.
