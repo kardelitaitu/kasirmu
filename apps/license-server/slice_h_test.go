@@ -773,7 +773,12 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 	}
 }
 
-func TestSliceH_ActivateKeyMarkFailureIsNonFatal(t *testing.T) {
+// Key-consumption save failure fails closed (landed behaviour,
+// activate_key_save_failclosed_test.go): granting a subscription
+// while the key stays "unused" would leave it replayable for a
+// second term, so activation must 500, grant no payload, and roll
+// the subscription back, leaving the key unused for one retry.
+func TestSliceH_ActivateKeyMarkFailureFailsClosed(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
@@ -783,11 +788,21 @@ func TestSliceH_ActivateKeyMarkFailureIsNonFatal(t *testing.T) {
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
 		`{"key":"OZ-SLICEH-KEYFAIL","email":"keyfail@example.com","machine_id":"slicehmach0030"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("key-mark failure must not fail activation: got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
-	if n := countRecords(t, app, "subscriptions"); n != 1 {
-		t.Errorf("subscriptions = %d, want 1", n)
+	if strings.Contains(rec.Body.String(), "signed_payload") {
+		t.Errorf("key-mark failure granted a signed subscription: %s", rec.Body.String())
+	}
+	if n := countRecords(t, app, "subscriptions"); n != 0 {
+		t.Errorf("subscriptions = %d, want 0 (rolled back)", n)
+	}
+	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-KEYFAIL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.GetString("status") != "unused" {
+		t.Errorf("key status = %q, want unused for one healthy retry", key.GetString("status"))
 	}
 }
 
@@ -865,7 +880,10 @@ func TestSliceH_WebhookKeyExistingTenantSaveFailure(t *testing.T) {
 	}
 }
 
-func TestSliceH_PaddleReuseKeyMarkFailureNonFatal(t *testing.T) {
+// Webhook-reuse twin of the key-mark fail-closed rule above: a
+// failed key-consumption save must 500 with no minted credential,
+// keep the original subscription, and leave the key unused.
+func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
@@ -882,18 +900,21 @@ func TestSliceH_PaddleReuseKeyMarkFailureNonFatal(t *testing.T) {
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
 		`{"key":"OZ-SLICEH-PADDLE1","email":"slicehpaddle001@example.com","machine_id":"slicehmach0060"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("paddle reuse: got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("paddle reuse key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp["api_key"] == nil || resp["api_key"] == "" {
-		t.Errorf("webhook-key activation must return minted api_key: %v", resp)
+	if strings.Contains(rec.Body.String(), "signed_payload") || strings.Contains(rec.Body.String(), "api_key") {
+		t.Errorf("paddle reuse key-mark failure granted a credential: %s", rec.Body.String())
 	}
 	if n := countRecords(t, app, "subscriptions"); n != 1 {
-		t.Errorf("subscriptions = %d, want 1 (reuse, no duplicate mint)", n)
+		t.Errorf("subscriptions = %d, want 1 (original, no duplicate mint)", n)
+	}
+	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-PADDLE1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.GetString("status") != "unused" {
+		t.Errorf("key status = %q, want unused for one healthy retry", key.GetString("status"))
 	}
 }
 
