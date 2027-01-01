@@ -152,6 +152,13 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 				})
 			}
 			statusBodyParsed = true
+			// Canonicalize the machine identity the same way activate
+			// and pairing/start do: the seat is stored under the
+			// trimmed id, so a padded machine_id must name that seat.
+			// Untrimmed it missed the lookup below, answering
+			// device_revoked=false for a revoked device and silently
+			// performing no revocation for revoke:true.
+			statusReq.MachineID = strings.TrimSpace(statusReq.MachineID)
 		}
 		if statusBodyParsed && statusReq.MachineID != "" {
 			machines, err := app.FindRecordsByFilter(
