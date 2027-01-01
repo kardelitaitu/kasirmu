@@ -83,6 +83,30 @@ fn inactive_user_is_denied_even_with_granted_permission() {
 }
 
 #[test]
+fn bridge_error_variants_map_to_the_tablet_wire_shapes() {
+    let core = kasirmu_bridge::error::BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Validation,
+        message: "bad".into(),
+    };
+    assert!(
+        matches!(AppError::from(core), AppError::Core { sub_kind: kasirmu_core::CoreErrorKind::Validation, message } if message == "bad")
+    );
+    assert!(
+        matches!(AppError::from(kasirmu_bridge::error::BridgeError::Invalid("x".into())), AppError::Invalid(message) if message == "x")
+    );
+    assert!(
+        matches!(AppError::from(kasirmu_bridge::error::BridgeError::PermissionDenied("x".into())), AppError::PermissionDenied(message) if message == "x")
+    );
+    assert!(matches!(
+        AppError::from(kasirmu_bridge::error::BridgeError::InvalidSession),
+        AppError::InvalidSession
+    ));
+    assert!(
+        matches!(AppError::from(kasirmu_bridge::error::BridgeError::Internal("x".into())), AppError::Internal(message) if message == "x")
+    );
+}
+
+#[test]
 fn owner_role_grants_loyalty_management() {
     let conn = seeded_store();
     conn.execute(

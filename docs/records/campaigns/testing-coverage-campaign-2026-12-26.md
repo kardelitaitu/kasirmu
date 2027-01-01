@@ -21062,3 +21062,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/tax.rs rose from 6
 Added updating_a_completed_count_is_refused_as_no_longer_editable to apps/mobile-tauri/src/commands/inventory_counts_tests.rs. The test completes a stock count, then verifies the status command refuses the now-immutable count with the explicit no-longer-editable error.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/inventory_counts.rs rose from 157/172 = 91.28% to 161/172 = 93.60%, with identical denominators and four newly covered lines. Reports: /Volumes/External/kasirmu-tmp/invcounts482-before.json and /Volumes/External/kasirmu-tmp/invcounts482-after.json.
+
+### Round 485 — tablet BridgeError to AppError mapping
+
+Added bridge_error_variants_map_to_the_tablet_wire_shapes to apps/mobile-tauri/src/commands/authz_tests.rs. The test pins Core, Invalid, PermissionDenied, InvalidSession, and Internal bridge errors at the tablet AppError boundary.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 13/82 = 15.85% to 23/82 = 28.05%, with identical denominators and ten newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz485-before.json and /Volumes/External/kasirmu-tmp/authz485-after.json.
