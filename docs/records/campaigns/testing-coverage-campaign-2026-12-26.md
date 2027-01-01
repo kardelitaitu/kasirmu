@@ -21117,3 +21117,10 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/staff.rs rose from
 Added staff_write_wrappers_reject_an_unknown_session_before_store_access to apps/mobile-tauri/src/commands/staff_tests.rs. The ghost token exercises create_role_scoped, update_role_scoped, delete_role_scoped, list_role_holders_scoped, delete_staff_scoped, restore_staff_scoped, restore_role_scoped, and list_role_trash_scoped; every wrapper rejects with InvalidSession before store access.
 
 Focused test: 1 passed. A valid same-filter llvm-cov pair kept the 192-line denominator and raised apps/mobile-tauri/src/commands/staff.rs from 75/192 (39.06%) to 164/192 (85.42%), closing 89 lines with no denominator drift. Reports: /Volumes/External/kasirmu-tmp/staff496-before.json and /Volumes/External/kasirmu-tmp/staff496-after.json.
+
+
+## Round 498 — staff profile gate
+
+Extended staff_read_wrappers_reject_an_unknown_session_before_store_access in apps/mobile-tauri/src/commands/staff_tests.rs with get_staff_profile_scoped. The ghost token is rejected before profile lookup.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/staff.rs rose from 164/192 (85.42%) to 175/192 (91.15%), identical denominator, +11 lines. Reports: /Volumes/External/kasirmu-tmp/staff498-before.json and staff498-after.json.
