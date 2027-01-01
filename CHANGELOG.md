@@ -96,6 +96,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet KDS announces nothing for tickets ingest refuses whole**: placed-event plausibility now also judges the carried identities (optional store, station targets, line id/sku, line's parent ticket), so a garbled one no longer announces a board change that never landed; absent store and broadcast stations stay legitimate, and ingest still runs either way.
 
+- **Tablet discovery announces nothing for a queue snapshot ingest refuses whole**: a discovered KDS snapshot whose every ticket would be refused (garbled carried identities, a duplicated ticket or shared line id, impossible quantities) no longer announces a board change that never landed; one ticket that could land still announces, and ingest runs either way.
+
+- **Tablet KDS uplink frames normalise carried identities**: ready/recall and line-bump frames publish padded ticket, sale, and line ids trimmed, and publish nothing when any carried identity is blank or control-carrying, instead of emitting a frame no peer could match.
+
+- **Tablet table-status uplink normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
+
 - **Sales price doors refuse an over-ceiling unit price**: a stored catalog price, a price override, or a preview line above 1,000,000,000,000 minor units refuses `Invalid` instead of poisoning the persisted cart or previewing a basket checkout must refuse; the boundary itself stays legitimate.
 
 - **Catalog list refuses duplicate product identity**: two products under one id or one SKU refuse `Validation` naming `id`/`sku` instead of forwarding an ambiguous catalog whose displayed price can differ from the charged one; distinct identities stay legitimate.
