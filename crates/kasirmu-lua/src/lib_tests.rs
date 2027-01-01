@@ -5222,3 +5222,58 @@ fn load_str_in_env_with_non_chain_index_refuses_and_defines_nothing() {
         "a function __index chain must resolve libraries at call time"
     );
 }
+
+/// A `validate_order` return whose errors live behind a metatable
+/// must fail closed, not read as "order is valid". The parse reads
+/// raw pairs, so a proxy table whose `__pairs` (or `__index` array)
+/// yields the error list in Lua presented zero raw entries to Rust
+/// and checkout proceeded -- the same silent-valid shape the
+/// non-table refusal above closes, one metamethod removed. The
+/// documented contract is a plain `string[]`; a metatable-bearing
+/// return is a plugin bug the parse cannot read honestly (a
+/// stateful `__pairs`/`__index` can also answer the parse and any
+/// re-check differently), so it refuses like the plain-array
+/// table-library doors. Plain tables, empty included, are
+/// unaffected.
+#[test]
+fn validate_order_metatable_return_fails_closed() {
+    for (shape, code) in [
+        (
+            "__pairs proxy",
+            "function validate_order() return setmetatable({}, \
+             {__pairs = function() return ipairs({\"blocked\"}) end}) end",
+        ),
+        (
+            "__index array proxy",
+            "function validate_order() return setmetatable({}, \
+             {__index = {\"blocked\"}}) end",
+        ),
+        (
+            "raw entries behind a metatable",
+            "function validate_order() return setmetatable({\"blocked\"}, {}) end",
+        ),
+    ] {
+        let lua = runtime();
+        lua.load_str(code).unwrap();
+        let err = lua
+            .validate_order(&[], 0, "USD")
+            .expect_err("metatable validate_order return must fail closed");
+        assert!(
+            err.to_string().contains("metatable"),
+            "{shape}: refusal must name the metatable, got: {err}"
+        );
+    }
+
+    // Positive controls: plain empty and plain error lists still parse.
+    let lua = runtime();
+    lua.load_str("function validate_order() return {\"house rule\"} end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["house rule".to_string()]
+    );
+    let lua = runtime();
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}

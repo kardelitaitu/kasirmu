@@ -1607,6 +1607,19 @@ const MAX_VALIDATION_ERROR_BYTES: usize = 64 * 1024;
 /// typed `pairs()` read below.
 fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
     match val {
+        // A metatable-bearing table must fail closed the same way:
+        // the raw-pairs read below cannot see errors a `__pairs`
+        // or `__index` proxy yields in Lua, so such a return read
+        // as an empty list -- "order is valid" -- while the hook
+        // was reporting errors (measured). The contract is a plain
+        // `string[]`; refusing is the plain-array rule the
+        // table-library doors already follow, and no measured
+        // length or iterator answer from a stateful metamethod
+        // would be honest to parse instead.
+        mlua::Value::Table(tbl) if tbl.metatable().is_some() => Err(LuaError::Script(
+            "validate_order must return a plain table of error strings, got a table with a metatable"
+                .to_string(),
+        )),
         mlua::Value::Table(tbl) => {
             let mut errors = Vec::new();
             let mut total_bytes = 0usize;
