@@ -694,3 +694,40 @@ fn map_products_to_dtos_refuses_duplicate_product_identity() {
         .expect("distinct identities must still map");
     assert_eq!(dtos.len(), 2);
 }
+
+/// Money-ceiling twin of the negative-cost refusal above: price
+/// carries both a sign guard and a `MAX_MINOR_UNITS` ceiling in
+/// this mapper, but cost was sign-checked only, so a
+/// caller-constructed or restored-row cost at i64::MAX reached
+/// the wire as a legitimate catalog cost. Checkout freezes cost
+/// into `sale_lines.cost_minor`, where COGS/margin
+/// `SUM(cost * qty)` overflows. Both mappers must refuse by
+/// field name; the ceiling boundary itself stays legitimate.
+#[test]
+fn map_dto_refuses_an_over_ceiling_cost_instead_of_laundering_it() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = foundation::money::MAX_MINOR_UNITS + 1;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("an over-ceiling cost must refuse, not reach the wire");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse an over-ceiling cost too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "cost_minor"),
+        "the batch refusal must name cost_minor, got: {err:?}"
+    );
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.cost_minor = foundation::money::MAX_MINOR_UNITS;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("the ceiling boundary cost must still map");
+    assert_eq!(dto.cost_minor, foundation::money::MAX_MINOR_UNITS);
+}

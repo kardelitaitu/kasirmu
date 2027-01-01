@@ -840,3 +840,44 @@ fn get_product_refuses_an_over_ceiling_stored_price() {
         .expect("the ceiling boundary price must still read back");
     assert_eq!(p.price.minor_units, foundation::money::MAX_MINOR_UNITS);
 }
+
+/// Money-ceiling twin of the negative-cost refusal above: price
+/// carries both a sign guard and a `MAX_MINOR_UNITS` ceiling on
+/// this mapper, but cost was sign-checked only. `cost_minor` has
+/// no schema CHECK and no write door applies the ceiling to it,
+/// so a crafted/restored row (or a cost typed past the ceiling
+/// through a write door) at i64::MAX reads back as a legitimate
+/// product; checkout then freezes that cost into
+/// `sale_lines.cost_minor`, where COGS/margin `SUM(cost * qty)`
+/// overflows. Refuse by field name; the ceiling boundary itself
+/// stays legitimate.
+#[test]
+fn get_product_refuses_an_over_ceiling_stored_cost() {
+    let conn = fresh();
+    seed_product(&conn, "p-big-cost", "BIG-COST-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET cost_minor = ?1 WHERE id = 'p-big-cost'",
+        rusqlite::params![foundation::money::MAX_MINOR_UNITS + 1],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+
+    let err = repo
+        .get_product("p-big-cost")
+        .expect_err("an over-ceiling stored cost must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "cost_minor"),
+        "the refusal must be a typed Validation naming cost_minor, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET cost_minor = ?1 WHERE id = 'p-big-cost'",
+        rusqlite::params![foundation::money::MAX_MINOR_UNITS],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-big-cost")
+        .unwrap()
+        .expect("the ceiling boundary cost must still read back");
+    assert_eq!(p.cost_minor, foundation::money::MAX_MINOR_UNITS);
+}

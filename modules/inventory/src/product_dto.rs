@@ -32,7 +32,7 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
 /// code rather than relabelling the price, and a negative or
-/// over-ceiling price or a negative cost, a
+/// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
 /// any of them onto the wire (see [`product_dto`]), and a list
@@ -98,8 +98,8 @@ pub fn map_products_to_dtos(
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
 /// price currency, a negative or over-ceiling price, a
-/// negative cost, a non-finite/negative popularity score, or
-/// an out-of-range /
+/// negative or over-ceiling cost, a non-finite/negative
+/// popularity score, or an out-of-range /
 /// duplicate image slot the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
@@ -119,8 +119,8 @@ pub fn map_pwd_to_dto(
 ///
 /// Refuses with [`CoreError::Validation`] naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
-/// when it is negative, naming `popularity_score` when it is
-/// non-finite or negative, naming
+/// when it is negative or over the money ceiling, naming
+/// `popularity_score` when it is non-finite or negative, naming
 /// `images` when an image slot is outside 1..=5 or claimed
 /// twice, and naming `currency` when the price currency bytes
 /// are not a valid currency code. The
@@ -174,6 +174,23 @@ fn product_dto(
             message: format!(
                 "product cost must be non-negative, got {}",
                 pwd.product.cost_minor
+            ),
+        });
+    }
+    // Ceiling twin of the cost sign guard, mirroring the price
+    // ceiling above: no write door applies `MAX_MINOR_UNITS` to
+    // cost and the column has no CHECK, so a crafted/restored row
+    // (or a caller-constructed input) can carry a cost at
+    // i64::MAX. Checkout freezes cost into
+    // `sale_lines.cost_minor`, where COGS/margin
+    // `SUM(cost * qty)` overflows. The boundary stays legitimate.
+    if pwd.product.cost_minor > foundation::money::MAX_MINOR_UNITS {
+        return Err(CoreError::Validation {
+            field: "cost_minor",
+            message: format!(
+                "product cost {} exceeds the maximum of {} minor units",
+                pwd.product.cost_minor,
+                foundation::money::MAX_MINOR_UNITS
             ),
         });
     }

@@ -223,6 +223,23 @@ impl<'a> InventoryRepository<'a> {
                         format!("cost must be non-negative, got {cost}"),
                     ));
                 }
+                // Ceiling twin of the sign guard, mirroring the
+                // `price_minor` ceiling above: no write door applies
+                // `MAX_MINOR_UNITS` to cost and the column has no
+                // CHECK, so a crafted/restored row can carry a cost
+                // at i64::MAX. Checkout freezes cost into
+                // `sale_lines.cost_minor`, where COGS/margin
+                // `SUM(cost * qty)` overflows. The boundary stays
+                // legitimate.
+                cost if cost > foundation::money::MAX_MINOR_UNITS => {
+                    return Err(InventoryError::validation(
+                        "cost_minor",
+                        format!(
+                            "cost {cost} exceeds the maximum of {} minor units",
+                            foundation::money::MAX_MINOR_UNITS
+                        ),
+                    ));
+                }
                 cost => cost,
             },
             brand: row.get(14)?,
