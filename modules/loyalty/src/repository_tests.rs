@@ -1773,3 +1773,91 @@ fn bidi_and_format_control_only_identities_never_resolve_a_balance() {
     assert_eq!(card.id, "gc-fvis");
     assert_eq!(card.current_balance_minor, 12_300);
 }
+
+// ── Failure injection: a locked database is an error, never absence ────
+//
+// Both balance doors answer `Ok(None)` for "no such holder". A caller
+// that reads absence as a zero balance — or, worse, as licence to
+// create a fresh account/card — must never be handed that answer for a
+// holder who exists merely because another terminal holds the write
+// lock mid-earn/redeem. The missing-table pin covers a gone table; a
+// contended lock is the everyday fault (concurrent terminals), and it
+// arrives through a different SQLite result (locked/busy, at prepare or
+// step). The failed lookup must also consume nothing: once the writer
+// rolls back, replaying the same lookup resolves the exact original
+// balance, twice, unchanged.
+#[test]
+fn locked_database_lookup_errors_never_reports_absence_and_replay_recovers() {
+    // Shared-cache in-memory database so a second connection contends
+    // for the same tables; the name is process-unique so parallel test
+    // processes never share it (shared cache is per-process anyway).
+    let uri = format!(
+        "file:loyalty-locked-{}?mode=memory&cache=shared",
+        std::process::id()
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+    let mut writer = Connection::open_with_flags(&uri, flags).unwrap();
+    kasirmu_core::migrations::run(&mut writer).unwrap();
+    seed_customer(&writer, "cust-locked", "Locked");
+    seed_loyalty_account(&writer, "acct-locked", "cust-locked", 500, 2_000);
+    seed_gift_card(&writer, "gc-locked", "GC-LOCKED", 50_000, "IDR");
+
+    let reader = Connection::open_with_flags(&uri, flags).unwrap();
+    reader.pragma_update(None, "busy_timeout", "0").unwrap();
+    let repo = LoyaltyRepository::new(&reader);
+    assert_eq!(
+        repo.get_account_by_customer("cust-locked")
+            .unwrap()
+            .unwrap()
+            .points,
+        500
+    );
+
+    // Another terminal mid-write on both balance tables.
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    writer
+        .execute(
+            "UPDATE loyalty_accounts SET points = 499 WHERE id = 'acct-locked'",
+            [],
+        )
+        .unwrap();
+    writer
+        .execute(
+            "UPDATE gift_cards SET current_balance_minor = 49_999 WHERE id = 'gc-locked'",
+            [],
+        )
+        .unwrap();
+
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-locked"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "a locked loyalty_accounts must error, never report no account"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-LOCKED"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "a locked gift_cards must error, never report no card"
+    );
+
+    // The writer aborts; replaying the identical lookups recovers the
+    // exact original balances — the failed attempts consumed nothing
+    // and the aborted debit never landed.
+    writer.execute_batch("ROLLBACK").unwrap();
+    for _ in 0..2 {
+        let acct = repo
+            .get_account_by_customer("cust-locked")
+            .unwrap()
+            .unwrap();
+        assert_eq!(acct.points, 500);
+        assert_eq!(acct.lifetime_points, 2_000);
+        let card = repo.get_gift_card_by_number("GC-LOCKED").unwrap().unwrap();
+        assert_eq!(card.current_balance_minor, 50_000);
+        assert_eq!(card.initial_balance_minor, 50_000);
+    }
+}
