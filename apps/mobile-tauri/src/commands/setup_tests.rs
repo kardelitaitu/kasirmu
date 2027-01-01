@@ -103,6 +103,20 @@ async fn get_first_run_state_command_reports_unprovisioned_fresh_install() {
 }
 
 #[test]
+fn get_enabled_features_command_reads_a_fresh_registry() {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let state = AppState::for_test_with_conn(conn);
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let result = get_enabled_features(app.state()).await.unwrap();
+        assert!(result.features.is_empty());
+    });
+}
+
+#[test]
 fn get_preset_features_command_returns_known_keys_and_rejects_unknown_presets() {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let state = AppState::for_test();
