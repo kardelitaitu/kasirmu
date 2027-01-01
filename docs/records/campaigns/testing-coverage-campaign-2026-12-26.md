@@ -20960,3 +20960,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose fr
 Added `get_first_run_state_command_reports_unprovisioned_fresh_install` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The command now runs through the tablet shell on a fresh migrated database and proves the wire state is `unprovisioned`. The focused test passed 1/1.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **20/55 = 36.36%** to **30/55 = 54.55%**, identical denominators and ten newly covered lines. Commit `f565d8a6e` contains the test.
+
+### Round 463 — tablet enabled-features command
+
+Added `get_enabled_features_command_reads_a_fresh_registry` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The registered command now runs through the tablet shell against a fresh migrated database and confirms the empty feature registry response. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **30/55 = 54.55%** to **39/55 = 70.91%**, identical denominators and nine newly covered lines. Commit `e3a10a41c` contains the test.
