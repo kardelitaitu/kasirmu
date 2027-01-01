@@ -1014,6 +1014,12 @@ pub(crate) fn materialize_ledger_journal_sqlite(
             ));
         }
     }
+    let source_owner: Option<String> = conn.query_row("SELECT id FROM ledger_journals WHERE tenant_id = ?1 AND source_type = ?2 AND source_id = ?3", params![tenant_id, journal.source_type, journal.source_id], |r| r.get(0)).optional()?;
+    if source_owner.is_some_and(|existing| existing != journal.id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger journal source already belongs to another ID".into(),
+        ));
+    }
     conn.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![journal.id, tenant_id, journal.source_type, journal.source_id, journal.description, currency])?;
     for line in &journal.lines {
         let line_owner: Option<String> = conn.query_row("SELECT j.tenant_id FROM ledger_lines l JOIN ledger_journals j ON j.id = l.journal_id WHERE l.id = ?1", params![line.id], |r| r.get(0)).optional()?;
@@ -1189,6 +1195,18 @@ pub(crate) fn materialize_ledger_account_sqlite(
             ));
         }
     }
+    let code_owner: Option<String> = conn
+        .query_row(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = ?1 AND code = ?2",
+            params![tenant_id, p.code],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if code_owner.is_some_and(|existing| existing != p.id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger account code already belongs to another ID".into(),
+        ));
+    }
     conn.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET code=excluded.code,name=excluded.name,account_type=excluded.account_type,currency=excluded.currency,parent_id=excluded.parent_id,active=excluded.active WHERE ledger_accounts.tenant_id=excluded.tenant_id", params![p.id, tenant_id, p.code, p.name, p.account_type, currency, p.parent_id, p.active as i64])?;
     Ok(())
 }
@@ -1299,6 +1317,21 @@ pub(crate) async fn materialize_ledger_account_pg(
                 .await
                 .map(|_| ());
         }
+    }
+    let code_owner = tx
+        .query_opt(
+            "SELECT id FROM ledger_accounts WHERE tenant_id = $1 AND code = $2",
+            &[&tenant_id, &p.code],
+        )
+        .await?;
+    if code_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger account code already belongs to another ID"],
+            )
+            .await
+            .map(|_| ());
     }
     tx.execute("INSERT INTO ledger_accounts (id,tenant_id,code,name,account_type,currency,parent_id,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET code=EXCLUDED.code,name=EXCLUDED.name,account_type=EXCLUDED.account_type,currency=EXCLUDED.currency,parent_id=EXCLUDED.parent_id,active=EXCLUDED.active WHERE ledger_accounts.tenant_id=EXCLUDED.tenant_id", &[&p.id,&tenant_id,&p.code,&p.name,&p.account_type,&currency,&p.parent_id,&p.active]).await.map(|_| ())
 }
@@ -1448,6 +1481,16 @@ pub(crate) async fn materialize_ledger_journal_pg(
                 .await
                 .map(|_| ());
         }
+    }
+    let source_owner = tx.query_opt("SELECT id FROM ledger_journals WHERE tenant_id = $1 AND source_type = $2 AND source_id = $3", &[&tenant_id, &journal.source_type, &journal.source_id]).await?;
+    if source_owner.is_some_and(|row| row.get::<_, String>(0) != journal.id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger journal source already belongs to another ID"],
+            )
+            .await
+            .map(|_| ());
     }
     tx.execute("INSERT INTO ledger_journals (id, tenant_id, source_type, source_id, description, currency) VALUES ($1,$2,$3,$4,$5,$6)", &[&journal.id, &tenant_id, &journal.source_type, &journal.source_id, &journal.description, &currency]).await?;
     for line in &journal.lines {
