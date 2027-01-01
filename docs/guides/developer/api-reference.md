@@ -366,7 +366,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`issue_gift_card_scoped`** [D+T] — Issue a new gift card (scoped — requires valid session). The recorded ledger note carries the amount only, never the card number. Issue refuses a blank `created_by` and a present expiry that is not an exact RFC 3339 timestamp or has already passed, so no unredeemable card is minted.
 - **`list_gift_cards_scoped`** [D+T] — List all gift cards with optional filtering by status (scoped).
 - **`redeem_gift_card_scoped`** [D+T] — Redeem (spend) a gift card balance against a sale (scoped). The re-derived due cap never exceeds the sale ceiling: a negative already-tendered sum counts as nothing tendered, never as headroom above the ceiling, and a non-positive redemption amount refuses on `amount_minor` before the replay/due checks.
-- **`top_up_gift_card_scoped`** [D+T] — Add value (top up) to an existing gift card (scoped). The recorded ledger note carries the amount only, never the card number.
+- **`top_up_gift_card_scoped`** [D+T] — Add value (top up) to an existing gift card (scoped). The recorded ledger note carries the amount only, never the card number. Each top-up amount is capped at the money ceiling (1,000,000,000,000 minor units); the cumulative balance is not bounded against that ceiling (known hazard, pinned in `modules/giftcards/README.md`).
 - **`unfreeze_gift_card_scoped`** [D+T] — Unfreeze a previously frozen gift card (scoped).
 
 ### `commands::hardware` (11)
@@ -492,7 +492,7 @@ KDS-device doors: `kds:view` gates list/get, `kds:update` register/status/deacti
 
 ### `commands::kds_routing` (3)
 
-- **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order. Requires `kds:view`; an order with no target devices answers an empty list, an unknown ticket refuses `Invalid` ("KDS order not found"). Device ids are returned sorted.
+- **`resolve_kds_targets_scoped`** [D] — Resolve which KDS device IDs should receive an order. Requires `kds:view`; an order with no target devices answers an empty list, an unknown ticket refuses `Invalid` ("KDS order not found"). Device ids are returned sorted. A stored rule set whose top-ranked active rules for a line contradict on station (a set the save door would now refuse) refuses `Invalid` instead of routing by list order.
 - **`get_kds_routing_rules_scoped`** [D+T] — List the KDS routing rules of the session's restaurant, highest priority first (lower number wins). Requires `kds:view`.
 - **`save_kds_routing_rules_scoped`** [D+T] — Replace the complete KDS routing rule set of the session's restaurant. Requires `kds:update`; the submitted list is the new truth, so an empty list clears the scope. A padded/control-bearing matcher value or target station refuses `Validation` naming the field (interior whitespace is legitimate); nothing is saved. Two active rules contradicting at equal rank (same priority/matcher/value, different stations) likewise refuse `Validation` on `priority`; nothing is saved.
 

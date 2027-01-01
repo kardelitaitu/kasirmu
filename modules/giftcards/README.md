@@ -60,6 +60,8 @@ itself still only registers with the kernel, declares its dependency on
 
 Known hazard, pinned not fixed: `GiftCardFilter`'s hand-written `Debug` redacts `search` (it can carry the full bearer card number), but the assembled `GiftCardListQuery` and its `GiftCardListParam`s derive `Debug`, so rendering the query or its params prints that same term as a bound LIKE pattern. The SQL text never contains it. Do not log the query/params until the query types gain a redacting `Debug` (or lose `Debug`); pinned by `list_query_debug_unredacts_the_bearer_search_term_the_filter_redacts`.
 
+Known hazard, pinned not fixed: top-up amounts are capped per amount at the money ceiling (1,000,000,000,000 minor units), but no door bounds the cumulative balance — the amount door sees no balance and the card door takes no amount — so a card already at the ceiling accepts another full-ceiling top-up, and repeats mint stored value bounded only by the core UPDATE's i64-overflow guard. The durable fix gives the card door the amount (refuse when balance + amount exceeds the ceiling, checked) or adds the ceiling to that UPDATE predicate. Pinned by `top_up_doors_never_bound_the_cumulative_balance_against_the_money_ceiling`.
+
 ## Promotion Checklist
 
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure
