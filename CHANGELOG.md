@@ -234,6 +234,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Topology trusted signing keys redact in Debug output**: `TrustedKeyRegistry` prints sorted key ids with `<redacted>` values — including inside `TopologyReplicationConfig` — so replication HMAC material never prints via `{:?}`.
 
+- **Email-report scheduler survives a panicking poll**: each poll runs in its own task, so a panic is logged and the next poll retries on the 60-second cadence instead of killing the scheduler loop for the life of the process; the per-recipient ledger keeps the retry to recipients still missing the report.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
