@@ -633,6 +633,8 @@ Regional slice 6 — the payment rails a location accepts, as one read and one w
 
 ### `commands::memo` (7)
 
+The desktop expiry daemon pushes the complete memo state to the cloud each tick; an acknowledgement carrying a negative `upserted` or `deleted` count is garbled — no producer mints one — and counts as a failed push retried next tick (the snapshot push is idempotent), never as a wrapped or empty success.
+
 > Added 08-09-26. Every command in this module was registered and
 > undocumented; these summaries are the commands own /// lines, and the
 > parameter lists are in the module source.

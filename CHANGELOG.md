@@ -202,6 +202,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Runner-commands gate now grades PowerShell `-File` script references**: `powershell`/`pwsh -File scripts\…\*.ps1` (quoted or backslash-spelled) resolves like every other runner reference, so renaming a `.ps1` script can no longer leave the gate green over a dangling step; commented usage lines remain documentation.
 
+- **Desktop memo push refuses a garbled acknowledgement**: a cloud memo-sync ack carrying a negative `upserted` or `deleted` count is treated as a failed push and retried next tick, instead of wrapping to a quintillion-row success or reading as a clean empty push.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
