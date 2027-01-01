@@ -628,12 +628,6 @@ impl ImageDownloadManager {
         let Some((config, referenced)) = inputs else {
             return;
         };
-        let Some((base_url, token)) = validated_download_config(&config) else {
-            return;
-        };
-        if referenced.is_empty() {
-            return;
-        }
 
         // Referenced, grammar-valid hashes: the seed-time eviction
         // below protects them, and the present scan diffs against
@@ -644,13 +638,27 @@ impl ImageDownloadManager {
             .filter(|hash| is_valid_hash16(hash))
             .collect();
 
-        // Seed the LRU from disk on first cycle. Only a seed scan that
+        // Seed the LRU from disk on first cycle, before the download
+        // gates below: seeding and its budget eviction are local
+        // housekeeping that need neither a usable server config nor
+        // a non-empty catalog. Gating them behind either left an
+        // over-budget cache (and crash-leftover temps) on disk
+        // forever on a tablet whose images were all removed or whose
+        // stored config no longer validates. Only a seed scan that
         // actually ran marks seeded: a failed scan is retried next
         // cycle instead of leaving pre-existing cache files outside
         // the LRU (uncounted, never evicted) for the process's life.
         if !self.seeded {
             self.seeded = self.seed_lru(cache_dir, &referenced_valid);
         }
+
+        let Some((base_url, token)) = validated_download_config(&config) else {
+            return;
+        };
+        // No empty-catalog early return: with nothing referenced the
+        // present scan finds nothing to refresh and the missing set
+        // is empty, so the cycle reaches the cycle-end eviction in
+        // `download_missing` and the budget bound still holds.
 
         // Phase 2: compute missing set (referenced minus present on disk).
         // O-M33: Scan the images directory once with read_dir into a HashSet and diff
