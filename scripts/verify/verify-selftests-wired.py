@@ -314,7 +314,15 @@ def called(name: str, text: str) -> bool:
 # must share its line with the SELF-TEST: marker, because a bare mention in prose (this
 # file's own case strings included) is not a claim. A pointer to a vanished sibling
 # still declares nothing: a comment naming a file nobody can run is history.
-SIBLING_PTR = re.compile(r"python3\s+(scripts/(?:tests/)?test-[A-Za-z0-9_-]+\.py)")
+# The pointer must END at .py and START at a real python3: without the
+# boundaries a pointer at test-x.py.bak or test-x.py-old declared
+# test-x.py -- the declaration-side mirror of the _sibling_mention caller
+# boundary below -- and a prefix-glued interpreter name matched as python3.
+# A trailing sentence period still declares: the extension lookahead
+# rejects a continuation (.bak) without rejecting prose punctuation (a
+# pointer ending a docstring sentence).
+SIBLING_PTR = re.compile(
+    r"(?<![\w-])python3\s+(scripts/(?:tests/)?test-[A-Za-z0-9_-]+\.py)(?![\w/-])(?!\.\w)")
 
 
 def sibling_from_text(text: str) -> "str | None":
@@ -646,6 +654,26 @@ def self_test() -> int:
     want("a docstring pointer declares its sibling",
          sibling_from_text("SELF-TEST: `python3 scripts/test-x.py` (10 cases)."),
          "scripts/test-x.py")
+    # A suffixed pointer names a DIFFERENT file, not the sibling: without a
+    # trailing boundary, a docstring pointing at test-x.py.bak (the sibling
+    # renamed to a backup, the pointer never updated) still declared
+    # test-x.py, so the gate censused -- and a runner invoking test-x.py
+    # greened -- a declaration whose named file is not the one being run.
+    # The declaration-side mirror of the _sibling_mention caller boundary.
+    # A sentence-ending period, comma or closing paren after .py is prose
+    # punctuation, not a suffix, and still declares; a prefix-glued
+    # interpreter name is a different command and declares nothing.
+    want("a suffixed sibling pointer does not declare the unsuffixed file",
+         [sibling_from_text("SELF-TEST: python3 scripts/test-x.py.bak"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py-old"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.pyXYZ"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py2"),
+          sibling_from_text("SELF-TEST: notpython3 scripts/test-x.py"),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py."),
+          sibling_from_text("SELF-TEST: python3 scripts/test-x.py, 10 cases"),
+          sibling_from_text("SELF-TEST: (python3 scripts/test-x.py)")],
+         [None, None, None, None, None,
+          "scripts/test-x.py", "scripts/test-x.py", "scripts/test-x.py"])
     want("prose mentioning a test- file does not declare",
          sibling_from_text("compare with scripts/test-other.py for style"), None)
     want("a commented pointer does not declare -- r95 runs both directions",
