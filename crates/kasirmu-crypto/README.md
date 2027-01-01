@@ -68,6 +68,8 @@ a key scheme changes.
   as such in the source; the master key is opt-in.
 - `#![deny(unsafe_code)]` at the crate root.
 
+- **A blank stored credential is cleared, never sealed over.** `rewrap_license_api_key` no-ops (`Ok(None)`) on empty or whitespace-only values, and no at-rest family accepts a blank value as legacy plaintext, so a rotation sweep reports it unreadable instead of resurrecting it as a non-empty envelope; a padded real value still migrates byte-for-byte.
+
 ## How to test
 
 ```bash
