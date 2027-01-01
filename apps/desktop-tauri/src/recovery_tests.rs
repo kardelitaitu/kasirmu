@@ -857,3 +857,53 @@ fn refuses_a_symlinked_candidate_carrying_an_unpinned_wal_sidecar() {
         "the live database must be byte-identical after the refusal"
     );
 }
+
+/// The pin check hashes the candidate before `validate_candidate` ever
+/// sees it, and hashing opens the path: a request naming a FIFO (or a
+/// device such as `/dev/zero`) would block that open/read forever and
+/// wedge the boot, breaking this module's invariant that a failed
+/// recovery never becomes a failure to start. A candidate that is not
+/// a regular file must refuse before anything opens it.
+#[cfg(unix)]
+#[test]
+fn refuses_a_candidate_that_is_not_a_regular_file() {
+    let dir = scratch("fifo_candidate");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let candidate = dir.path().join("candidate.db");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&candidate)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "fixture must create a FIFO candidate");
+    // Hand-written request: the usual helper hashes the candidate,
+    // which is exactly the open that must never happen here.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "",
+        "candidate_sha256": "0".repeat(64),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec_pretty(&request).expect("encode request"),
+    )
+    .expect("write request");
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("not a regular file"),
+            "refusal must name the non-regular candidate, got: {reason}"
+        ),
+        other => panic!("expected Refused for a FIFO candidate, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}
