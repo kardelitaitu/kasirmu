@@ -733,6 +733,23 @@ fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
             dir.display()
         )));
     }
+    // The canonical database path itself must be a regular file when
+    // anything sits there. A directory answered Ok and deferred the
+    // failure to the database open, a FIFO would wedge that open
+    // outright, and a broken symlink reads as absent to exists(), so
+    // the legacy migration below copied through the link and created
+    // its target outside the hardened data directory. Metadata
+    // follows symlinks, so a link to a regular database stays
+    // legitimate; a missing path is the fresh install. Desktop twin:
+    // 8cfbf010d.
+    let new_db = dir.join("kasir.db");
+    if std::fs::symlink_metadata(&new_db).is_ok()
+        && !std::fs::metadata(&new_db).is_ok_and(|meta| meta.is_file())
+    {
+        return Err(AppError::Internal(format!(
+            "canonical database path {new_db:?} exists and is not a regular file; refusing to open or migrate onto it"
+        )));
+    }
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.tablet → mu.kasir.mobile),
     // the DB lived at <base>/com.ozpos.tablet/oz-pos.db. After the change,
@@ -742,7 +759,6 @@ fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
     // as a second unprotected copy of the whole database).
     if let Some(base) = dir.parent() {
         let old_db = base.join("com.ozpos.tablet").join("oz-pos.db");
-        let new_db = dir.join("kasir.db");
         platform_core::file_hardening::migrate_legacy_db(&old_db, &new_db).map_err(|e| {
             AppError::Internal(format!("migrating db from {old_db:?} to {new_db:?}: {e}"))
         })?;

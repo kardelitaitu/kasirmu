@@ -644,6 +644,70 @@ fn resolve_db_path_in_leaves_legacy_alone_when_new_db_exists() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+#[test]
+fn resolve_db_path_in_refuses_a_canonical_path_that_is_not_a_regular_file() {
+    // The canonical kasir.db itself was the one path resolution never
+    // vetted: a directory there answered Ok and deferred the failure
+    // to the database open, and a FIFO would wedge that open
+    // outright. Refuse it by name before anything else, touching
+    // neither the blocking directory nor a legacy database beside it.
+    // Desktop twin: 8cfbf010d.
+    let base = scratch_dir("canonical-dir");
+    let dir = base.join("mu.kasir.mobile");
+    std::fs::create_dir_all(dir.join("kasir.db")).unwrap();
+    let legacy_dir = base.join("com.ozpos.tablet");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy contents").unwrap();
+
+    let err = super::resolve_db_path_in(&dir).expect_err("a directory is not a database file");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("kasir.db")),
+        "the refusal must name the canonical path, got: {err:?}"
+    );
+    assert!(dir.join("kasir.db").is_dir(), "the directory survives");
+    assert_eq!(
+        std::fs::read(&legacy).unwrap(),
+        b"legacy contents",
+        "refusing must not migrate or delete the legacy database"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
+fn resolve_db_path_in_refuses_a_broken_canonical_symlink_before_migrating() {
+    // A broken symlink at kasir.db reads as absent to exists(), so
+    // the legacy migration copied THROUGH the link and created its
+    // target outside the hardened data directory. Refuse the link up
+    // front; a symlink to a regular database stays legitimate.
+    let base = scratch_dir("canonical-broken-link");
+    let dir = base.join("mu.kasir.mobile");
+    std::fs::create_dir_all(&dir).unwrap();
+    let elsewhere = base.join("elsewhere.db");
+    std::os::unix::fs::symlink(&elsewhere, dir.join("kasir.db")).unwrap();
+    let legacy_dir = base.join("com.ozpos.tablet");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy contents").unwrap();
+
+    let err = super::resolve_db_path_in(&dir).expect_err("a broken symlink is not a database file");
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("kasir.db")),
+        "the refusal must name the canonical path, got: {err:?}"
+    );
+    assert!(
+        !elsewhere.exists(),
+        "refusing must not create the link target outside the data directory"
+    );
+    assert_eq!(
+        std::fs::read(&legacy).unwrap(),
+        b"legacy contents",
+        "refusing must not migrate or delete the legacy database"
+    );
+    let _ = std::fs::remove_dir_all(base);
+}
+
 /// A non-absolute app data dir (empty, dot, relative) must refuse
 /// before the legacy migration or dir hardening run: both would
 /// otherwise copy/secure-delete/harden files relative to the launch
