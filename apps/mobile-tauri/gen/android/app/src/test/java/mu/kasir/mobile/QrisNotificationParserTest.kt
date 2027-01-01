@@ -660,7 +660,14 @@ class QrisNotificationParserTest {
             "id.dana" to "Anda melakukan pembayaran QRIS Rp 50.000 berhasil",
             "id.dana" to "Kamu baru saja membayar Rp 50.000, pembayaran berhasil",
             "com.bca" to "Anda sudah mentransfer Rp 50.000, transaksi berhasil",
-            "id.dana" to "Kamu sudah berhasil mengirim Rp 50.000, pembayaran berhasil"
+            "id.dana" to "Kamu sudah berhasil mengirim Rp 50.000, pembayaran berhasil",
+            // "baru" without "saja" is the same just-paid auxiliary,
+            // and a three-auxiliary English chain ("have just
+            // successfully paid") is the same owner-paid form: both
+            // evaded the subject pattern and read as money arriving.
+            "id.dana" to "Kamu baru membayar Rp 50.000 via QRIS",
+            "com.bca" to "Anda baru bayar Rp 50.000, pembayaran berhasil",
+            "id.dana" to "You have just successfully paid Rp 50.000 via QRIS"
         )) {
             assertNull(QrisNotificationParser.parse(
                 packageName = pkg,
@@ -676,7 +683,9 @@ class QrisNotificationParserTest {
             "BUDI membayar Rp 50.000, dana masuk diterima",
             "Anda menerima pembayaran Rp 50.000 berhasil",
             "Saldo masuk Rp 50.000, anda sudah menerima pembayaran",
-            "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu"
+            "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu",
+            "Anda baru menerima pembayaran Rp 50.000 berhasil",
+            "You have just successfully received Rp 50.000 via QRIS payment"
         )) {
             val incoming = QrisNotificationParser.parse(
                 packageName = "id.dana",

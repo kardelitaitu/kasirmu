@@ -412,13 +412,23 @@ object QrisNotificationParser {
     // (is_outgoing_payment). Refusing is fail-safe -- a settled
     // payment whose text also carries one of these forms falls
     // back to manual confirmation.
+    // "Baru" without "saja" ("Kamu baru membayar ... via QRIS")
+    // and a three-auxiliary English chain ("You have just
+    // successfully paid ...") are the same owner-paid forms and
+    // evaded the pattern while it required "baru saja" and capped
+    // the auxiliary chain at two, so money that just left read as
+    // money arriving; the chain bound is three on both sides and
+    // "saja" is optional. Word set unchanged, so the parity gate
+    // still grades the same alternatives; porting the bound and
+    // the optional "saja" to the Rust twin is owed, as with the
+    // direction window above.
     private val OUTGOING_SUBJECT_REGEX = Regex(
         """\b(?:anda|kamu)\s+""" +
-            """(?:(?:telah|sudah|baru\s+saja|berhasil)\s+){0,2}""" +
+            """(?:(?:telah|sudah|baru(?:\s+saja)?|berhasil)\s+){0,3}""" +
             """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
             """membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|""" +
             """mentransfer|transfer(?!\s+masuk))\b""" +
-            """|\byou\s+(?:(?:have|just|successfully)\s+){0,2}""" +
+            """|\byou\s+(?:(?:have|just|successfully)\s+){0,3}""" +
             """(?:paid|pay|sent|send|transferred|transfer)\b""" +
             """|\byour\s+(?:qris\s+)?(?:payment|transfer)\b""" +
             """|\b(?:pembayaran|transfer|pengiriman)(?:\s+qris)?\s+""" +
