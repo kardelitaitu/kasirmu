@@ -5151,3 +5151,74 @@ fn pcall_caught_deadline_door_breach_still_aborts_the_hook() {
         );
     }
 }
+
+/// An env metatable whose `__index` is present but is neither a
+/// table nor a function chains to nothing: Lua cannot resolve any
+/// library or global through it, exactly as with a bare env. The
+/// load must refuse fail-closed rather than admit a hook that
+/// happens to touch no global at load time and only fails when
+/// first called -- the plugin would report loaded while its
+/// validation/discount rule is broken. A function `__index` is a
+/// legitimate chain and stays admitted.
+#[test]
+fn load_str_in_env_with_non_chain_index_refuses_and_defines_nothing() {
+    let lua = runtime();
+    let indexes = [
+        mlua::Value::Boolean(true),
+        mlua::Value::Integer(42),
+        mlua::Value::String(lua.lua.create_string("globals").unwrap()),
+    ];
+    for index in indexes {
+        let env = lua.lua.create_table().unwrap();
+        let env_mt = lua.lua.create_table().unwrap();
+        env_mt.set("__index", index).unwrap();
+        env.set_metatable(Some(env_mt)).unwrap();
+
+        let err = lua
+            .load_str_in_env(
+                "function validate_order(_, _, _) return { 'env only' } end",
+                &env,
+            )
+            .expect_err("a non-table/non-function __index must refuse the load");
+        assert!(
+            matches!(err, LuaError::Script(_)),
+            "non-chain __index refusal must be a Script error, got: {err}"
+        );
+        assert!(
+            matches!(
+                env.raw_get::<mlua::Value>("validate_order").unwrap(),
+                mlua::Value::Nil
+            ),
+            "no hook may stay live in the env behind the refusal"
+        );
+        assert!(
+            matches!(env.raw_get::<mlua::Value>("_G").unwrap(), mlua::Value::Nil),
+            "the refusal must define nothing in the env, not even _G"
+        );
+    }
+
+    // Positive control: a function __index chaining to the
+    // sandboxed globals is a real chain and loads, with library
+    // resolution through it at hook-call time.
+    let globals = lua.lua.globals();
+    let index_fn = lua
+        .lua
+        .create_function(move |_, (_env, key): (mlua::Value, mlua::Value)| {
+            globals.get::<mlua::Value>(key)
+        })
+        .unwrap();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", index_fn).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "function validate_order(_, _, _) return { string.format('%s', 'via chain') } end",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["via chain".to_string()],
+        "a function __index chain must resolve libraries at call time"
+    );
+}
