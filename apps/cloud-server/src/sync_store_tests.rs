@@ -1460,6 +1460,52 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         .get(0);
     assert_eq!(other_count, 0);
 
+    let mapping = crate::sync_store::materialize::LedgerMappingPayload {
+        id: format!("mapping-{}", uuid::Uuid::now_v7()),
+        currency: "idr".into(),
+        purpose: "tender".into(),
+        method: " CASH ".into(),
+        account_id: "cash-pg".into(),
+        active: true,
+    };
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_mapping_pg(&tx, &tenant, &mapping)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let method: String = client
+        .query_one(
+            "SELECT method FROM ledger_account_mappings WHERE id = $1",
+            &[&mapping.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(method, "cash");
+
+    let period = crate::sync_store::materialize::LedgerPeriodPayload {
+        id: format!("period-{}", uuid::Uuid::now_v7()),
+        currency: "idr".into(),
+        starts_on: "2027-01-01".into(),
+        ends_on: "2027-01-31".into(),
+        closed_at: None,
+        closed_by: None,
+    };
+    let tx = client.transaction().await.unwrap();
+    crate::sync_store::materialize::materialize_ledger_period_pg(&tx, &tenant, &period)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let stored_currency: String = client
+        .query_one(
+            "SELECT currency FROM ledger_periods WHERE id = $1",
+            &[&period.id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(stored_currency, "IDR");
+
     let invalid_child = crate::sync_store::materialize::LedgerAccountPayload {
         id: "child-invalid".into(),
         code: "1001".into(),
