@@ -461,3 +461,95 @@ fn contradictory_equal_rank_rules_refuse_instead_of_coin_flip_routing() {
     .unwrap();
     assert_eq!(duplicate.len(), 2, "an exact duplicate agrees with itself");
 }
+
+#[test]
+fn stored_contradictory_equal_rank_rules_refuse_at_resolve_instead_of_coin_flip() {
+    // The save door refuses a contradictory set, but a set stored
+    // before that gate (or written by another path) still reached
+    // the pure router, where the winner between two active
+    // equal-rank rules naming different stations is list order:
+    // created_at, then the id tail. The same stored set could send
+    // BURGER to grill or bar depending on those accidents, and the
+    // losing station never sees the ticket. Resolution must refuse
+    // by field when the contradiction actually matches a line of
+    // this order; a contradiction about an item not on the order
+    // must not block routing it, and deactivating one twin makes
+    // the set unambiguous again.
+    let (conn, order_id, grill, _bar) = routed_conn();
+    let insert = |id: &str, kind: &str, value: &str, station: &str| {
+        conn.execute(
+            "INSERT INTO kds_routing_rules \
+             (id, restaurant_pos_id, priority, matcher_kind, matcher_value, \
+              target_station, is_active, created_at, updated_at) \
+             VALUES (?1, 'pos-main', 1, ?2, ?3, ?4, 1, \
+                     '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+            rusqlite::params![id, kind, value, station],
+        )
+        .unwrap();
+    };
+
+    insert("rule-cocktail-grill", "sku", "COCKTAIL", "grill");
+    insert("rule-cocktail-bar", "sku", "COCKTAIL", "bar");
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "a contradiction about an item not on this order does not block it"
+    );
+
+    insert("rule-burger-grill", "sku", "BURGER", "grill");
+    insert("rule-burger-bar", "sku", "BURGER", "bar");
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "priority",
+                ..
+            }
+        ),
+        "stored contradictory rules matching a line must refuse by field: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE kds_routing_rules SET is_active = 0 WHERE id = 'rule-burger-bar'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "an inactive twin never routes, so the set is unambiguous again"
+    );
+
+    // An exact duplicate at the top rank agrees with itself, and a
+    // contradictory category pair at the same priority is
+    // lower-ranked than the SKU rule (specificity), so neither can
+    // coin-flip this line while the SKU rule stands.
+    insert("rule-burger-grill-dupe", "sku", "BURGER", "grill");
+    insert("rule-cat-grill", "category", "cat-food", "grill");
+    insert("rule-cat-bar", "category", "cat-food", "bar");
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "agreeing duplicates and lower-ranked disagreement do not refuse"
+    );
+
+    // With the SKU rules dormant the category contradiction is the
+    // top rank for the line and must refuse the same way.
+    conn.execute(
+        "UPDATE kds_routing_rules SET is_active = 0 WHERE matcher_kind = 'sku'",
+        [],
+    )
+    .unwrap();
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "priority",
+                ..
+            }
+        ),
+        "stored contradictory category rules at top rank must refuse: {err:?}"
+    );
+}

@@ -22,6 +22,16 @@ fn origin() -> String {
     kasirmu_core::attestation::resolved_origin().url
 }
 
+/// Spell an email address as the account records it (trimmed,
+/// foundation tolerant discipline): a padded spelling typed in the
+/// wizard or answered by the server would never match the recorded
+/// address, so the link/sign-in doors send and answer only the
+/// trimmed form. A blank address stays blank and the server refuses
+/// it, exactly as before.
+fn trimmed_email(email: &str) -> &str {
+    foundation::identity::trimmed_identity_ref(Some(email)).unwrap_or_default()
+}
+
 /// Link this device to the account that signs in with Google.
 #[tauri::command]
 #[specta::specta]
@@ -81,6 +91,7 @@ pub async fn link_device_google(
     account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
         .unwrap_or_default()
         .to_string();
+    account.email = trimmed_email(&account.email).to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -106,9 +117,14 @@ pub async fn link_device_email_request(
         let ctx = state.bridge_ctx();
         kasirmu_bridge::license::stored_credentials(&ctx).await?
     };
-    kasirmu_core::desktop_link::request_desktop_link_code(&origin(), &api_key, &machine_id, &email)
-        .await
-        .map_err(Into::into)
+    kasirmu_core::desktop_link::request_desktop_link_code(
+        &origin(),
+        &api_key,
+        &machine_id,
+        trimmed_email(&email),
+    )
+    .await
+    .map_err(Into::into)
 }
 
 /// Spend the emailed code and return the account it proved.
@@ -129,10 +145,11 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
-    // As link_device_google: answer the tenant trimmed, as recorded.
+    // As link_device_google: answer the tenant and email trimmed, as recorded.
     account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
         .unwrap_or_default()
         .to_string();
+    account.email = trimmed_email(&account.email).to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -150,7 +167,7 @@ pub async fn link_device_email_consume(
 #[tauri::command]
 #[specta::specta]
 pub async fn request_email_login_code(email: String) -> Result<(), AppError> {
-    kasirmu_core::desktop_link::request_web_login_code(&origin(), &email)
+    kasirmu_core::desktop_link::request_web_login_code(&origin(), trimmed_email(&email))
         .await
         .map_err(Into::into)
 }
@@ -162,7 +179,7 @@ pub async fn verify_email_login_code(
     email: String,
     code: String,
 ) -> Result<kasirmu_core::desktop_link::WebSession, AppError> {
-    kasirmu_core::desktop_link::verify_web_login_code(&origin(), &email, &code)
+    kasirmu_core::desktop_link::verify_web_login_code(&origin(), trimmed_email(&email), &code)
         .await
         .map_err(Into::into)
 }
@@ -174,7 +191,7 @@ pub async fn login_with_email_password(
     email: String,
     password: String,
 ) -> Result<kasirmu_core::desktop_link::WebSession, AppError> {
-    kasirmu_core::desktop_link::login_web_password(&origin(), &email, &password)
+    kasirmu_core::desktop_link::login_web_password(&origin(), trimmed_email(&email), &password)
         .await
         .map_err(Into::into)
 }

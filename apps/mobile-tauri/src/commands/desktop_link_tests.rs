@@ -199,15 +199,15 @@ mod doors {
         // variable is removed before it is released.
         unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
 
-        request_email_login_code("owner@kasir.mu".into())
+        request_email_login_code("  owner@kasir.mu  ".into())
             .await
             .expect("the request door answers when the server accepts the address");
-        let session = verify_email_login_code("owner@kasir.mu".into(), "123456".into())
+        let session = verify_email_login_code("\towner@kasir.mu ".into(), "123456".into())
             .await
             .expect("the verify door answers with a session");
         assert_eq!(session.token, "tok-email");
         assert!(!format!("{session:?}").contains("tok-email"));
-        let password = login_with_email_password("owner@kasir.mu".into(), "s3cret-pw".into())
+        let password = login_with_email_password(" owner@kasir.mu\n".into(), "s3cret-pw".into())
             .await
             .expect("the password door answers with a session");
         assert_eq!(password.token, "tok-password");
@@ -218,7 +218,12 @@ mod doors {
         // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert_eq!(seen.len(), 3);
-        assert!(seen[0].contains("owner@kasir.mu"), "{}", seen[0]);
+        for request in &seen {
+            assert!(
+                request.contains(r#""email":"owner@kasir.mu""#),
+                "a padded address is sent trimmed, as recorded: {request}"
+            );
+        }
         assert!(
             seen[2].contains("s3cret-pw"),
             "the password is POSTed, not logged"
@@ -348,7 +353,7 @@ mod doors {
         let app = seeded_app();
         let state = app.state::<AppState>();
 
-        link_device_email_request("owner@example.com".into(), state.clone())
+        link_device_email_request("  owner@example.com  ".into(), state.clone())
             .await
             .expect("a seeded device may ask for a link code");
         let account = link_device_email_consume("code-1".into(), state.clone())
@@ -379,6 +384,11 @@ mod doors {
                 "the stored credential authenticates both doors: {request}"
             );
         }
+        assert!(
+            seen[0].contains(r#""email":"owner@example.com""#),
+            "a padded address is sent trimmed, as recorded: {}",
+            seen[0]
+        );
         assert!(seen[1].contains(r#""code":"code-1""#), "{}", seen[1]);
     }
 
@@ -893,7 +903,7 @@ mod doors {
             ),
             (
                 "HTTP/1.1 200 OK",
-                r#"{"tenantId":"  t-9  ","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
+                r#"{"tenantId":"  t-9  ","email":"  owner@example.com  ","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
             ),
         ]);
         // SAFETY: env_lock held for the whole case; removed before release.
@@ -918,5 +928,6 @@ mod doors {
         assert_eq!(claimed.email.as_deref(), Some("owner@kasir.mu"));
         assert_eq!(blank_email.email, None);
         assert_eq!(account.tenant_id, "t-9");
+        assert_eq!(account.email, "owner@example.com");
     }
 }

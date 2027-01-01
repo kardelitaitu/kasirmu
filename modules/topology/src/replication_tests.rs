@@ -2431,3 +2431,155 @@ fn inexact_key_id_refuses_at_verify_apply_and_duplicate_doors() {
         other => panic!("padded-key divergent duplicate must refuse, not skip, got {other:?}"),
     }
 }
+
+// ── Concurrent duplicate apply (I4 under a real race) ─────────────────
+
+/// Two terminals' replication cycles (or a cycle racing a local save)
+/// applying the SAME revision concurrently: the loser must report the
+/// idempotent `SkippedDuplicate`, never a raw UNIQUE-constraint
+/// database error. The watermark read and the insert must be one
+/// decision under the write lock (the save door already takes
+/// `IMMEDIATE` for this TOCTOU shape); reading the watermark outside
+/// the transaction lets both racers pass the duplicate check, and
+/// the loser's insert then faults the whole replication cycle --
+/// which a retry would report as a clean skip, so the error is pure
+/// noise that can mask a real failure in the same cycle.
+///
+/// Forced, not hoped for: the rival connection stages the identical
+/// revision row uncommitted under its write lock and releases it only
+/// when the loser's busy handler reports the loser is BLOCKED on that
+/// lock (bounded at the production 5 s busy_timeout, so a regression
+/// that takes no lock before the watermark read fails here instead
+/// of hanging or silently running after the rival's commit).
+#[test]
+fn concurrent_duplicate_apply_skips_instead_of_unique_constraint_error() {
+    static LOSER_IS_WAITING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    LOSER_IS_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+    static LOSER_WAITING_TX: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+    fn note_loser_is_waiting(_attempts: i32) -> bool {
+        if !LOSER_IS_WAITING.swap(true, std::sync::atomic::Ordering::SeqCst)
+            && let Some(tx) = LOSER_WAITING_TX.lock().unwrap().as_ref()
+        {
+            let _ = tx.send(());
+        }
+        true
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-replication-race-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("kasir.db");
+    {
+        let mut file_conn = Connection::open(&db_path).unwrap();
+        {
+            let template = fresh_conn();
+            let backup = rusqlite::backup::Backup::new(&template, &mut file_conn).unwrap();
+            backup
+                .run_to_completion(10, std::time::Duration::from_millis(0), None)
+                .unwrap();
+        }
+        file_conn
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+    }
+
+    let config = test_config("branch-main", "tenant-1");
+    let rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (loser_waiting_tx, loser_waiting_rx) = std::sync::mpsc::channel();
+    let rival = {
+        let db_path = db_path.clone();
+        let winner = rev1.clone();
+        std::thread::spawn(move || {
+            let mut conn_b = Connection::open(&db_path).unwrap();
+            conn_b.pragma_update(None, "busy_timeout", "5000").unwrap();
+            let tx = conn_b
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            // The winner's row, exactly as its apply would store it.
+            tx.execute(
+                "INSERT INTO topology_revisions
+                    (id, branch_id, tenant_id, revision, change_note, diagram,
+                     workspace_creations, workspace_updates, workspace_archives,
+                     node_count, wire_count, contract_schema_version,
+                     pinned, published_at, published_by,
+                     org_id, actor, key_id, signature, base_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                         0, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                rusqlite::params![
+                    winner.id,
+                    winner.branch_id,
+                    winner.tenant_id,
+                    winner.revision,
+                    winner.change_note,
+                    winner.diagram,
+                    winner.workspace_creations,
+                    winner.workspace_updates,
+                    winner.workspace_archives,
+                    winner.node_count,
+                    winner.wire_count,
+                    winner.contract_schema_version,
+                    winner.published_at,
+                    winner.published_by,
+                    winner.org_id,
+                    winner.actor,
+                    winner.key_id,
+                    winner.signature,
+                    winner.base_revision,
+                ],
+            )
+            .unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = loser_waiting_rx.recv_timeout(std::time::Duration::from_secs(5));
+            tx.commit().unwrap();
+        })
+    };
+    locked_rx.recv().unwrap();
+
+    let mut conn_a = Connection::open(&db_path).unwrap();
+    conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
+    // rusqlite's `busy_handler` takes a function pointer, so it
+    // reports through a static mailbox instead of capturing.
+    LOSER_WAITING_TX.lock().unwrap().replace(loser_waiting_tx);
+    conn_a.busy_handler(Some(note_loser_is_waiting)).unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn_a, &rev1, &config);
+    rival.join().unwrap();
+
+    assert!(
+        LOSER_IS_WAITING.load(std::sync::atomic::Ordering::SeqCst),
+        "the losing apply must have BLOCKED on the winner's write lock; \
+         it never entered the race window"
+    );
+    assert_eq!(
+        outcome.expect("concurrent duplicate apply must not error"),
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 },
+        "the loser of a concurrent duplicate apply is an idempotent skip (I4)"
+    );
+    let rows: i64 = conn_a
+        .query_row(
+            "SELECT COUNT(*) FROM topology_revisions WHERE branch_id = 'branch-main'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "exactly the winner's revision row survives");
+    assert_eq!(
+        get_local_topology_watermark(&conn_a, "branch-main").unwrap(),
+        1
+    );
+    drop(conn_a);
+    let _ = std::fs::remove_dir_all(&dir);
+}

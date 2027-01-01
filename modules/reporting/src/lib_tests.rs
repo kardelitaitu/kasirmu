@@ -658,3 +658,61 @@ fn reporting_readme_registration_snippet_names_dependency_prerequisite() {
         );
     }
 }
+
+#[test]
+fn reporting_readme_header_states_shell_only_truth() {
+    // Phase 3 P3.1 retired the read-only domain surface and
+    // HAS_DOMAIN_SURFACE pins that decision in code, but the README
+    // header kept advertising "Active (read-only report queries)"
+    // and an overview claiming the module "generates and exports"
+    // reports. That is the first thing a maintainer reads, and it
+    // points new query/export work at a shell that must not grow a
+    // facade-bypassing surface: aggregates live in
+    // `kasirmu_core::db::reports`, and the export door is enforced
+    // by the bridge, not implemented here. Pin the header and
+    // overview to the shell truth, and the Event Handlers section
+    // to handlers.rs being an unwired record, not a module.
+    let readme = include_str!("../README.md");
+    let header = readme
+        .split("## Module Info")
+        .next()
+        .expect("README must carry a Module Info section");
+    let status = header
+        .lines()
+        .find(|line| line.starts_with("**Status:**"))
+        .expect("README header must carry a Status line");
+    assert_eq!(
+        status,
+        "**Status:** Lifecycle stub — registered shell with no domain \
+         surface; aggregates live in `kasirmu_core::db::reports`"
+    );
+    for false_claim in ["read-only report queries", "generates and exports"] {
+        assert!(
+            !header.contains(false_claim),
+            "README header still claims a retired surface: {false_claim}"
+        );
+    }
+    let overview = header
+        .split("## Overview")
+        .nth(1)
+        .expect("README must carry an Overview section");
+    assert!(
+        overview.contains("no domain surface"),
+        "README Overview dropped the shell-only truth: {overview}"
+    );
+    let handlers = readme
+        .split("## Event Handlers")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must carry an Event Handlers section");
+    assert!(
+        handlers.contains("not wired into the crate"),
+        "README Event Handlers section does not state handlers.rs is \
+         unwired: {handlers}"
+    );
+    assert!(
+        !handlers.contains("empty module"),
+        "README Event Handlers section calls the unwired record a \
+         module: {handlers}"
+    );
+}

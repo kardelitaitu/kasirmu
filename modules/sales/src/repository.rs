@@ -267,6 +267,12 @@ impl<'a> SalesRepository<'a> {
     /// no field accounts for. Equality with `unit_price * qty` is
     /// NOT required -- `unit_price` keeps the catalog price under
     /// an override while the total carries the charged one.
+    /// A line SKU must likewise be the spelling the cart producer
+    /// carries (`Sku::try_new`: trimmed, non-empty, control-free):
+    /// stock deduction and the report snapshot joins match the
+    /// stored SKU verbatim against `products.sku`, so a blank,
+    /// padded or control-bearing SKU sells goods whose stock never
+    /// decrements and whose report row joins no product.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         // The money/qty sign-and-ceiling class, shared with every other
         // sale door rather than restated: coherence alone (parts agreeing
@@ -324,6 +330,17 @@ impl<'a> SalesRepository<'a> {
                 ));
             }
             seen_positions.push(line.line_position);
+            if foundation::Sku::try_new(line.sku.clone()).is_none_or(|sku| sku.as_str() != line.sku)
+            {
+                return Err(SalesError::validation(
+                    "sku",
+                    format!(
+                        "sale line sku {:?} is not the trimmed, non-empty, \
+                         control-free spelling the cart producer carries",
+                        line.sku
+                    ),
+                ));
+            }
             if line.qty <= 0 {
                 return Err(SalesError::validation(
                     "qty",

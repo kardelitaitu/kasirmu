@@ -1678,9 +1678,11 @@ fn the_install_path_saves_the_markers_in_one_transaction() {
         .iter()
         .filter(|line| line.contains("INSERT INTO settings (key, value"))
         .count();
+    // Two inside save_pre_update_markers, plus the single-row verified-APK
+    // record in record_verified_apk (one row, so no pair to split).
     assert_eq!(
-        raw_writes, 2,
-        "the raw settings INSERTs must exist only inside save_pre_update_markers, not inline in the command"
+        raw_writes, 3,
+        "the raw settings INSERTs must exist only inside save_pre_update_markers and record_verified_apk, not inline in a command"
     );
 }
 
@@ -3131,4 +3133,113 @@ fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
         claim_apk_download().is_some(),
         "releasing the claim must let the next download start"
     );
+}
+
+// ── Launch re-verifies the digest the download proved ───────────────
+// prepare_and_launch_update confined the path to the updates directory
+// but never re-checked the bytes: any non-empty managed-name file --
+// swapped, corrupted, or planted after (or instead of) a verified
+// download -- was snapshotted for, marked as the rollback point and
+// reported ready to install. The download now records the verified
+// name+digest pair and launch refuses anything that does not still
+// match it, before the backup or markers move.
+
+#[test]
+fn record_verified_apk_rejects_an_untrusted_name_or_digest() {
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    for (name, digest) in [
+        ("other-app.apk", "a".repeat(64)),
+        ("kasirmu-0.0.42.apk", "not-a-sha".to_string()),
+    ] {
+        let error = record_verified_apk(&conn, name, &digest)
+            .expect_err("only a managed name and a hexadecimal digest may be recorded");
+        assert!(
+            error
+                .to_string()
+                .contains("Refusing to record an unverified APK"),
+            "got: {error}"
+        );
+        assert!(
+            verified_apk_record(&conn).is_none(),
+            "a rejected record must not leave a launch voucher behind"
+        );
+    }
+}
+
+#[tokio::test]
+async fn launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).expect("create updates dir");
+    let name = "kasirmu-0.0.42-android-arm64-v8a.apk";
+    let apk = updates.join(name);
+    std::fs::write(&apk, b"verified apk bytes").expect("seed apk");
+    let digest = sha256_file(&apk).await.expect("hash apk");
+
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    // No verified download on record: a managed name alone is not proof.
+    let error = require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("an unrecorded apk must not launch");
+    assert!(
+        error.to_string().contains("download it again"),
+        "got: {error}"
+    );
+
+    record_verified_apk(&conn, name, &digest).expect("record verified apk");
+    require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect("the verified bytes launch");
+
+    // Same name, different bytes (swap/corruption after verification).
+    std::fs::write(&apk, b"swapped apk bytes!").expect("swap apk");
+    require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("swapped bytes must not launch");
+
+    // A record naming a different download does not vouch for this one.
+    std::fs::write(&apk, b"verified apk bytes").expect("restore apk");
+    record_verified_apk(&conn, "kasirmu-0.0.43-android-arm64-v8a.apk", &digest)
+        .expect("record other apk");
+    require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("another download's record must not launch this file");
+
+    // A garbled record reads as no record, never as a pass.
+    conn.execute(
+        "UPDATE settings SET value = 'not-a-record' WHERE key = ?1",
+        rusqlite::params![SETTING_VERIFIED_APK],
+    )
+    .expect("garble record");
+    assert!(verified_apk_record(&conn).is_none());
+}
+
+#[test]
+fn every_download_exit_records_and_launch_reverifies() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let records = live
+        .iter()
+        .filter(|line| line.contains("record_verified_apk(&conn"))
+        .count();
+    assert_eq!(
+        records, 3,
+        "all three verified download exits (already-verified, complete part, fresh) must record"
+    );
+    let launch = live
+        .iter()
+        .position(|line| line.contains("require_verified_apk(&path"))
+        .expect("prepare_and_launch_update must re-verify the digest");
+    let backup = live
+        .iter()
+        .position(|line| line.contains("let backup_dir"))
+        .expect("backup dir line must exist");
+    assert!(launch < backup, "re-verification must precede the backup");
 }

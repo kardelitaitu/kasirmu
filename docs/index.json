@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply bindings bytes call cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak path pos rather read refused refuses scripts signature string tax v1 write",
+   "keywords": "any bindings bytes call cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak path pos rather read refused refuses register scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21256,
+   "lines": 21268,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16912,9 +16912,11 @@
     "Round 547 — mobile LAN configure wiring",
     "Round 553 — mobile daemon configure on a migrated state",
     "Round 554 — mobile LAN configure on a migrated state",
-    "Round 555 — cached image verification fail-closed paths"
+    "Round 555 — cached image verification fail-closed paths",
+    "Round 107 — updater rejects untrusted verified APK records",
+    "Round 108 — exercise the configured LAN read path"
    ],
-   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk target tauri tmp toko v1 v2"
+   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

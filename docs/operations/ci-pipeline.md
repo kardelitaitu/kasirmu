@@ -190,7 +190,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `website-seo-self-test` — Website SEO auditor self-test | — | Advisory | `check.sh` (website seo self-test) |
 | `no-raw-params` — No raw params (ADR #7 Phase 4) | `static-gates` (dev-ci.yml) | Required | `check.sh` (no-raw-params (ADR #7 Phase 4); no-raw-params falsification; no-raw-params self-test) |
 | `scoped-coverage` — Scoped coverage (H-1) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped coverage (H-1); scoped coverage self-test) |
-| `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test) |
+| `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test). Grades permission-helper calls in `//`-comment-stripped code: a helper mentioned in prose, contained in a longer identifier, or named without being called authorizes nothing; `ungated-ok:` counts only as a `//` comment, and a store named only in a comment is not reached |
 | `ipc-parity` — IPC parity | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (ipc parity) |
 | `shell-registration` — Shell registration divergence | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (shell registration; shell registration self-test) |
 | `topology-parity` — Topology contract parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (topology contract parity; topology contract parity self-test) |

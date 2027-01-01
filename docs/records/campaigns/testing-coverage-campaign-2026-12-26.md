@@ -21253,3 +21253,15 @@ An isolated git-archive same-filter pair measured `setup_lan.rs` at 154/375 (41.
 ## Round 555 — cached image verification fail-closed paths
 
 Added `cached_image_verifies_missing_and_non_regular_entries_as_absent` to `apps/mobile-tauri/src/image_download_tests.rs`. The focused test passed 1/1 and pins both missing files and directory entries as absent without opening them as image data. An isolated same-filter pair measured `image_download.rs` at 464/516 (89.92%) before and 465/516 (90.12%) after, identical denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/image555-before.json` and `/Volumes/External/kasirmu-tmp/image555-after.json`.
+
+## Round 107 — updater rejects untrusted verified APK records
+
+Added `record_verified_apk_rejects_an_untrusted_name_or_digest` to `apps/mobile-tauri/src/commands/updater_tests.rs`. The test drives the pure verification record boundary with a foreign APK name and a non hexadecimal digest, asserting both return `AppError::Invalid` containing "Refusing to record an unverified APK" and leave no launch voucher in the migrated database.
+
+A focused run passed 1/1. A clean same-filter pair for `commands::updater::tests` had identical 817-line denominators and 111 versus 112 tests: updater.rs moved from 521/817 (63.77%) to 524/817 (64.14%), closing three lines with no denominator movement. Reports: `/Volumes/External/kasirmu-tmp/pair107-updater/before.json` and `/Volumes/External/kasirmu-tmp/pair107-updater/after.json`.
+
+## Round 108 — exercise the configured LAN read path
+
+Added `a_configured_server_loads_the_static_identity_only_when_dialling` to `apps/mobile-tauri/src/setup_lan_tests.rs`. With a migrated in-memory database and a valid stored loopback address, the test verifies `read_lan_config` trims the terminal identity, returns the expected server, preserves an unset PSK as unauthenticated, and loads a stable Noise identity only after the dial decision accepts the pass.
+
+The focused test passed 1/1. A clean same-filter pair for `setup_lan::tests` had identical 375-line denominators and 17 versus 18 tests: setup_lan.rs moved from 155/375 (41.33%) to 164/375 (43.73%), closing nine lines. Reports: `/Volumes/External/kasirmu-tmp/pair108-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair108-lan/after.json`.
