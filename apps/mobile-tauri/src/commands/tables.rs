@@ -176,14 +176,27 @@ pub async fn update_table_status_scoped(
     let store = Store::new(&db_guard);
     let table = store.update_table_status(&id, &status)?;
     drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
+    publish_table_status_transition(&table);
+    Ok(table)
+}
 
+/// Publish one committed table status transition to LAN peers.
+///
+/// Every door that moves a table's status or sale link goes
+/// through here: the status door, assign (occupied, sale linked)
+/// and release (cleaning, link cleared). Assign/release used to
+/// skip the publish the desktop twin makes for all three, so a
+/// tablet seating or freeing a table answered Ok while every peer
+/// floor plan kept the old occupancy until the next discovery
+/// snapshot. Callers drop the db guard first, like the status
+/// door always did; a frame naming no peer row/sale publishes
+/// nothing (`lan_uplink` judges the carried identities).
+fn publish_table_status_transition(table: &Table) {
     if let Some(json) =
-        crate::lan_uplink::table_status_uplink(&table, chrono::Utc::now().to_rfc3339())
+        crate::lan_uplink::table_status_uplink(table, chrono::Utc::now().to_rfc3339())
     {
         crate::send_lan_uplink(json);
     }
-
-    Ok(table)
 }
 
 /// Gate a lease door on `tables:edit` and resolve this terminal's identity.
@@ -315,6 +328,8 @@ pub async fn assign_table_order_scoped(
     let db_guard = lock_store(&conn_arc)?;
     let store = Store::new(&db_guard);
     let table = store.assign_table_order(&table_id, &sale_id)?;
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
+    publish_table_status_transition(&table);
     Ok(table)
 }
 
@@ -334,6 +349,8 @@ pub async fn release_table_scoped(
     let db_guard = lock_store(&conn_arc)?;
     let store = Store::new(&db_guard);
     let table = store.release_table(&table_id)?;
+    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
+    publish_table_status_transition(&table);
     Ok(table)
 }
 

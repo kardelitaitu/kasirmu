@@ -484,6 +484,69 @@ mod service_doors {
             "neither refusal mutated the row"
         );
     }
+
+    /// Assign and release are status transitions (occupied with the
+    /// sale link, then cleaning with it cleared), so they must
+    /// publish the same `StatusChanged` uplink the status door
+    /// publishes -- the desktop twin publishes all three, and a
+    /// peer applies the carried status/sale link verbatim. Without
+    /// it a tablet seating or freeing a table answered Ok while
+    /// every peer floor plan kept the old occupancy until the next
+    /// discovery snapshot. The uplink queue is the observable: the
+    /// client dials a refused loopback port and never drains it, so
+    /// exactly two queued frames leave room for 254 probes in the
+    /// 256-deep queue (the `lib_tests` fill technique).
+    #[tokio::test]
+    async fn assigning_and_releasing_a_table_publish_status_uplinks() {
+        let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+        create_table_scoped("owner-token".into(), table("t-uplink"), app.state())
+            .await
+            .expect("create");
+        seed_sale(&app, "sale-uplink", "active");
+
+        let (handle, _events) = kasirmu_lan::start_lan_client(kasirmu_lan::LanClientConfig {
+            server_addr: "127.0.0.1:1".to_string(),
+            psk: None,
+            noise_static_secret_hex: Some("ab".repeat(32)),
+            device_id: Some("tablet-1".to_string()),
+            station_ids: vec![],
+            want_queue: true,
+            want_tables: true,
+        });
+        crate::install_lan_client_handle(handle.clone());
+
+        let assigned = assign_table_order_scoped(
+            "owner-token".into(),
+            "t-uplink".into(),
+            "sale-uplink".into(),
+            app.state(),
+        )
+        .await;
+        let released =
+            release_table_scoped("owner-token".into(), "t-uplink".into(), app.state()).await;
+
+        let mut probes_accepted = 0usize;
+        while handle.send("probe".to_string()).is_ok() {
+            probes_accepted += 1;
+        }
+        crate::clear_lan_client_handle();
+        handle.stop();
+
+        assert_eq!(
+            assigned.expect("assign").status,
+            "occupied",
+            "the assign itself must land"
+        );
+        assert_eq!(
+            released.expect("release").status,
+            "cleaning",
+            "the release itself must land"
+        );
+        assert_eq!(
+            probes_accepted, 254,
+            "assign and release must each queue one status uplink frame"
+        );
+    }
 }
 
 /// Mobile carries no lease tracker (unlike desktop): the claim door
