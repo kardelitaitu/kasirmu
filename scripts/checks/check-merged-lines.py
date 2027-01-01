@@ -39,6 +39,18 @@ starts green. That is a property worth stating: a gate that begins life red gets
 disabled, which is the lesson from the over-broad async-overlap scan considered and
 rejected in round 80.
 
+The keyword arm names every word that can START a statement or declaration
+after the semicolon, not only the declaration words the first incidents
+happened to merge: measured 2027-01-01, an export, switch, try, class,
+break, continue, do, async, type, interface, enum, import, yield, delete,
+void or new second half all graded clean while the const shape was caught,
+and the widened arm still reports zero findings over ui/src. A plain
+identifier-call or assignment second half is NOT graded yet, for a measured
+reason rather than an oversight: four such merged lines exist in ui/src
+today, so widening to that shape turns this gate red until those lines are
+split -- the split belongs with the UI files, and the widening should land
+with it, not before it.
+
 WHY ONLY `.ts`/`.tsx`, measured rather than assumed (round 125). The generator that caused
 this wrote `.rs`, `.py` AND `.sh` as well, so the risk was NOT obviously TypeScript-only
 and the scope was checked before being left alone. A sweep of every `.rs`/`.py`/`.sh` in
@@ -81,7 +93,8 @@ def fixture_root() -> str | None:
 # first half ends a statement, second half begins a declaration
 STMT_DECL = re.compile(
     r";\s{2,}(?:const|let|var|useEffect|useState|useRef|useCallback|useMemo|"
-    r"function|if|for|while|return|throw|await)\b"
+    r"function|if|for|while|return|throw|await|export|import|class|switch|"
+    r"try|do|break|continue|async|type|interface|enum|yield|delete|void|new)\b"
 )
 # a line comment whose text is then followed by real code on the SAME line
 COMMENT_CODE = re.compile(
@@ -120,6 +133,54 @@ def _self_test() -> int:
     ], 0)
     add("an assignment merged into a declaration IS found", [
         "  l10nRef.current = l10n;    const { settings } = useSettings();",
+    ], 1)
+    add("an export merged after a semicolon IS found", [
+        "  foo();  export function bar() {}",
+    ], 1)
+    add("a switch merged after a semicolon IS found", [
+        "  foo();  switch (x) {",
+    ], 1)
+    add("a try merged after a semicolon IS found", [
+        "  foo();  try { bar(); } catch {}",
+    ], 1)
+    add("a class merged after a semicolon IS found", [
+        "  foo();  class Widget {}",
+    ], 1)
+    add("a break merged after a semicolon IS found", [
+        "  foo();  break;",
+    ], 1)
+    add("a continue merged after a semicolon IS found", [
+        "  foo();  continue;",
+    ], 1)
+    add("a do merged after a semicolon IS found", [
+        "  foo();  do { bar(); } while (x);",
+    ], 1)
+    add("an async function merged after a semicolon IS found", [
+        "  foo();  async function bar() {}",
+    ], 1)
+    add("a type merged after a semicolon IS found", [
+        "  foo();  type Id = string;",
+    ], 1)
+    add("an interface merged after a semicolon IS found", [
+        "  foo();  interface Props { a: number }",
+    ], 1)
+    add("an enum merged after a semicolon IS found", [
+        "  foo();  enum Kind { A }",
+    ], 1)
+    add("an import merged after a semicolon IS found", [
+        "  foo();  import { x } from \"./x\";",
+    ], 1)
+    add("a yield merged after a semicolon IS found", [
+        "  foo();  yield x;",
+    ], 1)
+    add("a delete merged after a semicolon IS found", [
+        "  foo();  delete obj.x;",
+    ], 1)
+    add("a void merged after a semicolon IS found", [
+        "  foo();  void bar();",
+    ], 1)
+    add("a new merged after a semicolon IS found", [
+        "  foo();  new Widget();",
     ], 1)
     add("a doc line quoting code is NOT found", [
         "//   :467  if (!sessionToken) { setLoyaltyAccount(null); return; }",
