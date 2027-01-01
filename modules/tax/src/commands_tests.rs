@@ -2434,3 +2434,64 @@ fn refusal_messages_name_the_garbled_field_not_a_constant() {
         "garbled-batch message must name rate_ids: {message}"
     );
 }
+
+/// The command list door projects a stored rate exactly, like the
+/// repository door beside it (`bounded_rate_bps` in
+/// `repository.rs`): a stored `rate_bps` outside the authoring
+/// bound `0..=MAX_TAX_RATE_BPS` (TAX-04) refuses the listing
+/// instead of vending a DTO the authoring door would reject. The
+/// schema CHECK only floors the column at 0, so an over-ceiling
+/// rate arrives constraint-clean from a foreign writer and a
+/// negative rate via tampered/restored material; presented as a
+/// normal row it looks editable (saving it back refuses on the
+/// bound) while pricing from it charges tax nobody authored, or
+/// negates it. Garbage parked on an archived row stays hidden and
+/// must not block the live listing, and the bound endpoints are
+/// legal rates that still list exactly.
+#[test]
+fn list_refuses_stored_out_of_bound_rate_bps_like_the_repository() {
+    let conn = temp_conn();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active)
+         VALUES ('t-corrupt', 'Corrupt VAT', 1100, 0, 0, 1),
+                ('t-arch', 'Archived VAT', 9999999, 0, 0, 0)",
+        [],
+    )
+    .unwrap();
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert!(rows.iter().any(|r| r.id == "t-corrupt"));
+    assert!(
+        rows.iter().all(|r| r.id != "t-arch"),
+        "archived garbage must not block or enter the live listing"
+    );
+
+    // The schema CHECK (rate_bps >= 0) refuses planting a negative
+    // row; bypass it to prove the door still refuses a tampered one.
+    // The over-ceiling values need no bypass: no CHECK caps them.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in [-1_i64, 1_000_001, i64::MAX] {
+        conn.execute(
+            "UPDATE tax_rates SET rate_bps = ?1 WHERE id = 't-corrupt'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = run_list_tax_rates(&conn).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "rate_bps"),
+            "stored rate_bps={bad} must refuse the list, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    for legal in [0_i64, 1_000_000] {
+        conn.execute(
+            "UPDATE tax_rates SET rate_bps = ?1 WHERE id = 't-corrupt'",
+            rusqlite::params![legal],
+        )
+        .unwrap();
+        let rows = run_list_tax_rates(&conn).unwrap();
+        let row = rows.iter().find(|r| r.id == "t-corrupt").unwrap();
+        assert_eq!(row.rate_bps, legal);
+    }
+}

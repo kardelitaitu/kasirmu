@@ -297,10 +297,31 @@ fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] when either tax query fails.
+/// Returns [`CoreError`] when either tax query fails, and a typed
+/// `Validation` naming `rate_bps` when a stored active rate sits
+/// outside the authoring bound `0..=MAX_TAX_RATE_BPS` (TAX-04):
+/// the repository door beside this one already refuses such a row
+/// (`bounded_rate_bps`), and vending it here would present a rate
+/// the authoring door rejects as a normal editable row while
+/// pricing from it charges tax nobody authored, or negates it.
+/// Archived rows are filtered by the core list before this check,
+/// so garbage parked on a retired row cannot block the listing.
 pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreError> {
     let store = Store::new(conn);
     let rates = store.list_tax_rates()?;
+    for rate in &rates {
+        if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&rate.rate_bps) {
+            return Err(CoreError::Validation {
+                field: "rate_bps",
+                message: format!(
+                    "tax rate {} stores rate_bps {}, outside 0..={} bps",
+                    rate.id,
+                    rate.rate_bps,
+                    kasirmu_core::db::tax::MAX_TAX_RATE_BPS
+                ),
+            });
+        }
+    }
     let scopes = store.list_tax_rate_scopes()?;
     let by_id: HashMap<&str, &kasirmu_core::db::tax::TaxRateScopeInfo> =
         scopes.iter().map(|s| (s.id.as_str(), s)).collect();
