@@ -1246,3 +1246,61 @@ fn lines_without_a_believable_display_name_refuse_the_whole_ticket() {
         "2x Soup"
     );
 }
+
+#[test]
+fn lines_without_a_believable_course_refuse_the_whole_ticket() {
+    // The producer normalizes a line's course at assignment
+    // (foundation normalize_course, via CartLine::set_course on every
+    // cart/checkout door): surrounding whitespace is trimmed, a blank
+    // course clears to None, and the legacy "drinks" spelling is
+    // rewritten to "beverage". A blank, padded, or "drinks" course is
+    // therefore a shape no producer emits: ingested verbatim it sorts
+    // into the board's ELSE bucket (after beverage) instead of its
+    // course slot, and a re-place carrying one overwrote a resident
+    // line's stored course, demoting an appetizer behind the whole
+    // ticket. Refuse the ticket whole on both doors.
+    for course in ["", "   ", " appetizer", "appetizer ", "drinks"] {
+        let mut item = line("l-1", 1);
+        item.course = Some(course.into());
+        assert!(
+            order_from_placed(&placed(vec![item.clone()])).is_none(),
+            "placed course {course:?} must refuse the ticket whole"
+        );
+        assert!(
+            !discovered_ticket_plausible(&discovered(1), &[item]),
+            "discovered course {course:?} must refuse the ticket whole"
+        );
+    }
+    // The vocabulary itself is not judged: normalization bounds the
+    // shape, not the words, so a trimmed custom course a producer
+    // assigned still lands, as does no course at all.
+    for course in [
+        None,
+        Some("appetizer"),
+        Some("beverage"),
+        Some("chef-special"),
+    ] {
+        let mut item = line("l-1", 1);
+        item.course = course.map(str::to_owned);
+        assert!(
+            order_from_placed(&placed(vec![item.clone()])).is_some(),
+            "placed course {course:?} is producer-mintable and lands"
+        );
+        assert!(
+            discovered_ticket_plausible(&discovered(1), &[item]),
+            "discovered course {course:?} is producer-mintable and lands"
+        );
+    }
+    // And a refused re-place leaves the resident line's course
+    // untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut resident = line("l-1", 2);
+    resident.course = Some("appetizer".into());
+    assert!(apply_placed(&db, &placed(vec![resident])));
+    let mut padded = line("l-1", 2);
+    padded.course = Some(" appetizer".into());
+    assert!(!apply_placed(&db, &placed(vec![padded])));
+    let store = kasirmu_core::db::Store::new(&db);
+    let stored = store.get_kds_order_lines("kds-1").unwrap();
+    assert_eq!(stored[0].course.as_deref(), Some("appetizer"));
+}

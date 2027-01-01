@@ -43,6 +43,12 @@ use rusqlite::OptionalExtension as _;
 /// 0 within its course and a duplicate would leave dish order --
 /// and which same-sku line a later item replacement carries
 /// progress onto, FIFO in position order -- ambiguous), or a
+/// blank, padded, or legacy-spelled line `course` (the producer
+/// normalizes it at assignment -- trimmed, blank cleared to
+/// `None`, "drinks" rewritten to "beverage" -- so any of those
+/// shapes sorts into the board's after-beverage bucket instead of
+/// its course slot, and a re-place carrying one demoted a resident
+/// appetizer behind the whole ticket), or a
 /// blank, padded, or over-long line `display_name` (the producer
 /// mints it from the product row, whose name every product write
 /// path stores trimmed, non-empty, and at most 255 characters,
@@ -73,6 +79,7 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
             i.kds_order_id != placed.kds_order_id
                 || i.item_status != "pending"
                 || i.line_position < 0
+                || !line_course_believable(i)
                 || !line_display_name_believable(i)
                 || !line_stamps_believable(i)
                 || !line_ids.insert(i.id.as_str())
@@ -473,6 +480,9 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// 0-based and unique per ticket; the board orders by course
 /// then position with no tiebreak, so either would reorder or
 /// ambiguously order the ticket's dishes), a blank, padded, or
+/// legacy-spelled line `course` (normalized at
+/// assignment, as on the placed door; verbatim it would demote a
+/// resident line behind the beverage course), a blank, padded, or
 /// over-long line `display_name` (minted from the product row:
 /// trimmed, non-empty, at most 255 characters, as on the placed
 /// door; ingested verbatim it would blank a resident ticket's
@@ -518,12 +528,27 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
             l.kds_order_id == order.id
                 && kds_status_known(&l.item_status)
                 && l.line_position >= 0
+                && line_course_believable(l)
                 && line_display_name_believable(l)
                 && line_stamps_believable(l)
                 && line_ids.insert(l.id.as_str())
                 && line_positions.insert(l.line_position)
         })
         && line_item_count(lines).is_some()
+}
+
+/// Whether a line's `course` is a shape the producer can mint:
+/// every assignment door runs it through
+/// `foundation::cart::normalize_course` (via `CartLine::set_course`),
+/// which trims surrounding whitespace, clears a blank course to
+/// `None`, and rewrites the legacy "drinks" spelling to
+/// "beverage". The vocabulary is not judged -- normalization bounds
+/// the shape, not the words, so a trimmed custom course still
+/// lands -- and neither is length, which no producer door bounds.
+fn line_course_believable(line: &KdsLineItem) -> bool {
+    line.course.as_deref().is_none_or(|course| {
+        !course.trim().is_empty() && course.trim() == course && course != "drinks"
+    })
 }
 
 /// Whether a line's `display_name` is a shape the producer can
