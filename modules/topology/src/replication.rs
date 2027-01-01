@@ -899,14 +899,29 @@ pub fn apply_single_replicated_revision(
     // exact-match divergence proof as a duplicate skip.
     check_key_id_exact_if_present(item)?;
 
-    let local_watermark = get_local_topology_watermark(conn, &item.branch_id)?;
+    // The watermark read and the write it authorises are one
+    // decision (I2/I4): take the write lock BEFORE reading the
+    // watermark, exactly as the local save door does. Reading it
+    // outside a deferred transaction let two concurrent applies of
+    // the same revision both pass the duplicate check -- a WAL
+    // reader does not block on the winner's uncommitted row -- and
+    // the loser's insert then faulted the whole cycle with a raw
+    // UNIQUE-constraint error instead of the idempotent skip a
+    // sequential replay reports. Under `IMMEDIATE` the loser waits
+    // out the production busy_timeout at BEGIN, then reads the
+    // winner's committed watermark and skips (or refuses a
+    // divergent row) through the same duplicate path. Every early
+    // return below drops the transaction, rolling back any pin
+    // update with it.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let local_watermark = get_local_topology_watermark(&tx, &item.branch_id)?;
 
     // 1. Monotonic ordering and idempotency check (I4 & T5)
     let incoming_rev = item.revision as u64;
     if incoming_rev <= local_watermark {
         // Idempotence is for the same content: a divergent envelope
         // at an applied number refuses instead of skipping silently.
-        check_duplicate_revision_content(conn, item)?;
+        check_duplicate_revision_content(&tx, item)?;
         // A pin set on the server after this terminal first applied
         // the revision can only arrive on a duplicate replay, so
         // honour it here too or the retention sweep deflates a
@@ -914,12 +929,13 @@ pub fn apply_single_replicated_revision(
         // Fail-safe direction only: set, never clear -- an unpinned
         // replay must not drop a pin stored locally or remotely.
         if item.pinned {
-            conn.execute(
+            tx.execute(
                 "UPDATE topology_revisions SET pinned = 1
                  WHERE branch_id = ?1 AND revision = ?2",
                 params![item.branch_id, item.revision],
             )?;
         }
+        tx.commit()?;
         return Ok(RevisionApplyOutcome::SkippedDuplicate {
             revision: incoming_rev,
         });
@@ -949,8 +965,9 @@ pub fn apply_single_replicated_revision(
     // 2. Cryptographic signature and semantic graph validation (I3, I5, T4)
     let (diagram_str, nodes, wires) = verify_remote_topology_revision(item, config)?;
 
-    // 3. Begin atomic transaction on terminal SQLite
-    let tx = conn.transaction()?;
+    // 3. The atomic transaction began above, before the watermark
+    // read; verification ran inside it so no writer can interleave
+    // between the decision and the writes below.
 
     // 4. Update live settings table for runtime offline boot (I1).
     // The compiled runtime plan is part of the same live state: the
