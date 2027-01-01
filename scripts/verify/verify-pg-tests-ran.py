@@ -250,7 +250,17 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # membership is unchanged -- the arms sit in crates/kasirmu-api, a
 # tree the census already walks -- so this is population size, not
 # scope, the silent channel still measures 0, and the floor stays put.
-ARM_BASELINE = 212  # measured 2027-01-01 -- see the census history above
+# +1 measured 2027-01-01 (PR #195): per-file census at the 212 pin
+# (origin/main) vs HEAD attributes the whole delta to one file --
+# apps/cloud-server/src/sync_store_tests.rs 18 -> 19, the PG ledger
+# materializer case added by fb2666ee4
+# (pg_ledger_materializer_is_idempotent_and_tenant_scoped), with the
+# loud eprintln! skip arm this census counts (return without pg-tests,
+# panic! with it). The file count holds at 40 and membership is
+# unchanged -- the arm sits in apps/cloud-server, a tree the census
+# already walks -- so this is population size, not scope, the silent
+# channel still measures 0, and the floor stays put.
+ARM_BASELINE = 213  # measured 2027-01-01 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
