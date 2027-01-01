@@ -56,7 +56,9 @@ impl DiscoveredQueueOutcome {
     /// impossible quantities/statuses/positions and unbelievable
     /// header or line stamps, and ingest refuses
     /// blank, padded, or control-bearing order, sale, store, target,
-    /// station, line, and sku identities whole. One ticket that could
+    /// station, line, and sku identities whole; interior whitespace
+    /// is part of the spelling ingest stores, so it refuses none of
+    /// them. One ticket that could
     /// land makes the snapshot attempted; none makes it all-refused.
     /// Absent store/target and no stations stay legitimate, as ingest
     /// treats them, and a header-only legacy ticket stays plausible.
@@ -101,8 +103,10 @@ impl DiscoveredQueueOutcome {
         let any_could_land = tickets.iter().any(|ticket| {
             !refused.contains(ticket.order.id.as_str())
                 && crate::kds_ticket::discovered_ticket_plausible(&ticket.order, &ticket.line_items)
-                && foundation::identity::classify_identity(&ticket.order.id).is_ok()
-                && foundation::identity::classify_identity(&ticket.order.sale_id).is_ok()
+                && foundation::identity::validate_identity_exact("kds_order_id", &ticket.order.id)
+                    .is_ok()
+                && foundation::identity::validate_identity_exact("sale_id", &ticket.order.sale_id)
+                    .is_ok()
                 && foundation::identity::validate_optional_identity_exact(
                     "store_id",
                     ticket.order.store_id.as_deref(),

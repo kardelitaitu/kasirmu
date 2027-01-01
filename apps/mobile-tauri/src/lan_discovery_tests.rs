@@ -368,3 +368,34 @@ fn clean_ticket_beside_duplicate_verdicts_is_announced() {
     );
     assert!(shared_line.should_announce());
 }
+
+/// Ingest refuses blank, padded, or control-bearing identities, but
+/// interior whitespace is part of the spelling it stores and
+/// exact-matches (the same rule the store, target, station, line,
+/// and sku checks here already mirror). A snapshot ticket whose
+/// order or sale id carries interior whitespace therefore lands, so
+/// the announcement gate must not judge it all-refused: that left a
+/// landed ticket off the kitchen board until some later event
+/// happened to trigger a refetch.
+#[test]
+fn snapshot_ticket_with_interior_whitespace_ids_is_announced() {
+    let mut spaced_order = snapshot_ticket();
+    spaced_order.order.id = "kds 1".into();
+    spaced_order.line_items[0].kds_order_id = "kds 1".into();
+    let mut spaced_sale = snapshot_ticket();
+    spaced_sale.order.sale_id = "sale 1".into();
+    for (label, ticket) in [
+        ("interior-whitespace order id", spaced_order),
+        ("interior-whitespace sale id", spaced_sale),
+    ] {
+        let outcome = DiscoveredQueueOutcome::from_snapshot_tickets(true, &[ticket]);
+        assert!(
+            matches!(outcome, DiscoveredQueueOutcome::Attempted),
+            "{label}: ingest lands the ticket, so the snapshot is attempted"
+        );
+        assert!(
+            outcome.should_announce(),
+            "{label}: a landed ticket must be announced to the UI"
+        );
+    }
+}
