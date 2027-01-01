@@ -122,18 +122,36 @@ pub fn to_staff_dto(
 /// semantics as `users.role_id` alone.
 pub fn assignment_dto(assignment: Option<&Assignment>) -> AssignmentDto {
     match assignment {
-        Some(a) => AssignmentDto {
-            scope_mode: a.scope_mode.as_str().to_string(),
-            branches_all: a.branches_all,
-            branch_ids: a.branches.clone(),
-            workspaces_all: a.workspaces_all,
-            workspace_keys: a.workspaces.clone(),
-            scope_type: a
-                .scope_type
-                .map_or("organization", ScopeType::as_str)
-                .to_string(),
-            scope_id: a.scope_id.clone(),
-        },
+        // Render the EFFECTIVE scope (`dimension_flags`), never the
+        // raw columns: a `global` row grants every branch/workspace
+        // whatever its stored flags and lists say, so rendering the
+        // raw list showed a restricted account that holds all/all.
+        // A stale list under an explicit `all` is likewise not part
+        // of the grant and must not render as held (or round-trip
+        // back into a later scoped save).
+        Some(a) => {
+            let (branches_all, workspaces_all) = a.dimension_flags();
+            AssignmentDto {
+                scope_mode: a.scope_mode.as_str().to_string(),
+                branches_all,
+                branch_ids: if branches_all {
+                    Vec::new()
+                } else {
+                    a.branches.clone()
+                },
+                workspaces_all,
+                workspace_keys: if workspaces_all {
+                    Vec::new()
+                } else {
+                    a.workspaces.clone()
+                },
+                scope_type: a
+                    .scope_type
+                    .map_or("organization", ScopeType::as_str)
+                    .to_string(),
+                scope_id: a.scope_id.clone(),
+            }
+        }
         None => AssignmentDto {
             scope_mode: ScopeMode::Global.as_str().to_string(),
             branches_all: true,
@@ -201,12 +219,32 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
         }
         (_, Some(_)) => {}
     }
+    // `global` ignores both dimensions at every gate, so it is
+    // all/all here too: carrying list flags/ids verbatim persisted
+    // a row that grants everything while rendering as restricted,
+    // with stale dimension rows ready to resurrect on a later
+    // scoped save. An explicit `all` on a scoped dimension drops
+    // its list for the same reason; only a list dimension keeps
+    // its (normalized) ids.
+    let scope_mode = parse_scope_mode(&args.scope_mode)?;
+    let (branches_all, workspaces_all) = match scope_mode {
+        ScopeMode::Global => (true, true),
+        ScopeMode::Scoped => (args.branches_all, args.workspaces_all),
+    };
     Ok(AssignmentSpec {
-        scope_mode: parse_scope_mode(&args.scope_mode)?,
-        branches_all: args.branches_all,
-        branches: normalize_dimension_ids(&args.branch_ids),
-        workspaces_all: args.workspaces_all,
-        workspaces: normalize_dimension_ids(&args.workspace_keys),
+        scope_mode,
+        branches_all,
+        branches: if branches_all {
+            Vec::new()
+        } else {
+            normalize_dimension_ids(&args.branch_ids)
+        },
+        workspaces_all,
+        workspaces: if workspaces_all {
+            Vec::new()
+        } else {
+            normalize_dimension_ids(&args.workspace_keys)
+        },
         scope_type,
         scope_id,
     })

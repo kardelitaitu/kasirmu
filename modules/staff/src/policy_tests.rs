@@ -1992,3 +1992,86 @@ fn trashed_or_missing_caller_role_holds_no_staff_reach() {
             .is_some()
     );
 }
+
+#[test]
+fn global_assignment_never_renders_or_persists_as_list_restricted() {
+    // `global` mode ignores both dimensions at every gate
+    // (`matches_scope`, `dimension_flags`, `grants`): the account
+    // holds every branch and workspace whatever the raw flags and
+    // lists say. The spec boundary nevertheless accepted
+    // global + list flags + ids verbatim, the writer persisted
+    // them, and the DTO rendered them back — so the roster/editor
+    // showed a branch-restricted account that in fact grants
+    // all/all, and the stale list sat in the dimension tables
+    // ready to resurrect if the mode was later flipped to scoped.
+    // The same stale-list shape under an explicit `all` flag on a
+    // scoped row is not part of the grant either
+    // (`assignment_changed` already reads it that way). Both doors
+    // must carry the effective scope, never a narrower one.
+    let args = AssignmentArgs {
+        scope_mode: "global".into(),
+        branches_all: false,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    let spec = assignment_spec(&args).expect("global spec parses");
+    assert!(
+        spec.branches_all && spec.workspaces_all,
+        "global is all/all: {spec:?}"
+    );
+    assert!(
+        spec.branches.is_empty() && spec.workspaces.is_empty(),
+        "{spec:?}"
+    );
+
+    // A scoped row's explicit `all` likewise drops its stale list,
+    // while the list dimension beside it is kept verbatim.
+    let scoped = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: true,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into()],
+        ..args.clone()
+    };
+    let spec = assignment_spec(&scoped).expect("scoped spec parses");
+    assert!(spec.branches_all && spec.branches.is_empty(), "{spec:?}");
+    assert!(!spec.workspaces_all);
+    assert_eq!(spec.workspaces, vec!["retail-pos".to_string()]);
+
+    // A stored global row written before the boundary normalized
+    // (or crafted) renders its effective scope, not its raw lists.
+    let stored = Assignment {
+        user_id: "user-1".into(),
+        role_id: "role-lite".into(),
+        scope_mode: ScopeMode::Global,
+        branches_all: false,
+        branches: vec!["b1".into()],
+        workspaces_all: false,
+        workspaces: vec!["retail-pos".into()],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let dto = assignment_dto(Some(&stored));
+    assert_eq!(dto.scope_mode, "global");
+    assert!(dto.branches_all && dto.workspaces_all, "{dto:?}");
+    assert!(
+        dto.branch_ids.is_empty() && dto.workspace_keys.is_empty(),
+        "{dto:?}"
+    );
+
+    // Scoped rendering keeps the list dimension and drops only the
+    // stale list under `all`.
+    let stored_scoped = Assignment {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        ..stored
+    };
+    let dto = assignment_dto(Some(&stored_scoped));
+    assert!(dto.branches_all && dto.branch_ids.is_empty(), "{dto:?}");
+    assert!(!dto.workspaces_all);
+    assert_eq!(dto.workspace_keys, vec!["retail-pos".to_string()]);
+}
