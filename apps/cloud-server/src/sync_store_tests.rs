@@ -2029,7 +2029,7 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
 
     let parent = crate::sync_store::materialize::LedgerAccountPayload {
         id: "parent-pg".into(),
-        code: "1000".into(),
+        code: "5000".into(),
         name: "Parent".into(),
         account_type: "asset".into(),
         currency: "IDR".into(),
@@ -2038,7 +2038,7 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
     };
     let child = crate::sync_store::materialize::LedgerAccountPayload {
         id: "child-pg".into(),
-        code: "1001".into(),
+        code: "5001".into(),
         name: "Child".into(),
         account_type: "asset".into(),
         currency: "IDR".into(),
