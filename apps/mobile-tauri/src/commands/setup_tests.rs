@@ -14,6 +14,7 @@
 //! doc comment warned about: a copy that passes while the real body drifts.
 
 use super::*;
+use tauri::Manager as _;
 
 // ── Wire contract with the UI ───────────────────────────────────────
 
@@ -85,6 +86,23 @@ fn enabled_features_wire_is_the_ui_key() {
         features: vec!["cash-payment".into()],
     };
     assert_eq!(wire_keys(&result), vec!["features".to_string()]);
+}
+
+#[test]
+fn get_preset_features_command_returns_known_keys_and_rejects_unknown_presets() {
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let state = AppState::for_test();
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let known = get_preset_features(app.state(), "simple-retail".into())
+            .await
+            .unwrap();
+        assert!(!known.features.is_empty());
+        let unknown = get_preset_features(app.state(), "not-a-real-preset".into()).await;
+        assert!(unknown.is_err());
+    });
 }
 
 #[test]
