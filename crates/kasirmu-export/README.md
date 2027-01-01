@@ -103,6 +103,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   never carries unselected data into a future renderer or another
   consumer. Naming either section in `report_types` keeps it in the
   bundle (cloud-selection vocabulary) but does not email it.
+- Snowflake INSERT batches are bounded by both 50 rows and an estimated 9,000,000 statement-body bytes (JSON-escaped bind values plus 64 bytes per binding, `report_data` re-escaping charged), mirroring the BigQuery bound; a single row over the byte budget travels alone.
 - Snowflake completion is HTTP 200 only: a 202 (statement still
   executing), any other non-200, or a post-dispatch transport error
   stops at the first non-completing batch and returns a failed result

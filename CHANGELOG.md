@@ -188,6 +188,16 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Accounting periods over IPC**: both shells expose listing, closing, and reopening accounting-period windows for the session store (`settings:read` to list, `settings:edit` to close/reopen; closing refuses new postings into the inclusive window and records the operator, reopening an already-open period returns `false`). No Settings screen yet — IPC and generated bindings only.
 
+- **Enterprise trial vertical is bound to the key**: activation claiming the `enterprise_self_serve` vertical on a non-enterprise trial key answers 403 before trial lock or machine registration, so the vertical string alone cannot upgrade a Plus/Pro trial to Enterprise terms.
+
+- **Snowflake export batches are byte-bounded**: INSERT batches stop at both 50 rows and an estimated 9,000,000 statement-body bytes (escaped bind values plus per-binding overhead), so wide report rows cannot build an oversized statement; a single over-budget row still travels alone.
+
+- **Notification template text refuses control characters**: template text parameters and currency fallback text refuse any control character (CR, ESC, DEL, …), not just newline/tab, before any network call.
+
+- **Sales-history money canonicalises currency spelling**: parseable codes (`idr` → `IDR`) canonicalise on history totals and line amounts; garbage codes pass through and refuse at serialization.
+
+- **Cloud ledger mirror receiver**: the sync receiver materializes ledger account/mapping/period/journal upserts with journal balance/account validation and header-identical replay as a no-op. Receiver only — no terminal producer enqueues these actions yet, so ledgers do not sync end to end.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
