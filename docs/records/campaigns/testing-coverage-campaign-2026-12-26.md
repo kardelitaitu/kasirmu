@@ -21343,3 +21343,11 @@ Clean pair `/Volumes/External/kasirmu-tmp/pair119-img`: 54 tests before, 55 afte
 Extended `launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest` in `apps/mobile-tauri/src/commands/updater_tests.rs` to remove the recorded APK before hashing. The launch path now has direct coverage for the `sha256_file` failure mapping and confirms the refusal tells the caller to download again.
 
 Clean archive pair `/Volumes/External/kasirmu-tmp/pair120-updater`: 112 updater tests passed on both sides, identical 817-line denominator; `updater.rs` moved from 524/817 (64.137%) to 526/817 (64.382%), +2 counted lines. Reports: `before.json`, `after.json`.
+
+## Round 121 — picker-ticket wrapper refusal (2027-01-02, mobile)
+
+Added [0m[0mrefresh_picker_ticket_wrapper_rejects_an_unknown_session to apps/mobile-tauri/src/commands/auth_tests.rs. It calls the mounted tablet command wrapper with a ghost token and pins the AppError::InvalidSession mapping.
+
+Focused auth tests: 33 passed before, 34 after. Clean same-filter pair (commands::auth::tests) closed auth.rs from 98/117 (83.76%) to 106/117 (90.60%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair121-auth/{before,after}.json.
+
+Open objectives: continue improving test coverage.
