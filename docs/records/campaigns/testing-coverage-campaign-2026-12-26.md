@@ -21300,3 +21300,10 @@ A clean git-archive same-filter pair for `commands::health::tests` passed 31 tes
 Added `malformed_server_address_is_skipped_and_logged_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. The test stores an invalid LAN server address, verifies `read_lan_config` returns no dial configuration, and confirms the malformed-address warning is only marked once across repeated reads.
 
 A clean git-archive same-filter pair for `setup_lan::tests` passed 18 tests before and 19 after. `setup_lan.rs` moved from 164/375 (43.73%) to 165/375 (44.00%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair113-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair113-lan/after.json`.
+
+
+## Round 114 — mobile LAN unreadable PSK refusal
+
+Added `unreadable_lan_psk_refuses_dial_and_logs_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. A shaped but undecryptable stored PSK now proves the setup reader refuses the dial rather than downgrading to cleartext, and records the refusal once across repeated reads.
+
+A clean git-archive same-filter pair for `setup_lan::tests` passed 19 tests before and 20 after. `setup_lan.rs` moved from 165/375 (44.00%) to 166/375 (44.27%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair114-lanpsk/before.json` and `/Volumes/External/kasirmu-tmp/pair114-lanpsk/after.json`.

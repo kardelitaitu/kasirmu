@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21303,
+   "lines": 21310,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16919,7 +16919,8 @@
     "Round 110 — mobile memory-pressure command wrapper",
     "Round 111 — mobile storage health command wrapper",
     "Round 112 — mobile local-IP health command wrapper",
-    "Round 113 — mobile LAN malformed address refusal"
+    "Round 113 — mobile LAN malformed address refusal",
+    "Round 114 — mobile LAN unreadable PSK refusal"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
