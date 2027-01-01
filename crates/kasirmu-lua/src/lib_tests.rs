@@ -5117,3 +5117,37 @@ fn load_dir_loads_case_variant_lua_extensions() {
         "the .Lua file must load too, got {marker:?}"
     );
 }
+
+/// A deadline breach raised at a guarded stdlib door must poison
+/// the invocation exactly as a counting-hook breach does: the
+/// module doc promises the abort unwinds through any nesting of
+/// `pcall` instead of being caught and retried. The door check
+/// only set the poisoned flag, leaving the counting hook at its
+/// 10-instruction interval, so a hook that `pcall`-caught the
+/// door abort and returned within the interval reported success
+/// past its deadline -- a validation/discount result computed
+/// after the budget, from an invocation that should have aborted.
+#[test]
+fn pcall_caught_deadline_door_breach_still_aborts_the_hook() {
+    // Every guarded-door family shares the deadline check, so
+    // each must poison the same way; the nested case pins that
+    // the abort unwinds one pcall layer per instruction to Rust.
+    for call in [
+        "pcall(tonumber, '42')",
+        "pcall(string.find, 'a', 'a')",
+        "pcall(table.sort, { 2, 1 })",
+        "pcall(table.insert, {}, 1)",
+        "pcall(function() pcall(tonumber, '42') return {} end)",
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(_, _, _) {call} return {{}} end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a pcall-caught deadline-door breach ({call}) must still abort the hook, got {result:?}"
+        );
+    }
+}

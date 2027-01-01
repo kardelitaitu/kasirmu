@@ -3,8 +3,9 @@
 //! the per-file size budget.
 
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use crate::{InvocationState, LuaError, check_invocation_deadline, coercible_string_bytes};
+use crate::{InvocationState, LuaError, coercible_string_bytes};
 
 /// Maximum conversion directives (`%` bytes) one `os.date` call
 /// may expand. Each directive runs a `strftime`-class expansion
@@ -288,6 +289,56 @@ fn check_format_budget(format: &[u8], args: &[mlua::Value]) -> mlua::Result<()> 
     Ok(())
 }
 
+/// Replace the counting hook with one that errors on *every*
+/// instruction, so a budget abort unwinds through any nesting of
+/// `pcall` instead of being caught and retried (see
+/// `install_budget_hook` in `lib.rs`). If the poison hook cannot be
+/// installed the counting hook remains and `poisoned` makes it
+/// error again at the next interval, so the abort stays bounded.
+pub(crate) fn install_poison_hook(lua: &mlua::Lua, message: &str) {
+    let poison_message = message.to_string();
+    if let Err(e) = lua.set_hook(
+        mlua::HookTriggers::new().every_nth_instruction(1),
+        move |_, _| Err(mlua::Error::RuntimeError(poison_message.clone())),
+    ) {
+        tracing::error!(error = %e, "failed to install Lua poison hook");
+    }
+}
+
+/// The deadline half of the pattern guard: the counting hook only
+/// fires every [`HOOK_INTERVAL`] instructions, so a loop of
+/// individually admitted C calls could otherwise run far past the
+/// invocation deadline before any check. Checking here bounds the
+/// overshoot to the single call already in flight. A breach
+/// poisons the invocation exactly as the hook's does -- flag
+/// *and* every-instruction poison hook: setting the flag alone
+/// left the counting hook at its interval, so a hook that
+/// `pcall`-caught the door abort and returned within the interval
+/// reported success past its deadline.
+pub(crate) fn check_invocation_deadline(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> mlua::Result<()> {
+    let breach = {
+        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.poisoned {
+            Some("script aborted: invocation budget exceeded")
+        } else if state.deadline.is_some_and(|d| Instant::now() >= d) {
+            state.poisoned = true;
+            Some("script aborted: invocation deadline exceeded")
+        } else {
+            None
+        }
+    };
+    match breach {
+        None => Ok(()),
+        Some(message) => {
+            install_poison_hook(lua, message);
+            Err(mlua::Error::RuntimeError(message.to_string()))
+        }
+    }
+}
+
 /// Wrap every remaining stdlib C call whose cost scales with a
 /// plugin-controlled input size — the constructors
 /// (`string.format`, `string.rep`), the string
@@ -426,7 +477,7 @@ pub(crate) fn install_deadline_guards(
                 move |lua,
                       args: mlua::Variadic<mlua::Value>|
                       -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                    check_invocation_deadline(&state)?;
+                    check_invocation_deadline(lua, &state)?;
                     if is_os_date {
                         // A missing/nil format defaults inside the
                         // real function; a non-string delegates so
