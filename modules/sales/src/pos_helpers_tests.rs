@@ -135,6 +135,40 @@ fn stamp_tender_states_defaults_and_preserves_explicit() {
 }
 
 #[test]
+fn stamp_tender_states_blank_fields_are_absent_not_explicit() {
+    // A blank optional tender field is not an explicit state: the
+    // payments CHECK admits only the ADR-64 vocabulary or NULL, so a
+    // preserved "" rolls the whole settlement transaction back, and a
+    // blank gateway reference/response is no corroboration -- counting
+    // it records an uncorroborated electronic tender "confirmed".
+    let mut cash = split("cash");
+    cash.gateway_status = Some(String::new());
+    let mut card_blank_ref = split("card");
+    card_blank_ref.gateway_status = Some("  ".into());
+    card_blank_ref.gateway_reference = Some(String::new());
+    card_blank_ref.gateway_response = Some(" ".into());
+    let mut card_real_ref = split("card");
+    card_real_ref.gateway_reference = Some("gw-123".into());
+    let mut explicit_failed = split("card");
+    explicit_failed.gateway_status = Some("failed".into());
+    let mut splits = vec![cash, card_blank_ref, card_real_ref, explicit_failed];
+    stamp_tender_states(&mut splits);
+    let states: Vec<Option<&str>> = splits.iter().map(|s| s.gateway_status.as_deref()).collect();
+    assert_eq!(
+        states,
+        vec![
+            Some("settled"),     // blank status derives like an absent one
+            Some("unconfirmed"), // blank reference/response corroborate nothing
+            Some("confirmed"),   // a real reference still corroborates
+            Some("failed"),      // an explicit state is never re-derived
+        ]
+    );
+    assert_eq!(splits[1].gateway_reference, None);
+    assert_eq!(splits[1].gateway_response, None);
+    assert_eq!(splits[2].gateway_reference.as_deref(), Some("gw-123"));
+}
+
+#[test]
 fn cart_total_minor_for_plugins_refuses_an_unpriceable_cart() {
     // A persisted qty-0 line is the reachable unpriceable shape:
     // `CartLine::new` asserts qty > 0, `Deserialize` does not.

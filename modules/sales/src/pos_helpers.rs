@@ -237,8 +237,27 @@ pub fn stamp_attempt_split_keys(attempt_id: Option<&str>, splits: &mut [PaymentS
 /// - Cash is the only method written `settled` at record time.
 /// - Any uncorroborated electronic tender recorded without gateway confirmation is `unconfirmed`.
 /// - Deferred methods (e.g. `open_bill`, `pay_later`, `credit`) default to `pending`.
+///
+/// A blank optional tender field is absent, not explicit: the
+/// `payments.gateway_status` CHECK admits only the ADR-64 vocabulary
+/// or NULL, so preserving a wire `""` as an explicit state rolls the
+/// whole settlement transaction back at the payment INSERT, and a
+/// blank gateway reference/response is no corroboration -- counting
+/// one records an uncorroborated electronic tender `confirmed`. A
+/// non-blank explicit state is preserved verbatim, including one the
+/// CHECK will refuse: re-deriving it could launder a `failed` tender
+/// into `settled`.
 pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
     for split in splits.iter_mut() {
+        for field in [
+            &mut split.gateway_status,
+            &mut split.gateway_reference,
+            &mut split.gateway_response,
+        ] {
+            if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
+                *field = None;
+            }
+        }
         if split.gateway_status.is_none() {
             split.gateway_status = Some(split.effective_gateway_status());
         }
