@@ -316,3 +316,28 @@ fn validate_identity_exact_keeps_interior_whitespace_but_refuses_padding() {
         assert_eq!(err.field, "device_id", "{bad:?}");
     }
 }
+
+#[test]
+fn invisible_only_identity_is_blank_but_visible_plus_format_is_not() {
+    // Format and control characters are not Unicode whitespace, so a
+    // trim-based blank check alone lets an invisible-only identity
+    // through as a real, matchable credential.
+    for blank in [
+        "",
+        "   ",
+        "\u{00a0}",
+        "\u{00ad}",
+        "\u{200b}",
+        "\u{200c}",
+        "\u{200d}",
+        "\u{2060}",
+        "\u{feff}",
+        "\u{0001}",
+        " \u{200b}\u{feff} ",
+    ] {
+        assert!(is_blank_identity(blank), "{blank:?} must be blank");
+    }
+    for real in ["x", " cust-1 ", "cust-\u{200b}1", "GC-\u{feff}1"] {
+        assert!(!is_blank_identity(real), "{real:?} must not be blank");
+    }
+}

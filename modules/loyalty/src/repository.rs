@@ -8,6 +8,7 @@ next: none | perf: N/A
 
 use crate::error::LoyaltyError;
 use crate::models::{GiftCard, LoyaltyAccount};
+use foundation::identity::is_blank_identity;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use rusqlite::Connection;
@@ -57,7 +58,7 @@ impl<'a> LoyaltyRepository<'a> {
     ) -> Result<Option<LoyaltyAccount>, LoyaltyError> {
         // A blank identity is no identity: never resolve a stored
         // blank-keyed row to a caller who presented nothing.
-        if customer_id.trim().is_empty() {
+        if is_blank_identity(customer_id) {
             return Ok(None);
         }
         let rows = self.ns.own().query_try(
@@ -86,7 +87,7 @@ impl<'a> LoyaltyRepository<'a> {
     ) -> Result<Option<GiftCard>, LoyaltyError> {
         // The card number is the bearer credential: a blank number must
         // never resolve a stored blank-numbered card's balance.
-        if card_number.trim().is_empty() {
+        if is_blank_identity(card_number) {
             return Ok(None);
         }
         // namespace: cross-vertical read gift_cards granted (loyalty redeems gift cards but giftcards owns the table; Phase 4 replaces this with a store read API)
