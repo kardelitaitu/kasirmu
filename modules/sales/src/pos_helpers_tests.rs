@@ -1091,3 +1091,30 @@ fn stamp_tender_states_canonicalizes_padded_method_names() {
         "pay_later"
     );
 }
+
+#[test]
+fn stamp_tender_states_canonicalizes_padded_explicit_gateway_status() {
+    // The explicit tender state is stored verbatim through
+    // `effective_gateway_status`, and the payments CHECK admits only
+    // the bare ADR-64 vocabulary: a wire status of " Settled " or
+    // "FAILED" therefore rolled the whole settlement transaction
+    // back at the payment INSERT, exactly like the blank status the
+    // stamp already treats as absent. Canonicalizing the spelling
+    // (trim + lowercase, the method treatment above) is not
+    // re-deriving the state: a failed tender stays failed, and an
+    // unknown state stays unknown for the CHECK to refuse.
+    let mut settled = split("card");
+    settled.gateway_status = Some(" Settled ".into());
+    let mut failed = split("card");
+    failed.gateway_status = Some("FAILED".into());
+    let mut unknown = split("card");
+    unknown.gateway_status = Some(" Bogus ".into());
+    let mut splits = vec![settled, failed, unknown];
+    stamp_tender_states(&mut splits);
+    let states: Vec<Option<&str>> = splits.iter().map(|s| s.gateway_status.as_deref()).collect();
+    assert_eq!(
+        states,
+        vec![Some("settled"), Some("failed"), Some("bogus")],
+        "explicit states keep their meaning in the stored vocabulary spelling"
+    );
+}

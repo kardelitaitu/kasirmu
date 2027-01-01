@@ -250,9 +250,13 @@ pub fn stamp_attempt_split_keys(attempt_id: Option<&str>, splits: &mut [PaymentS
 /// whole settlement transaction back at the payment INSERT, and a
 /// blank gateway reference/response is no corroboration -- counting
 /// one records an uncorroborated electronic tender `confirmed`. A
-/// non-blank explicit state is preserved verbatim, including one the
+/// non-blank explicit state keeps its meaning, including one the
 /// CHECK will refuse: re-deriving it could launder a `failed` tender
-/// into `settled`.
+/// into `settled`. Its spelling is canonicalized like the method's
+/// (trimmed, lowercased), because the CHECK admits only the bare
+/// ADR-64 vocabulary -- a wire `" Settled "` preserved verbatim
+/// rolled the whole settlement back at the payment INSERT, the
+/// blank-status failure one padding step later.
 pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
     for split in splits.iter_mut() {
         // The method name is canonicalized with the state: every
@@ -275,6 +279,9 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
             if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 *field = None;
             }
+        }
+        if let Some(status) = &mut split.gateway_status {
+            *status = status.trim().to_ascii_lowercase();
         }
         if split.gateway_status.is_none() {
             split.gateway_status = Some(split.effective_gateway_status());
