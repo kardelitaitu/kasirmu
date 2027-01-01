@@ -45,7 +45,7 @@ Every module in kasir.mu must have a `manifest.json` file at its root. The manif
 | `dependencies`       | Array[String]   | No       | Module IDs that this module depends on. Empty by default. |
 | `permissions`        | Array[String]   | No       | Permission strings required by this module. Empty by default. |
 | `capabilities`       | Array[String]   | No       | Capabilities this module requires, in `namespace:action` shape (e.g. `"read:inventory"`). Empty by default at runtime, but every production `modules/<name>/manifest.json` must declare at least one (test gate `every_manifest_declares_at_least_one_capability`). |
-| `database_namespace` | String          | No       | Optional database namespace prefix (e.g. `"plugin_<id>_"`). Empty by default. |
+| `database_namespace` | String          | No       | Optional database namespace prefix (e.g. `"plugin_<id>_"`). Omit when unused — the schema rejects `""`, though the runtime treats empty as undeclared. |
 
 ### Dependencies
 
