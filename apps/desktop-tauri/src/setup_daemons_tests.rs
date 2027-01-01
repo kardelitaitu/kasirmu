@@ -1377,3 +1377,97 @@ async fn memo_phase_one_sweeps_before_it_snapshots_for_the_cloud() {
         .expect("count");
     assert_eq!(remaining, 0, "the aged archive is deleted locally too");
 }
+
+#[tokio::test]
+async fn trash_purge_tick_reports_erasure_counts_per_trash_half() {
+    // The daemon log is the operator's only record of an erasure, so
+    // the tick must report each half under its own name: two expired
+    // members and one expired role, deliberately unequal so a swapped
+    // (users, roles) tuple cannot pass. Entries still inside the
+    // retention window are controls and must survive untouched, and
+    // a second tick erases nothing (the list doors re-run the sweep).
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        let store = kasirmu_core::db::Store::new(&conn);
+        store.seed_default_roles().expect("seed roles");
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-expired', 'Expired', '', '[]',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('role-in-window', 'In window', '', '[]',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-expired-a', 'expired_a', 'hash', 'Expired A', 'role-staff', 0,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('user-expired-b', 'expired_b', 'hash', 'Expired B', 'role-staff', 0,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('user-in-window', 'in_window', 'hash', 'In Window', 'role-staff', 0,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .expect("seed trash candidates");
+        for id in ["user-expired-a", "user-expired-b", "user-in-window"] {
+            store.soft_delete_user(id).expect("trash the member");
+        }
+        for id in ["role-expired", "role-in-window"] {
+            store.soft_delete_role(id).expect("trash the role");
+        }
+        let old = (chrono::Utc::now()
+            - chrono::Duration::days(kasirmu_core::db::staff::TRASH_RETENTION_DAYS + 1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        conn.execute(
+            "UPDATE users SET deleted_at = ?1 WHERE id LIKE 'user-expired-%'",
+            rusqlite::params![old],
+        )
+        .expect("backdate the expired members");
+        conn.execute(
+            "UPDATE roles SET deleted_at = ?1 WHERE id = 'role-expired'",
+            rusqlite::params![old],
+        )
+        .expect("backdate the expired role");
+    }
+
+    assert_eq!(
+        trash_purge_tick(&db).await.expect("the sweep succeeds"),
+        (2, 1),
+        "two members anonymised and one role deleted, in that order"
+    );
+
+    let conn = db.lock().await;
+    let anonymised: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM users
+              WHERE id LIKE 'user-expired-%' AND display_name = 'Deleted staff'
+                AND purged_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count anonymised members");
+    assert_eq!(anonymised, 2, "expired members are anonymised, not kept");
+    let surviving: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM users WHERE id = 'user-in-window'
+                      AND display_name = 'In Window' AND purged_at IS NULL)
+                  + (SELECT COUNT(*) FROM roles WHERE id = 'role-in-window'
+                      AND deleted_at IS NOT NULL)",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count in-window controls");
+    assert_eq!(surviving, 2, "in-window trash entries survive the tick");
+    let expired_role: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM roles WHERE id = 'role-expired'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count the expired role");
+    assert_eq!(expired_role, 0, "the expired role row is really deleted");
+    drop(conn);
+
+    assert_eq!(
+        trash_purge_tick(&db).await.expect("the re-run succeeds"),
+        (0, 0),
+        "a second tick erases nothing twice"
+    );
+}
