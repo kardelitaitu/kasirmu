@@ -131,7 +131,9 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop pairing refuses a claimed poll whose terminal was never issued**: `{issued:false, reason}`, a missing half, or a blank half now refuses as an internal error with nothing stored (reason never echoed), matching the tablet, instead of reporting success for a pairing whose credential was never stored.
 
-- **Desktop claimed pairing answers the tenant trimmed as recorded**: a padded wire tenant id no longer reaches the wizard/provisioning verbatim.
+- **Desktop claimed pairing answers the tenant trimmed as recorded, and the email trimmed or absent**: a padded wire tenant id no longer reaches the wizard/provisioning verbatim, and a blank-after-trim email reads as no account rather than as one.
+
+- **Desktop Google/email link answers the tenant trimmed as recorded**: a padded wire tenant id no longer reaches the wizard/provisioning verbatim, matching claimed pairing.
 
 - **Tablet KDS announces only tickets that landed**: a plausible placed ticket refused for a board-resident line or lost at ingest, and a discovered snapshot in which no ticket landed, announce no board change.
 
