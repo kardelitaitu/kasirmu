@@ -21131,3 +21131,10 @@ Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/comm
 Added unscoped_brand_settings_reads_the_global_database to apps/mobile-tauri/src/commands/branding_tests.rs. The test calls get_brand_settings on a fresh migrated state and pins the empty colour, absent logo, and empty store name defaults.
 
 Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/branding.rs rose from 78/95 (82.11%) to 85/95 (89.47%), identical denominator, +7 lines. Reports: /Volumes/External/kasirmu-tmp/branding500-before.json and branding500-after.json.
+
+
+## Round 502 — tablet default currency getter
+
+Added unscoped_default_currency_reads_a_fresh_install to apps/mobile-tauri/src/commands/currencies_tests.rs. The test calls get_default_currency on a fresh migrated state and pins the absent default.
+
+Focused test: 1 passed. Same-filter llvm-cov pair for apps/mobile-tauri/src/commands/currencies.rs rose from 4/53 (7.55%) to 11/53 (20.75%), identical denominator, +7 lines. Reports: /Volumes/External/kasirmu-tmp/currency502-before.json and currency502-after.json.

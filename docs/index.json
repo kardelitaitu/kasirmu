@@ -16441,7 +16441,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21134,
+   "lines": 21141,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16890,7 +16890,8 @@
     "Round 453 — two more tablet shims that no test called (exchange rates, bundles)",
     "Round 496 — staff write wrapper gates",
     "Round 498 — staff profile gate",
-    "Round 500 — tablet branding getter"
+    "Round 500 — tablet branding getter",
+    "Round 502 — tablet default currency getter"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
