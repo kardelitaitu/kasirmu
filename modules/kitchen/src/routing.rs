@@ -37,7 +37,11 @@ use crate::error::KitchenError;
 /// # Errors
 ///
 /// Returns [`KitchenError::OrderNotFound`] when the order does not
-/// exist, and propagates [`KitchenError::Core`] from the store reads.
+/// exist, [`KitchenError::Validation`] when stored active rules
+/// contradict at equal rank for a line of this order (the save door
+/// refuses such a set, but a set stored before that gate or written
+/// by another path must not route by list-order coin flip), and
+/// propagates [`KitchenError::Core`] from the store reads.
 pub fn resolve_targets(
     conn: &Connection,
     restaurant_pos_id: &str,
@@ -86,6 +90,59 @@ pub fn resolve_targets(
                 let category = store.product_category_id_by_sku(&item.sku)?;
                 sku_to_category.insert(item.sku.clone(), category);
             }
+        }
+    }
+
+    // Stored-set contradiction gate, mirroring the save door for
+    // sets already in the table: per line, the top-ranked active
+    // matching rules (priority, then matcher specificity — the pure
+    // router's ranking) must agree on the station. If they do not,
+    // the router's remaining tie-break is list order over
+    // created_at and the id tail, so the same stored set could send
+    // the line to either station and the loser never sees it.
+    // Refuse instead; a contradiction about an item not on this
+    // order, an inactive twin, and a lower-ranked disagreement all
+    // stay legitimate because none of them can win the line.
+    for item in &line_items {
+        let matching = rules.iter().filter(|rule| rule.is_active).filter(|rule| {
+            match rule.matcher {
+                KdsRuleMatcher::Sku => rule.matcher_value == item.sku,
+                KdsRuleMatcher::Category => sku_to_category
+                    .get(&item.sku)
+                    .cloned()
+                    .flatten()
+                    .is_some_and(|category| category == rule.matcher_value),
+                // Tags are not modeled in the catalog yet, exactly as
+                // in the pure router: a Tag rule never matches.
+                KdsRuleMatcher::Tag => false,
+            }
+        });
+        let rank = |rule: &KdsRoutingRule| {
+            (
+                rule.priority,
+                match rule.matcher {
+                    KdsRuleMatcher::Sku => 0,
+                    KdsRuleMatcher::Category => 1,
+                    KdsRuleMatcher::Tag => 2,
+                },
+            )
+        };
+        let Some(top) = matching.clone().map(rank).min() else {
+            continue;
+        };
+        let mut stations = matching
+            .filter(|rule| rank(rule) == top)
+            .map(|rule| rule.target_station.as_str());
+        if let Some(first) = stations.next()
+            && stations.any(|station| station != first)
+        {
+            return Err(KitchenError::Validation {
+                field: "priority",
+                message: format!(
+                    "stored routing rules contradict at the same priority for {}; re-save the rule set with distinct priorities",
+                    item.sku
+                ),
+            });
         }
     }
 
