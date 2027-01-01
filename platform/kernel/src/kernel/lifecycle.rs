@@ -79,10 +79,22 @@ impl Kernel {
     ///
     /// Returns [`KernelError::DuplicateModule`] if a module with the same
     /// id is already registered. Returns [`KernelError::Internal`] if
-    /// `load_all` has already completed in the current cycle; in
-    /// either case nothing is registered.
+    /// the module id is empty (reserved for anonymous event-bus
+    /// subscriptions) or if `load_all` has already completed
+    /// in the current cycle; in any case nothing is registered.
     pub fn register(&mut self, module: Box<dyn Module>) -> Result<(), KernelError> {
         let id = module.id();
+        // The empty id is reserved: it is the event-bus sentinel for
+        // anonymous subscriptions, so a module registered under it
+        // would unsubscribe every anonymous handler when stopped, as
+        // if they were its own. The manifest door already rejects an
+        // empty id; refuse it here too so both doors agree.
+        if id.is_empty() {
+            return Err(KernelError::Internal(
+                "module id must not be empty; the empty id is reserved for anonymous event-bus subscriptions"
+                    .to_string(),
+            ));
+        }
         if self.modules.contains_key(id) {
             return Err(KernelError::DuplicateModule(id));
         }
