@@ -21008,3 +21008,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/products_images.r
 Added `subscription_scoped_doors_reject_an_unknown_session` to `apps/mobile-tauri/src/commands/subscription_tests.rs`. The test drives the feature-verdict and both over-quota scoped command doors with a ghost token and proves they fail closed before database access.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/subscription.rs` rose from **24/66 = 36.36%** to **46/66 = 69.70%**, with identical denominators and twenty-two newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/sub469-before.json` and `/Volumes/External/kasirmu-tmp/sub469-after.json`.
+
+### Round 471 — tablet browser session gate
+
+Added `open_product_images_rejects_an_unknown_session_before_opening_browser` to `apps/mobile-tauri/src/commands/browser_tests.rs`. The command-level test mounts a headless AppState and proves an unknown token is rejected before product lookup or native opener access.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/browser.rs` rose from **0/37 = 0.00%** to **8/37 = 21.62%**, with identical denominators and eight newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser470-before.json` and `/Volumes/External/kasirmu-tmp/browser470-after.json`.
