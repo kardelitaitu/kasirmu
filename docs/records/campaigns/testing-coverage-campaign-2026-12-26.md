@@ -21205,3 +21205,7 @@ A clean same-filter pair for apps/mobile-tauri/src/commands/updater.rs held 750 
 A full mobile sweep exposed a red HEAD in commands::registration_gate_tests::drift_pin_registration_floor_is_met: the handler list registered 442 commands while the floor remained 436. Six already-gated ledger journal/period commands had landed after the prior floor: list_ledger_journals_scoped, get_ledger_journal_scoped, reverse_ledger_journal_scoped, list_ledger_periods_scoped, close_ledger_period_scoped and reopen_ledger_period_scoped. Raised the documented floor to 442 and regenerated registration_gate_debt.generated.rs. Commit 9b24229a0. The registration floor and generated-ledger tests pass, mobile compilation passes, and the previously failing health identity test passed independently.
 
 Fresh triage found qris_listener.rs at 37/44 and license.rs at 17/19; their remaining dark lines are only #[tauri::command] decorators.
+
+## Round 532 — mobile customer update and audit failure arms
+
+Added two focused tests in apps/mobile-tauri/src/commands/customers_tests.rs: successful scoped update DTO and deletion surviving an audit INSERT failure. Same-filter customers.rs pair: 206/223 before, 208/223 after (+2 lines). Focused suite passed 47/47.
