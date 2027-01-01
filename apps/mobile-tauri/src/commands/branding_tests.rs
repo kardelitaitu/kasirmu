@@ -91,6 +91,27 @@ async fn set_brand_logo_path_scoped_still_allows_the_empty_clear_without_an_app_
         .expect("clearing the logo needs no app data dir");
 }
 
+#[tokio::test]
+async fn scoped_colour_and_store_name_round_trip_through_the_store() {
+    use tauri::Manager as _;
+    let (state, _dir) = branding_state();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    set_brand_primary_colour_scoped("tok".into(), "#147EFB".into(), app.state())
+        .await
+        .unwrap();
+    set_brand_store_name_scoped("tok".into(), "Tablet Store".into(), app.state())
+        .await
+        .unwrap();
+    let settings = get_brand_settings_scoped("tok".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(settings.primary_colour, "#147EFB");
+    assert_eq!(settings.store_name, "Tablet Store");
+}
+
 #[test]
 fn brand_settings_debug() {
     let dto = BrandSettingsDto {

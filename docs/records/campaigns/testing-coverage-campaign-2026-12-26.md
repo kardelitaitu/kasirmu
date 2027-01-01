@@ -21020,3 +21020,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/browser.rs` rose 
 Added `gateway_wrappers_reject_an_unknown_session_before_credential_access` to `apps/mobile-tauri/src/commands/local_payment_tests.rs`. The test drives get, list, set, and delete gateway wrappers with a ghost token and proves all four fail before credential access.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/local_payment.rs` rose from **32/89 = 35.96%** to **83/89 = 93.26%**, with identical denominators and fifty-one newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/lp472-before.json` and `/Volumes/External/kasirmu-tmp/lp472-after.json`.
+
+### Round 473 — tablet branding setter round-trip
+
+Added `scoped_colour_and_store_name_round_trip_through_the_store` to `apps/mobile-tauri/src/commands/branding_tests.rs`. The test drives the scoped primary-colour and store-name setters, then reads the scoped DTO back from the store database and verifies both values.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/branding.rs` rose from **66/95 = 69.47%** to **78/95 = 82.11%**, with identical denominators and twelve newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/brand474-before.json` and `/Volumes/External/kasirmu-tmp/brand474-after.json`.
