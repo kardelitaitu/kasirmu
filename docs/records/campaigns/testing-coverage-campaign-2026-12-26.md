@@ -21217,3 +21217,8 @@ Added pruning_logs_and_keeps_an_owned_apk_directory_it_cannot_remove to apps/mob
 ## Round 534 — mobile product currency validation
 
 Added create and update tests for invalid currency values. Both refuse before writes and preserve the existing product. Same-filter products.rs pair: 539/581 before and 541/581 after (+2 lines). Focused invalid-currency tests passed.
+
+
+## Round 542 — audit review wrapper coverage
+
+Added mark_reviewed_command_passes_the_tier_gate_without_panicking to apps/mobile-tauri/src/commands/audit_tests.rs. The authenticated Premium fixture now drives mark_audit_reviewed_scoped through its tablet command wrapper; the focused audit suite passed 19/19. A same-filter pair measured audit.rs at 72/90 (80.0%) before and 84/90 (93.3%) after, with identical denominators.
