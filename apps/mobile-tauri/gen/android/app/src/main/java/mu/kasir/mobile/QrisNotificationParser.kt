@@ -58,7 +58,9 @@ object QrisNotificationParser {
         RegexOption.IGNORE_CASE
     )
     // Multiplier abbreviation directly after a figure (`Rp50rb`,
-    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, and the
+    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, the
+    // colloquial spellings of the same units `Rp50rebu`/`Rp1mio`
+    // and the old spelling `Rp2milyar`, and the
     // colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`, with the
     // possessive `-nya` glued on or hyphenated after either form:
     // `Rp50rbnya`, `Rp50ribuannya`), separated by
@@ -72,7 +74,7 @@ object QrisNotificationParser {
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
         "^[\\s\\p{Z}\\p{Cf}]*" +
-            "(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?(?:-?nya)?\\b",
+            "(?:rb|rbu|ribu|rebu|jt|juta|miliar|milyar|mio|k|m)(?:-?an)?(?:-?nya)?\\b",
         RegexOption.IGNORE_CASE
     )
     // Space-grouped thousands directly after a figure (`Rp 50 000`,
