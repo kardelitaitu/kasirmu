@@ -882,6 +882,61 @@ fn run_set_device_binding_refuses_padded_identities() {
     assert!(store.get_terminal_binding(&t.id).unwrap().is_none());
 }
 
+/// The write-time pair check behind `set_device_binding_scoped`: the named
+/// instance must exist in the bound store's database AND belong to that
+/// store. Boot (904d0a7d5) already falls back to primary for a foreign or
+/// absent instance, so signing such a pair only persists a binding that can
+/// never boot; refuse it here instead. A matching pair stays accepted.
+#[test]
+fn require_bound_instance_accepts_only_the_bound_stores_own_instance() {
+    let temp = tempdir();
+    let state = AppState::for_test_with_db_manager(platform_core::StoreDatabaseManager::new(
+        temp.path().to_path_buf(),
+        migrations::ALL,
+    ));
+    {
+        let conn = state.db_manager.open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        for (id, name) in [("store-a", "Store A"), ("store-main", "Main")] {
+            store
+                .create_location_profile(&kasirmu_core::LocationProfile {
+                    id: id.into(),
+                    name: name.into(),
+                    address: String::new(),
+                    tax_id: String::new(),
+                    currency: "USD".into(),
+                    timezone: "UTC".into(),
+                    is_primary: false,
+                    created_at: "2026-07-01T10:00:00Z".into(),
+                    updated_at: "2026-07-01T10:00:00Z".into(),
+                })
+                .unwrap();
+        }
+        store
+            .create_workspace_instance("ws-a-1", "store-pos", "store-a", "POS", "", None)
+            .unwrap();
+        // Cross-store row living in store-a's file, as boot's fix describes.
+        store
+            .create_workspace_instance("ws-main-1", "store-pos", "store-main", "POS", "", None)
+            .unwrap();
+    }
+    let args = |instance: &str| SetDeviceBindingArgs {
+        terminal_id: "term-1".into(),
+        bound_store_id: "store-a".into(),
+        bound_instance_id: instance.into(),
+    };
+    require_bound_instance_in_bound_store(&state, &args("ws-a-1"))
+        .expect("the bound store's own instance must be accepted");
+    for instance in ["ws-main-1", "ws-absent"] {
+        let err = require_bound_instance_in_bound_store(&state, &args(instance)).unwrap_err();
+        assert!(
+            matches!(err, AppError::Invalid(_)),
+            "instance {instance} must refuse Invalid, got {err:?}"
+        );
+    }
+}
+
 // ── BRIDGE-7 slice C: register parity with the bridge ─────────────────
 //
 // The tablet's native copy of `register_terminal_scoped` diverged from
@@ -1641,5 +1696,62 @@ mod doors {
                 "{token} binding into {bound_store_id} must be refused at the gate, got {result:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn set_device_binding_refuses_instance_of_another_store_without_persisting() {
+        // Boot now refuses a signed pair whose instance belongs to another
+        // store (904d0a7d5), but this write door gated only the bound STORE:
+        // it would sign and persist exactly that mismatched pair, leaving a
+        // binding boot can never honour. The store-a file seeded by
+        // term_state carries the provisioned baseline, whose instances belong
+        // to location 'default' -- naming one under bound store 'store-a' is
+        // the mismatched pair. The write must refuse Invalid before signing,
+        // and no binding may persist.
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let token = OWNER.to_string();
+        let created = term_ok(
+            "register",
+            register_terminal_scoped(
+                token.clone(),
+                register_args("Bound Kiosk", "dev-bind-mismatch"),
+                state.clone(),
+            )
+            .await,
+        );
+        {
+            // The bound store is a known global location, as in production:
+            // without this the write dies on the locations FK before the
+            // instance question is ever reached.
+            let db = state.db.lock().await;
+            db.execute(
+                "INSERT INTO locations (id, name, is_primary) VALUES (?1, 'Store A', 0)",
+                [STORE],
+            )
+            .unwrap();
+        }
+        let result = set_device_binding_scoped(
+            token.clone(),
+            SetDeviceBindingArgs {
+                terminal_id: created.id.clone(),
+                bound_store_id: STORE.into(),
+                bound_instance_id: "default-store-pos".into(),
+            },
+            state.clone(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::Invalid(_))),
+            "an instance belonging to another store must refuse at write time, got {result:?}"
+        );
+        let binding = term_ok(
+            "get_device_binding_scoped",
+            get_device_binding_scoped(token, created.id.clone(), state.clone()).await,
+        );
+        assert!(
+            !binding.bounded,
+            "a refused mismatched binding must not persist, got {binding:?}"
+        );
     }
 }

@@ -260,8 +260,10 @@ pub async fn clear_device_binding_scoped(
 /// on BOTH the session store and the caller-supplied bound store — the
 /// signed binding steers boot into that store, so the session-store
 /// gate alone cannot answer for another store — and only then is the
-/// named terminal read. This door used to read the terminal first and
-/// gate with the plain non-scope-aware helper afterwards, so a scoped
+/// named terminal read, and the named instance must belong to the bound
+/// store before anything is signed or persisted. This door used to read
+/// the terminal first and gate with the plain non-scope-aware helper
+/// afterwards, so a scoped
 /// editor could bind the device into a store outside their assignment
 /// and any session holder could probe terminal existence ahead of the
 /// gate. Global assignments and legacy users without an assignment
@@ -299,6 +301,7 @@ pub async fn set_device_binding_scoped(
     // gate (and before taking the global lock, for lock order), so its
     // `device_id` can key the global row the boot resolver reads.
     let source = store_registered_terminal(&state, &session.store_id, &args.terminal_id)?;
+    require_bound_instance_in_bound_store(&state, &args)?;
     {
         let db_guard: tokio::sync::MutexGuard<'_, rusqlite::Connection> = state.db.lock().await;
         // Acquire the (non-Send) keyring only after the lock so no `.await`
@@ -343,6 +346,38 @@ fn store_registered_terminal(
         }
         .into()
     })
+}
+
+/// Refuse a binding pair whose instance is not the bound store's own.
+///
+/// The scope gate above answers for the bound STORE, but nothing checked
+/// that the named instance belongs to it: cross-store instance rows live in
+/// a store file, so this door would sign and persist a store+instance pair
+/// boot can never honour (boot falls back to primary for a foreign or
+/// absent instance). Validate against the bound store's own database --
+/// the same lookup boot performs -- before anything is mirrored, signed or
+/// persisted, so a refused pair leaves no partial binding behind.
+fn require_bound_instance_in_bound_store(
+    state: &AppState,
+    args: &SetDeviceBindingArgs,
+) -> Result<(), AppError> {
+    let conn = state
+        .db_manager
+        .open_store(&args.bound_store_id)
+        .map_err(|e| AppError::Internal(format!("opening bound store db: {e}")))?;
+    let db = conn
+        .lock()
+        .map_err(|e| AppError::Internal(format!("bound store db lock: {e}")))?;
+    match Store::new(&db).get_workspace_instance(&args.bound_instance_id, None) {
+        Ok(dto) if dto.store_id == args.bound_store_id => Ok(()),
+        Ok(_) | Err(kasirmu_core::CoreError::Db(rusqlite::Error::QueryReturnedNoRows)) => {
+            Err(AppError::Invalid(format!(
+                "bound instance '{}' does not belong to bound store '{}'",
+                args.bound_instance_id, args.bound_store_id
+            )))
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Shared binding write behind `set_device_binding_scoped` (extracted for testing). The unscoped
