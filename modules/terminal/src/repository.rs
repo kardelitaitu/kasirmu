@@ -65,8 +65,12 @@ impl<'a> TerminalRepository<'a> {
     /// invisible-only `name`/`device_id`, and an invisible-only
     /// stored secret reads absent like a blank one. Any visible
     /// character makes the spelling a real identity again, matched
-    /// byte-exactly (the foundation `is_blank_identity` seam, as the
-    /// loyalty balance doors already apply).
+    /// byte-exactly. The remaining renders-as-nothing spellings the
+    /// foundation blank set does not name (braille blank, Hangul
+    /// fillers, variation selectors, tag characters, and kin) refuse
+    /// the same way, as the loyalty balance doors already apply:
+    /// a device identity presenting nothing visible must never
+    /// resolve the credential bound to it.
     ///
     /// A blank stored `terminal_secret` reads as absent (`None`), never
     /// `Some("")`: the core register/update doors land a blank secret
@@ -159,7 +163,7 @@ impl<'a> TerminalRepository<'a> {
                     device_id: row.get(2)?,
                     terminal_secret: row
                         .get::<_, Option<String>>(3)?
-                        .filter(|secret| !is_blank_identity(secret)),
+                        .filter(|secret| !is_blank_terminal_identity(secret)),
                     // Exact projection below, once the row is in hand:
                     // a corrupt flag refuses the lookup, secret included.
                     is_active: false,
@@ -215,13 +219,60 @@ impl<'a> TerminalRepository<'a> {
 /// projections so the doors cannot drift.
 fn validate_terminal_identity(field: &'static str, value: &str) -> Result<(), TerminalError> {
     validate_identity_exact(field, value).map_err(terminal_identity_error)?;
-    if is_blank_identity(value) {
+    if is_blank_terminal_identity(value) {
         return Err(TerminalError::validation(
             field,
             format!("terminal {field} must not be blank, padded, or contain control characters"),
         ));
     }
     Ok(())
+}
+
+/// Whether a terminal identity or secret is effectively blank.
+///
+/// `foundation::identity::is_blank_identity` names whitespace,
+/// controls and the common format characters, but not every
+/// character that renders as nothing: braille blank, Hangul
+/// fillers, combining grapheme joiner, Arabic letter mark,
+/// Mongolian vowel separator, invisible operators, deprecated
+/// format controls, Khmer inherent vowels, interlinear annotation
+/// anchors, variation selectors and tag characters are neither
+/// whitespace nor controls in Rust, so an identity built only from
+/// them resolved its stored row, secret included, and a secret
+/// built only from them read as a present credential. Stripping
+/// those characters and re-asking the foundation predicate keeps
+/// one blank definition — the same supplement the loyalty balance
+/// doors apply; a visible character alongside them stays a real,
+/// byte-exact identity. When the foundation set is widened to
+/// cover these, this supplement can go.
+fn is_blank_terminal_identity(identity: &str) -> bool {
+    fn renders_as_nothing(c: char) -> bool {
+        matches!(
+            c,
+            '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180e}'
+                | '\u{2061}'..='\u{2064}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+    }
+    let stripped: String = identity
+        .chars()
+        .filter(|c| !renders_as_nothing(*c))
+        .collect();
+    is_blank_identity(&stripped)
 }
 
 /// Map the seam's exact-identity refusal (blank, whitespace-padded,

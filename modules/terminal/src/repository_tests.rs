@@ -1232,3 +1232,107 @@ fn get_terminal_lookup_mutates_nothing() {
         "a lookup must issue no INSERT/UPDATE/DELETE on the connection"
     );
 }
+
+/// The remaining renders-as-nothing spellings are blank identities
+/// too, the twin of the loyalty balance doors: braille blank, Hangul
+/// fillers, combining grapheme joiner, Arabic letter mark, Mongolian
+/// vowel separator, invisible operators, deprecated format controls,
+/// Khmer inherent vowels, interlinear annotation anchors, variation
+/// selectors and tag characters are neither whitespace nor control,
+/// so they survive both the exact-identity seam and the foundation
+/// blank set. A terminal id, stored name, or stored device identity
+/// built only from them presents nothing visible, yet resolving it
+/// hands the shared blank identity — secret and active flag
+/// included — to whoever sends the invisible spelling, and a secret
+/// built only from them is no credential. Any visible character
+/// alongside them stays a real, byte-exact identity.
+#[test]
+fn get_terminal_refuses_remaining_renders_as_nothing_identity() {
+    let conn = fresh();
+    let invisible_ids = [
+        "\u{034f}",
+        "\u{061c}",
+        "\u{115f}",
+        "\u{1160}",
+        "\u{17b4}",
+        "\u{17b5}",
+        "\u{180e}",
+        "\u{2061}",
+        "\u{2064}",
+        "\u{206a}",
+        "\u{206f}",
+        "\u{2800}",
+        "\u{3164}",
+        "\u{fe00}",
+        "\u{fe0f}",
+        "\u{ffa0}",
+        "\u{fff9}",
+        "\u{fffb}",
+        "\u{e0001}",
+        "\u{e0020}",
+        "\u{e007f}",
+        "\u{e0100}",
+        "\u{e01ef}",
+    ];
+    for (index, id) in invisible_ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', 1)",
+            rusqlite::params![id, format!("dev-invisible-{index}")],
+        )
+        .unwrap();
+    }
+    conn.execute_batch(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES
+             ('t-invisible-name', '\u{2800}', 'dev-name', 'shared-secret', 1),
+             ('t-invisible-device', 'POS', '\u{fe0f}', 'shared-secret', 1),
+             ('t-invisible-secret', 'POS', 'dev-secret', '\u{2800}\u{fe0f}', 1),
+             ('t\u{2800}1', 'POS-visible', 'dev-visible', 'visible-secret', 1),
+             ('t-visible-secret', 'POS', 'dev-visible-secret', 's\u{2800}', 1);",
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    for id in invisible_ids {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "renders-as-nothing id {id:?}: expected Validation on id, got {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains("shared-secret"),
+            "refusal must not disclose the stored secret, got {err:?}"
+        );
+    }
+    for (id, field) in [
+        ("t-invisible-name", "name"),
+        ("t-invisible-device", "device_id"),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected Validation on {field}, got {err:?}"
+        );
+    }
+
+    let no_secret = repo.get_terminal("t-invisible-secret").unwrap().unwrap();
+    assert_eq!(
+        no_secret.terminal_secret, None,
+        "a renders-as-nothing stored secret is no credential, reads absent"
+    );
+    assert!(no_secret.is_active);
+
+    // Any visible character makes it a real identity again, matched
+    // byte-exactly as spelled, and a visible secret carrying an
+    // invisible character is exact credential material.
+    let visible = repo.get_terminal("t\u{2800}1").unwrap().unwrap();
+    assert_eq!(visible.name, "POS-visible");
+    assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
+    assert_eq!(
+        repo.get_terminal("t-visible-secret")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("s\u{2800}")
+    );
+}
