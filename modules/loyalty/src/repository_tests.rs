@@ -1292,3 +1292,69 @@ fn invisible_only_identity_never_resolves_a_balance() {
     assert_eq!(card.id, "gc-vis");
     assert_eq!(card.current_balance_minor, 12_300);
 }
+
+// ── Invariant: BLOB-typed spend-decision text is corruption, not a card ──
+//
+// The balance columns already refuse BLOB storage (above), but the text
+// columns that decide spendability were never probed: a gift card's
+// `currency` and an account's `tier_id` (the earning
+// multiplier key). The tables are not STRICT, so sync/import corruption
+// can store BLOB bytes in those TEXT columns — x'494452' is the
+// ASCII bytes of "IDR". (The third spend-decision column, `status`,
+// carries a CHECK vocabulary, so BLOB storage there is refused by the
+// schema itself and needs no pin.) A projection that coerced or
+// defaulted such a value instead of erroring would present a card
+// whose currency was never established as an ordinary card,
+// and an account under a tier it may not hold. Like the balance pins,
+// every such column must surface as an error, never as a value.
+#[test]
+fn blob_stored_spend_decision_text_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-blob-tier", "Blob Tier");
+    // FK enforcement would refuse the corrupt tier reference at insert;
+    // the corruption this pins arrives through paths that bypass it.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+         VALUES ('acct-blob-tier', 'cust-blob-tier', 500, 2000, x'746965722d676f6c64')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-blob-currency', 'GC-BLOB-CURRENCY', 9000, 9000, x'494452', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+
+    // The seeds really are stored as BLOB, or this test proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "tier_id", "acct-blob-tier"),
+        ("gift_cards", "currency", "gc-blob-currency"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, "blob", "{table}.{column} seed must store BLOB");
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-blob-tier"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB tier_id must error, not project an account under a coerced tier"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-BLOB-CURRENCY"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB currency must error, not project a card in a coerced currency"
+    );
+}
