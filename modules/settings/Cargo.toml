@@ -33,3 +33,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 platform-kernel = { workspace = true }
+# Test-only: the write-lock probe in repository_tests.rs observes lock
+# state mid-write through rusqlite's progress handler. Dev-dependency
+# only, so production builds keep the workspace feature set.
+rusqlite = { workspace = true, features = ["hooks"] }
