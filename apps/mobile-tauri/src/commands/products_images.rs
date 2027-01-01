@@ -123,6 +123,10 @@ pub async fn products_clear_image_scoped(
 
 pub use kasirmu_bridge::products_images::ProductImageDto;
 
+#[cfg(test)]
+#[path = "products_images_tests.rs"]
+mod tests;
+
 /// List all images assigned to slots for a product.
 #[command]
 #[specta::specta]

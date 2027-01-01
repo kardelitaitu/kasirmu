@@ -20996,3 +20996,9 @@ The clean same-filter pair for `apps/mobile-tauri/src/commands/analytics.rs` ros
 Added the new sibling suite `apps/mobile-tauri/src/commands/ledger_tests.rs` and mounted it from `ledger.rs`. The test drives four registered read doors with an unknown session token and proves each returns InvalidSession before store access.
 
 The clean same-filter pair for `apps/mobile-tauri/src/commands/ledger.rs` rose from **0/169 = 0.00%** to **40/169 = 23.67%**, with identical denominators and forty newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/ledger467-before.json` and `/Volumes/External/kasirmu-tmp/ledger467-after.json`.
+
+### Round 469 — tablet product image session gates
+
+Added `apps/mobile-tauri/src/commands/products_images_tests.rs` and mounted it from `products_images.rs`. The test drives set, clear, and list image commands with an unknown token and proves the session boundary is reached before media access; the set door reports its headless media-root refusal while clear/list return InvalidSession.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/products_images.rs` rose from **0/51 = 0.00%** to **38/51 = 74.51%**, with identical denominators and thirty-eight newly covered lines. Reports: `/Volumes/External/kasirmu-tmp/pi468-before.json` and `/Volumes/External/kasirmu-tmp/pi468-after.json`.
