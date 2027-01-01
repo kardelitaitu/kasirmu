@@ -21080,3 +21080,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from
 Added session_and_resource_helpers_apply_permission_and_resource_gates to apps/mobile-tauri/src/commands/authz_tests.rs. The test covers session permission success and denial, then exercises the hierarchical resource gate for an organization scope.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 37/82 = 45.12% to 72/82 = 87.80%, with identical denominators and 35 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz487-before.json and /Volumes/External/kasirmu-tmp/authz487-after.json.
+
+### Round 488 — tablet authz database failure mapping
+
+Added gate_database_failures_map_to_core_errors to apps/mobile-tauri/src/commands/authz_tests.rs. The test drops the roles table and verifies a database failure remains a typed Core error through the authorization helper.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 72/82 = 87.80% to 73/82 = 89.02%, with identical denominators and one newly covered line. Reports: /Volumes/External/kasirmu-tmp/authz488-before.json and /Volumes/External/kasirmu-tmp/authz488-after.json. The remaining dark lines are the native AppHandle event sink boundary.

@@ -189,6 +189,19 @@ async fn session_and_resource_helpers_apply_permission_and_resource_gates() {
 }
 
 #[test]
+fn gate_database_failures_map_to_core_errors() {
+    let conn = seeded_store();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE roles;")
+        .unwrap();
+    let store = Store::new(&conn);
+    let result = require_permission_for_user(&store, "user-cashier", permissions::LOYALTY_VIEW);
+    assert!(
+        matches!(result, Err(AppError::Core { .. })),
+        "database failure must remain a Core error: {result:?}"
+    );
+}
+
+#[test]
 fn owner_role_grants_loyalty_management() {
     let conn = seeded_store();
     conn.execute(
