@@ -176,6 +176,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Selftests-wired gate no longer counts a suffixed sibling pointer as a declaration**: a `SELF-TEST:` pointer at `test-x.py.bak` (or `-old`, or a prefix-glued interpreter name) no longer declares `test-x.py`; the pointer must end at `.py` and start at a real `python3`, while trailing sentence punctuation still declares — the declaration-side mirror of the caller boundary above.
 
+- **Desktop browser opener refuses reserved special-use TLDs**: `.test`, `.invalid`, `.example`, `.onion`, and `.alt` hosts are refused like `.local`/`.internal` (never public hosts; `.test` is the conventional LAN/dev suffix), instead of being left to a local resolver/hosts entry or an onion service. Desktop only for now; the tablet opener does not yet refuse them.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
