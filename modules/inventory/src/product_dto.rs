@@ -36,7 +36,7 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
 /// outside 1..=5 / claimed twice, rather than laundering
-/// any of them onto the wire (see [`product_dto`]), and a list
+/// any of them onto the wire (see `product_dto`), and a list
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
 /// product carrying one tax rate assigned twice rather than
