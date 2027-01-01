@@ -1146,3 +1146,89 @@ fn get_terminal_refuses_duplicate_device_id_rows() {
     let single = repo.get_terminal("t-single").unwrap().unwrap();
     assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
 }
+
+/// A lookup is a read, never a heartbeat: `get_terminal` must not
+/// refresh `last_seen_at`/`updated_at`, rewrite the secret or active
+/// flag, or delete/quarantine a row it refuses. The heartbeat stamp
+/// is how staleness checks tell a live register from a dead one, so
+/// a read door that touched it would keep a decommissioned terminal
+/// looking alive to every caller that merely inspected it — and a
+/// refusal that mutated the offending row would destroy the very
+/// legacy/mirrored material an operator needs to repair. Success,
+/// miss, and both refusal shapes (inexact argument, stored inexact
+/// device identity) all leave every row byte-identical and the
+/// connection's change counter unmoved.
+#[test]
+fn get_terminal_lookup_mutates_nothing() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at)
+         VALUES ('t-live', 'POS-live', 'dev-live', 'live-secret', 1, '2026-01-02T03:04:05Z', '{\"version\":2}', '2025-06-07T08:09:10Z', '2026-03-04T05:06:07Z'),
+                ('t-bad-device', 'POS-bad', '', 'bad-secret', 0, NULL, NULL, '2025-01-01T00:00:00Z', '2025-01-01T00:00:00Z');",
+    )
+    .unwrap();
+
+    type Row = (
+        String,
+        String,
+        String,
+        Option<String>,
+        i64,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    );
+    let snapshot = |conn: &Connection| -> Vec<Row> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, device_id, terminal_secret, is_active,
+                        last_seen_at, metadata, created_at, updated_at
+                 FROM terminals ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+
+    let before = snapshot(&conn);
+    let changes_before = conn.total_changes();
+    let repo = TerminalRepository::new(&conn);
+
+    let live = repo.get_terminal("t-live").unwrap().unwrap();
+    assert_eq!(live.last_seen_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+    assert!(repo.get_terminal("t-missing").unwrap().is_none());
+    assert!(matches!(
+        repo.get_terminal(""),
+        Err(TerminalError::Validation { field, .. }) if field == "id"
+    ));
+    assert!(matches!(
+        repo.get_terminal("t-bad-device"),
+        Err(TerminalError::Validation { field, .. }) if field == "device_id"
+    ));
+
+    assert_eq!(
+        snapshot(&conn),
+        before,
+        "a lookup must leave every stored row byte-identical"
+    );
+    assert_eq!(
+        conn.total_changes(),
+        changes_before,
+        "a lookup must issue no INSERT/UPDATE/DELETE on the connection"
+    );
+}
