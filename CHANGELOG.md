@@ -112,6 +112,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **POS open-shift confirm is double-tap safe**: a second confirm in the same tick (double tap, or Enter + click) is dropped by a synchronous latch instead of writing twice, so the backend's one-open-shift refusal no longer banners "failed to open shift" over a shift that did open; after the write settles or fails, a deliberate retry still works.
 
+- **Selftests-wired gate no longer counts a suffixed sibling name as wiring**: a runner invoking only `test-x.py.bak` (or `-old`, or a prefix-glued `xtest-x.py`) no longer reports `test-x.py` wired; the sibling basename must stand on a real boundary (slash, quote, whitespace, shell punctuation, end-of-line), in both the called and print-only checks.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
