@@ -2496,6 +2496,73 @@ async fn disabling_a_printer_unbinds_it_live_on_tablet() {
     );
 }
 
+/// The refusal half of the live-reload arm, plus which printer is
+/// bound: the disable pin above asserts only that *a* printer is
+/// bound, so a reload that kept the first binding forever -- or one
+/// that ran before the bridge call's `?` -- would leave it green.
+/// The reload sits after the accepted write, so a caller whose
+/// session does not resolve must not repoint the tablet's printer
+/// (and its companion drawer) at an address of their choosing by
+/// handing the command a profile it then refuses to persist; and an
+/// accepted repoint must overwrite the previous binding, read back
+/// by address (`device_info().serial`), not mere presence. Desktop
+/// twin: `hardware_live_reload_registers_only_on_an_accepted_write`.
+#[tokio::test]
+async fn refused_hardware_write_does_not_repoint_the_live_printer() {
+    let conn = migrations::fresh_db();
+    seed_owner_user(&conn);
+    let app = owner_app(store_state(conn));
+    let registry = app.state::<AppState>().registry.clone();
+    let bound_serial = |registry: std::sync::Arc<kasirmu_hal::DriverRegistry>| async move {
+        registry
+            .printer("default")
+            .await
+            .map(|printer| printer.device_info().serial)
+    };
+
+    let mut hardware = get_hardware_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    hardware.printer_connection = "network".into();
+    hardware.printer_device_path = "192.0.2.10:9100".into();
+    set_hardware_settings_scoped("owner-token".into(), hardware.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        bound_serial(registry.clone()).await.as_deref(),
+        Some("192.0.2.10:9100"),
+        "premise: the accepted write binds the configured printer"
+    );
+
+    let mut hostile = hardware.clone();
+    hostile.printer_device_path = "192.0.2.99:9100".into();
+    assert!(
+        set_hardware_settings_scoped("bogus-token".into(), hostile, app.state())
+            .await
+            .is_err(),
+        "an unresolvable session must refuse the write"
+    );
+    assert_eq!(
+        bound_serial(registry.clone()).await.as_deref(),
+        Some("192.0.2.10:9100"),
+        "a refused write must leave the bound printer where it was"
+    );
+    assert!(
+        registry.cash_drawer("default").await.is_some(),
+        "a refused write must not unbind the companion drawer either"
+    );
+
+    hardware.printer_device_path = "192.0.2.12:9100".into();
+    set_hardware_settings_scoped("owner-token".into(), hardware, app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        bound_serial(registry).await.as_deref(),
+        Some("192.0.2.12:9100"),
+        "an accepted repoint must overwrite the previous binding"
+    );
+}
+
 // ── Scoped receipt / store / gateway / deployment doors ─────────
 //
 // These five doors measured dark while the helper funnels above were well
