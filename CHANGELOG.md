@@ -143,6 +143,12 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet table-status uplink normalises carried identities**: a padded table id or active-sale id publishes trimmed, a blank/garbled one publishes nothing, and an absent sale link stays absent rather than a present-but-blank link reading as a free table.
 
+- **Tablet refuses a replicated table status carrying a garbled sale link**: a present blank/padded/control `active_sale_id` refuses the transition whole (nothing moves or announces) instead of wedging the row occupied-but-unopenable; an absent link stays a free table.
+
+- **Tablet discovery refuses garbled table rows per row**: a snapshot row with a blank/padded/control table id or active-sale link is refused while the rest of the floor plan lands, instead of wedging the plan or spawning a phantom table on every reconnect.
+
+- **Android at-rest secret writes/deletes restore the durable value in memory when the prefs commit fails**: a failed install-key write no longer reads present in-process (sealing rows under a key lost on restart) and a failed delete no longer reads absent while its blob remains on disk; get/set/delete are serialised.
+
 - **Desktop KDS frames normalise carried identities**: ready/recall, placed, and line-bumped frames publish padded ticket, sale, store, station, and line identities (line id, parent ticket, SKU) trimmed, and publish nothing when any carried identity is blank or control-carrying, or a placed line names another ticket — instead of emitting a frame no peer could match while the local transition answered Ok; a malformed station refuses the frame whole rather than widening a routed ticket to broadcast, and an absent store stays absent.
 
 - **Desktop KDS placed frames refuse shapes peers reject whole**: a placed ticket with no lines (a failed line read included), impossible or overflowing line quantities, a duplicated line id or position, a negative position, a non-positive display number, or an unbelievable line stamp publishes nothing (warn-logged, local creation still succeeds) instead of reporting success for a ticket no peer lands; believable line stamps publish canonicalised.
