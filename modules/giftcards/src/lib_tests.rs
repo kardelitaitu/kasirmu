@@ -1959,3 +1959,96 @@ fn list_query_debug_unredacts_the_bearer_search_term_the_filter_redacts() {
         "hazard: list params Debug currently prints the bearer          search term: {params_dbg}"
     );
 }
+
+#[test]
+fn replay_door_honours_exact_amount_when_sale_closed_and_fully_tendered() {
+    // Failure-injection pin, replay composition twin of the
+    // card-state hazard above: the NORMAL retry of a landed
+    // redemption meets a sale that has since completed and a due
+    // ledger that already counts the original tender. Both fresh-
+    // debit doors therefore refuse the exact retry -- the sale door
+    // on `sale_id` (closed for settlement) and the due door on
+    // `sale_id`/`amount_minor` (nothing, or not enough, left due)
+    // -- while the replay door honours it. Replay lookup must run
+    // before those doors (core does, ADR-82 D5), or a cashier
+    // retrying a sale the card already paid in full is told the
+    // tender failed and invites a void or a second tender for a
+    // paid sale. This pin fixes the three pure facts that make
+    // that order load-bearing at this vertical's surface.
+    let original_amount = 5_000;
+    let stored_delta = -original_amount;
+
+    // The card paid the whole sale; the sale then completed.
+    let mut sale = settlement_row(original_amount);
+    sale.status = "completed".into();
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay is honoured after the sale completed");
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale, "sale-1", "IDR", None
+        )),
+        "sale_id",
+        "sale door refuses a fresh tender on the completed sale"
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            original_amount,
+            &sale,
+            "sale-1",
+            0,
+            0,
+            0,
+            original_amount,
+        )),
+        "sale_id",
+        "due door refuses: the original tender already covers the sale"
+    );
+
+    // Partial-tender twin: the sale is still open, but the due
+    // ledger already counts the original 5_000, leaving only
+    // 3_000 due -- the exact retry exceeds it and the due door
+    // refuses on the amount, while the replay door still honours.
+    let open_sale = settlement_row(8_000);
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            original_amount,
+            &open_sale,
+            "sale-1",
+            0,
+            0,
+            0,
+            original_amount,
+        )),
+        "amount_minor",
+        "due door refuses the retry amount above the remaining due"
+    );
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay is honoured against the open sale too");
+
+    // The replay door is not a blanket Ok in either state: a
+    // different amount still refuses, so honouring the retry
+    // cannot book a tender that never left the card.
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            stored_delta,
+            original_amount + 1,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "non-exact replay still refuses"
+    );
+
+    // Control: before the original debit lands, the same amount
+    // is a legitimate fresh redemption -- open sale, full amount
+    // due -- so the refusals above are the landed tender and the
+    // closed sale, not the amount itself.
+    let fresh_sale = settlement_row(original_amount);
+    assert!(models::validate_sale_for_redemption(&fresh_sale, "sale-1", "IDR", None).is_ok());
+    assert_eq!(
+        models::validate_redemption_due(original_amount, &fresh_sale, "sale-1", 0, 0, 0, 0)
+            .unwrap(),
+        original_amount,
+        "fresh redemption of the full amount is admitted"
+    );
+}
