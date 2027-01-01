@@ -479,7 +479,7 @@
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
     "kasirmu-app": 89.3,
-    "kasirmu-mobile": 72.7
+    "kasirmu-mobile": 82.6
   },
   "_measured_kitchen_2026_12_30": {
     "date": "2026-12-30",
@@ -2454,5 +2454,12 @@
     "measured": "lib pair: 76.058% (7983/10496) twice, suite 1331 passed / 1 skipped in both runs. All targets (the CI shape): 74.768% (7974/10665), suite 1333 passed / 1 skipped. 85 lib files.",
     "reports": "/Volumes/External/kasirmu-tmp/mob451a.json and mob451b.json (lib pair, git-archive snapshot of 4eeb19a59 under worktrees/snapm450b) and mob451all.json (all targets); each from a clean --profraw-only run.",
     "what_this_does_not_say": "The tablet shell still has ~24% dark lines; this floor records what the suite already covers, it is not a target and not an approval of the remaining surface."
+  },
+  "_ratchet_mobile_2027_01_02": {
+    "date": "2027-01-02",
+    "decision": "kasirmu-mobile floor 72.7 -> 82.6. Raise only. The identical lib pair measured 9644/11216 = 85.984% twice across 85 files, while the CI-shaped --all-targets run measured 9644/11397 = 84.61875932262876% across 88 files. The floor uses the all-targets figure minus 2.0, truncated: 82.6.",
+    "measured": "lib pair: 85.984% (9644/11216) twice, 1490 passed / 1 skipped in both runs. All targets: 84.61875932262876% (9644/11397), 1490 passed / 1 skipped.",
+    "reports": "/Volumes/External/kasirmu-tmp/mob546a.json, mob546b.json, and mob546all.json; git-archive snapshot /Volumes/External/kasirmu-tmp/worktrees/snapm546.",
+    "what_this_does_not_say": "The tablet shell retains uncovered orchestration and native-runtime boundaries; this floor records the tested level and is not a target."
   }
 }

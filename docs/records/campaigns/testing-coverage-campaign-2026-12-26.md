@@ -21222,3 +21222,12 @@ Added create and update tests for invalid currency values. Both refuse before wr
 ## Round 542 — audit review wrapper coverage
 
 Added mark_reviewed_command_passes_the_tier_gate_without_panicking to apps/mobile-tauri/src/commands/audit_tests.rs. The authenticated Premium fixture now drives mark_audit_reviewed_scoped through its tablet command wrapper; the focused audit suite passed 19/19. A same-filter pair measured audit.rs at 72/90 (80.0%) before and 84/90 (93.3%) after, with identical denominators.
+
+
+## Round 546 — the clean mobile pair and the CI-shaped floor raise (2027-01-02)
+
+The tablet campaign now has a deterministic full pair. In a git-archive snapshot of 0.0.44 under /Volumes/External/kasirmu-tmp/worktrees/snapm546, two sequential cargo llvm-cov nextest -p kasirmu-mobile --lib runs followed cargo llvm-cov clean --profraw-only and each ran 1490 tests (1490 passed, 1 skipped). Both measured the mobile source set at 9644/11216 = 85.984% across 85 files, with identical denominators and coverage.
+
+The floor follows the CI command shape. The --all-targets run also passed 1490 tests (1 skipped) and measured 9644/11397 = 84.61875932262876% across 88 files. The extra 181 lines come from additional targets, including shell main code. Applying the raise-only rule gives 84.618759... - 2.0 = 82.618759..., truncated to 82.6. kasirmu-mobile therefore rises from 72.7 to 82.6.
+
+Reports: /Volumes/External/kasirmu-tmp/mob546a.json, mob546b.json, and mob546all.json. This floor records the tested level; it is not a target and does not claim the remaining shell surface is covered.
