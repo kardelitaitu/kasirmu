@@ -20920,3 +20920,13 @@ The tablet updater already had strong helper coverage and a loopback success cas
 - A declared body over `MAX_MANIFEST_BYTES` is refused before parsing.
 
 The same-filter pair for `apps/mobile-tauri/src/commands/updater.rs` was **463/750 = 61.73%** before and **467/750 = 62.27%** after. The focused suite passed 103 tests before and 106 after. Commit `8644ffe91` contains the test slice; the remaining dark lines are primarily the concrete `AppHandle` download/install bodies and decorator or continuation lines.
+
+### Round 456 — tablet product and recipe doors
+
+The tablet product suite had a green helper-heavy baseline, but the registered create-product and recipe doors were not called. Added `create_product_and_recipe_doors_round_trip_through_the_store` to `apps/mobile-tauri/src/commands/products_tests.rs`.
+
+The test creates a product through `create_product_scoped`, confirms it through `list_products_scoped`, writes and reads a recipe, then deletes the recipe. The first attempt exposed a fixture defect: `products_owner_app` did not seed the default tenant subscription, so the command returned `AppError::Internal("default tenant subscription not found")`. The fixture now calls `migrations::seed_provisioned_baseline(&conn)` before creating the owner session.
+
+Same-filter pair for `apps/mobile-tauri/src/commands/products.rs`: **460/581 = 79.17%** before and **537/581 = 92.43%** after. Focused tests passed 43 before and 44 after.
+
+The coverage commit is `e4efc6e4c`. The commit also rebanked concurrent foreign drift required by the commit-tree gates: shell bridge 25394→25413, core total 43752→43805 and non-db 11739→11943, a reviewed `ledger_store.rs` 1016-line exception, and three provisioning transaction baseline line moves. These changes are attributed to concurrent ledger/provisioning lanes; they are not products logic.
