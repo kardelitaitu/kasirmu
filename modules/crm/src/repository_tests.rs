@@ -1666,3 +1666,66 @@ fn create_fails_closed_when_tombstone_column_is_unreadable() {
         .unwrap();
     assert_eq!(planted, 0, "no row may plant past a failed tombstone check");
 }
+
+/// An id built only from characters that render as nothing (zero-width
+/// space/joiner, BOM, word joiner, bidi override, braille blank, tag
+/// space) is not whitespace or control, so `validate_identity_exact`
+/// alone lets it plant: the row renders blank in every customer list
+/// while carrying loyalty points and lifetime spend, and whoever
+/// presents that effectively blank spelling resolves the balance.
+/// The loyalty and terminal balance/identity doors already refuse
+/// this class via the `is_blank_identity` supplement; the CRM doors
+/// that plant and project the same balance must not be looser. A
+/// visible character alongside a format character stays a real,
+/// byte-exact identity.
+#[test]
+fn invisible_only_customer_id_never_plants_or_resolves_a_balance() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for id in [
+        "\u{200b}",
+        "\u{feff}\u{2060}",
+        "\u{202e}",
+        "\u{2800}",
+        "\u{e0020}",
+    ] {
+        let mut impostor = make_customer(id, "Invisible");
+        impostor.loyalty_points = 900;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for create {id:?}, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "no invisible-only id may plant a row");
+
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES (?1, 'Stored', 900, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params!["\u{200d}"],
+    )
+    .unwrap();
+    let err = repo.get_customer("\u{200d}").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "expected Validation on id for stored invisible id, got {err:?}"
+    );
+    assert!(
+        repo.get_customer("\u{200c}").unwrap().is_none(),
+        "an invisible spelling naming no row stays absent, not an error"
+    );
+
+    let visible = make_customer("cust-\u{200d}1", "Visible");
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &visible).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-\u{200d}1").unwrap().unwrap().name,
+        "Visible"
+    );
+}
