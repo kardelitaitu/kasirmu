@@ -198,3 +198,37 @@ fn get_user_and_role_select_by_id_among_many() {
     assert_eq!(role.permissions, r#"["sales:void"]"#);
     assert_eq!(repo.get_role("role-1").unwrap().unwrap().name, "First");
 }
+
+/// A trashed user/role is not a live lookup result: this facade has
+/// no trash surface, and `get_user` carries `pin_hash`, so returning
+/// a soft-deleted account presented it as an ordinary live row to
+/// any future caller that forgot a separate liveness check (the
+/// core raw `Store::get_user` twin stays unfiltered for the policy
+/// and trash doors that must see trashed rows; this module facade
+/// is not one of them). Live rows beside the trashed ones still
+/// resolve, so the filter is liveness, not a blanket refusal.
+#[test]
+fn get_user_and_role_do_not_return_trashed_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, deleted_at) VALUES
+            ('role-live', 'Live', '', '[\"sales:view\"]', NULL),
+            ('role-trashed', 'Trashed', '', '[\"*\"]', '2026-08-01T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at) VALUES
+            ('u-live', 'alice', 'hash-live', 'Alice', 'role-live', 1, NULL),
+            ('u-trashed', 'mallory', 'hash-trashed', 'Mallory', 'role-trashed', 1, '2026-08-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = StaffRepository::new(&conn);
+
+    assert!(
+        repo.get_user("u-trashed").unwrap().is_none(),
+        "trashed user must not resolve through the staff facade"
+    );
+    assert!(
+        repo.get_role("role-trashed").unwrap().is_none(),
+        "trashed role must not resolve through the staff facade"
+    );
+    assert_eq!(repo.get_user("u-live").unwrap().unwrap().username, "alice");
+    assert_eq!(repo.get_role("role-live").unwrap().unwrap().name, "Live");
+}
