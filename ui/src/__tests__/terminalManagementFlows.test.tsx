@@ -211,7 +211,9 @@ describe('TerminalManagementScreen writes', () => {
   it('registers a terminal with the typed values and re-reads the table', async () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const registerButton = screen.getAllByText('Register Terminal').at(0);
+    if (!registerButton) throw new Error('Register Terminal button was not rendered');
+    await userEvent.click(registerButton);
     await openModalAndWait();
     await userEvent.type(nameField(), 'Back Counter');
     await userEvent.type(deviceField(), 'dev-777');
@@ -251,7 +253,9 @@ describe('TerminalManagementScreen writes', () => {
     api.register.mockRejectedValue(new Error('device id already registered'));
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const registerButton = screen.getAllByText('Register Terminal').at(0);
+    if (!registerButton) throw new Error('Register Terminal button was not rendered');
+    await userEvent.click(registerButton);
     await openModalAndWait();
     await userEvent.type(nameField(), 'Back Counter');
     await userEvent.type(deviceField(), 'dev-777');
@@ -276,8 +280,10 @@ describe('TerminalManagementScreen writes', () => {
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
     await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }));
-    const confirm = await screen.findAllByRole('button', { name: /delete/i });
-    await userEvent.click(confirm[confirm.length - 1]!);
+    const confirmButtons = await screen.findAllByRole('button', { name: /delete/i });
+    const confirmButton = confirmButtons.at(-1);
+    if (!confirmButton) throw new Error('Delete confirmation button was not rendered');
+    await userEvent.click(confirmButton);
     await waitFor(() => expect(document.querySelector('.toast')).not.toBeNull());
     expect(screen.getByText('Front Counter')).toBeInTheDocument();
   });
@@ -529,7 +535,9 @@ describe('TerminalManagementScreen validation and the register latch', () => {
     api.register.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const registerButton = screen.getAllByText('Register Terminal').at(0);
+    if (!registerButton) throw new Error('Register Terminal button was not rendered');
+    await userEvent.click(registerButton);
     await openModalAndWait();
     await userEvent.type(nameField(), 'Back Counter');
     await userEvent.type(deviceField(), 'dev-777');
@@ -583,7 +591,9 @@ describe('TerminalManagementScreen stale write outcomes', () => {
     api.register.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     const result = renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
-    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const registerButton = screen.getAllByText('Register Terminal').at(0);
+    if (!registerButton) throw new Error('Register Terminal button was not rendered');
+    await userEvent.click(registerButton);
     await openModalAndWait();
     await userEvent.type(nameField(), 'Back Counter');
     await userEvent.type(deviceField(), 'dev-777');
@@ -609,8 +619,10 @@ describe('TerminalManagementScreen stale write outcomes', () => {
     const result = renderScreen();
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
     await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }));
-    const confirm = await screen.findAllByRole('button', { name: /delete/i });
-    await userEvent.click(confirm[confirm.length - 1]!);
+    const confirmButtons = await screen.findAllByRole('button', { name: /delete/i });
+    const confirmButton = confirmButtons.at(-1);
+    if (!confirmButton) throw new Error('Delete confirmation button was not rendered');
+    await userEvent.click(confirmButton);
     await waitFor(() => expect(api.remove).toHaveBeenCalledTimes(1));
 
     await switchSession(result);

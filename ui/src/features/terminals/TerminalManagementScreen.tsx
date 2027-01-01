@@ -156,6 +156,54 @@ function formatDate(iso: string, locale: string, storeTz: string | null): string
   });
 }
 
+interface FeatureOverrideRowProps {
+  featureKey: string;
+  enabled: boolean | undefined;
+  disabled: boolean;
+  label: string;
+  ariaLabel: string;
+  onToggle: (featureKey: string, checked: boolean) => void;
+}
+
+function FeatureOverrideRow({ featureKey, enabled, disabled, label, ariaLabel, onToggle }: FeatureOverrideRowProps) {
+  const isOverridden = enabled !== undefined;
+  const checked = enabled ?? false;
+  const toggleId = `toggle-${featureKey}`;
+
+  return (
+    <label
+      htmlFor={toggleId}
+      className={
+        'terminal-mgmt-toggle-row' +
+        (isOverridden ? ' terminal-mgmt-toggle-row--overridden' : '')
+      }
+    >
+      <span className="terminal-mgmt-toggle-label">
+        <span className="terminal-mgmt-toggle-name">{label}</span>
+        {isOverridden && (
+          <span className="terminal-mgmt-toggle-badge">
+            <Localized id="terminal-overridden">overridden</Localized>
+          </span>
+        )}
+      </span>
+      <span className="terminal-mgmt-toggle-switch">
+        <input
+          type="checkbox"
+          id={toggleId}
+          className="terminal-mgmt-toggle-input"
+          checked={checked}
+          disabled={disabled}
+          onChange={() => onToggle(featureKey, checked)}
+          aria-label={ariaLabel}
+        />
+        <span className="terminal-mgmt-toggle-track">
+          <span className="terminal-mgmt-toggle-thumb" />
+        </span>
+      </span>
+    </label>
+  );
+}
+
 // ── Component ───────────────────────────────────────────────────────
 
 /** Terminal management screen — register, configure, and manage POS terminals, feature overrides, and device bindings for multi-store deployments. */
@@ -985,60 +1033,19 @@ export default function TerminalManagementScreen() {
                         )}
                       </div>
                       <div className="terminal-mgmt-feature-group-items">
-                        {group.keys.map((featureKey) => {
-                          const ov = overrideEnabled(featureKey);
-                          const isOverridden = ov !== undefined;
-                          const checked = ov ?? false;
-                          const toggleId = `toggle-${featureKey}`;
-                          return (
-                            <label
-                              key={featureKey}
-                              htmlFor={toggleId}
-                              className={
-                                'terminal-mgmt-toggle-row' +
-                                (isOverridden
-                                  ? ' terminal-mgmt-toggle-row--overridden'
-                                  : '')
-                              }
-                            >
-                              <span className="terminal-mgmt-toggle-label">
-                                <span className="terminal-mgmt-toggle-name">
-                                  {featureLabel(featureKey)}
-                                </span>
-                                {isOverridden && (
-                                  <span className="terminal-mgmt-toggle-badge">
-                                    <Localized id="terminal-overridden">overridden</Localized>
-                                  </span>
-                                )}
-                              </span>
-                              <span className="terminal-mgmt-toggle-switch">
-                                <input
-                                  type="checkbox"
-                                  id={toggleId}
-                                  className="terminal-mgmt-toggle-input"
-                                  checked={checked}
-                                  disabled={overrideSaving || overridesResetting || overridesLoading}
-                                  onChange={() =>
-                                    handleToggleOverride(
-                                      featureKey,
-                                      checked,
-                                    )
-                                  }
-                                  aria-label={l10n.getString(
-                                    'terminal-override-aria',
-                                    {
-                                      feature:
-                                        featureLabel(featureKey),
-                                    },
-                                  )}
-                                />
-                                <span className="terminal-mgmt-toggle-track">
-                                  <span className="terminal-mgmt-toggle-thumb" />
-                                </span>
-                              </span>
-                            </label>
-                          );
-                        })}
+                        {group.keys.map((featureKey) => (
+                          <FeatureOverrideRow
+                            key={featureKey}
+                            featureKey={featureKey}
+                            enabled={overrideEnabled(featureKey)}
+                            disabled={overrideSaving || overridesResetting || overridesLoading}
+                            label={featureLabel(featureKey)}
+                            ariaLabel={l10n.getString('terminal-override-aria', {
+                              feature: featureLabel(featureKey),
+                            })}
+                            onToggle={handleToggleOverride}
+                          />
+                        ))}
                       </div>
                     </div>
                   );
