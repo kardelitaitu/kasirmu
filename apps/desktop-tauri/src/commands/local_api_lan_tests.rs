@@ -1698,3 +1698,100 @@ async fn lan_status_regates_against_served_store_after_op_lock_wait() {
         "status gated against the pre-switch store read store-b: {result:?}"
     );
 }
+
+/// A stopped LAN enable is gated on the store it will serve (the
+/// primary, when no selection is persisted), but the start
+/// re-resolves that store when it acts: a primary reassignment
+/// landing between gate and start (the locations door takes no
+/// lifecycle op lock) must not let a branch-scoped editor expose
+/// the foreign branch that became primary after their gate judged
+/// their own — on the network listener, not just loopback. The
+/// image-dir closure runs in exactly that gate-to-act gap, so it
+/// flips the primary there.
+#[tokio::test]
+async fn stopped_lan_enable_refuses_when_primary_moves_after_gate() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping primary-move arm");
+        return;
+    };
+    let (app, scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so enabling the stopped LAN listener is legitimate.
+    let images = scratch.path().join("images");
+    let dir = {
+        let images = images.clone();
+        move || -> Result<PathBuf, AppError> { Ok(images) }
+    };
+    let status = update_config_door_with_image_dir(
+        &state,
+        "branch-token",
+        true,
+        Some(bind.clone()),
+        port,
+        None,
+        Some(LanTierAccess::ReadWrite),
+        dir,
+    )
+    .await
+    .unwrap();
+    assert!(status.running, "{status:?}");
+    assert_eq!(status.store_id, "store-1");
+    update_config_door(
+        &state,
+        "branch-token",
+        false,
+        Some(bind.clone()),
+        port,
+        None,
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap();
+
+    // Same enable, but the primary moves to store-b after the gate
+    // judged store-1: the start must refuse whole, leaving LAN
+    // stopped and the enabled intent off.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(images)
+    };
+    let result = update_config_door_with_image_dir(
+        &state,
+        "branch-token",
+        true,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::ReadWrite),
+        flip_primary,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "stopped LAN enable gated on store-1 exposed the new primary store-b: {result:?}"
+    );
+    assert!(
+        state.local_api_lan.lock().await.is_none(),
+        "a refused enable must not leave a LAN listener running"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(
+        !status.enabled && !status.running,
+        "a refused enable must not persist the enabled intent: {status:?}"
+    );
+}

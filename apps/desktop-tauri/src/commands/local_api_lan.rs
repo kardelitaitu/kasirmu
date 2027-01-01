@@ -86,15 +86,13 @@ async fn authorize_served(
     Ok(target)
 }
 
-async fn gate(
-    state: &AppState,
-    token: &str,
-    permission: &str,
-) -> Result<kasirmu_core::session::SessionContext, AppError> {
+/// Gate and return the store the branch check judged, so a
+/// door that starts a listener can bind its start to that store
+/// instead of discarding it and re-resolving at act time.
+async fn gate(state: &AppState, token: &str, permission: &str) -> Result<String, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permission).await?;
-    authorize_served(state, &session, permission).await?;
-    Ok(session)
+    authorize_served(state, &session, permission).await
 }
 
 async fn set_last_error(state: &AppState, error: Option<String>) {
@@ -125,16 +123,33 @@ async fn build_status(state: &AppState) -> Result<LanStatusDto, AppError> {
 /// Bind + register the LAN handle (callers hold the op lock).
 /// The tier provider opens its own global-DB connection and is
 /// consulted per request (D10 downgrade without restart).
+/// `authorized_store` is the store a door's branch gate judged:
+/// resolution here re-reads the persisted selection / primary, and
+/// a primary reassignment landing between gate and start (the
+/// locations door takes no lifecycle op lock) must not expose a
+/// branch the gate never judged on the network listener, so a
+/// moved target refuses whole before the secret is created or
+/// the store opened. Boot / served-change restarts pass `None`:
+/// no branch gate judged a store for them.
 async fn start_lan_and_store(
     state: &AppState,
     image_dir: PathBuf,
     config: LanConfig,
     discovery: Option<bool>,
+    authorized_store: Option<&str>,
 ) -> Result<(), AppError> {
     let (secret, store_id) = {
         let db = state.db.lock().await;
+        let store_id = local_api::resolve_store_id(&db);
+        if let Some(authorized) = authorized_store
+            && authorized != store_id
+        {
+            return Err(AppError::PermissionDenied(
+                "the store this LAN start was authorized for is no longer the served store".into(),
+            ));
+        }
         let secret = local_api::load_or_create_secret(&db).map_err(AppError::Internal)?;
-        (secret, local_api::resolve_store_id(&db))
+        (secret, store_id)
     };
     let (api_db, api_db_path) = local_api::open_api_store_connection(&state.db_manager, &store_id)
         .map_err(AppError::Internal)?;
@@ -235,7 +250,7 @@ pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<()
     };
     stop_lan(state, false).await;
     let result = match image_dir_for(state) {
-        Ok(image_dir) => start_lan_and_store(state, image_dir, config, None).await,
+        Ok(image_dir) => start_lan_and_store(state, image_dir, config, None, None).await,
         Err(e) => Err(e),
     };
     match result {
@@ -278,7 +293,7 @@ pub(crate) async fn boot_start_lan(state: &AppState, image_dir: PathBuf) {
             set_last_error(state, Some(msg)).await;
         }
         LanBootDecision::Start(config) => {
-            match start_lan_and_store(state, image_dir, config, None).await {
+            match start_lan_and_store(state, image_dir, config, None, None).await {
                 Ok(()) => set_last_error(state, None).await,
                 Err(e) => {
                     tracing::warn!(
@@ -358,13 +373,39 @@ async fn update_config_door(
     discovery: Option<bool>,
     access_override: Option<LanTierAccess>,
 ) -> Result<LanStatusDto, AppError> {
+    update_config_door_with_image_dir(
+        state,
+        token,
+        enabled,
+        bind,
+        port,
+        discovery,
+        access_override,
+        || image_dir_for(state),
+    )
+    .await
+}
+
+/// `update_config_door` body; `image_dir` resolves after the
+/// gate, in the gate-to-act gap (the loopback doors' seam shape).
+#[allow(clippy::too_many_arguments)]
+async fn update_config_door_with_image_dir(
+    state: &AppState,
+    token: &str,
+    enabled: bool,
+    bind: Option<String>,
+    port: u16,
+    discovery: Option<bool>,
+    access_override: Option<LanTierAccess>,
+    image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
+) -> Result<LanStatusDto, AppError> {
     // Gate INSIDE the op lock: the branch check judges the served
     // store, and a store switch (same lock) landing while this door
     // waits must not leave it authorised against the previous store
     // while it mutates the config now serving another branch.
     let _op = state.local_api_op.lock().await;
-    gate(state, token, permissions::SETTINGS_EDIT).await?;
-    let image_dir = image_dir_for(state)?;
+    let authorized = gate(state, token, permissions::SETTINGS_EDIT).await?;
+    let image_dir = image_dir()?;
 
     let (previous, loopback_port, access) = {
         let db = state.db.lock().await;
@@ -438,7 +479,10 @@ async fn update_config_door(
             // Start before persist (loopback enable precedent): a
             // failed start persists nothing, so boot never inherits
             // an enabled config that has never bound.
-            if let Err(e) = start_lan_and_store(state, image_dir, config, Some(discovery)).await {
+            if let Err(e) =
+                start_lan_and_store(state, image_dir, config, Some(discovery), Some(&authorized))
+                    .await
+            {
                 set_last_error(state, Some(e.to_string())).await;
                 return Err(e);
             }
@@ -453,7 +497,15 @@ async fn update_config_door(
             // back to the old config/handle and surfaces the
             // ORIGINAL error; settings never moved.
             stop_lan(state, false).await;
-            match start_lan_and_store(state, image_dir.clone(), config, Some(discovery)).await {
+            match start_lan_and_store(
+                state,
+                image_dir.clone(),
+                config,
+                Some(discovery),
+                Some(&authorized),
+            )
+            .await
+            {
                 Ok(()) => {
                     if let Err(e) =
                         persist_lan(state, true, bind_ref, port, discovery, toggled).await
@@ -461,25 +513,29 @@ async fn update_config_door(
                         // New listener up, settings stale: roll
                         // back to the persisted config's listener.
                         stop_lan(state, false).await;
-                        let _ = start_lan_and_store(state, image_dir, old, None).await;
+                        let _ = start_lan_and_store(state, image_dir, old, None, Some(&authorized))
+                            .await;
                         return Err(e);
                     }
                     set_last_error(state, None).await;
                 }
-                Err(original) => match start_lan_and_store(state, image_dir, old, None).await {
-                    Ok(()) => {
-                        return Err(AppError::Internal(format!(
-                            "{original} (previous LAN listener restored)"
-                        )));
+                Err(original) => {
+                    match start_lan_and_store(state, image_dir, old, None, Some(&authorized)).await
+                    {
+                        Ok(()) => {
+                            return Err(AppError::Internal(format!(
+                                "{original} (previous LAN listener restored)"
+                            )));
+                        }
+                        Err(rollback) => {
+                            let msg = format!(
+                                "{original} (rollback also failed: {rollback}; LAN is stopped)"
+                            );
+                            set_last_error(state, Some(msg.clone())).await;
+                            return Err(AppError::Internal(msg));
+                        }
                     }
-                    Err(rollback) => {
-                        let msg = format!(
-                            "{original} (rollback also failed: {rollback}; LAN is stopped)"
-                        );
-                        set_last_error(state, Some(msg.clone())).await;
-                        return Err(AppError::Internal(msg));
-                    }
-                },
+                }
             }
         }
     }
@@ -546,7 +602,7 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
             // Rotation refused without touching rows; restore the
             // listener we stopped, if any.
             if let Some(old) = running {
-                let _ = start_lan_and_store(state, image_dir, old, None).await;
+                let _ = start_lan_and_store(state, image_dir, old, None, None).await;
             }
             return Err(AppError::Invalid(e.to_string()));
         }
@@ -554,14 +610,15 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
     emit_security(state, "cert_rotated", &identity.fingerprint_sha256()).await;
 
     if let Some(old) = running {
-        if let Err(original) = start_lan_and_store(state, image_dir.clone(), old, None).await {
+        if let Err(original) = start_lan_and_store(state, image_dir.clone(), old, None, None).await
+        {
             // Roll back identity + listener to the pinned pair.
             let restored = {
                 let db = state.db.lock().await;
                 lan_doors::restore_identity_rows(&db, &snapshot)
             };
             match restored {
-                Ok(()) => match start_lan_and_store(state, image_dir, old, None).await {
+                Ok(()) => match start_lan_and_store(state, image_dir, old, None, None).await {
                     Ok(()) => {
                         return Err(AppError::Internal(format!(
                             "{original} (previous certificate and LAN listener restored)"
@@ -588,7 +645,7 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
     } else if settings.enabled {
         // Enabled but down (e.g. expired cert refused boot):
         // rotation is the remedy, so attempt the start now.
-        match start_lan_and_store(state, image_dir, config, None).await {
+        match start_lan_and_store(state, image_dir, config, None, None).await {
             Ok(()) => set_last_error(state, None).await,
             Err(e) => {
                 set_last_error(state, Some(e.to_string())).await;
