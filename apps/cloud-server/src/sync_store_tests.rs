@@ -373,6 +373,37 @@ async fn sqlite_push_batch_rejects_ledger_mapping_key_reassignment() {
 }
 
 #[tokio::test]
+async fn sqlite_push_batch_rejects_ledger_period_window_reassignment() {
+    let conn = fresh_db();
+    let store = SyncStore::sqlite(conn.clone());
+    let first = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-window-a", "currency": "IDR", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-window-a")
+    };
+    assert!(matches!(
+        store.push_batch(&[first], "tenant-window").await.unwrap()[0],
+        PushOutcome::Accepted
+    ));
+    let second = OfflineQueueItem {
+        action: "ledger.period.upsert".into(),
+        payload: serde_json::json!({
+            "id": "period-window-b", "currency": "idr", "starts_on": "2027-01-01",
+            "ends_on": "2027-01-31", "closed_at": null, "closed_by": null
+        })
+        .to_string(),
+        ..sample_item("ledger-period-window-b")
+    };
+    assert!(store.push_batch(&[second], "tenant-window").await.is_err());
+    let db = conn.lock().await;
+    assert_eq!(db.query_row("SELECT id, COUNT(*) FROM ledger_periods WHERE tenant_id = 'tenant-window' AND currency = 'IDR' AND starts_on = '2027-01-01'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))).unwrap(), ("period-window-a".to_string(), 1));
+}
+
+#[tokio::test]
 async fn sqlite_push_batch_materializes_ledger_period_end_to_end() {
     let conn = fresh_db();
     let store = SyncStore::sqlite(conn.clone());

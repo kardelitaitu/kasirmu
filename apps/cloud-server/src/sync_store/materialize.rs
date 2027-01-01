@@ -1271,6 +1271,18 @@ pub(crate) fn materialize_ledger_period_sqlite(
             "ledger period ID belongs to another tenant".into(),
         ));
     }
+    let window_owner: Option<String> = conn
+        .query_row(
+            "SELECT id FROM ledger_periods WHERE tenant_id = ?1 AND currency = ?2 AND starts_on = ?3",
+            params![tenant_id, currency, p.starts_on],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if window_owner.is_some_and(|existing| existing != p.id) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "ledger period window already belongs to another ID".into(),
+        ));
+    }
     conn.execute("INSERT INTO ledger_periods (id,tenant_id,currency,starts_on,ends_on,closed_at,closed_by) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET ends_on=excluded.ends_on,closed_at=excluded.closed_at,closed_by=excluded.closed_by WHERE ledger_periods.tenant_id=excluded.tenant_id", params![p.id, tenant_id, currency, p.starts_on, p.ends_on, p.closed_at, p.closed_by])?;
     Ok(())
 }
@@ -1429,6 +1441,21 @@ pub(crate) async fn materialize_ledger_period_pg(
             .execute(
                 "SELECT CAST($1 AS integer)",
                 &[&"ledger period ID belongs to another tenant"],
+            )
+            .await
+            .map(|_| ());
+    }
+    let window_owner = tx
+        .query_opt(
+            "SELECT id FROM ledger_periods WHERE tenant_id = $1 AND currency = $2 AND starts_on = $3",
+            &[&tenant_id, &currency, &p.starts_on],
+        )
+        .await?;
+    if window_owner.is_some_and(|row| row.get::<_, String>(0) != p.id) {
+        return tx
+            .execute(
+                "SELECT CAST($1 AS integer)",
+                &[&"ledger period window already belongs to another ID"],
             )
             .await
             .map(|_| ());
