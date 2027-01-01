@@ -1890,3 +1890,151 @@ async fn enabled_but_stopped_rotation_refuses_when_primary_moves_after_gate() {
         "a refused rotation must not rotate the certificate"
     );
 }
+
+/// The non-exposing LAN save (disable / saving a disabled config)
+/// is gated on the store the listener serves or will serve next
+/// (the primary, when no selection is persisted), but only the
+/// exposing transitions re-judged it: a stopped disable persisted
+/// bind/port/discovery intent and returned a status naming
+/// whichever branch was primary when it finished. A primary
+/// reassignment landing between gate and act (the locations door
+/// takes no lifecycle op lock) must refuse whole, before the
+/// intent persists — the loopback disable twin. Disabling a
+/// listener still serving the authorized store stays legitimate
+/// after the primary moves, but its returned status is bound to
+/// that store instead of naming the foreign branch now primary.
+/// The image-dir closure runs in exactly that gate-to-act gap, so
+/// it flips the primary there.
+#[tokio::test]
+async fn lan_disable_refuses_or_binds_status_when_primary_moves_after_gate() {
+    let (app, scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "").unwrap();
+    }
+    let images = scratch.path().join("images");
+    let dir = {
+        let images = images.clone();
+        move || -> Result<PathBuf, AppError> { Ok(images) }
+    };
+
+    // Control: primary is store-1, the branch editor's own branch,
+    // so a stopped disable save is legitimate.
+    let status = update_config_door_with_image_dir(
+        &state,
+        "branch-token",
+        false,
+        None,
+        3199,
+        None,
+        None,
+        dir,
+    )
+    .await
+    .unwrap();
+    assert!(!status.enabled && !status.running, "{status:?}");
+    assert_eq!(status.store_id, "store-1");
+    assert_eq!(status.port, 3199);
+
+    // Same save, but the primary moves to store-b after the gate
+    // judged store-1: refuse whole, persisted port untouched.
+    let db = state.db.clone();
+    let flip_primary = {
+        let images = images.clone();
+        move || -> Result<PathBuf, AppError> {
+            std::thread::spawn(move || {
+                let conn = db.blocking_lock();
+                conn.execute_batch(
+                    "UPDATE locations SET is_primary = 0;
+                     UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+                )
+                .unwrap();
+            })
+            .join()
+            .unwrap();
+            Ok(images)
+        }
+    };
+    let result = update_config_door_with_image_dir(
+        &state,
+        "branch-token",
+        false,
+        None,
+        3200,
+        None,
+        None,
+        flip_primary,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "stopped LAN disable gated on store-1 persisted for the new primary store-b: {result:?}"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert_eq!(status.store_id, "store-b");
+    assert_eq!(
+        status.port, 3199,
+        "a refused disable must not persist the new port"
+    );
+
+    // Running arm: restore store-1 as primary, enable on the
+    // branch editor's own branch, then move the primary while the
+    // listener still serves store-1. Disabling that listener is
+    // legitimate — the gate judges the store actually served —
+    // but the returned snapshot must stay bound to store-1, not
+    // name the foreign branch that became primary.
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping running-disable arm");
+        return;
+    };
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+    }
+    let status = update_config_door(
+        &state,
+        "branch-token",
+        true,
+        Some(bind.clone()),
+        port,
+        None,
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap();
+    assert!(status.running, "{status:?}");
+    assert_eq!(status.store_id, "store-1");
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let status = update_config_door(
+        &state,
+        "branch-token",
+        false,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap();
+    assert!(!status.enabled && !status.running, "{status:?}");
+    assert_eq!(
+        status.store_id, "store-1",
+        "disable of the store-1 listener named the foreign primary in its status"
+    );
+    // A later status read re-judges from scratch: an unscoped
+    // reader sees the new primary the bound snapshot withheld.
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert_eq!(status.store_id, "store-b");
+}
