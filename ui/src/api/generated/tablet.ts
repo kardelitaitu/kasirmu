@@ -2240,7 +2240,17 @@ export const commands = {
 	 *  trigger and distinguish subscription errors.
 	 */
 	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }, options),
-	/**  Update an existing terminal resolved from a session token. ADR #7. */
+	/**
+	 *  Update an existing terminal resolved from a session token. ADR #7.
+	 * 
+	 *  Malformed `name`/`device_id` refuse Invalid before the session gate,
+	 *  the register door's shape: register strict-checks both fields, but
+	 *  update checked the name with `validate_not_empty` alone after the
+	 *  gate and the store read, so a padded/control rename answered with
+	 *  the session/permission result or the core store's validation error
+	 *  instead of the door's Invalid. The core store remains the backstop
+	 *  for direct writers.
+	 */
 	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }, options),
 	/**  Update a terminal's last_seen_at timestamp (heartbeat) resolved from a session token. ADR #7. */
 	pingTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ping_terminal_scoped", { sessionToken, id }, options),
