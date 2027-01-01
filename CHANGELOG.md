@@ -148,7 +148,7 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Tablet refuses a replicated table status carrying a garbled sale link**: a present blank/padded/control `active_sale_id` refuses the transition whole (nothing moves or announces) instead of wedging the row occupied-but-unopenable; an absent link stays a free table.
 
-- **Tablet discovery refuses garbled table rows per row**: a snapshot row with a blank/padded/control table id or active-sale link is refused while the rest of the floor plan lands, instead of wedging the plan or spawning a phantom table on every reconnect.
+- **Tablet discovery refuses garbled table rows per row**: a snapshot row with a blank/padded/control table id or active-sale link is refused while the rest of the floor plan lands, instead of wedging the plan or spawning a phantom table on every reconnect. Rows with unbelievable stamps (unparseable/padded, pre-2000, >24h future, or created-after-updated) and core-invalid rows (blank name, negative capacity, garbled status, non-finite/out-of-range geometry, sub-2% size) are likewise refused per row instead of freezing the plan or poisoning the whole batch; blank stamps and core-accepted boundary values stay legitimate.
 
 - **Android at-rest secret writes/deletes restore the durable value in memory when the prefs commit fails**: a failed install-key write no longer reads present in-process (sealing rows under a key lost on restart) and a failed delete no longer reads absent while its blob remains on disk; get/set/delete are serialised.
 

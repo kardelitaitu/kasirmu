@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps cart claim desktop event frame holder identity kds lease line mobile nothing peer penjualan psk refused release sale setup snapshot src stamp status still store table tablet tauri terminal ticket toko v1 v2"
+   "keywords": "announces apply apps cart claim desktop frame holder identity kds lease line mobile nothing peer penjualan psk refused release row sale setup snapshot src stamp status still store table tablet tauri terminal ticket toko v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -4362,7 +4362,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop any app boot build candidate cashier core data dmg envelope exist exits file install installer json karyawan kasir lock migrations msi must nsis path pos request run schema settings src staff store tauri toko update updater v2 windows without",
+   "keywords": "amplop any app boot build candidate cashier core data dmg envelope exist exits file install installer json karyawan kasir lock migrations msi nsis path pos rather request run schema settings src staff store tauri toko update updater v2 windows without",
    "audited": "2026-12-18"
   },
   {
