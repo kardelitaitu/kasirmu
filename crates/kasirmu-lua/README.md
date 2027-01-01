@@ -74,7 +74,7 @@ end
 - Restricted `os` table retains read-only time access (`os.date`, `os.time`, `os.clock`) while stripping execution capabilities.
 - Safe libraries preserved: `math`, `string`, `table`, `pairs`, `ipairs`, `tonumber`, `tostring`, `type`, `pcall`, `xpcall`, `error`.
 - Shared library tables (`string`, `table`, `math`, `utf8`, restricted `os`) are read-only
-  proxies and the string/plugin-env metatables are protected, so one plugin cannot rewrite
+  proxies and the string/plugin-env metatables are protected — the `_G` pin and `__metatable` protection are raw writes, so a swallowing or refusing `__newindex` on the env or its metatable cannot unpin either (pinned by `load_str_in_env_protection_survives_swallowing_newindex`) — so one plugin cannot rewrite
   another plugin's standard library or hooks through shared tables (PLG-04);
   `getmetatable`/`setmetatable` remain available for plugin-local tables, except that `setmetatable` refuses a metatable carrying a raw `__gc` as a catchable Lua error: finalizers run outside the instruction and deadline budgets (Lua disables the counting hook inside one), so no budget bounds them. Use `__close` instead — it runs as ordinary counted Lua. Adding `__gc` to a metatable after `setmetatable` does not mark the table for finalization.
 - Loads are atomic w.r.t. top-level definitions: a script (or `load_dir` batch) that errors
@@ -112,7 +112,7 @@ builtins were reachable from a merchant's script.
 `lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1017`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:190`, applied through
 `lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:278`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1415`, and the signature table still matches the
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1427`, and the signature table still matches the
 `apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:163`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
