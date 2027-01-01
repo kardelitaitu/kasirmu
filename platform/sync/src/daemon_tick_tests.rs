@@ -2600,6 +2600,126 @@ async fn http_harness_empty_pull_page_with_cursor_surfaces_stall() {
     );
 }
 
+/// The non-empty twin of the empty-page stall above: a page that
+/// hands back the very cursor it was fetched from. The engine and
+/// the PG daemon both stop on a non-advancing cursor
+/// (`cursor_stalled`), because the server would re-serve the same
+/// page for ever; this lane pulls one page per tick, so it instead
+/// persisted the repeated cursor and reported a clean cycle --
+/// every later tick re-pulled the same page (receipts absorbing
+/// the replay) while rows beyond it never arrived. The page still
+/// applies and the anchor still advances exactly as on the other
+/// lanes; the stall must surface instead of reading clean.
+#[tokio::test]
+async fn http_harness_non_advancing_cursor_surfaces_stall() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(
+                Some("2026-01-01T00:00:00.000Z"),
+                Some("2026-01-01T00:00:00.000Z|remote-0"),
+            )
+            .unwrap();
+    }
+    let (transport, script) = SyncTransport::scripted(
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![stock_adjustment("remote-1", 10, "default")],
+            next_cursor: Some("2026-01-01T00:00:00.000Z|remote-0".into()),
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    assert_eq!(
+        script.pull_calls(),
+        vec![(
+            Some("2026-01-01T00:00:00.000Z".to_string()),
+            Some("2026-01-01T00:00:00.000Z|remote-0".to_string())
+        )],
+        "the page was fetched from the cursor it handed back"
+    );
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 1);
+    let err = s
+        .last_error
+        .as_deref()
+        .expect("a non-advancing cursor must surface, not report clean");
+    assert!(
+        err.contains("non-advancing cursor"),
+        "error names the stall: {err}"
+    );
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let conn = db.lock().await;
+    let store = Store::new(&conn);
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        60,
+        "the page still applies, as on the engine and PG lanes"
+    );
+    let state = store.get_sync_pull_state().unwrap();
+    assert_eq!(
+        state.since.as_deref(),
+        Some("2026-01-03T00:00:00.000Z"),
+        "anchor advances to the page watermark"
+    );
+    assert_eq!(
+        state.cursor.as_deref(),
+        Some("2026-01-01T00:00:00.000Z|remote-0"),
+        "the repeated cursor is what was persisted"
+    );
+}
+
+/// Control for the stall surface above: a page whose cursor
+/// ADVANCES past the one it was fetched from is ordinary
+/// pagination -- it applies, persists the new cursor, and reports
+/// clean. The guard names a repeated cursor, not any cursor.
+#[tokio::test]
+async fn http_harness_advancing_cursor_reports_clean() {
+    use crate::transport::{PullResponse, SyncTransport};
+
+    let db = http_harness_db(Some("2026-01-01T00:00:00.000Z"));
+    {
+        let conn = db.lock().await;
+        Store::new(&conn)
+            .set_sync_pull_state(
+                Some("2026-01-01T00:00:00.000Z"),
+                Some("2026-01-01T00:00:00.000Z|remote-0"),
+            )
+            .unwrap();
+    }
+    let (transport, _script) = SyncTransport::scripted(
+        vec![],
+        vec![Ok(PullResponse {
+            items: vec![stock_adjustment("remote-1", 10, "default")],
+            next_cursor: Some("2026-01-03T00:00:00.000Z|remote-1".into()),
+        })],
+    );
+    let status = harness_status().await;
+
+    run_tick_with_transport_override(&db, &status, &noop_sink(), Some(&transport)).await;
+
+    let s = status.read().await;
+    assert_eq!(s.last_pulled, 1);
+    assert!(
+        s.last_error.is_none(),
+        "an advancing cursor is a clean cycle: {:?}",
+        s.last_error
+    );
+    drop(s); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let conn = db.lock().await;
+    let state = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        state.cursor.as_deref(),
+        Some("2026-01-03T00:00:00.000Z|remote-1"),
+        "the advanced cursor persists for the next tick"
+    );
+}
+
 /// Fail-closed transport construction, both phases: a configured API
 /// key carrying whitespace is not a credential, so `try_new` refuses
 /// and the tick must surface that as the cycle error — never fall

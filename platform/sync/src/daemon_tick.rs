@@ -781,6 +781,22 @@ async fn run_tick_inner(
                 {
                     Ok(pull_resp) => {
                         pulled = pull_resp.items.len();
+                        // Forward progress, the engine/PG rule
+                        // (`cursor_stalled`): a page handing back the
+                        // cursor it was fetched from would be
+                        // re-served for ever. Those lanes stop their
+                        // pagination loop; this lane pulls one page
+                        // per tick, so without a surface it persisted
+                        // the repeated cursor and reported clean
+                        // while every later tick re-pulled this page
+                        // and rows beyond it never arrived. The page
+                        // still applies below, exactly as there; the
+                        // stall is named after the apply so an anchor
+                        // failure keeps precedence.
+                        let non_advancing_cursor = crate::cursor_stalled(
+                            pull_cursor.as_deref(),
+                            pull_resp.next_cursor.as_deref(),
+                        );
                         if pull_resp.items.is_empty() && pull_resp.next_cursor.is_some() {
                             // A garbled page: the producer only emits a
                             // cursor when a full page overflowed, so an
@@ -840,6 +856,13 @@ async fn run_tick_inner(
                                 && sync_error.is_none()
                             {
                                 sync_error = Some(msg);
+                            }
+
+                            if non_advancing_cursor && sync_error.is_none() {
+                                sync_error = Some(
+                                    "pull page returned a non-advancing cursor; refusing to report a clean cycle while the pull cannot advance"
+                                        .into(),
+                                );
                             }
 
                             // O-M38: Fire settings_sink AFTER releasing the blocking DB connection lock
