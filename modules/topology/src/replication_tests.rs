@@ -2582,3 +2582,88 @@ fn concurrent_duplicate_apply_skips_instead_of_unique_constraint_error() {
     drop(conn_a);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn uppercase_signature_hex_refuses_first_apply_and_never_false_conflicts_a_deflated_row() {
+    // The producer mints signatures with `hex::encode`, whose
+    // spelling is lowercase, and the apply door stores the
+    // signature verbatim. `hex::decode` also accepts the uppercase
+    // spelling of the same HMAC bytes, so a mutated transport copy
+    // carrying uppercase hex verified whole and poisoned the
+    // immutable row with a non-canonical signature. Once that row
+    // deflated, the duplicate divergence proof compared signature
+    // STRINGS under the same key: the legitimate lowercase replay
+    // of the identical revision then read as different content and
+    // refused as a conflict forever, instead of the idempotent
+    // skip I4 promises. Refuse the non-canonical spelling whole at
+    // verify (watermark unmoved, legitimate revision still
+    // applies), and judge the deflated proof on hex content, not
+    // case, so a row stored before the gate still replays.
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let canonical = legitimate.signature.clone().unwrap();
+    let uppercase = canonical.to_uppercase();
+    assert_ne!(
+        uppercase, canonical,
+        "precondition: the fixture signature carries hex letters"
+    );
+
+    // First apply of the uppercase spelling refuses whole.
+    let mut conn = fresh_conn();
+    let mut poisoned = legitimate.clone();
+    poisoned.signature = Some(uppercase.clone());
+    let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+        .expect_err("uppercase signature hex is not the producer-canonical spelling");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidSignature { revision: 1, .. }
+        ),
+        "expected InvalidSignature refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+
+    // The legitimate lowercase revision still applies, and its
+    // stored signature is the canonical spelling.
+    let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+        .expect("legitimate revision must still apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    let stored: String = conn
+        .query_row(
+            "SELECT signature FROM topology_revisions \
+             WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, canonical);
+
+    // A row stored with the uppercase spelling before the gate
+    // (simulated by rewriting the stored signature), once
+    // deflated, must still recognise the legitimate replay as the
+    // same content: hex case is spelling, not a different diagram.
+    conn.execute(
+        "UPDATE topology_revisions SET signature = ?1, diagram = NULL \
+         WHERE branch_id = 'branch-main' AND revision = 1",
+        rusqlite::params![uppercase],
+    )
+    .unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+        .expect("legitimate replay against a deflated uppercase-signed row must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
+}

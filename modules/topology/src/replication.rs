@@ -628,6 +628,22 @@ pub fn verify_remote_topology_revision<'a>(
         .signature
         .as_deref()
         .ok_or(TopologyReplicationError::MissingSignature(item.revision))?;
+    // Producer-canonical spelling only: the signing side mints
+    // `hex::encode` output (lowercase), and the apply door stores
+    // the signature verbatim into the immutable history.
+    // `hex::decode` also accepts the uppercase spelling of the
+    // same HMAC bytes, so without this gate a mutated transport
+    // copy verifies whole and poisons the row with a spelling no
+    // producer mints -- which the deflated-row divergence proof
+    // then reads as different content from the legitimate replay.
+    // Refuse whole as the invalid signature it is, leaving the
+    // watermark unmoved for the legitimate revision.
+    if signature.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(TopologyReplicationError::InvalidSignature {
+            key_id: key_id.to_string(),
+            revision: item.revision,
+        });
+    }
     let canonical = canonical_topology_revision_payload(
         &item.tenant_id,
         &item.org_id,
@@ -870,7 +886,12 @@ fn check_duplicate_revision_content(
                 && stored_base == item.base_revision
                 && let (Some(stored_sig), Some(incoming_sig)) = (&stored_signature, &item.signature)
                 && !stored_sig.is_empty()
-                && stored_sig != incoming_sig
+                // Hex case is spelling, not content: a row stored
+                // with the uppercase spelling before the verify
+                // gate refused it carries the same HMAC bytes as
+                // the legitimate lowercase replay, and must not
+                // false-conflict against it once deflated.
+                && !stored_sig.eq_ignore_ascii_case(incoming_sig)
             {
                 return Err(conflict(
                     "signature differs from the applied (deflated) row under the same key",
