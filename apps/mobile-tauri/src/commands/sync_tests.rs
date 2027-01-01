@@ -1124,3 +1124,50 @@ async fn pin_sync_pull_scoped_refuses_the_session_before_consent() {
         "unknown token refused as InvalidSession before consent, got {err:?}"
     );
 }
+
+#[tokio::test]
+async fn scoped_sync_wrappers_reject_an_unknown_session_before_the_body() {
+    use crate::state::AppState;
+    use tauri::Manager as _;
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test())
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let token = "missing-sync-session".to_string();
+    let settings = get_sync_settings_scoped(token.clone(), app.state()).await;
+    assert!(
+        matches!(settings, Err(AppError::InvalidSession)),
+        "settings: {settings:?}"
+    );
+    let update = update_sync_settings_scoped(
+        token.clone(),
+        UpdateSyncSettingsArgs {
+            server_url: Some("https://sync.example.com".into()),
+            api_key: None,
+            enabled: true,
+        },
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(update, Err(AppError::InvalidSession)),
+        "update: {update:?}"
+    );
+    let run = sync_run_scoped(token.clone(), app.state()).await;
+    assert!(matches!(run, Err(AppError::InvalidSession)), "run: {run:?}");
+    let request = request_sync_token_scoped(token.clone(), app.state()).await;
+    assert!(
+        matches!(request, Err(AppError::InvalidSession)),
+        "request: {request:?}"
+    );
+    let plan = get_sync_plan_scoped(token.clone(), app.state()).await;
+    assert!(
+        matches!(plan, Err(AppError::InvalidSession)),
+        "plan: {plan:?}"
+    );
+    let ping = test_sync_connection_scoped(token, app.state()).await;
+    assert!(
+        matches!(ping, Err(AppError::InvalidSession)),
+        "ping: {ping:?}"
+    );
+}
