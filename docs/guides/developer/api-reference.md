@@ -678,7 +678,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 ### `commands::pos` (18)
 
 - **`add_line_scoped`** [D+T] — Add a line to an active cart in the store resolved from a session token. ADR #7.
-- **`complete_sale_scoped`** [D+T] — Complete a sale within the store resolved from a session token.
+- **`complete_sale_scoped`** [D+T] — Complete a sale within the store resolved from a session token. Blank (empty or whitespace-only) split `gateway_status`/`gateway_reference`/`gateway_response` fields are treated as absent when tender states are stamped — a blank status derives the ADR-64 state and a blank reference/response corroborates nothing; a non-blank explicit state is preserved verbatim.
 - **`complete_sale_with_resolved_shortfalls_scoped`** [D+T] — Complete a sale with cashier-resolved shortfalls (split fulfillment). Allocations must be non-negative and sum exactly to the requested qty (summed in `i128`, so an overflowing sum cannot wrap into a match); any negative entry or mismatched sum refuses `Validation` on `resolutions` before any deduction, and zero entries are skipped.
 - **`compute_cart_tax_scoped`** [D+T] — Compute cart tax for the store resolved from a session token. ADR #7. Pricing refuses a stored rate outside `0..=1_000_000` bps (`MAX_TAX_RATE_BPS`, the authoring ceiling) with `Validation` on `rate_bps` — never clamps — so a legacy or imported row the schema CHECK (`>= 0`, no ceiling) admitted cannot shrink or inflate the collectible total. A rate row scoped to a blank legal-entity or location id matches no resolver tier (NULL means tenant-global; blank is corrupt) and the walk falls back to the tenant-global rate. The store-wide default an unscoped sale prices from is the tenant-global tier only: a legal-entity or location default never leaks into unscoped pricing, and with no global default configured there is none.
 - **`delete_held_cart_scoped`** [D+T] — Delete a held cart in the store resolved from a session token. ADR #7.
@@ -883,7 +883,7 @@ compiled cold-boot market profile.
 
 - **`bootstrap_owner`** [D+T] — Create the first owner user in a fresh installation.
 - **`create_role_scoped`** [D+T] — Create a custom role: a named key-set row in the same vocabulary enforcement already speaks (ADR #47 ruling 4).
-- **`create_staff_scoped`** [D+T] — Create a staff member. Caller identity is resolved from the session token.
+- **`create_staff_scoped`** [D+T] — Create a staff member. Caller identity is resolved from the session token. Assigning a role whose stored grants cannot be parsed is Owner-only (a `*` holder): unreadable grants are unprovable, never the empty set, so `staff:manage_roles` alone refuses with "only an Owner may assign a role whose grants cannot be read".
 - **`delete_role_scoped`** [D+T] — Delete an authored role. Refused for preset ids and for any role still referenced. The second guard.
 - **`get_staff_profile_scoped`** [D+T] — Load a staff member's full profile as the session user sees it (ADR #35
 - **`list_permission_keys_scoped`** [D+T] — List the registered permission keys. Without this the authoring UI would have to hardcode the vocabulary, which.
@@ -891,7 +891,7 @@ compiled cold-boot market profile.
 - **`list_roles_scoped`** [D+T] — List roles. Caller identity is resolved from the session token.
 - **`list_staff_scoped`** [D+T] — List staff members. Caller identity is resolved from the session token.
 - **`update_role_scoped`** [D+T] — Re-name, re-describe, or re-grant an authored role. Editing re-points every holder, so the grant set is validated against the.
-- **`update_staff_scoped`** [D+T] — Update a staff member. Caller identity is resolved from the session token. Reactivating an inactive member (stored `is_active` exactly 0) walks the same in-transaction staff quota gate as creating one — the census counts `is_active = 1`, non-trashed, owner-excluded rows, so deactivate → create → reactivate cannot exceed the tier cap. A stored `is_active` outside {0, 1} is refused `Validation` on `is_active` by the pre-update projection read and the row is left untouched; it is never read as already-active, so it cannot slip past the quota census.
+- **`update_staff_scoped`** [D+T] — Update a staff member. Caller identity is resolved from the session token. Reactivating an inactive member (stored `is_active` exactly 0) walks the same in-transaction staff quota gate as creating one — the census counts `is_active = 1`, non-trashed, owner-excluded rows, so deactivate → create → reactivate cannot exceed the tier cap. A stored `is_active` outside {0, 1} is refused `Validation` on `is_active` by the pre-update projection read and the row is left untouched; it is never read as already-active, so it cannot slip past the quota census. The unreadable-grants rule applies on edit too: a grant-limited caller may not reset the PIN of an account holding a role whose stored grants cannot be parsed, and handing such a role to another account is Owner-only; editing its existing holder in place or demoting them to a readable role stays allowed with `staff:manage_roles`.
 
 - **`delete_staff_scoped`** [D+T] — Move a staff member to the trash (the soft delete, 90-day retention window).
 - **`list_role_trash_scoped`** [D+T] — The role trash, newest first. Runs the 90-day purge sweep before listing.
@@ -997,7 +997,7 @@ compiled cold-boot market profile.
 - **`delete_tax_rate_scoped`** [D+T] — Delete a tax rate in the store resolved from a session token. Requires `SETTINGS_EDIT` and resource-gates the stored scope arm, so a scoped editor cannot archive another arm's rate. ADR #7.
 - **`get_tax_rate_dependency_counts_scoped`** [D+T] — Get dependency (reference) counts for a tax rate in the store resolved
 - **`list_category_tax_rates_scoped`** [D+T] — List category-to-tax-rate assignments for the store resolved from a session token. ADR #7. Rows follow category-list (name) order, categories with no assignment are omitted, and the rate ids within a row preserve assignment order.
-- **`list_tax_rates_scoped`** [D+T] — List tax rates for the store resolved from a session token. ADR #7.
+- **`list_tax_rates_scoped`** [D+T] — List tax rates for the store resolved from a session token. ADR #7. A stored active rate outside `0..=1_000_000` bps (`MAX_TAX_RATE_BPS`) refuses the whole listing with `Validation` on `rate_bps` rather than vending a rate the authoring door rejects; an out-of-bound value on an archived row does not block the listing.
 - **`set_category_tax_rates_scoped`** [D+T] — Set (replace) the tax rates assigned to a category in the store resolved
 - **`update_tax_rate_scoped`** [D+T] — Update a tax rate in the store resolved from a session token. ADR #7. The same scope rule as create applies. A legacy update that omits scope and window entirely on a row stored scoped or windowed preserves the stored scope/window (it does not widen the row to tenant-global), and its default claim clears only its own tier.
 
@@ -1024,7 +1024,7 @@ compiled cold-boot market profile.
 
 ### `commands::topology` (10)
 
-- **`apply_topology_diff`** [D] — Apply a full topology diff atomically (Critical #4). Refuses warehouse `stock`/`capacity`/`lowStockThreshold` metadata that is present, numeric, and negative or non-finite with `warehouse-invalid-capacity-metadata` on every tier.
+- **`apply_topology_diff`** [D] — Apply a full topology diff atomically (Critical #4). Refuses warehouse `stock`/`capacity`/`lowStockThreshold` metadata that is present, numeric, and negative or non-finite with `warehouse-invalid-capacity-metadata` on every tier. A revision counter at the `i64` ceiling refuses the save whole (`Invalid`, "topology revision counter is at the i64 ceiling …; refusing to mint …") instead of wrapping the revision row negative; the live envelope is left untouched.
 - **`can_save_topology`** [D] — Return whether the authenticated session can save topology changes.
 - **`delete_topology_template`** [D] — Delete one template. Returns `false` when there was nothing to delete.
 - **`list_topology_revisions`** [D] — ADR #46 §1/§8: one branch's deploy history, newest first, metadata only. Gated on `AUDIT_VIEW`, not `TOPOLOGY_WRITE`, and the branch must sit inside the caller's assignment (unnamed history likewise refused to branch-scoped callers).
