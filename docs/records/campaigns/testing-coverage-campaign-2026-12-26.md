@@ -20948,3 +20948,9 @@ The tablet health suite already tested `resolve_device_id` and its persistence h
 The clean same-filter pair for `apps/mobile-tauri/src/commands/health.rs` was **85/158 = 53.80%** before and **91/158 = 57.59%** after. Focused tests were **27 → 28**, all passing. The test proves the command returns a non-empty identity and reuses the cached value on its second call.
 
 Commit: `0ee80c09e`.
+
+### Round 461 — tablet preset feature command
+
+Added `get_preset_features_command_returns_known_keys_and_rejects_unknown_presets` to `apps/mobile-tauri/src/commands/setup_tests.rs`. The command now runs through the tablet shell boundary for a known `simple-retail` preset and confirms an unknown preset refuses. The focused test passed 1/1.
+
+The clean same-filter pair for `apps/mobile-tauri/src/commands/setup.rs` rose from **10/55 = 18.18%** to **20/55 = 36.36%**, with identical denominators and ten newly covered lines. Commit `214adf53a` contains the test.
