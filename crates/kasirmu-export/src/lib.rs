@@ -732,14 +732,25 @@ fn write_bundle_into(
     root: &std::path::Path,
 ) -> Result<Vec<String>, ExportError> {
     use std::fs;
-    use std::io::BufWriter;
+    use std::io::{BufWriter, Write};
 
     let mut files: Vec<String> = Vec::new();
 
+    // Exclusive create, never truncating: staging is a fresh empty
+    // directory this export just made, so every bundle name must be
+    // absent. A name that already exists was planted after staging
+    // appeared beside (or inside) the destination — a symlink there
+    // would make a truncating create overwrite the file it names,
+    // outside the export directory, and still report success.
+    let create_new = |name: &str| -> Result<fs::File, ExportError> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(name))
+            .map_err(|e| ExportError::Internal(format!("failed to create {name}: {e}")))
+    };
     let create_writer = |name: &str| -> Result<(BufWriter<fs::File>, String), ExportError> {
-        let path = root.join(name);
-        let file = fs::File::create(&path)
-            .map_err(|e| ExportError::Internal(format!("failed to create {name}: {e}")))?;
+        let file = create_new(name)?;
         let writer = BufWriter::new(file);
         Ok((writer, name.to_string()))
     };
@@ -749,7 +760,6 @@ fn write_bundle_into(
     // after every section (see below).
     let meta_json = serde_json::to_string_pretty(&bundle.metadata)
         .map_err(|e| ExportError::Internal(format!("failed to serialize metadata: {e}")))?;
-    let meta_path = root.join("metadata.json");
 
     // One CSV per non-empty report section. Rows stream into the
     // BufWriter one at a time (O-L04: no unbounded accumulation);
@@ -980,7 +990,8 @@ fn write_bundle_into(
 
     // Completeness marker last; returned first to keep the
     // established file-list order.
-    fs::write(&meta_path, meta_json)
+    create_new("metadata.json")?
+        .write_all(meta_json.as_bytes())
         .map_err(|e| ExportError::Internal(format!("failed to write metadata.json: {e}")))?;
     files.insert(0, "metadata.json".to_string());
 
