@@ -101,6 +101,188 @@ export default function MemosScreen() {
   return <MemosScreenContent />;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function MemoListSection({
+  loading,
+  memos,
+  error,
+  locale,
+  locationName,
+  publishingId,
+  stoppingId,
+  handlePublish,
+  handleStop,
+  startRevise,
+  load,
+}: {
+  loading: boolean;
+  memos: Memo[];
+  error: string | null;
+  locale: string;
+  locationName: (id: string) => string;
+  publishingId: string | null;
+  stoppingId: string | null;
+  handlePublish: (memoId: string) => Promise<void>;
+  handleStop: (memoId: string) => Promise<void>;
+  startRevise: (memo: Memo) => void;
+  load: () => Promise<void>;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {/* Authored list */}
+    {loading && memos.length === 0 ? (
+      <div className="memos-loading-skeleton" aria-hidden="true">
+        <div className="memos-table-wrap">
+          <table className="memos-table">
+            <thead>
+              <tr>
+                <Localized id="memos-col-title"><th><span>Title</span></th></Localized>
+                <Localized id="memos-col-scope"><th><span>Audience</span></th></Localized>
+                <Localized id="memos-col-status"><th><span>Status</span></th></Localized>
+                <Localized id="memos-col-duration"><th><span>Duration</span></th></Localized>
+                <Localized id="memos-col-revision"><th><span>Revision</span></th></Localized>
+                <Localized id="memos-col-created"><th><span>Created</span></th></Localized>
+                <Localized id="memos-col-actions"><th><span>Actions</span></th></Localized>
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({ length: 4 }).map((_, i) => (
+                <tr key={i}>
+                  <td><Skeleton variant="text" width="10rem" /></td>
+                  <td><Skeleton variant="text" width="6rem" /></td>
+                  <td><Skeleton variant="block" width="4.5rem" height="1.25rem" /></td>
+                  <td><Skeleton variant="text" width="5rem" /></td>
+                  <td><Skeleton variant="text" width="2rem" /></td>
+                  <td><Skeleton variant="text" width="8rem" /></td>
+                  <td><Skeleton variant="block" width="4rem" height="1.75rem" /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    ) : error && memos.length === 0 ? (
+      <Card shadow="sm">
+        <div className="memos-state">
+          <p>{error}</p>
+          <Localized id="memos-retry">
+            <Button variant="secondary" onClick={() => void load()}><span>Retry</span></Button>
+          </Localized>
+        </div>
+      </Card>
+    ) : memos.length === 0 && !loading ? (
+      <Card shadow="sm">
+        <div className="memos-state">
+          <Localized id="memos-empty">
+            <span>No memos yet. Create your first memo with the form above.</span>
+          </Localized>
+        </div>
+      </Card>
+    ) : (
+      <div className="memos-table-wrap">
+        <table className="memos-table" aria-label={l10n.getString('memos-table-aria')}>
+          <thead>
+            <tr>
+              <Localized id="memos-col-title"><th><span>Title</span></th></Localized>
+              <Localized id="memos-col-scope"><th><span>Audience</span></th></Localized>
+              <Localized id="memos-col-status"><th><span>Status</span></th></Localized>
+              <Localized id="memos-col-duration"><th><span>Duration</span></th></Localized>
+              <Localized id="memos-col-revision"><th><span>Revision</span></th></Localized>
+              <Localized id="memos-col-created"><th><span>Created</span></th></Localized>
+              <Localized id="memos-col-actions"><th><span>Actions</span></th></Localized>
+            </tr>
+          </thead>
+          <tbody>
+            {memos.map((memo) => (
+              <tr key={memo.id}>
+                <td className="memos-cell-title">
+                  <span className="memos-memo-title">{memo.title}</span>
+                  <span className="memos-body-preview">
+                    {memo.body.slice(0, 80)}{memo.body.length > 80 ? '…' : ''}
+                  </span>
+                </td>
+                <td>
+                  {memo.locationIds.length === 0 ? (
+                    <Localized id="memos-scope-org">
+                      <span className="memos-scope-chip memos-scope-chip--org">Organization</span>
+                    </Localized>
+                  ) : (
+                    <span className="memos-scope-chips">
+                      {memo.locationIds.map((id) => (
+                        <span key={id} className="memos-scope-chip" title={id}>
+                          {locationName(id)}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </td>
+                <td>
+                  <span className={`memos-badge ${statusBadgeClass(memo.status)}`}>
+                    <Localized id={STATUS_FLUENT_IDS[memo.status]}>
+                      <span>{memo.status}</span>
+                    </Localized>
+                  </span>
+                </td>
+                <td>
+                  <Localized id={DURATION_FLUENT_IDS[memo.duration]}>
+                    <span>{memo.duration}</span>
+                  </Localized>
+                </td>
+                <td className="memos-cell-mono">v{memo.revision}</td>
+                <td className="memos-cell-date">
+                  <time dateTime={memo.createdAt} title={memo.createdAt}>
+                    {formatDate(memo.createdAt, locale)}
+                  </time>
+                </td>
+                <td>
+                  {memo.status === 'draft' ? (
+                    <Localized id="memos-publish">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        state={publishingId === memo.id ? 'processing' : 'ready'}
+                        onClick={() => void handlePublish(memo.id)}
+                      >
+                        <span>Publish</span>
+                      </Button>
+                    </Localized>
+                  ) : memo.status === 'published' ? (
+                    <span className="memos-actions-pair">
+                      <Localized id="memos-revise-row">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => startRevise(memo)}
+                        >
+                          <span>Revise</span>
+                        </Button>
+                      </Localized>
+                      <Localized id="memos-stop">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          state={stoppingId === memo.id ? 'processing' : 'ready'}
+                          onClick={() => void handleStop(memo.id)}
+                        >
+                          <span>Stop</span>
+                        </Button>
+                      </Localized>
+                    </span>
+                  ) : (
+                    <span className="memos-actions-none">&mdash;</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+    </>
+  );
+}
+
 function MemosScreenContent() {
   const { l10n } = useLocalization();
   const locale = activeLocale(l10n);
@@ -142,7 +324,7 @@ function MemosScreenContent() {
   // LOAD IS DELIBERATELY NOT GUARDED (round 127). Guarding the read here is the
   // obvious fix and it is wrong twice over:
   //   1. `verify-ipc-parity.py` treats ANY file that branches on the shell as
-  //      'this shell runs it'. The guard at :154 therefore does not hide the
+  //      'this shell runs it'. The guard at :416 therefore does not hide the
   //      call from that gate, it *creates* the C40 finding — the branch is the
   //      evidence the gate reads, so the guard that makes the code safe makes
   //      the gate red.
@@ -478,155 +660,19 @@ function MemosScreenContent() {
         </form>
       </Card>
 
-      {/* Authored list */}
-      {loading && memos.length === 0 ? (
-        <div className="memos-loading-skeleton" aria-hidden="true">
-          <div className="memos-table-wrap">
-            <table className="memos-table">
-              <thead>
-                <tr>
-                  <Localized id="memos-col-title"><th><span>Title</span></th></Localized>
-                  <Localized id="memos-col-scope"><th><span>Audience</span></th></Localized>
-                  <Localized id="memos-col-status"><th><span>Status</span></th></Localized>
-                  <Localized id="memos-col-duration"><th><span>Duration</span></th></Localized>
-                  <Localized id="memos-col-revision"><th><span>Revision</span></th></Localized>
-                  <Localized id="memos-col-created"><th><span>Created</span></th></Localized>
-                  <Localized id="memos-col-actions"><th><span>Actions</span></th></Localized>
-                </tr>
-              </thead>
-              <tbody>
-                {Array.from({ length: 4 }).map((_, i) => (
-                  <tr key={i}>
-                    <td><Skeleton variant="text" width="10rem" /></td>
-                    <td><Skeleton variant="text" width="6rem" /></td>
-                    <td><Skeleton variant="block" width="4.5rem" height="1.25rem" /></td>
-                    <td><Skeleton variant="text" width="5rem" /></td>
-                    <td><Skeleton variant="text" width="2rem" /></td>
-                    <td><Skeleton variant="text" width="8rem" /></td>
-                    <td><Skeleton variant="block" width="4rem" height="1.75rem" /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : error && memos.length === 0 ? (
-        <Card shadow="sm">
-          <div className="memos-state">
-            <p>{error}</p>
-            <Localized id="memos-retry">
-              <Button variant="secondary" onClick={() => void load()}><span>Retry</span></Button>
-            </Localized>
-          </div>
-        </Card>
-      ) : memos.length === 0 && !loading ? (
-        <Card shadow="sm">
-          <div className="memos-state">
-            <Localized id="memos-empty">
-              <span>No memos yet. Create your first memo with the form above.</span>
-            </Localized>
-          </div>
-        </Card>
-      ) : (
-        <div className="memos-table-wrap">
-          <table className="memos-table" aria-label={l10n.getString('memos-table-aria')}>
-            <thead>
-              <tr>
-                <Localized id="memos-col-title"><th><span>Title</span></th></Localized>
-                <Localized id="memos-col-scope"><th><span>Audience</span></th></Localized>
-                <Localized id="memos-col-status"><th><span>Status</span></th></Localized>
-                <Localized id="memos-col-duration"><th><span>Duration</span></th></Localized>
-                <Localized id="memos-col-revision"><th><span>Revision</span></th></Localized>
-                <Localized id="memos-col-created"><th><span>Created</span></th></Localized>
-                <Localized id="memos-col-actions"><th><span>Actions</span></th></Localized>
-              </tr>
-            </thead>
-            <tbody>
-              {memos.map((memo) => (
-                <tr key={memo.id}>
-                  <td className="memos-cell-title">
-                    <span className="memos-memo-title">{memo.title}</span>
-                    <span className="memos-body-preview">
-                      {memo.body.slice(0, 80)}{memo.body.length > 80 ? '…' : ''}
-                    </span>
-                  </td>
-                  <td>
-                    {memo.locationIds.length === 0 ? (
-                      <Localized id="memos-scope-org">
-                        <span className="memos-scope-chip memos-scope-chip--org">Organization</span>
-                      </Localized>
-                    ) : (
-                      <span className="memos-scope-chips">
-                        {memo.locationIds.map((id) => (
-                          <span key={id} className="memos-scope-chip" title={id}>
-                            {locationName(id)}
-                          </span>
-                        ))}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <span className={`memos-badge ${statusBadgeClass(memo.status)}`}>
-                      <Localized id={STATUS_FLUENT_IDS[memo.status]}>
-                        <span>{memo.status}</span>
-                      </Localized>
-                    </span>
-                  </td>
-                  <td>
-                    <Localized id={DURATION_FLUENT_IDS[memo.duration]}>
-                      <span>{memo.duration}</span>
-                    </Localized>
-                  </td>
-                  <td className="memos-cell-mono">v{memo.revision}</td>
-                  <td className="memos-cell-date">
-                    <time dateTime={memo.createdAt} title={memo.createdAt}>
-                      {formatDate(memo.createdAt, locale)}
-                    </time>
-                  </td>
-                  <td>
-                    {memo.status === 'draft' ? (
-                      <Localized id="memos-publish">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          state={publishingId === memo.id ? 'processing' : 'ready'}
-                          onClick={() => void handlePublish(memo.id)}
-                        >
-                          <span>Publish</span>
-                        </Button>
-                      </Localized>
-                    ) : memo.status === 'published' ? (
-                      <span className="memos-actions-pair">
-                        <Localized id="memos-revise-row">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() => startRevise(memo)}
-                          >
-                            <span>Revise</span>
-                          </Button>
-                        </Localized>
-                        <Localized id="memos-stop">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            state={stoppingId === memo.id ? 'processing' : 'ready'}
-                            onClick={() => void handleStop(memo.id)}
-                          >
-                            <span>Stop</span>
-                          </Button>
-                        </Localized>
-                      </span>
-                    ) : (
-                      <span className="memos-actions-none">&mdash;</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <MemoListSection
+        loading={loading}
+        memos={memos}
+        error={error}
+        locale={locale}
+        locationName={locationName}
+        publishingId={publishingId}
+        stoppingId={stoppingId}
+        handlePublish={handlePublish}
+        handleStop={handleStop}
+        startRevise={startRevise}
+        load={load}
+      />
     </div>
   );
 }

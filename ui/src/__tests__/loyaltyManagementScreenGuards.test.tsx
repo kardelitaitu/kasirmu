@@ -14,7 +14,7 @@ import { makeSubscriptionCaps } from '@/__tests__/test-utils/mocks/subscriptionC
 
 const wsState = vi.hoisted(() => ({ sessionToken: 'tok-1' as string | null }));
 
-const api = vi.hoisted(() => ({
+const loyaltyApiMocks = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listTiers: vi.fn(),
   updateTier: vi.fn(),
@@ -30,13 +30,13 @@ vi.mock('@/contexts/SubscriptionContext', () => ({
 }));
 
 vi.mock('@/api/loyalty', () => ({
-  listLoyaltyAccounts: api.listAccounts,
-  listLoyaltyTiers: api.listTiers,
-  updateLoyaltyTier: api.updateTier,
+  listLoyaltyAccounts: loyaltyApiMocks.listAccounts,
+  listLoyaltyTiers: loyaltyApiMocks.listTiers,
+  updateLoyaltyTier: loyaltyApiMocks.updateTier,
 }));
 
 vi.mock('@/api/customers', () => ({
-  listCustomersScoped: api.listCustomers,
+  listCustomersScoped: loyaltyApiMocks.listCustomers,
 }));
 
 import LoyaltyManagementScreen from '@/features/loyalty/LoyaltyManagementScreen';
@@ -70,14 +70,14 @@ function mount() {
 }
 
 beforeEach(() => {
-  api.listAccounts.mockReset();
-  api.listTiers.mockReset();
-  api.updateTier.mockReset();
-  api.listCustomers.mockReset();
+  loyaltyApiMocks.listAccounts.mockReset();
+  loyaltyApiMocks.listTiers.mockReset();
+  loyaltyApiMocks.updateTier.mockReset();
+  loyaltyApiMocks.listCustomers.mockReset();
   wsState.sessionToken = 'tok-1';
-  api.listAccounts.mockResolvedValue(ACCOUNTS);
-  api.listTiers.mockResolvedValue(TIERS);
-  api.listCustomers.mockResolvedValue([{ id: 'cust-1', name: 'Alice' }]);
+  loyaltyApiMocks.listAccounts.mockResolvedValue(ACCOUNTS);
+  loyaltyApiMocks.listTiers.mockResolvedValue(TIERS);
+  loyaltyApiMocks.listCustomers.mockResolvedValue([{ id: 'cust-1', name: 'Alice' }]);
 });
 
 describe('LoyaltyManagementScreen — guards and keyboard', () => {
@@ -85,9 +85,9 @@ describe('LoyaltyManagementScreen — guards and keyboard', () => {
     wsState.sessionToken = null;
     mount();
     await waitFor(() => expect(screen.getByText('No loyalty accounts yet')).toBeTruthy());
-    expect(api.listAccounts).not.toHaveBeenCalled();
-    expect(api.listTiers).not.toHaveBeenCalled();
-    expect(api.listCustomers).not.toHaveBeenCalled();
+    expect(loyaltyApiMocks.listAccounts).not.toHaveBeenCalled();
+    expect(loyaltyApiMocks.listTiers).not.toHaveBeenCalled();
+    expect(loyaltyApiMocks.listCustomers).not.toHaveBeenCalled();
   });
 
   it('prints an unparsable stamp verbatim and a negative delta without a plus sign', async () => {
@@ -132,8 +132,8 @@ describe('LoyaltyManagementScreen — guards and keyboard', () => {
   });
 
   it('reports a refused tier save and lets the operator retry', async () => {
-    api.updateTier.mockRejectedValueOnce(new Error('db is locked'));
-    api.updateTier.mockResolvedValueOnce({ ...TIERS[0], points_per_unit: 12, colour: '#112233' });
+    loyaltyApiMocks.updateTier.mockRejectedValueOnce(new Error('db is locked'));
+    loyaltyApiMocks.updateTier.mockResolvedValueOnce({ ...TIERS[0], points_per_unit: 12, colour: '#112233' });
     mount();
     await waitFor(() => expect(screen.getByText('Alice')).toBeTruthy());
     fireEvent.click(screen.getByText('Tiers'));
@@ -148,14 +148,14 @@ describe('LoyaltyManagementScreen — guards and keyboard', () => {
     expect(screen.queryByText(/db is locked/)).toBeNull();
 
     fireEvent.click(screen.getByText('Save'));
-    await waitFor(() => expect(api.updateTier).toHaveBeenCalledTimes(2));
-    expect(api.updateTier.mock.calls[0]![1]).toMatchObject({ points_per_unit: 12, colour: '#112233' });
+    await waitFor(() => expect(loyaltyApiMocks.updateTier).toHaveBeenCalledTimes(2));
+    expect(loyaltyApiMocks.updateTier.mock.calls[0]![1]).toMatchObject({ points_per_unit: 12, colour: '#112233' });
   });
 
   it('writes once for a Save replay that lands while the first save is in flight', async () => {
     let release: (v: unknown) => void = () => {};
     const held = new Promise((resolve) => { release = resolve; });
-    api.updateTier.mockImplementationOnce(() => held);
+    loyaltyApiMocks.updateTier.mockImplementationOnce(() => held);
     mount();
     await waitFor(() => expect(screen.getByText('Alice')).toBeTruthy());
     fireEvent.click(screen.getByText('Tiers'));
@@ -168,7 +168,7 @@ describe('LoyaltyManagementScreen — guards and keyboard', () => {
       fireEvent.click(save);
     });
     release({ ...TIERS[0] });
-    await waitFor(() => expect(api.updateTier).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(loyaltyApiMocks.updateTier).toHaveBeenCalledTimes(1));
   });
 
   it('refuses to write a tier once the session has lapsed', async () => {
@@ -186,7 +186,7 @@ describe('LoyaltyManagementScreen — guards and keyboard', () => {
     await waitFor(() => expect(screen.getByText('Edit')).toBeTruthy());
     fireEvent.click(screen.getByText('Edit'));
     fireEvent.click(screen.getByText('Save'));
-    expect(api.updateTier).not.toHaveBeenCalled();
+    expect(loyaltyApiMocks.updateTier).not.toHaveBeenCalled();
   });
 
 // ── Coverage ceiling, measured (96.15% branches, 100% statements) ─────

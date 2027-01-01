@@ -1,11 +1,13 @@
 //! Tests for the sealed ingest policy and the funnelled settings accessors.
 //!
 //! These prove the CONTRACT, not any lane's behaviour. Two of the three
-//! funnelled accessors do have production callers now — `set_with_policy` from
-//! sync ingest (`platform/sync/src/queue.rs:531` and `:702`, RemoteSync) and
-//! from the bridge restore door (`crates/kasirmu-bridge/src/data.rs:1089`,
-//! PortablePackage), and `load_exportable` from the bridge export door
-//! (`data.rs:455`) — while `set_batch_with_policy` still has none, because the
+//! funnelled accessors do have production callers now — the stamped variant
+//! `set_with_policy_and_stamp` from sync ingest
+//! (`platform/sync/src/queue.rs:1087` and
+//! `platform/sync/src/queue/legacy_apply.rs:326`, RemoteSync),
+//! `set_with_policy` from the bridge restore door
+//! (`crates/kasirmu-bridge/src/data.rs:1383`, PortablePackage), and
+//! `load_exportable` from the bridge export door (`data.rs:512`) — while `set_batch_with_policy` still has none, because the
 //! CLI `.kasirpkg` lane asks the policy directly and has no platform-core
 //! dependency edge. Each of those lanes pins its own behaviour in its own
 //! suite, so the questions here are only (a) does a refusal refuse, (b) is it

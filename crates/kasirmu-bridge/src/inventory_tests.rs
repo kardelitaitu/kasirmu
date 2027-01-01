@@ -196,7 +196,7 @@ async fn owner_can_create_and_deactivate_locations() {
         return;
     }
     let id = created.unwrap();
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     let deactivated = deactivate_inventory_location(&bridge.ctx(), "owner-token", id).await;
     assert!(deactivated.is_ok());
@@ -221,7 +221,7 @@ async fn sales_process_gated_inventory_commands_authorise_via_global_db() {
     let shifts = list_inventory_shifts(&bridge.ctx(), "owner-token")
         .await
         .unwrap();
-    assert!(shifts.is_empty());
+    assert_eq!(shifts, []);
 }
 
 #[tokio::test]
@@ -462,7 +462,7 @@ async fn owner_can_start_and_end_inventory_shift() {
     let shift = start_inventory_shift(&bridge.ctx(), "owner-token", loc_id, "Morning count".into())
         .await
         .unwrap();
-    assert!(!shift.id.is_empty());
+    assert_ne!(shift.id, "");
 
     // Active shift should exist.
     let active = get_active_inventory_shift(&bridge.ctx(), "owner-token")
@@ -758,11 +758,11 @@ async fn slice5_view_only_token_refuses_every_inventory_write() {
 
     // View controls.
     assert!(list_inventory_locations(&ctx, &view).await.is_ok());
-    assert!(
+    assert_eq!(
         get_workspace_inventory_locations(&ctx, &view, "ws-ghost".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     invalidate_location_cache_scoped(&ctx, &view).await.unwrap();
 
@@ -1071,7 +1071,7 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
             .unwrap()
             .is_none()
     );
-    assert!(
+    assert_eq!(
         list_inventory_transactions_for_shift(
             &ctx,
             &sales,
@@ -1079,8 +1079,8 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
             "2026-01-01".into()
         )
         .await
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+        []
     );
 
     // Thresholds: negative, unknown product and unknown location refuse;
@@ -1120,11 +1120,11 @@ async fn slice5_shift_transaction_threshold_and_alert_guards() {
     delete_stock_threshold(&ctx, &sales, thresholds[0].id.clone())
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         get_stock_thresholds(&ctx, &sales, Some(room.clone()))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     delete_stock_threshold(&ctx, &sales, "thr-ghost".into())
         .await
@@ -1317,11 +1317,11 @@ async fn stk15_workspace_bindings_round_trip_and_resolver_views() {
     assert!(warehouse.iter().all(|l| !l.is_primary));
 
     // Unknown workspace type has no binding concept: empty, not error.
-    assert!(
+    assert_eq!(
         get_workspace_locations_scoped(&ctx, &view, "default-store-pos".into(), "banana".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     // Ghost instance is a named NotFound, not an empty picker.
     stk15_assert_core_kind(
@@ -1375,11 +1375,11 @@ async fn stk15_workspace_bindings_round_trip_and_resolver_views() {
     set_workspace_inventory_locations(&ctx, &manage, "default-store-pos".into(), vec![])
         .await
         .unwrap();
-    assert!(
+    assert_eq!(
         get_workspace_inventory_locations(&ctx, &view, "default-store-pos".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 
@@ -1753,13 +1753,13 @@ async fn stk15_adjustment_atomicity_and_shift_listing() {
             .await
             .unwrap();
     assert_eq!(in_window.len(), before);
-    assert!(
+    assert_eq!(
         list_inventory_transactions_for_shift(&ctx, &sales, room.clone(), "2999-01-01".into())
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
-    assert!(
+    assert_eq!(
         list_inventory_transactions_for_shift(
             &ctx,
             &sales,
@@ -1767,8 +1767,8 @@ async fn stk15_adjustment_atomicity_and_shift_listing() {
             "2020-01-01".into()
         )
         .await
-        .unwrap()
-        .is_empty()
+        .unwrap(),
+        []
     );
 }
 
@@ -2113,11 +2113,11 @@ async fn stk15_warehouse_rename_and_global_threshold_and_shifts() {
     let global = get_stock_thresholds(&ctx, &sales, None).await.unwrap();
     assert_eq!(global.len(), 1);
     assert_eq!(global[0].threshold, 5);
-    assert!(
+    assert_eq!(
         get_stock_thresholds(&ctx, &sales, Some("loc-stk15-wh".into()))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     let alerts = get_low_stock_alerts_at_location_scoped(&ctx, &sales, "loc-stk15-wh".into(), 0)
         .await

@@ -20,7 +20,7 @@ fn list_product_variants_empty_db() {
     seed_product(&conn);
     let store = Store::new(&conn);
     let variants = store.list_product_variants("TEA").unwrap();
-    assert!(variants.is_empty());
+    assert_eq!(variants, []);
 }
 
 #[test]

@@ -73,7 +73,7 @@ ALLOWLIST: dict[tuple[str, str, str], str] = {
         "device static PUBLIC key, lowercase hex",
     ("crates/kasirmu-bridge/src/lan_peers.rs", "LanPeerKeyArgs", "key"):
         "device static PUBLIC key, hex",
-    ("crates/kasirmu-bridge/src/settings/dto.rs", "UserPrefEntry", "key"):
+    ("platform/core/src/settings_dto.rs", "UserPrefEntry", "key"):
         "user-preference name in a key-value pair",
     ("crates/kasirmu-bridge/src/workspaces.rs", "WorkspaceTypeDto", "key"):
         "workspace-type key name",
@@ -229,7 +229,7 @@ def named_fields(body: str) -> list[tuple[str, str]]:
         part = re.sub(r"#\[[^\]]*\]", " ", part).strip()
         m = re.match(
             r"(?:pub(?:\([^)]*\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(.+)$",
-            part, re.S)
+            part, re.DOTALL)
         if m:
             fields.append((m.group(1), m.group(2).strip()))
     return fields
@@ -300,70 +300,115 @@ def tuple_inner_types(body: str) -> list[str]:
     return out
 
 
+def _is_debug_derive(derive) -> bool:
+    return "Debug" in [t.strip() for t in derive.group(1).split(",")]
+
+
+def _next_item(clean: str, derive):
+    # The item the derive decorates: next struct/enum after any
+    # intervening attributes. Bail if something else comes first.
+    rest = clean[derive.end():derive.end() + 4000]
+    sm = ITEM_RE.search(rest)
+    if not sm:
+        return None
+    between = rest[:sm.start()]
+    if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b", between):
+        return None
+    return sm
+
+
+def _judged_fields(clean: str, derive) -> tuple[str, int, list] | None:
+    """(item, brace_offset, judged fields) for one derive match, or None.
+
+    None covers every bail: not a Debug derive, no struct/enum after
+    the derive, another item kind in between, or a tuple/unit item
+    with no field names to judge.
+    """
+    if not _is_debug_derive(derive):
+        return None
+    sm = _next_item(clean, derive)
+    if not sm:
+        return None
+    if sm.group(3) != "{":
+        return None  # tuple/unit items: no field names to judge
+    kind, item = sm.group(1), sm.group(2)
+    brace = derive.end() + sm.end() - 1
+    body = clean[brace + 1:matching_brace(clean, brace)]
+    if kind == "enum":
+        judged = [(f"enum {item} variant {variant}", name, type_text)
+                  for variant, name, type_text in variant_fields(body)]
+    else:
+        judged = [(f"struct {item}", name, type_text)
+                  for name, type_text in named_fields(body)]
+    return item, brace, judged
+
+
+def _matching_paren(clean: str, open_idx: int) -> int:
+    depth = 0
+    for i in range(open_idx, len(clean)):
+        if clean[i] == "(":
+            depth += 1
+        elif clean[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(clean)
+
+
+def _tuple_struct_finding(clean: str, derive, rel: str) -> str | None:
+    # Tuple structs have no field names to judge, so
+    # _judged_fields bails on them; judge the type name
+    # and inner types here instead.
+    if not _is_debug_derive(derive):
+        return None
+    sm = _next_item(clean, derive)
+    if not sm:
+        return None
+    kind, item = sm.group(1), sm.group(2)
+    if sm.group(3) != "(" or kind != "struct" \
+            or not secret_type_name(item):
+        return None
+    open_idx = derive.end() + sm.end() - 1
+    close_idx = _matching_paren(clean, open_idx)
+    inners = tuple_inner_types(clean[open_idx + 1:close_idx])
+    if not any(string_like(t) for t in inners):
+        return None
+    if (rel, item, "(tuple)") in ALLOWLIST:
+        return None
+    line = clean.count("\n", 0, open_idx) + 1
+    return (f"{rel}:{line}: struct {item} derives Debug as a "
+            f"secret-named tuple struct -- write a redacted Debug "
+            f"impl instead (see 068d9674f)")
+
+
+def _named_field_findings(clean: str, rel: str, item: str, brace: int,
+                          judged: list) -> list[str]:
+    findings = []
+    for owner, name, type_text in judged:
+        if not secret_field(name, type_text):
+            continue
+        if (rel, item, name) in ALLOWLIST:
+            continue
+        line = clean.count("\n", 0, brace) + 1
+        findings.append(
+            f"{rel}:{line}: {owner} derives Debug with "
+            f"secret-named field `{name}` -- write a redacted Debug "
+            f"impl instead (see 068d9674f)")
+    return findings
+
+
 def scan_source(src: str, rel: str) -> list[str]:
     clean = strip_comments_and_strings(src)
     findings = []
     for m in DERIVE_RE.finditer(clean):
-        if "Debug" not in [t.strip() for t in m.group(1).split(",")]:
+        resolved = _judged_fields(clean, m)
+        if resolved is None:
+            finding = _tuple_struct_finding(clean, m, rel)
+            if finding is not None:
+                findings.append(finding)
             continue
-        # The item the derive decorates: next struct/enum after any
-        # intervening attributes. Bail if something else comes first.
-        rest = clean[m.end():m.end() + 4000]
-        sm = ITEM_RE.search(rest)
-        if not sm:
-            continue
-        between = rest[:sm.start()]
-        if re.search(r"\b(fn|impl|trait|type|const|static|mod)\b",
-                     between):
-            continue
-        kind, item = sm.group(1), sm.group(2)
-        if sm.group(3) == "(":
-            # Tuple struct: no field names, judge the type name and
-            # inner types. Unit items and enums fall through clean.
-            if kind != "struct" or not secret_type_name(item):
-                continue
-            open_idx = m.end() + sm.end() - 1
-            depth = 0
-            close_idx = len(clean)
-            for i in range(open_idx, len(clean)):
-                if clean[i] == "(":
-                    depth += 1
-                elif clean[i] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        close_idx = i
-                        break
-            inners = tuple_inner_types(clean[open_idx + 1:close_idx])
-            if not any(string_like(t) for t in inners):
-                continue
-            if (rel, item, "(tuple)") in ALLOWLIST:
-                continue
-            line = clean.count("\n", 0, open_idx) + 1
-            findings.append(
-                f"{rel}:{line}: struct {item} derives Debug as a "
-                f"secret-named tuple struct -- write a redacted Debug "
-                f"impl instead (see 068d9674f)")
-            continue
-        if sm.group(3) != "{":
-            continue  # unit items: nothing to print
-        brace = m.end() + sm.end() - 1
-        body = clean[brace + 1:matching_brace(clean, brace)]
-        if kind == "enum":
-            judged = [(f"enum {item} variant {variant}", name, type_text)
-                      for variant, name, type_text in variant_fields(body)]
-        else:
-            judged = [(f"struct {item}", name, type_text)
-                      for name, type_text in named_fields(body)]
-        for owner, name, type_text in judged:
-            if not secret_field(name, type_text):
-                continue
-            if (rel, item, name) in ALLOWLIST:
-                continue
-            line = clean.count("\n", 0, brace) + 1
-            findings.append(
-                f"{rel}:{line}: {owner} derives Debug with "
-                f"secret-named field `{name}` -- write a redacted Debug "
-                f"impl instead (see 068d9674f)")
+        item, brace, judged = resolved
+        findings += _named_field_findings(clean, rel, item, brace, judged)
     return findings
 
 
@@ -403,35 +448,35 @@ def scan_tree(root: Path) -> tuple[list[str], int, list[str]]:
 SELF_TEST_CASES = [
     # (source, expect_findings)
     ("#[derive(Debug)]\nstruct Login { username: String, pin: String }", 1),
-    ("#[derive(Clone, Debug, Serialize)]\npub struct Cfg {\n"
-     "    pub api_key: String,\n    pub has_api_key: bool,\n}", 1),
-    ("#[derive(Debug)]\nstruct Ok { has_password: bool, token_count: u32,"
-     " signature_verified: bool }", 0),
-    ("struct Manual { password: String }\n"
+    (("#[derive(Clone, Debug, Serialize)]\npub struct Cfg {\n"
+     "    pub api_key: String,\n    pub has_api_key: bool,\n}"), 1),
+    (("#[derive(Debug)]\nstruct Ok { has_password: bool, token_count: u32,"
+     " signature_verified: bool }"), 0),
+    (("struct Manual { password: String }\n"
      "impl std::fmt::Debug for Manual { fn fmt(&self, f: &mut "
-     "std::fmt::Formatter) -> std::fmt::Result { write!(f, \"Manual\") } }",
+     "std::fmt::Formatter) -> std::fmt::Result { write!(f, \"Manual\") } }"),
      0),
     ("#[derive(Clone)]\nstruct NoDebug { secret: String }", 0),
     ("#[cfg_attr(test, derive(Debug))]\nstruct T { session_token: String }",
      1),
-    ("#[derive(Debug)]\nstruct Nested { inner: Inner, name: String }\n"
-     "struct Inner { password: String }", 0),
-    ("// #[derive(Debug)] struct Fake { pin: String }\n"
-     "#[derive(Debug)]\nstruct Real { name: String }", 0),
-    ("#[derive(Debug)]\npub(crate) struct Pair { private_key: Vec<u8>,"
-     " public_key: Vec<u8> }", 1),
+    (("#[derive(Debug)]\nstruct Nested { inner: Inner, name: String }\n"
+     "struct Inner { password: String }"), 0),
+    (("// #[derive(Debug)] struct Fake { pin: String }\n"
+     "#[derive(Debug)]\nstruct Real { name: String }"), 0),
+    (("#[derive(Debug)]\npub(crate) struct Pair { private_key: Vec<u8>,"
+     " public_key: Vec<u8> }"), 1),
     ("#[derive(Debug)]\nstruct NumPin { pin: u32 }", 1),
     ("#[derive(Debug)]\nstruct Card { card_number: String }", 1),
     ("#[derive(Debug)]\nstruct CardRef { card_number_id: String }", 0),
     ("#[derive(Debug)]\nenum E { A, B }", 0),
-    ("#[derive(Debug)]\nstruct Desc { token_label: String, token_id: String,"
-     " master_key_posture: String, signature_type: String }", 0),
+    (("#[derive(Debug)]\nstruct Desc { token_label: String, token_id: String,"
+     " master_key_posture: String, signature_type: String }"), 0),
     # Enum named variants carry field names exactly like structs: a derived
     # Debug prints them, so each secret-named variant field is a finding.
-    ("#[derive(Debug)]\nenum Login { Password { password: String },"
-     " Pin { pin: u32 } }", 2),
-    ("#[derive(Debug)]\nenum Ok { Has { has_password: bool,"
-     " token_label: String }, Tuple(String), Unit }", 0),
+    (("#[derive(Debug)]\nenum Login { Password { password: String },"
+     " Pin { pin: u32 } }"), 2),
+    (("#[derive(Debug)]\nenum Ok { Has { has_password: bool,"
+     " token_label: String }, Tuple(String), Unit }"), 0),
     ("#[cfg_attr(test, derive(Debug))]\nenum T { K { api_key: String } }", 1),
     ("#[derive(Clone)]\nenum NoDebug { K { secret: String } }", 0),
     # Bare `key` of string/byte type flags (sealed identity row, legacy
@@ -464,8 +509,8 @@ SELF_TEST_CASES = [
     ("#[derive(Debug)]\nstruct SigningKeyHandle(u64);", 0),
     ("#[derive(Clone)]\nstruct AdminKey(Option<String>);", 0),
     # The enum scan must not swallow a following struct's own derive.
-    ("#[derive(Debug)]\nenum E { A { name: String } }\n"
-     "#[derive(Debug)]\nstruct S { password: String }", 1),
+    (("#[derive(Debug)]\nenum E { A { name: String } }\n"
+     "#[derive(Debug)]\nstruct S { password: String }"), 1),
 ]
 
 

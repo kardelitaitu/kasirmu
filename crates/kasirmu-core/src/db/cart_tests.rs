@@ -118,7 +118,7 @@ fn list_active_carts_empty() {
     let conn = fresh();
     let s = store(&conn);
     let ids = s.list_active_carts().unwrap();
-    assert!(ids.is_empty());
+    assert_eq!(ids, []);
 }
 
 #[test]

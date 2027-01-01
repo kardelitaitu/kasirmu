@@ -218,7 +218,7 @@ fn set_cart_discount_args_debug() {
 fn start_sale_args_default_currency() {
     let json = r#"{}"#;
     let args: StartSaleArgs = serde_json::from_str(json).unwrap();
-    assert!(args.currency.is_empty());
+    assert_eq!(args.currency, "");
 }
 
 #[test]
@@ -640,7 +640,10 @@ fn runtime_plan_selects_stock_target_for_pos_source() {
         runtime_stock_target_instances(&plan, "pos-main"),
         vec!["warehouse-main"]
     );
-    assert!(runtime_stock_target_instances(&plan, "other-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "other-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -673,7 +676,10 @@ fn runtime_plan_does_not_treat_operation_feed_to_kds_as_stock() {
             "target_node_kind": "workspace"
         }]
     });
-    assert!(runtime_stock_target_instances(&plan, "restaurant-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "restaurant-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -769,8 +775,8 @@ fn scoped_bridge_typed(
     // instance must exist wherever the session claims it.
     //
     // Seeded into the STORE db, not the global one: `start_sale_scoped` takes its
-    // connection from `ctx.resolve_store(token)` (`pos/cart.rs:126`) and resolves the
-    // location against THAT (`:157`), while `with_conn` above supplies the global
+    // connection from `ctx.resolve_store(token)` (`pos/cart.rs:122`) and resolves the
+    // location against THAT (`:158`), while `with_conn` above supplies the global
     // identity db. Seeding into the global connection is the obvious-looking mistake
     // here and it does not work — measured: the assertion still failed with the row
     // present in the wrong database.
@@ -1888,7 +1894,7 @@ async fn stale_attempt_id_on_a_different_cart_settles_a_new_sale() {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -2080,7 +2086,7 @@ fn replay_guard_bridge() -> crate::testing::TestBridge {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -3186,7 +3192,7 @@ fn plugin_gate_bridge(
         let db = store_conn.lock().unwrap();
         db.execute_batch(
             // The session below names `plugin-instance`, which the cart-start door
-            // resolves to choose the deduction location (`pos/cart.rs:126,157`).
+            // resolves to choose the deduction location (`pos/cart.rs:122,158`).
             // Nothing seeded it, so these tests passed only while that door swallowed
             // the `NotFound` and substituted the canonical default. It now PROPAGATES.
             // The binding targets the SAME location the stock row below uses, so the
@@ -3482,7 +3488,7 @@ async fn a_queued_discount_and_a_legacy_hook_discount_are_refused_not_silently_o
 #[tokio::test]
 async fn a_line_targeted_plugin_discount_is_refused_because_the_checkout_cannot_honour_it() {
     // PLG-LINETARGET-01, the silent half. The guide advertises
-    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:187), but
+    // `oz.apply_discount("line:<SKU>", percent)` (plugin-guide.md:236), but
     // the sale model has no per-line discount field anywhere — sales carries
     // one discount_percent/discount_label pair (foundation/src/sales.rs:226-227)
     // — so the checkout applied the drained percent to the WHOLE basket. A
@@ -5994,11 +6000,7 @@ async fn s20d_add_line_without_deduction_lock_refused() {
         matches!(err, BridgeError::Invalid(ref m) if m.contains("deduction location lock")),
         "got {err:?}"
     );
-    assert!(
-        load_cart(&bridge, "s20d-no-lock", &cart_id)
-            .lines()
-            .is_empty()
-    );
+    assert_eq!(load_cart(&bridge, "s20d-no-lock", &cart_id).lines(), []);
 }
 
 #[tokio::test]
@@ -6014,7 +6016,14 @@ async fn s20d_start_sale_invalid_stored_default_currency_refused() {
             .open_store("s20d-bad-default")
             .unwrap();
         let db = conn.lock().unwrap();
-        kasirmu_core::Settings::set_default_currency(&db, "NOT-A-CODE").unwrap();
+        // Seed the corrupt row directly: the typed setter now refuses
+        // malformed codes, so only a legacy/hand-edited row can hold one.
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('currency.default', 'NOT-A-CODE') \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
     }
     let err = start_sale_scoped(
         &bridge.ctx(),

@@ -7,8 +7,11 @@ next: none | perf: N/A
 //! Error type for the purchasing domain.
 //!
 //! Mirrors the shape used by the other module crates (`Db`, `NotFound`,
-//! `Validation`) so that promoting this stub to an owning module does not
-//! change the error surface its callers already match on.
+//! `Validation`). Since the 2026-12-31 promotion the command bodies in
+//! [`commands`](crate::commands) also surface core failures typed
+//! (`Core`) and the field validators' refusals (`Invalid`, message
+//! verbatim); the bridge rebuilds its exact error arms from these,
+//! arm-for-arm.
 
 use thiserror::Error;
 
@@ -28,6 +31,16 @@ pub enum PurchasingError {
         /// The id that was looked up.
         id: String,
     },
+
+    /// A core store operation failed; the typed discriminator and
+    /// message are preserved for the bridge to rebuild.
+    #[error(transparent)]
+    Core(#[from] kasirmu_core::CoreError),
+
+    /// A caller-named refusal (blank required field). The text is the
+    /// exact refusal the bridge door has always returned.
+    #[error("{0}")]
+    Invalid(String),
 
     /// Input validation failure.
     #[error("validation error on {field}: {message}")]

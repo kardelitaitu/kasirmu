@@ -117,7 +117,10 @@ async fn tauri_save_topology_persists_and_load_returns_it() {
     let data = loaded.unwrap();
     assert_eq!(data["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(data["nodes"][0]["id"], "n1");
-    assert!(data["wires"].as_array().unwrap().is_empty());
+    assert_eq!(
+        data["wires"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -791,6 +794,28 @@ fn save_refuses_an_empty_node_id() {
     assert!(load_topology_data(&conn).unwrap().is_none());
 }
 
+// ── Empty-string ids are refused, unique or not ───────────────────
+
+#[test]
+fn save_refuses_empty_node_id_even_when_unique() {
+    let conn = fresh_conn();
+    // An empty id names nothing: every exact-match consumer downstream
+    // (wire endpoints, apply targets) would share the one blank
+    // identity, so uniqueness does not rescue it.
+    let mut n = node("", "store");
+    n.id = String::new();
+    let err = save_topology_data(&conn, vec![n], vec![]).unwrap_err();
+    assert!(
+        err.to_string().contains("invalid-identity")
+            || err.to_string().contains("non-empty identity"),
+        "{err}"
+    );
+    assert!(
+        load_topology_data(&conn).unwrap().is_none(),
+        "a refused save writes no topology"
+    );
+}
+
 // ── Save is idempotent: identical data saves twice without drift ───
 
 #[test]
@@ -867,9 +892,9 @@ fn large_valid_graph_with_wires_passes_validation() {
     assert_eq!(loaded.nodes.len(), 200);
     assert_eq!(loaded.wires.len(), 199);
     // Chain integrity: wire i connects n-i → n-(i+1).
-    for i in 0..199 {
-        assert_eq!(loaded.wires[i].from_node_id, format!("n-{i}"));
-        assert_eq!(loaded.wires[i].to_node_id, format!("n-{}", i + 1));
+    for (i, wire) in loaded.wires.iter().enumerate() {
+        assert_eq!(wire.from_node_id, format!("n-{i}"));
+        assert_eq!(wire.to_node_id, format!("n-{}", i + 1));
     }
 }
 
@@ -1893,7 +1918,11 @@ async fn crash_recovery_with_snapshots_restores_pre_mutation_rows() {
     // The existing crash tests only exercise creations (DELETE on compensation).
     // This test pins the snapshot-restore path: when Apply modifies existing
     // workspace rows (update + archive), the recovery journal stores pre-mutation
-    // snapshots. Compensation must restore those rows to their exact prior state.
+    // snapshots. Compensation must restore the fields Apply can write (name,
+    // purpose_key, status) to their prior state -- and only those: description
+    // and colour are never written by Apply (its update passes None/None), so
+    // restoring them could only clobber an edit made after the snapshot
+    // (6f74c2af0; modules/topology compensate_snapshot_restore_preserves_*).
     let store_id = "store-snapshot";
     let (_dir, state) = state_with_store();
 
@@ -1918,8 +1947,10 @@ async fn crash_recovery_with_snapshots_restores_pre_mutation_rows() {
     );
 
     // 2. Simulate the Apply mutation: update ws-pre, archive ws-archive.
-    //    The Apply flow would UPDATE ws-pre's fields and SET status='archived'
-    //    on ws-archive — then crash before the global save commits.
+    //    The Apply flow would UPDATE ws-pre's name/purpose_key and SET
+    //    status='archived' on ws-archive — then crash before the global save
+    //    commits. The description change stands in for an edit made after
+    //    the snapshot (outside the Apply footprint): recovery must keep it.
     {
         let store_conn = state.db_manager.open_store(store_id).unwrap();
         let store = store_conn.lock().unwrap();
@@ -1993,8 +2024,8 @@ async fn crash_recovery_with_snapshots_restores_pre_mutation_rows() {
     let (name, desc, purpose, status) = read_instance_fields(&state, store_id, "ws-pre");
     assert_eq!(name, "Pre-Mutation", "ws-pre name must be restored");
     assert_eq!(
-        desc, "Original description",
-        "ws-pre description must be restored"
+        desc, "Changed",
+        "ws-pre description is outside the Apply footprint and must not be clobbered"
     );
     assert_eq!(purpose, "general", "ws-pre purpose_key must be restored");
     assert_eq!(status, "active", "ws-pre status must be restored");
@@ -2130,7 +2161,8 @@ async fn apply_naming_a_foreign_store_records_which_database_receives_the_writes
     let mut state = AppState::for_test_with_conn(global);
     state.db_manager =
         platform_core::StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
-    // A store database is created by MIGRATIONS ONLY (manager.rs:116), so it is
+    // A store database is created by MIGRATIONS ONLY
+    // (platform/core/src/database/manager.rs), so it is
     // unprovisioned under §2.6 as well. Seed both stores the Apply below can reach,
     // because an instance written into one carries a location FK into that same database.
     for sid in [store_a, store_b] {
@@ -2356,7 +2388,8 @@ async fn self_describing_store_passes_the_ownership_gate() {
 async fn session_registry_row_still_authorizes_the_fresh_branch() {
     // The forever-reject guard (green BEFORE and AFTER the alignment — its
     // job is to make a wrong fix fail): a freshly scoped-created profile
-    // lives ONLY in the session registry (locations_tests.rs:148-154). The
+    // lives ONLY in the session registry
+    // (crates/kasirmu-bridge/src/locations_tests.rs). The
     // aligned gate keeps that arm, so the same apply that works today must
     // still work after the target registry joins the slice.
     let dir = tempdir().unwrap();

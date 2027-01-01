@@ -610,7 +610,7 @@ fn rotate_key_on_a_fake_archives_the_previous_key() {
     let info = rotate_key(&keyring).unwrap();
     assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
     assert_eq!(info.key_bytes, 32);
-    assert!(!info.created_at.is_empty());
+    assert_ne!(info.created_at, "");
 
     let current = keyring.get_secret(ENCRYPTION_KEY_NAME).unwrap().unwrap();
     assert_ne!(current, "previous-fake-key");
@@ -845,7 +845,7 @@ async fn s21a_key_rotation_doors_run_on_an_injected_keyring() {
     .expect("rotate door runs on the fake");
     assert_eq!(info.key_name, ENCRYPTION_KEY_NAME);
     assert_eq!(info.key_bytes, 32);
-    assert!(!info.created_at.is_empty());
+    assert_ne!(info.created_at, "");
 
     // A builder failure is the door's error verbatim on BOTH doors:
     // neither invents a status nor a rotation when no store exists.

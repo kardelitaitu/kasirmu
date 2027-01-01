@@ -773,7 +773,11 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 	}
 }
 
-func TestSliceH_ActivateKeyMarkFailureIsNonFatal(t *testing.T) {
+func TestSliceH_ActivateKeyMarkFailureFailsClosed(t *testing.T) {
+	// Fail-closed contract (activate_key_save_failclosed_test.go): granting
+	// the payload while the key row stays "unused" leaves the purchased key
+	// replayable for a second term, so a key-mark failure must refuse the
+	// activation and roll the subscription back with it.
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
@@ -783,11 +787,21 @@ func TestSliceH_ActivateKeyMarkFailureIsNonFatal(t *testing.T) {
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
 		`{"key":"OZ-SLICEH-KEYFAIL","email":"keyfail@example.com","machine_id":"slicehmach0030"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("key-mark failure must not fail activation: got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
-	if n := countRecords(t, app, "subscriptions"); n != 1 {
-		t.Errorf("subscriptions = %d, want 1", n)
+	if strings.Contains(rec.Body.String(), "signed_payload") {
+		t.Errorf("key-mark failure granted a signed subscription: %s", rec.Body.String())
+	}
+	if n := countRecords(t, app, "subscriptions"); n != 0 {
+		t.Errorf("subscriptions = %d, want 0 (rolled back)", n)
+	}
+	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-KEYFAIL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.GetString("status") != "unused" {
+		t.Errorf("key status = %q, want unused for one healthy retry", key.GetString("status"))
 	}
 }
 
@@ -865,7 +879,7 @@ func TestSliceH_WebhookKeyExistingTenantSaveFailure(t *testing.T) {
 	}
 }
 
-func TestSliceH_PaddleReuseKeyMarkFailureNonFatal(t *testing.T) {
+func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
@@ -882,18 +896,23 @@ func TestSliceH_PaddleReuseKeyMarkFailureNonFatal(t *testing.T) {
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
 		`{"key":"OZ-SLICEH-PADDLE1","email":"slicehpaddle001@example.com","machine_id":"slicehmach0060"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("paddle reuse: got %d: %s", rec.Code, rec.Body.String())
+	// Same fail-closed contract on the webhook-reuse branch: no payload and
+	// no minted api_key while the key row stays "unused" and replayable.
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("paddle reuse key-mark failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp["api_key"] == nil || resp["api_key"] == "" {
-		t.Errorf("webhook-key activation must return minted api_key: %v", resp)
+	if strings.Contains(rec.Body.String(), "signed_payload") || strings.Contains(rec.Body.String(), "api_key") {
+		t.Errorf("paddle reuse key-mark failure granted credentials: %s", rec.Body.String())
 	}
 	if n := countRecords(t, app, "subscriptions"); n != 1 {
-		t.Errorf("subscriptions = %d, want 1 (reuse, no duplicate mint)", n)
+		t.Errorf("subscriptions = %d, want 1 (webhook original, no duplicate mint)", n)
+	}
+	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-PADDLE1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key.GetString("status") != "unused" {
+		t.Errorf("key status = %q, want unused for one healthy retry", key.GetString("status"))
 	}
 }
 

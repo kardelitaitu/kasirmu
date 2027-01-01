@@ -145,7 +145,7 @@ fn exchange_rates_same_pair_different_dates() {
 fn exchange_rates_list_empty_db() {
     let conn = setup();
     let rates = repo(&conn).list_exchange_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, [] as [modules_currency::ExchangeRateRow; 0]);
 }
 
 // ── Exchange rate FK constraints ─────────────────────────────────────
@@ -529,7 +529,7 @@ fn exchange_rate_all_fields_roundtrip() {
     assert_eq!(loaded.rate_millionths, 149_500_000);
     assert_eq!(loaded.source, "ecb");
     assert_eq!(loaded.effective_date, "2026-06-28");
-    assert!(!loaded.created_at.is_empty());
+    assert_ne!(loaded.created_at, "");
 }
 
 // ── Exchange rate display_rate formatting ────────────────────────────

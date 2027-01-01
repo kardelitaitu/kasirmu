@@ -25,6 +25,7 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 )
 
 // tfAssertLogClean fails when any secret (email, device, hash) appears
@@ -83,27 +84,10 @@ func (a *tfNoRowsApp) FindRecordsByFilter(
 // the check returns the wrapped error, /trial answers a generic 500
 // (no internal detail) and registers no claim, and trial activation
 // answers its generic 500 and mints no subscription.
-func TestTrialFraudBlocked_SaltReadDBErrorFailsClosed(t *testing.T) {
-	app, _ := dashboardMux(t)
-	defer app.Cleanup()
-	const email = "salt-error@example.com"
-	if _, err := retainTrialFraudHashes(app, email, []string{trialFP1}); err != nil {
-		t.Fatalf("retain: %v", err)
-	}
-	// Control: healthy reads still block the retained claim.
-	if blocked, err := trialFraudBlocked(app, email, trialFP1); err != nil || !blocked {
-		t.Fatalf("healthy check = (%v, %v), want (true, nil)", blocked, err)
-	}
-
-	// failQueryAt=1 fails the first trial_fraud_hashes list query,
-	// which is the salt read.
-	faulty := &sliceMFaultApp{App: app, failQuery: trialFraudCollection, failQueryAt: 1}
-	blocked, err := trialFraudBlocked(faulty, email, trialFP1)
-	if blocked || !errors.Is(err, errInjectedFault) {
-		t.Fatalf("salt DB error check = (%v, %v), want (false, wrapped injected fault)", blocked, err)
-	}
-
-	// /trial: generic 500, no internal detail, nothing registered.
+// assertSaltErrorTrialDoor: /trial answers a generic 500 with no
+// internal detail and registers no claim when the salt read fails.
+func assertSaltErrorTrialDoor(t *testing.T, app *tests.TestApp, email string) {
+	t.Helper()
 	e, rec := sliceMEvent(
 		&sliceMFaultApp{App: app, failQuery: trialFraudCollection, failQueryAt: 1},
 		http.MethodPost, trialPath, "",
@@ -124,10 +108,14 @@ func TestTrialFraudBlocked_SaltReadDBErrorFailsClosed(t *testing.T) {
 	if rows, findErr := app.FindRecordsByFilter("trial_registrations", "", "", 0, 0); findErr != nil || len(rows) != 0 {
 		t.Errorf("trial registrations after refused check = %d (err %v), want 0", len(rows), findErr)
 	}
+}
 
-	// Activation: generic 500, nothing minted, key still unused.
+// assertSaltErrorActivateDoor: activation answers its generic 500,
+// mints no subscription, and leaves the trial key unused.
+func assertSaltErrorActivateDoor(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	seedTrialKey(t, app, "OZ-TF-SALTERR-1", "plus", "unused", "2099-12-31 23:59:59.000Z")
-	e, rec = sliceMEvent(
+	e, rec := sliceMEvent(
 		&sliceMFaultApp{App: app, failQuery: trialFraudCollection, failQueryAt: 1},
 		http.MethodPost, "/api/v1/license/activate", "",
 		`{"key":"OZ-TF-SALTERR-1","email":"activate-salt-error@example.com","machine_id":"`+trialFP2+`","phone":"081234567890"}`)
@@ -151,6 +139,30 @@ func TestTrialFraudBlocked_SaltReadDBErrorFailsClosed(t *testing.T) {
 	if status := key.GetString("status"); status != "unused" {
 		t.Errorf("trial key status = %q, want unused after refused activation", status)
 	}
+}
+
+func TestTrialFraudBlocked_SaltReadDBErrorFailsClosed(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	const email = "salt-error@example.com"
+	if _, err := retainTrialFraudHashes(app, email, []string{trialFP1}); err != nil {
+		t.Fatalf("retain: %v", err)
+	}
+	// Control: healthy reads still block the retained claim.
+	if blocked, err := trialFraudBlocked(app, email, trialFP1); err != nil || !blocked {
+		t.Fatalf("healthy check = (%v, %v), want (true, nil)", blocked, err)
+	}
+
+	// failQueryAt=1 fails the first trial_fraud_hashes list query,
+	// which is the salt read.
+	faulty := &sliceMFaultApp{App: app, failQuery: trialFraudCollection, failQueryAt: 1}
+	blocked, err := trialFraudBlocked(faulty, email, trialFP1)
+	if blocked || !errors.Is(err, errInjectedFault) {
+		t.Fatalf("salt DB error check = (%v, %v), want (false, wrapped injected fault)", blocked, err)
+	}
+
+	assertSaltErrorTrialDoor(t, app, email)
+	assertSaltErrorActivateDoor(t, app)
 }
 
 // An entry-lookup database error is not "no match": the check errors

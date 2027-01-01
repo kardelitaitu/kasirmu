@@ -203,7 +203,44 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # -- the arms sit in crates/kasirmu-api, a tree the census already walks --
 # so this is population size, not scope, the silent channel still measures
 # 0, and the floor stays put.
-ARM_BASELINE = 179  # measured 2026-12-29 -- see the census history above
+# +2 measured 2026-12-29 (PR #182): per-file census at the 179 pin
+# vs HEAD attributes the whole delta to one file --
+# apps/cloud-server/tests/pg_init_reconciliation.rs 5 -> 7, the two
+# boolean CHECK cases added by 68f1291cb8 (the migrated-schema and
+# fresh-schema PG proofs), each with the loud eprintln! skip arm this
+# census counts. The file count holds at 33 and membership is unchanged
+# -- the arms sit in apps/cloud-server, a tree the census already walks
+# -- so this is population size, not scope, the silent channel still
+# measures 0, and the floor stays put.
+# +2 measured 2026-12-29 (PR #183): per-file census at the 181 pin (main)
+# vs HEAD attributes the whole delta to two new files --
+# crates/kasirmu-api/src/pg/refunds_tests.rs 0 -> 1 and
+# crates/kasirmu-api/src/pg/sales_list_tests.rs 0 -> 1, the PG list cases
+# added by b68abaf4a (ADR-87 D1 sales/refunds list endpoints), each with
+# the loud eprintln! skip arm this census counts. The file count moves
+# 33 -> 35 and membership is unchanged -- the arms sit in
+# crates/kasirmu-api, a tree the census already walks -- so this is
+# population size, not scope, the silent channel still measures 0, and
+# the floor stays put.
+# +23 measured 2026-12-30 (PR #184): per-file census at the 183 pin
+# (f2ddd1fed) vs the worktree attributes the whole delta to five files --
+# apps/desktop-tauri/src/commands/local_api_lan_tests.rs 0 -> 14 and
+# local_api_command_tests.rs 0 -> 4 and crates/kasirmu-local-api/src/
+# lan_tests.rs 0 -> 3 (the ADR-88 LAN cases: a host with no assigned
+# private interface prints its skip and returns, the same loud shape this
+# census counts, even though the missing resource is an interface rather
+# than Postgres), crates/kasirmu-api/src/pg/inventory_tests.rs 0 -> 1 and
+# apps/cloud-server/src/sync_store_tests.rs 17 -> 18 (PG cases proper).
+# The file count moves 35 -> 39; the three ARM_CRATES each still hold
+# arms, the silent channel still measures 0, and the floor stays put.
+# +4 measured 2026-12-31 (PR #188): per-file census at main (5f052be55)
+# vs the reconcile worktree attributes the whole delta to two files --
+# apps/cloud-server/src/webhooks_tests.rs 4 -> 5 (a PG webhook case) and
+# apps/desktop-tauri/src/commands/local_api_lan_tests.rs 14 -> 17 (LAN
+# cases with no assigned private interface, the same loud skip shape).
+# The file count holds at 39, membership is unchanged, the silent
+# channel still measures 0, and the floor stays put.
+ARM_BASELINE = 210  # measured 2026-12-31 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -541,7 +578,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-12-29 across 33 files in 3 crates).\n"
+            f"      {ARM_BASELINE} measured 2026-12-31 across 39 files).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"

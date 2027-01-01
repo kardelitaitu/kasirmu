@@ -1033,7 +1033,7 @@ async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     })
     .join()
     .ok();
-    assert!(matches!(state.inner().kds_queue_cache.read(), Err(_)));
+    assert!(state.inner().kds_queue_cache.read().is_err());
 
     let ctx = state.inner().bridge_ctx();
     refresh_kds_queue_cache(&ctx, KDS_TOKEN, &state.inner().kds_queue_cache, None).await;
@@ -1064,7 +1064,7 @@ async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     );
 }
 
-/// The reconnect snapshot is shared with the setup_lan rebuild, which
+/// The reconnect snapshot is shared with the `setup_lan` rebuild, which
 /// collects every active ticket in every open store with no instance
 /// filter, while this refresh reads only the session's store and
 /// instance. Replacing the whole snapshot from that scoped read

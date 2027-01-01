@@ -54,32 +54,43 @@ function makeCategory(overrides: Partial<CategoryDto> = {}): CategoryDto {
 
 const defaultColumns: readonly RetailColumn[] = RETAIL_COLUMN_DEFAULTS;
 
-function makeData(overrides: Partial<ProductGridData> = {}): ProductGridData {
-  const productsLoading = overrides.productsLoading ?? false;
-  const categoriesLoading = overrides.categoriesLoading ?? false;
-  const isLoading = productsLoading || categoriesLoading;
-  const categories = isLoading ? [] : (overrides.categories ?? [makeCategory()]);
+// Default grid data, built fresh per call so tests never share product,
+// category or label-map instances. Overrides merge over this table; an
+// explicit undefined keeps the default (the ?? semantics the per-field
+// defaults this replaced had), while null/false/0/'' overrides are kept.
+function defaultData(): ProductGridData {
   return {
-    productsLoading,
-    categoriesLoading,
-    categories,
-    activeCategory: overrides.activeCategory ?? null,
-    searchQuery: overrides.searchQuery ?? '',
-    filteredProducts: overrides.filteredProducts ?? [makeProduct()],
-    pagedProducts: overrides.pagedProducts ?? [makeProduct()],
-    totalPages: overrides.totalPages ?? 1,
-    productPage: overrides.productPage ?? 0,
-    sortField: overrides.sortField ?? 'name',
-    sortOrder: overrides.sortOrder ?? 'asc',
-    allLabel: overrides.allLabel ?? 'All',
-    catLabels: overrides.catLabels ?? new Map([['cat-1', 'Test Category']]),
-    skuInput: overrides.skuInput ?? '',
-    weighTarget: overrides.weighTarget ?? null,
-    filterLowStock: overrides.filterLowStock ?? false,
-    visibleColumns: overrides.visibleColumns ?? defaultColumns,
-    hideInactive: overrides.hideInactive ?? false,
-    viewMode: overrides.viewMode ?? 'text',
+    productsLoading: false,
+    categoriesLoading: false,
+    categories: [makeCategory()],
+    activeCategory: null,
+    searchQuery: '',
+    filteredProducts: [makeProduct()],
+    pagedProducts: [makeProduct()],
+    totalPages: 1,
+    productPage: 0,
+    sortField: 'name',
+    sortOrder: 'asc',
+    allLabel: 'All',
+    catLabels: new Map([['cat-1', 'Test Category']]),
+    skuInput: '',
+    weighTarget: null,
+    filterLowStock: false,
+    visibleColumns: defaultColumns,
+    hideInactive: false,
+    viewMode: 'text',
   };
+}
+
+function makeData(overrides: Partial<ProductGridData> = {}): ProductGridData {
+  const defined = Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined),
+  );
+  const data = Object.assign(defaultData(), defined);
+  // While either side loads, the grid shows no category tabs at all,
+  // even if the caller supplied categories.
+  if (data.productsLoading || data.categoriesLoading) data.categories = [];
+  return data;
 }
 
 function makeActions(): ProductGridActions {

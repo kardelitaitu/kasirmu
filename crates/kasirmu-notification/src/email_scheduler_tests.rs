@@ -161,7 +161,7 @@ async fn convenience_path_still_produces_a_report() {
         "Test Store",
     )
     .expect("the convenience path still generates a report");
-    assert!(!report.subject.is_empty());
+    assert_ne!(report.subject, "");
 }
 
 #[test]

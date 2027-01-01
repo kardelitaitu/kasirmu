@@ -416,12 +416,11 @@ pub(crate) fn install_deadline_guards(
                     if let Some(door) = variadic_numeric_door {
                         check_coerced_bytes(door, &args)?;
                     }
-                    if is_string_pack {
-                        if let Some(format) =
+                    if is_string_pack
+                        && let Some(format) =
                             args.first().and_then(|v| coercible_string_bytes(lua, v))
-                        {
-                            check_pack_budget(&format, &args[1..])?;
-                        }
+                    {
+                        check_pack_budget(&format, &args[1..])?;
                     }
                     if is_string_format {
                         // The format string coerces the way Lua

@@ -892,6 +892,17 @@ func TestWebhookLifecycle_MeTracksCancelAndResume(t *testing.T) {
 		t.Fatalf("expected minted license key after created, got %v", license)
 	}
 
+	lifecycleUpdatePhase(t, app, se, me)
+	lifecycleCancelPhase(t, app, se, me)
+	lifecycleResumePhase(t, app, se, me)
+}
+
+// lifecycleUpdatePhase is step 2 of TestWebhookLifecycle_MeTracksCancelAndResume:
+// subscription.updated syncs tier, expiry and grace onto /me and the record.
+func lifecycleUpdatePhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, me func(*testing.T) (map[string]any, map[string]any)) {
+	t.Helper()
+	// The me closure is the test's /me reader; phases share it so the
+	// session token stays in one place.
 	// 2. updated → premium + period extended to +2y. PocketBase stores
 	// whole seconds, so truncate the expectation or Equal() fails on the
 	// fractional-second difference Format() hides.
@@ -910,7 +921,7 @@ func TestWebhookLifecycle_MeTracksCancelAndResume(t *testing.T) {
 	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
 		t.Fatalf("updated webhook failed: %d: %s", rec.Code, rec.Body.String())
 	}
-	license, sub = me(t)
+	license, sub := me(t)
 	if sub["tierKey"] != "premium" || sub["status"] != "active" {
 		t.Errorf("expected premium active after update, got %v", sub)
 	}
@@ -931,10 +942,16 @@ func TestWebhookLifecycle_MeTracksCancelAndResume(t *testing.T) {
 			sub["graceUntil"], subRec.GetDateTime("grace_until").Time().UTC().Format(time.RFC3339))
 	}
 
+}
+
+// lifecycleCancelPhase is step 3: subscription.canceled moves /me to
+// grace_period ending at the scheduled change.
+func lifecycleCancelPhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, me func(*testing.T) (map[string]any, map[string]any)) {
+	t.Helper()
 	// 3. canceled → grace_period until the scheduled change (whole-second
 	// expectation — see note above).
 	effective := time.Now().UTC().Truncate(time.Second).AddDate(0, 2, 0)
-	body = fmt.Sprintf(`{
+	body := fmt.Sprintf(`{
   "event_id": "evt_life_can_001",
   "event_type": "subscription.canceled",
   "data": {
@@ -948,11 +965,11 @@ func TestWebhookLifecycle_MeTracksCancelAndResume(t *testing.T) {
 	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
 		t.Fatalf("canceled webhook failed: %d: %s", rec.Code, rec.Body.String())
 	}
-	_, sub = me(t)
+	_, sub := me(t)
 	if sub == nil || sub["status"] != "grace_period" {
 		t.Fatalf("expected grace_period after cancel, got %v", sub)
 	}
-	subRec, err = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_life_001")
+	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_life_001")
 	if err != nil {
 		t.Fatalf("subscription not found: %v", err)
 	}
@@ -965,19 +982,25 @@ func TestWebhookLifecycle_MeTracksCancelAndResume(t *testing.T) {
 			sub["graceUntil"], subRec.GetDateTime("grace_until").Time().UTC().Format(time.RFC3339))
 	}
 
+}
+
+// lifecycleResumePhase is step 4: subscription.resumed returns /me to
+// active premium with a fresh grace window and a synced key expiry.
+func lifecycleResumePhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, me func(*testing.T) (map[string]any, map[string]any)) {
+	t.Helper()
 	// 4. resumed → back to active with a fresh grace window.
 	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_life_res_001", "sub_life_001", "active")); rec.Code != http.StatusOK {
 		t.Fatalf("resumed webhook failed: %d: %s", rec.Code, rec.Body.String())
 	}
-	license, sub = me(t)
+	license, sub := me(t)
 	if sub == nil || sub["status"] != "active" || sub["tierKey"] != "premium" {
 		t.Fatalf("expected active premium after resume, got %v", sub)
 	}
-	subRec, err = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_life_001")
+	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_life_001")
 	if err != nil {
 		t.Fatalf("subscription not found: %v", err)
 	}
-	wantGrace = calculateGraceUntil("premium", subRec.GetDateTime("expires_at").Time())
+	wantGrace := calculateGraceUntil("premium", subRec.GetDateTime("expires_at").Time())
 	if got := subRec.GetDateTime("grace_until").Time(); !wantGrace.Equal(got) {
 		t.Errorf("after resume: expected record grace_until %s, got %s",
 			wantGrace.Format(time.RFC3339), got.Format(time.RFC3339))
@@ -1367,6 +1390,17 @@ func TestPaddlePlus_WebhookToRenew_EndToEnd(t *testing.T) {
 	restore := stubReceiptEmail(t, &emailedKey)
 	defer restore()
 
+	keyA := plusPurchasePhase(t, app, se, &emailedKey)
+	apiKey := plusActivatePhase(t, app, se, keyA)
+	keyB := plusSecondPurchasePhase(t, app, se, keyA)
+	plusRenewPhase(t, app, se, apiKey, keyB)
+}
+
+// plusPurchasePhase is step 1 of TestPaddlePlus_WebhookToRenew_EndToEnd:
+// subscription.created at the plus price mints the key, emails it, and
+// persists the signed plus subscription. Returns the minted key.
+func plusPurchasePhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, emailedKey *string) string {
+	t.Helper()
 	// ── 1. First purchase: subscription.created @ the plus price ──
 	body := paddleCreatedBody("evt_plus_e2e_001", "sub_plus_e2e_001", "cus_plus_e2e_001", "plusbuyer@example.com", "pri_test_plus")
 	rec := servePost(t, se, paddleWebhookPath, "", map[string]string{
@@ -1385,8 +1419,8 @@ func TestPaddlePlus_WebhookToRenew_EndToEnd(t *testing.T) {
 	if !strings.HasPrefix(keyA, "OZ-PLUS-") {
 		t.Errorf("expected OZ-PLUS- key prefix, got %q", keyA)
 	}
-	if emailedKey != keyA {
-		t.Errorf("expected receipt email with key %q, got %q", keyA, emailedKey)
+	if *emailedKey != keyA {
+		t.Errorf("expected receipt email with key %q, got %q", keyA, *emailedKey)
 	}
 	var keyATypes []string
 	if err := json.Unmarshal([]byte(keyRec.GetString("allowed_types")), &keyATypes); err != nil {
@@ -1411,6 +1445,13 @@ func TestPaddlePlus_WebhookToRenew_EndToEnd(t *testing.T) {
 		t.Errorf("minted plus subscription should expire ~+1y, got %v (diff %v)", mintExpiry, diff)
 	}
 
+	return keyA
+}
+
+// plusActivatePhase is step 2: activating the minted key issues the
+// tenant api_key and returns it.
+func plusActivatePhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, keyA string) string {
+	t.Helper()
 	// ── 2. Activate the minted key → tenant api_key issued ─────────
 	actBody := fmt.Sprintf(`{"key":%q,"email":"plusbuyer@example.com","machine_id":"e2emachine00001"}`, keyA)
 	actRec := servePost(t, se, "/api/v1/license/activate", "", nil, actBody)
@@ -1433,6 +1474,13 @@ func TestPaddlePlus_WebhookToRenew_EndToEnd(t *testing.T) {
 		t.Fatalf("expected key %q activated, got status %q (err %v)", keyA, keyAfterActivate.GetString("status"), err)
 	}
 
+	return apiKey
+}
+
+// plusSecondPurchasePhase is step 3: a second purchase mints a distinct
+// renewal key for the same tenant and returns it.
+func plusSecondPurchasePhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, keyA string) string {
+	t.Helper()
 	// ── 3. Second purchase mints a distinct renewal key for the tenant ──
 	body2 := paddleCreatedBody("evt_plus_e2e_002", "sub_plus_e2e_002", "cus_plus_e2e_002", "plusbuyer@example.com", "pri_test_plus")
 	rec2 := servePost(t, se, paddleWebhookPath, "", map[string]string{
@@ -1450,6 +1498,13 @@ func TestPaddlePlus_WebhookToRenew_EndToEnd(t *testing.T) {
 		t.Fatalf("expected a distinct OZ-PLUS- renewal key, got %q (first %q)", keyB, keyA)
 	}
 
+	return keyB
+}
+
+// plusRenewPhase is step 4: renewing with the tenant api_key and the
+// new key extends expiry by a year, keeping the plus quota block.
+func plusRenewPhase(t *testing.T, app *tests.TestApp, se *core.ServeEvent, apiKey, keyB string) {
+	t.Helper()
 	// ── 4. Renew with the tenant api_key + the new key → +1 year ──
 	tenant, err := app.FindFirstRecordByData("tenants", "email", "plusbuyer@example.com")
 	if err != nil {

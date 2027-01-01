@@ -113,8 +113,12 @@ fn device_id_from(computername: Option<String>, hostname: Option<String>) -> Str
 /// Get the local IP address of the machine.
 pub async fn get_local_ip() -> Result<String, BridgeError> {
     // A trick to get the local IP address without making actual network requests.
+    // The unspecified bind is not a listener: the socket is ephemeral,
+    // connect-only (route selection), never receives, and is dropped with
+    // this call. Binding loopback instead would answer 127.0.0.1, which is
+    // not the local address this probe exists to report.
     Ok(local_ip_from(
-        std::net::UdpSocket::bind("0.0.0.0:0"),
+        std::net::UdpSocket::bind("0.0.0.0:0"), // skipcq: RS-S1006 -- ephemeral connect-only UDP route probe, never receives
         "8.8.8.8:80",
     ))
 }

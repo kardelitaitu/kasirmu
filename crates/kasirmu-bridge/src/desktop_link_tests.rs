@@ -2,7 +2,8 @@
 
 use super::*;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
+use std::time::Instant;
 
 /// The state every test flow expects the server to echo back.
 const EXPECTED_STATE: &str = "expected-state-value";
@@ -237,7 +238,7 @@ fn wait_for_callback_gives_up_at_the_deadline() {
     let started = Instant::now();
     let outcome = listener.wait_for_callback(Duration::from_millis(120));
     assert!(
-        matches!(outcome, Err(BridgeError::Internal(ref m)) if m.contains("timed out")),
+        matches!(outcome, Err(LoopbackError::Internal(ref m)) if m.contains("timed out")),
         "{outcome:?}"
     );
     assert!(
@@ -794,12 +795,12 @@ fn slice22d_bind_refuses_empty_state_and_uri_port_agree() {
     // expected state is no state at all — `state=` would match it — so
     // the constructor must refuse it rather than bind an open door.
     assert!(
-        matches!(LoopbackListener::bind(""), Err(BridgeError::Invalid(_))),
+        matches!(LoopbackListener::bind(""), Err(LoopbackError::Invalid(_))),
         "an empty expected state must refuse to bind"
     );
     assert!(matches!(
         LoopbackListener::bind_with_handoff(BrowserHandoff::CloseWindow, ""),
-        Err(BridgeError::Invalid(_))
+        Err(LoopbackError::Invalid(_))
     ));
     let listener = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     assert_eq!(
@@ -1153,7 +1154,7 @@ fn slice22d_serve_and_write_response_doors() {
         .shutdown(std::net::Shutdown::Write)
         .expect("shutdown write");
     match write_response(&mut server, "200 OK", "body") {
-        Err(BridgeError::Internal(msg)) => assert!(msg.contains("loopback response"), "{msg}"),
+        Err(LoopbackError::Internal(msg)) => assert!(msg.contains("loopback response"), "{msg}"),
         other => panic!("a dead stream must fault, got {other:?}"),
     }
 }
@@ -1166,7 +1167,7 @@ fn slice22d_zero_timeout_and_failure_handoff_page() {
     let started = Instant::now();
     let outcome = listener.wait_for_callback(Duration::ZERO);
     assert!(
-        matches!(outcome, Err(BridgeError::Internal(ref m)) if m.contains("timed out")),
+        matches!(outcome, Err(LoopbackError::Internal(ref m)) if m.contains("timed out")),
         "{outcome:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -1348,7 +1349,7 @@ fn s26b_serve_once(request: &[u8]) -> (Option<LinkCallback>, String) {
         Duration::from_secs(5),
         EXPECTED_STATE,
     );
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = client.read_to_string(&mut response);
     (outcome, response)
 }
@@ -1684,7 +1685,7 @@ fn slice27a_serve_with_no_time_remaining() {
         EXPECTED_STATE,
     );
     assert_eq!(outcome, Some(LinkCallback::Code("abc".into())));
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = client.read_to_string(&mut response);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 
@@ -1709,7 +1710,7 @@ fn slice27a_serve_with_no_time_remaining() {
         started.elapsed() < Duration::from_secs(2),
         "a silent peer must not park the serve thread"
     );
-    let mut response = String::new();
+    let mut response = String::default();
     let _ = client.read_to_string(&mut response);
     assert!(response.starts_with("HTTP/1.1 404"), "{response}");
 }
@@ -1863,7 +1864,7 @@ fn slice29a_bind_at_refuses_non_loopback_and_taken_ports() {
         assert!(
             matches!(
                 LoopbackListener::bind_at(addr, BrowserHandoff::CloseWindow, EXPECTED_STATE),
-                Err(BridgeError::Invalid(_))
+                Err(LoopbackError::Invalid(_))
             ),
             "non-loopback {addr} must refuse"
         );
@@ -1881,7 +1882,7 @@ fn slice29a_bind_at_refuses_non_loopback_and_taken_ports() {
     let first = LoopbackListener::bind(EXPECTED_STATE).expect("bind");
     let taken = std::net::SocketAddr::from(([127, 0, 0, 1], first.port()));
     match LoopbackListener::bind_at(taken, BrowserHandoff::CloseWindow, EXPECTED_STATE) {
-        Err(BridgeError::Internal(msg)) => {
+        Err(LoopbackError::Internal(msg)) => {
             assert!(msg.contains("could not bind"), "{msg}")
         }
         other => panic!("a taken port must fault Internal, got {other:?}"),
@@ -1889,7 +1890,7 @@ fn slice29a_bind_at_refuses_non_loopback_and_taken_ports() {
     // Empty state refuses at the seam too, before any bind.
     assert!(matches!(
         LoopbackListener::bind_at(taken, BrowserHandoff::CloseWindow, ""),
-        Err(BridgeError::Invalid(_))
+        Err(LoopbackError::Invalid(_))
     ));
 }
 
@@ -1957,7 +1958,7 @@ fn s30a_bound_port_and_listener_setup_faults_are_internal() {
     let err = bound_port(Err(std::io::Error::other("address gone")))
         .expect_err("a failed address read must refuse");
     assert!(
-        matches!(&err, BridgeError::Internal(m)
+        matches!(&err, LoopbackError::Internal(m)
             if m.contains("loopback address") && m.contains("address gone")),
         "got {err:?}"
     );
@@ -1971,7 +1972,7 @@ fn s30a_bound_port_and_listener_setup_faults_are_internal() {
     )))
     .expect_err("a failed setup must refuse the wait");
     assert!(
-        matches!(&err, BridgeError::Internal(m)
+        matches!(&err, LoopbackError::Internal(m)
             if m.contains("loopback listener setup") && m.contains("cannot poll")),
         "got {err:?}"
     );
@@ -2002,7 +2003,7 @@ fn s30a_accept_step_classifies_fatal_transient_and_serve() {
         std::io::ErrorKind::PermissionDenied,
         "listener dead",
     ))) {
-        AcceptStep::Fatal(BridgeError::Internal(msg)) => {
+        AcceptStep::Fatal(LoopbackError::Internal(msg)) => {
             assert!(
                 msg.contains("loopback accept failed") && msg.contains("listener dead"),
                 "{msg}"
@@ -2247,7 +2248,7 @@ fn s31a_bind_address_fault_refuses_the_bind_itself() {
     )
     .expect_err("a failed address read must refuse the bind");
     assert!(
-        matches!(&err, BridgeError::Internal(m)
+        matches!(&err, LoopbackError::Internal(m)
             if m.contains("loopback address") && m.contains("address gone")),
         "got {err:?}"
     );
@@ -2305,7 +2306,7 @@ fn s31a_wait_setup_fault_refuses_even_with_a_callback_queued() {
         )
         .expect_err("a failed setup must refuse the wait");
     assert!(
-        matches!(&err, BridgeError::Internal(m)
+        matches!(&err, LoopbackError::Internal(m)
             if m.contains("loopback listener setup") && m.contains("cannot poll")),
         "got {err:?}"
     );
@@ -2349,7 +2350,7 @@ fn s31a_wait_fatal_accept_refuses_instead_of_timing_out() {
         )
         .expect_err("a fatal accept must refuse the wait");
     assert!(
-        matches!(&err, BridgeError::Internal(m)
+        matches!(&err, LoopbackError::Internal(m)
             if m.contains("loopback accept failed") && m.contains("listener dead")),
         "got {err:?}"
     );

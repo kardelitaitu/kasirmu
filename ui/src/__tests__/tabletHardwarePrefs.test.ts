@@ -16,7 +16,7 @@
 // DIFFERENT causes, and that distinction is the finding:
 //
 //   · soundVolume / darkMode / scaleAutoZero — the DTO carries them and the bridge
-//     persists them (dto.rs:252-254). The TABLET write USED to hand-build its profile
+//     persists them (platform/core/src/settings_dto.rs:262-264). The TABLET write USED to hand-build its profile
 //     from five fields plus `..Default::default()`
 //     (apps/mobile-tauri/src/commands/settings.rs:685-692), replacing the operator's
 //     values with the struct defaults — volume 80, dark off, auto-zero on. FIXED
@@ -29,7 +29,7 @@
 // correctly-stored profile would not come back.
 //
 // THE TWO SHELLS DISAGREE. The bridge's `From<HardwareSettingsDto> for TerminalProfile`
-// (dto.rs:237-257) carries all three local prefs, and its read goes through
+// (platform/core/src/settings_dto.rs:247-267) carries all three local prefs, and its read goes through
 // `HardwareSettingsDto::from(profile)` (settings.rs:314). Desktop therefore keeps the
 // values; tablet resets them. Same DTO, same table, two behaviours.
 //
@@ -46,24 +46,20 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-function findRoot(): string {
-  const markers = ['apps/mobile-tauri/src/commands/settings.rs', 'crates/kasirmu-bridge/src/settings/dto.rs'];
-  let dir = process.cwd();
-  for (let up = 0; up < 6; up += 1) {
-    if (markers.every((m) => fs.existsSync(path.join(dir, m)))) return dir;
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  throw new Error('could not locate the repo root from ' + process.cwd());
-}
-
-const ROOT = findRoot();
+// Anchor on this file's own location (ui/src/__tests__/) rather than on
+// process.cwd() plus marker files: the cwd varies with how vitest is invoked,
+// and marker files move -- the settings DTO this file reads moved from
+// crates/kasirmu-bridge/src/settings/dto.rs to platform/core/src/settings_dto.rs
+// (2026-12-27, PR #160 ceiling repair), which broke root detection outright.
+// This file runs under the node environment (see the directive at the top),
+// so import.meta.url is a file: URL here.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
 
 const TABLET = 'apps/mobile-tauri/src/commands/settings.rs';
-const DTO = 'crates/kasirmu-bridge/src/settings/dto.rs';
+const DTO = 'platform/core/src/settings_dto.rs';
 
 /** The body of a `pub async fn <name>` up to the next top-level `}` line. */
 function fnBody(src: string, name: string): string {
@@ -82,8 +78,8 @@ function fnBody(src: string, name: string): string {
 }
 
 describe('tablet hardware settings carry the local prefs (F29)', () => {
-  it('the bridge DOES carry them (guards the premise of the finding)', () => {
-    // If the bridge stopped carrying them, the two shells would agree and this whole
+  it('the shared DTO DOES carry them (guards the premise of the finding)', () => {
+    // If the DTO stopped carrying them, the two shells would agree and this whole
     // file would be pinning a shared bug rather than a disagreement.
     const dto = read(DTO);
     const from = dto.slice(dto.indexOf('impl From<HardwareSettingsDto> for TerminalProfile'));

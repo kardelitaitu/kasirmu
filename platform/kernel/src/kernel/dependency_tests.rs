@@ -31,7 +31,7 @@ impl Module for Dependent {
 
 #[test]
 fn module_without_declaration_has_no_dependencies() {
-    assert!(collect_dependencies(&Leaf).is_empty());
+    assert_eq!(collect_dependencies(&Leaf), [] as [&str; 0]);
 }
 
 #[test]

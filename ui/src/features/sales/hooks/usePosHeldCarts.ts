@@ -14,6 +14,7 @@ import {
   listOpenBillsScoped,
   getHeldCartScoped,
   deleteHeldCartScoped,
+  type HeldCartFull,
   type HeldCartRow,
 } from '@/api/sales';
 import type { Promotion } from '@/api/promotions';
@@ -95,6 +96,385 @@ export interface UsePosHeldCartsParams {
  * dependencies. Deleting a held cart after checkout stays with the caller
  * (it is part of handlePaymentComplete).
  */
+interface BuildHeldCartDataParams {
+  linesToSave: CartLine[];
+  discountPercent: number;
+  discountLabel: string;
+  trimmedTable: string;
+  trimmedName: string;
+  trimmedGuest: string;
+  tipPercent: number;
+  serviceChargeEnabled: boolean;
+  serviceChargePercent: number;
+  includedTaxMinor: number;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildHeldCartData({
+  linesToSave,
+  discountPercent,
+  discountLabel,
+  trimmedTable,
+  trimmedName,
+  trimmedGuest,
+  tipPercent,
+  serviceChargeEnabled,
+  serviceChargePercent,
+  includedTaxMinor,
+  orderType,
+}: BuildHeldCartDataParams): string {
+  return JSON.stringify({
+        lines: linesToSave.map((l) => ({
+          sku: l.sku,
+          name: l.name,
+          qty: l.qty,
+          unit_price: l.unit_price,
+          // Restaurant coursing: a held bill resumes through the checkout
+          // push, so the assignment must survive the hold.
+          ...(l.courseId ? { courseId: l.courseId } : {}),
+            ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
+            ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
+            ...(l.note ? { note: l.note } : {}),
+            ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
+        })),
+        discountPercent,
+        discountLabel,
+        ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
+        ...(trimmedName ? { customerName: trimmedName } : {}),
+        ...(trimmedGuest ? { guestCount: trimmedGuest } : {}),
+        ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
+        ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
+        ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
+        // The exclusive tax inside the parked total, so the floor-plan bill can print
+        // the tax row instead of presenting a total it cannot decompose. Omitted when
+        // the tax was not fresh or the store adds none — an omitted key is not a 0.
+        ...(includedTaxMinor > 0 ? { includedTaxMinor } : {}),
+        ...(orderType ? { orderType } : {}),
+      });
+}
+
+interface DispatchHeldBillLinesParams {
+  lines: CartLine[];
+  dispatchOnTabSave: boolean | null | undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function dispatchHeldBillLines({
+  lines,
+  dispatchOnTabSave,
+}: DispatchHeldBillLinesParams) {
+  const shouldDispatch = dispatchOnTabSave !== false;
+  const deltaLines = lines
+    .filter((l) => (l.qty - (l.dispatchedQty ?? 0)) > 0)
+    .map((l) => ({ ...l, qty: l.qty - (l.dispatchedQty ?? 0) }));
+  const linesToSave = shouldDispatch && deltaLines.length > 0
+    ? lines.map((l) => ({ ...l, dispatchedQty: l.qty }))
+    : lines;
+  return { shouldDispatch, deltaLines, linesToSave };
+}
+
+interface HeldBillFieldsParams {
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  tableNumber: string;
+  customerName: string;
+  openBillName: string;
+  guestCount: string;
+  payableTotalRef: UsePosHeldCartsParams['payableTotalRef'];
+  subtotal: Money;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function heldBillFields({
+  orderType,
+  tableNumber,
+  customerName,
+  openBillName,
+  guestCount,
+  payableTotalRef,
+  subtotal,
+}: HeldBillFieldsParams) {
+      // ⚠️ DINE-IN ONLY — the EIGHTH site of this rule. The sibling builders in
+      // PosScreen (split-bill and send-to-kitchen) were both fixed; this hook, which
+      // is the path that actually saves a tab, still derived the table
+      // unconditionally while writing `orderType` into the same record — so a
+      // takeaway with a stray number in the Table field persisted
+      // {"tableNumber":"T99","orderType":"takeaway"} and was labelled after a table
+      // it does not own. `orderType` is a parameter of this hook (defaulting to
+      // dine_in) and the recall path in `handleResumeOpenBill` already restores it, so the
+      // rule has everything it needs here.
+      // The parked figure and the exclusive tax inside it, taken ONCE so the stored
+      // total and the stamp in cart_data cannot disagree (OPEN-BILL-TOTAL-PRE-DISCOUNT-01;
+      // the stamp is what lets the floor-plan bill print the tax it contains).
+      const payable = payableTotalRef?.current ?? null;
+      const parkedTotal = payable?.total ?? subtotal;
+      const includedTaxMinor = payable && payable.includedTaxMinor > 0 ? payable.includedTaxMinor : 0;
+
+      const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';
+      const trimmedName = (customerName || openBillName || '').trim();
+      // ⚠️ PAX IS DINE-IN ONLY, matching the table line above. The setting reads
+      // "party size and number of SEATED GUESTS PER TABLE" (products.ftl:105) and
+      // CartPanel.tsx:908 hides the field on a takeaway — but hiding the FIELD left
+      // the VALUE in state, so this payload recorded a party size for an order with
+      // no table, and a recall restored it.
+      const trimmedGuest = orderType === 'dine_in' ? (guestCount ?? '').trim() : '';
+      // `heldCartLabel`, not a hand-built ternary: the stored table names already
+      // read "Table 12" (see utils/tableLabel.ts), so interpolating the raw value
+      // persisted the tab as "Table Table 12". The sibling site in PaymentModal.tsx
+      // had the identical expression, which is why this is one function now.
+      const label =
+        heldCartLabel(trimmedTable, trimmedName) ?? `Open Bill #${Date.now()}`;
+
+  return { trimmedTable, trimmedName, trimmedGuest, parkedTotal, includedTaxMinor, label };
+}
+
+interface SaveHeldBillParams {
+  activeOpenBillId: string | null;
+  sessionToken: string;
+  releaseLease: ReturnType<typeof useTabLeases>['releaseLease'];
+  label: string;
+  cartData: string;
+  linesToSave: CartLine[];
+  parkedTotal: Money;
+  trimmedName: string;
+  trimmedTable: string;
+  deductionLocationIdRef: UsePosHeldCartsParams['deductionLocationIdRef'];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function saveHeldBill({
+  activeOpenBillId,
+  sessionToken,
+  releaseLease,
+  label,
+  cartData,
+  linesToSave,
+  parkedTotal,
+  trimmedName,
+  trimmedTable,
+  deductionLocationIdRef,
+}: SaveHeldBillParams): Promise<void> {
+      // If updating an already resumed open bill, delete the previous record first so we
+      // don't produce duplicate tabs.
+      //
+      // ⚠️ This used to end `.catch(() => {})`. Swallowing it defeated the whole line:
+      // the DELETE is what prevents a duplicate, so a rejected delete followed by the
+      // hold below created the SECOND open bill for the table that this comment claims
+      // to prevent — and the toast still said "updated". A failure here is now fatal to
+      // the operation, which the caller's existing catch turns into an error toast.
+      if (activeOpenBillId) {
+        await deleteHeldCartScoped(sessionToken, activeOpenBillId);
+        await releaseLease(activeOpenBillId);
+      }
+
+      await holdCartScoped(sessionToken, {
+        label,
+        cart_data: cartData,
+        item_count: linesToSave.length,
+        total_minor: parkedTotal.minor_units,
+        currency: parkedTotal.currency,
+        bill_type: 'open_bill',
+        // Same doubling as the label above, in the customer field.
+        customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
+        ...(deductionLocationIdRef?.current ? { deduction_location_id: deductionLocationIdRef.current } : {}),
+      });
+}
+
+interface ResetAfterHeldBillParams {
+  activeOpenBillId: string | null;
+  resetCart: () => void;
+  setTableNumber: (table: string) => void;
+  setCustomerName: UsePosHeldCartsParams['setCustomerName'];
+  setGuestCount: UsePosHeldCartsParams['setGuestCount'];
+  setActiveOpenBillId: (id: string | null) => void;
+  setAppliedPromotions: (promotions: Promotion[]) => void;
+  openBillInputExit: ReturnType<typeof useExitAnimation>;
+  setOpenBillName: (name: string) => void;
+  loadOpenBills: () => void;
+  addToast: AddToast;
+  l10nRef: L10nRef;
+  label: string;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resetAfterHeldBill({
+  activeOpenBillId,
+  resetCart,
+  setTableNumber,
+  setCustomerName,
+  setGuestCount,
+  setActiveOpenBillId,
+  setAppliedPromotions,
+  openBillInputExit,
+  setOpenBillName,
+  loadOpenBills,
+  addToast,
+  l10nRef,
+  label,
+}: ResetAfterHeldBillParams): void {
+      const wasUpdating = !!activeOpenBillId;
+      resetCart();
+      setTableNumber('');
+      setCustomerName?.('');
+      setGuestCount?.('');
+      setActiveOpenBillId(null);
+      setAppliedPromotions([]);
+      openBillInputExit.requestClose();
+      setOpenBillName('');
+      loadOpenBills();
+      addToast({
+        message: requiredLocalized(
+          l10nRef.current,
+          wasUpdating ? 'pos-toast-bill-updated' : 'pos-toast-bill-saved',
+          { label },
+        ),
+        type: 'success',
+      });
+}
+
+interface HeldCartLinePayload {
+  sku: string;
+  name?: string;
+  qty: number;
+  unit_price: { minor_units: number; currency: string };
+  category?: string;
+  courseId?: CartLine['courseId'];
+  coursingStatus?: CartLine['coursingStatus'];
+  modifiers?: CartLine['modifiers'];
+  note?: string;
+  dispatchedQty?: number;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validatedHeldCartLineAmounts(l: HeldCartLinePayload) {
+  // VALIDATE, DO NOT CAST. The type annotations above describe the payload
+  // this loop trusts, but `cart_data` is untrusted JSON — written by
+  // holdCartScoped, round-tripped through SQLite, read back here — and a TS
+  // annotation is erased at runtime, so it checks nothing. Both fields feed
+  // money: `usePosState.subtotal` sums `unit_price.minor_units * qty` with no
+  // guard of its own, so a non-numeric value makes the whole cart NaN minor
+  // units and the pay screen reads NaN. The retail twin already does this
+  // (RetailPosScreen.handleResumeCart :1483-1487); this is the same rule on
+  // the path that runs on a busy floor.
+  const rawQty: unknown = l.qty;
+  const rawPrice: unknown = l.unit_price;
+  const price = rawPrice && typeof rawPrice === 'object'
+    ? (rawPrice as { minor_units?: unknown; currency?: unknown })
+    : null;
+  const minor = price && typeof price.minor_units === 'number' && Number.isFinite(price.minor_units)
+    ? price.minor_units
+    : 0;
+  const currency = price && typeof price.currency === 'string' && price.currency
+    ? price.currency
+    : (typeof l.unit_price?.currency === 'string' ? l.unit_price.currency : 'IDR');
+  const qty = typeof rawQty === 'number' && Number.isFinite(rawQty) && rawQty > 0
+    ? Math.round(rawQty)
+    : 1;
+  return { minor, currency, qty };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function restoreHeldCartLine(l: HeldCartLinePayload): CartLine {
+  const { minor, currency, qty } = validatedHeldCartLineAmounts(l);
+  return {
+    id: `restored-${Date.now()}-${Math.random().toString(36).slice(2)}` as LineId,
+    sku: l.sku as Sku,
+    ...(l.name !== undefined ? { name: l.name } : {}),
+    ...(l.category !== undefined ? { category: l.category } : {}),
+    qty,
+    unit_price: { minor_units: minor, currency },
+    // Restaurant coursing: carried through the hold so a resumed bill
+    // keeps its assignments (validated by the CourseId type below).
+    ...(l.courseId ? { courseId: l.courseId } : {}),
+    ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
+    ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
+    ...(l.note ? { note: l.note } : {}),
+    ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
+  };
+}
+
+type HeldCartData = ReturnType<typeof JSON.parse>;
+
+interface ApplyResumedCartFieldsParams {
+  data: HeldCartData;
+  setDiscount: (percent: number, label: string) => void;
+  setTableNumber: (table: string) => void;
+  setGuestCount: UsePosHeldCartsParams['setGuestCount'];
+  setTipPercent: UsePosHeldCartsParams['setTipPercent'];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyResumedCartFields({
+  data,
+  setDiscount,
+  setTableNumber,
+  setGuestCount,
+  setTipPercent,
+}: ApplyResumedCartFieldsParams): void {
+      if (typeof data.discountPercent === 'number') {
+        setDiscount(data.discountPercent, data.discountLabel || '');
+      }
+      // SET-OR-CLEAR, not set-if-present.
+      //
+      // The conditional form left whatever table was already selected in place
+      // when the resumed tab had none — and a tab legitimately has none: a
+      // takeaway, or a bill held before the field existed. `OpenBillModals.tsx:180`
+      // calls this straight from the held-tabs list with no table set by that
+      // screen, so an operator with table 5 open who tapped a takeaway tab ended
+      // up with the takeaway's items under table 5.
+      //
+      // THE CONSEQUENCE IS ON PAPER: completedSale.ts puts this value in the
+      // printed args and derives the receipt NUMBER from it (:212), so the check
+      // named a table the order did not have — the rule this file restates as
+      // "DINE-IN ONLY" in nine places, reached here through the one field the
+      // conditional did not read.
+      setTableNumber(typeof data.tableNumber === 'string' ? data.tableNumber : '');
+      // PAX is dine-in-only, and this gate is why the RECALL needs its own check
+      // rather than relying on the save side: a tab persisted BEFORE 2026-10-12
+      // carries guestCount even on a takeaway (the field was hidden but the value
+      // was written), and orderType is applied below, so a legacy tab would
+      // otherwise resurrect a party size onto a takeaway. Read the payload's own
+      // orderType, not the current state, because the state is about to change.
+      if (typeof data.guestCount === 'string' && data.orderType !== 'takeaway' && data.orderType !== 'delivery') {
+        setGuestCount?.(data.guestCount);
+      }
+      if (typeof data.tipPercent === 'number') {
+        setTipPercent?.(data.tipPercent);
+      }
+}
+
+interface ApplyResumedServiceFieldsParams {
+  data: HeldCartData;
+  full: HeldCartFull;
+  setServiceCharge: UsePosHeldCartsParams['setServiceCharge'];
+  setOrderType: UsePosHeldCartsParams['setOrderType'];
+  setCustomerName: UsePosHeldCartsParams['setCustomerName'];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyResumedServiceFields({
+  data,
+  full,
+  setServiceCharge,
+  setOrderType,
+  setCustomerName,
+}: ApplyResumedServiceFieldsParams): void {
+      if (typeof data.serviceChargeEnabled === 'boolean' || typeof data.serviceChargePercent === 'number') {
+        setServiceCharge?.(Boolean(data.serviceChargeEnabled), Number(data.serviceChargePercent || 0));
+      }
+      if (data.orderType && (data.orderType === 'dine_in' || data.orderType === 'takeaway' || data.orderType === 'delivery')) {
+        setOrderType?.(data.orderType);
+      }
+      if (typeof data.customerName === 'string') {
+        setCustomerName?.(data.customerName);
+      } else if (full.customer_name) {
+        const cust = extractCustomerNameFromTableBill(full.customer_name);
+        if (cust) {
+          setCustomerName?.(cust);
+        }
+      }
+}
+
 export function usePosHeldCarts({
   sessionToken,
   addToast,
@@ -248,10 +628,7 @@ export function usePosHeldCarts({
     openingBillRef.current = true;
     setOpeningBill(true);
     try {
-      const shouldDispatch = dispatchOnTabSave !== false;
-      const deltaLines = lines
-        .filter((l) => (l.qty - (l.dispatchedQty ?? 0)) > 0)
-        .map((l) => ({ ...l, qty: l.qty - (l.dispatchedQty ?? 0) }));
+      const { shouldDispatch, deltaLines, linesToSave } = dispatchHeldBillLines({ lines, dispatchOnTabSave });
 
       if (shouldDispatch && deltaLines.length > 0 && onDispatchKitchen) {
         try {
@@ -261,110 +638,61 @@ export function usePosHeldCarts({
         }
       }
 
-      const linesToSave = shouldDispatch && deltaLines.length > 0
-        ? lines.map((l) => ({ ...l, dispatchedQty: l.qty }))
-        : lines;
-
-      // ⚠️ DINE-IN ONLY — the EIGHTH site of this rule. The sibling builders in
-      // PosScreen (split-bill and send-to-kitchen) were both fixed; this hook, which
-      // is the path that actually saves a tab, still derived the table
-      // unconditionally while writing `orderType` into the same record — so a
-      // takeaway with a stray number in the Table field persisted
-      // {"tableNumber":"T99","orderType":"takeaway"} and was labelled after a table
-      // it does not own. `orderType` is a parameter of this hook (defaulting to
-      // dine_in) and the recall path in `handleResumeOpenBill` already restores it, so the
-      // rule has everything it needs here.
-      // The parked figure and the exclusive tax inside it, taken ONCE so the stored
-      // total and the stamp in cart_data cannot disagree (OPEN-BILL-TOTAL-PRE-DISCOUNT-01;
-      // the stamp is what lets the floor-plan bill print the tax it contains).
-      const payable = payableTotalRef?.current ?? null;
-      const parkedTotal = payable?.total ?? subtotal;
-      const includedTaxMinor = payable && payable.includedTaxMinor > 0 ? payable.includedTaxMinor : 0;
-
-      const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';
-      const trimmedName = (customerName || openBillName || '').trim();
-      // ⚠️ PAX IS DINE-IN ONLY, matching the table line above. The setting reads
-      // "party size and number of SEATED GUESTS PER TABLE" (products.ftl:105) and
-      // CartPanel.tsx:908 hides the field on a takeaway — but hiding the FIELD left
-      // the VALUE in state, so this payload recorded a party size for an order with
-      // no table, and a recall restored it.
-      const trimmedGuest = orderType === 'dine_in' ? (guestCount ?? '').trim() : '';
-      const cartData = JSON.stringify({
-        lines: linesToSave.map((l) => ({
-          sku: l.sku,
-          name: l.name,
-          qty: l.qty,
-          unit_price: l.unit_price,
-          // Restaurant coursing: a held bill resumes through the checkout
-          // push, so the assignment must survive the hold.
-          ...(l.courseId ? { courseId: l.courseId } : {}),
-            ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
-            ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
-            ...(l.note ? { note: l.note } : {}),
-            ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
-        })),
+      const {
+        trimmedTable,
+        trimmedName,
+        trimmedGuest,
+        parkedTotal,
+        includedTaxMinor,
+        label,
+      } = heldBillFields({
+        orderType,
+        tableNumber,
+        customerName,
+        openBillName,
+        guestCount,
+        payableTotalRef,
+        subtotal,
+      });
+      const cartData = buildHeldCartData({
+        linesToSave,
         discountPercent,
         discountLabel,
-        ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
-        ...(trimmedName ? { customerName: trimmedName } : {}),
-        ...(trimmedGuest ? { guestCount: trimmedGuest } : {}),
-        ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
-        ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
-        ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
-        // The exclusive tax inside the parked total, so the floor-plan bill can print
-        // the tax row instead of presenting a total it cannot decompose. Omitted when
-        // the tax was not fresh or the store adds none — an omitted key is not a 0.
-        ...(includedTaxMinor > 0 ? { includedTaxMinor } : {}),
-        ...(orderType ? { orderType } : {}),
+        trimmedTable,
+        trimmedName,
+        trimmedGuest,
+        tipPercent,
+        serviceChargeEnabled,
+        serviceChargePercent,
+        includedTaxMinor,
+        orderType,
       });
-      // `heldCartLabel`, not a hand-built ternary: the stored table names already
-      // read "Table 12" (see utils/tableLabel.ts), so interpolating the raw value
-      // persisted the tab as "Table Table 12". The sibling site in PaymentModal.tsx
-      // had the identical expression, which is why this is one function now.
-      const label =
-        heldCartLabel(trimmedTable, trimmedName) ?? `Open Bill #${Date.now()}`;
-
-      // If updating an already resumed open bill, delete the previous record first so we
-      // don't produce duplicate tabs.
-      //
-      // ⚠️ This used to end `.catch(() => {})`. Swallowing it defeated the whole line:
-      // the DELETE is what prevents a duplicate, so a rejected delete followed by the
-      // hold below created the SECOND open bill for the table that this comment claims
-      // to prevent — and the toast still said "updated". A failure here is now fatal to
-      // the operation, which the caller's existing catch turns into an error toast.
-      if (activeOpenBillId) {
-        await deleteHeldCartScoped(sessionToken, activeOpenBillId);
-        await releaseLease(activeOpenBillId);
-      }
-
-      await holdCartScoped(sessionToken, {
+      await saveHeldBill({
+        activeOpenBillId,
+        sessionToken,
+        releaseLease,
         label,
-        cart_data: cartData,
-        item_count: linesToSave.length,
-        total_minor: parkedTotal.minor_units,
-        currency: parkedTotal.currency,
-        bill_type: 'open_bill',
-        // Same doubling as the label above, in the customer field.
-        customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
-        ...(deductionLocationIdRef?.current ? { deduction_location_id: deductionLocationIdRef.current } : {}),
+        cartData,
+        linesToSave,
+        parkedTotal,
+        trimmedName,
+        trimmedTable,
+        deductionLocationIdRef,
       });
-      const wasUpdating = !!activeOpenBillId;
-      resetCart();
-      setTableNumber('');
-      setCustomerName?.('');
-      setGuestCount?.('');
-      setActiveOpenBillId(null);
-      setAppliedPromotions([]);
-      openBillInputExit.requestClose();
-      setOpenBillName('');
-      loadOpenBills();
-      addToast({
-        message: requiredLocalized(
-          l10nRef.current,
-          wasUpdating ? 'pos-toast-bill-updated' : 'pos-toast-bill-saved',
-          { label },
-        ),
-        type: 'success',
+      resetAfterHeldBill({
+        activeOpenBillId,
+        resetCart,
+        setTableNumber,
+        setCustomerName,
+        setGuestCount,
+        setActiveOpenBillId,
+        setAppliedPromotions,
+        openBillInputExit,
+        setOpenBillName,
+        loadOpenBills,
+        addToast,
+        l10nRef,
+        label,
       });
     } catch {
       addToast({ message: requiredLocalized(l10nRef.current, 'pos-toast-bill-save-failed'), type: 'error' });
@@ -459,101 +787,10 @@ export function usePosHeldCarts({
       if (!full) return false;
       const data = JSON.parse(full.cart_data);
       if (data.lines && Array.isArray(data.lines)) {
-        setLines(data.lines.map((l: {
-          sku: string;
-          name?: string;
-          qty: number;
-          unit_price: { minor_units: number; currency: string };
-          category?: string;
-          courseId?: CartLine['courseId'];
-          coursingStatus?: CartLine['coursingStatus'];
-          modifiers?: CartLine['modifiers'];
-          note?: string;
-          dispatchedQty?: number;
-        }) => {
-          // VALIDATE, DO NOT CAST. The type annotations above describe the payload
-          // this loop trusts, but `cart_data` is untrusted JSON — written by
-          // holdCartScoped, round-tripped through SQLite, read back here — and a TS
-          // annotation is erased at runtime, so it checks nothing. Both fields feed
-          // money: `usePosState.subtotal` sums `unit_price.minor_units * qty` with no
-          // guard of its own, so a non-numeric value makes the whole cart NaN minor
-          // units and the pay screen reads NaN. The retail twin already does this
-          // (RetailPosScreen.handleResumeCart :1483-1487); this is the same rule on
-          // the path that runs on a busy floor.
-          const rawQty: unknown = l.qty;
-          const rawPrice: unknown = l.unit_price;
-          const price = rawPrice && typeof rawPrice === 'object'
-            ? (rawPrice as { minor_units?: unknown; currency?: unknown })
-            : null;
-          const minor = price && typeof price.minor_units === 'number' && Number.isFinite(price.minor_units)
-            ? price.minor_units
-            : 0;
-          const currency = price && typeof price.currency === 'string' && price.currency
-            ? price.currency
-            : (typeof l.unit_price?.currency === 'string' ? l.unit_price.currency : 'IDR');
-          const qty = typeof rawQty === 'number' && Number.isFinite(rawQty) && rawQty > 0
-            ? Math.round(rawQty)
-            : 1;
-          return {
-            id: `restored-${Date.now()}-${Math.random().toString(36).slice(2)}` as LineId,
-            sku: l.sku as Sku,
-            name: l.name,
-            category: l.category,
-            qty,
-            unit_price: { minor_units: minor, currency },
-            // Restaurant coursing: carried through the hold so a resumed bill
-            // keeps its assignments (validated by the CourseId type below).
-            ...(l.courseId ? { courseId: l.courseId } : {}),
-          ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
-          ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
-          ...(l.note ? { note: l.note } : {}),
-          ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
-        }}));
+        setLines(data.lines.map(restoreHeldCartLine));
       }
-      if (typeof data.discountPercent === 'number') {
-        setDiscount(data.discountPercent, data.discountLabel || '');
-      }
-      // SET-OR-CLEAR, not set-if-present.
-      //
-      // The conditional form left whatever table was already selected in place
-      // when the resumed tab had none — and a tab legitimately has none: a
-      // takeaway, or a bill held before the field existed. `OpenBillModals.tsx:180`
-      // calls this straight from the held-tabs list with no table set by that
-      // screen, so an operator with table 5 open who tapped a takeaway tab ended
-      // up with the takeaway's items under table 5.
-      //
-      // THE CONSEQUENCE IS ON PAPER: completedSale.ts puts this value in the
-      // printed args and derives the receipt NUMBER from it (:212), so the check
-      // named a table the order did not have — the rule this file restates as
-      // "DINE-IN ONLY" in nine places, reached here through the one field the
-      // conditional did not read.
-      setTableNumber(typeof data.tableNumber === 'string' ? data.tableNumber : '');
-      // PAX is dine-in-only, and this gate is why the RECALL needs its own check
-      // rather than relying on the save side: a tab persisted BEFORE 2026-10-12
-      // carries guestCount even on a takeaway (the field was hidden but the value
-      // was written), and orderType is applied below, so a legacy tab would
-      // otherwise resurrect a party size onto a takeaway. Read the payload's own
-      // orderType, not the current state, because the state is about to change.
-      if (typeof data.guestCount === 'string' && data.orderType !== 'takeaway' && data.orderType !== 'delivery') {
-        setGuestCount?.(data.guestCount);
-      }
-      if (typeof data.tipPercent === 'number') {
-        setTipPercent?.(data.tipPercent);
-      }
-      if (typeof data.serviceChargeEnabled === 'boolean' || typeof data.serviceChargePercent === 'number') {
-        setServiceCharge?.(Boolean(data.serviceChargeEnabled), Number(data.serviceChargePercent || 0));
-      }
-      if (data.orderType && (data.orderType === 'dine_in' || data.orderType === 'takeaway' || data.orderType === 'delivery')) {
-        setOrderType?.(data.orderType);
-      }
-      if (typeof data.customerName === 'string') {
-        setCustomerName?.(data.customerName);
-      } else if (full.customer_name) {
-        const cust = extractCustomerNameFromTableBill(full.customer_name);
-        if (cust) {
-          setCustomerName?.(cust);
-        }
-      }
+      applyResumedCartFields({ data, setDiscount, setTableNumber, setGuestCount, setTipPercent });
+      applyResumedServiceFields({ data, full, setServiceCharge, setOrderType, setCustomerName });
       setActiveOpenBillId(id);
       if (deductionLocationIdRef) {
         deductionLocationIdRef.current = full.deduction_location_id ?? null;

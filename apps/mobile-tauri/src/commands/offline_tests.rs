@@ -133,7 +133,7 @@ fn retry_sync_marks_pending_as_synced() {
     }
 
     let remaining = store.list_pending_offline().unwrap();
-    assert!(remaining.is_empty());
+    assert_eq!(remaining, []);
 }
 
 // -- DTO struct tests --
@@ -322,7 +322,7 @@ fn run_requeue_remote_failure_clears_dead_letter() {
     run_requeue_remote_failure(&conn, "dl-item-1").unwrap();
 
     assert!(!store.is_remote_failure_dead_lettered("dl-item-1").unwrap());
-    assert!(store.list_remote_failures().unwrap().is_empty());
+    assert_eq!(store.list_remote_failures().unwrap(), []);
     let st = store.get_sync_pull_state().unwrap();
     assert!(st.since.is_none(), "anchor must rewind after requeue");
     assert!(st.cursor.is_none(), "cursor must clear with the anchor");

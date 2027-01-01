@@ -182,104 +182,119 @@ func runTrialEmailScanner(app core.App) {
 	sent := 0
 
 	for _, sub := range subs {
-		if !isTrialSubscription(sub) {
-			continue
-		}
-		// No milestone set exists for the 30-day enterprise trial; the
-		// 14-day templates would wrongly say it ends tomorrow.
-		if sub.GetString("tier_key") == "enterprise" {
-			continue
-		}
-		// LSE-23: PocketBase datetimes are "2006-01-02 15:04:05.000Z" (no
-		// "T"), which time.Parse(RFC3339, ...) always rejects — the old
-		// code skipped EVERY subscription, so the scanners never sent a
-		// single email. Use the PocketBase DateTime accessor instead.
-		startsAt := sub.GetDateTime("starts_at").Time()
-		if startsAt.IsZero() {
-			log.Printf("trial-email-scanner: skipping sub %s — missing starts_at", sub.Id)
-			continue
-		}
-
-		daysSinceStart := int(now.Sub(startsAt).Hours() / 24)
-		tierKey := sub.GetString("tier_key")
-
-		// Determine segment from tier: plus → "plus", pro → "pro".
-		segment := "plus"
-		if tierKey == "pro" {
-			segment = "pro"
-		}
-
-		// Check each milestone for this segment.
-		for _, milestone := range trialMilestones {
-			if milestone.Segment != segment {
-				continue
-			}
-			// LSE-24: >= (not ==) so a scan skipped by downtime catches up;
-			// the trial_email_log idempotency check below prevents
-			// duplicates, which is exactly what the log exists for.
-			if daysSinceStart < milestone.DayOffset {
-				continue
-			}
-
-			// Idempotency check: has this email already been sent?
-			if emailAlreadySent(app, sub.Id, milestone.DayOffset) {
-				continue
-			}
-
-			// Get the tenant email.
-			tenantID := sub.GetString("tenant_id")
-			tenant, err := app.FindRecordById("tenants", tenantID)
-			if err != nil {
-				log.Printf("trial-email-scanner: skipping sub %s — tenant %s not found: %v", sub.Id, tenantID, err)
-				continue
-			}
-			toEmail := tenant.GetString("email")
-			if toEmail == "" {
-				log.Printf("trial-email-scanner: skipping sub %s — tenant has no email", sub.Id)
-				continue
-			}
-
-			// Get usage data for personalized content.
-			salesCount, revenue := getTrialUsageSummary(sub)
-
-			// Calculate days remaining.
-			expiresAt := sub.GetDateTime("expires_at").Time()
-			daysRemaining := int(time.Until(expiresAt).Hours() / 24)
-			if daysRemaining < 0 {
-				daysRemaining = 0
-			}
-
-			// Build the email body with usage data.
-			locale := detectLocale(tenant)
-			subject := milestone.SubjectEN
-			body := formatTrialMilestoneBody(milestone.BodyEN, salesCount, revenue, daysRemaining)
-			if locale == "id" {
-				subject = milestone.SubjectID
-				body = formatTrialMilestoneBody(milestone.BodyID, salesCount, revenue, daysRemaining)
-			}
-
-			// Send the email.
-			if err := sendTrialEmail(toEmail, subject, body); err != nil {
-				log.Printf("trial-email-scanner: failed to send email to %s for sub %s day %d: %v",
-					maskEmail(toEmail), sub.Id, milestone.DayOffset, err)
-				continue
-			}
-
-			// Log for idempotency.
-			if err := logTrialEmailSent(app, sub.Id, milestone.DayOffset); err != nil {
-				log.Printf("trial-email-scanner: warning — email sent but log write failed for sub %s day %d: %v",
-					sub.Id, milestone.DayOffset, err)
-			}
-
-			sent++
-			log.Printf("trial-email-scanner: sent %s day-%d email to %s", segment, milestone.DayOffset, maskEmail(toEmail))
-		}
+		sent += scanTrialSubscription(app, sub, now)
 	}
 
 	log.Printf("trial-email-scanner: scan complete — %d emails sent", sent)
 
 	// Win-back scan: find recently expired subscriptions and send re-engagement emails.
 	runWinBackScanner(app)
+}
+
+// scanTrialSubscription sends any due milestone emails for one
+// subscription, returning how many were sent.
+func scanTrialSubscription(app core.App, sub *core.Record, now time.Time) (sent int) {
+	if !isTrialSubscription(sub) {
+		return sent
+	}
+	// No milestone set exists for the 30-day enterprise trial; the
+	// 14-day templates would wrongly say it ends tomorrow.
+	if sub.GetString("tier_key") == "enterprise" {
+		return sent
+	}
+	// LSE-23: PocketBase datetimes are "2006-01-02 15:04:05.000Z" (no
+	// "T"), which time.Parse(RFC3339, ...) always rejects — the old
+	// code skipped EVERY subscription, so the scanners never sent a
+	// single email. Use the PocketBase DateTime accessor instead.
+	startsAt := sub.GetDateTime("starts_at").Time()
+	if startsAt.IsZero() {
+		log.Printf("trial-email-scanner: skipping sub %s — missing starts_at", sub.Id)
+		return sent
+	}
+
+	daysSinceStart := int(now.Sub(startsAt).Hours() / 24)
+	tierKey := sub.GetString("tier_key")
+
+	// Determine segment from tier: plus → "plus", pro → "pro".
+	segment := "plus"
+	if tierKey == "pro" {
+		segment = "pro"
+	}
+
+	// Check each milestone for this segment.
+	for _, milestone := range trialMilestones {
+		if milestone.Segment != segment {
+			continue
+		}
+		// LSE-24: >= (not ==) so a scan skipped by downtime catches up;
+		// the trial_email_log idempotency check below prevents
+		// duplicates, which is exactly what the log exists for.
+		if daysSinceStart < milestone.DayOffset {
+			continue
+		}
+
+		// Idempotency check: has this email already been sent?
+		if emailAlreadySent(app, sub.Id, milestone.DayOffset) {
+			continue
+		}
+
+		if deliverTrialMilestone(app, sub, milestone, segment) {
+			sent++
+		}
+	}
+	return sent
+}
+
+// deliverTrialMilestone sends one due milestone email and logs it
+// for idempotency, reporting whether it was sent.
+func deliverTrialMilestone(app core.App, sub *core.Record, milestone trialEmailMilestone, segment string) bool {
+	// Get the tenant email.
+	tenantID := sub.GetString("tenant_id")
+	tenant, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		log.Printf("trial-email-scanner: skipping sub %s — tenant %s not found: %v", sub.Id, tenantID, err)
+		return false
+	}
+	toEmail := tenant.GetString("email")
+	if toEmail == "" {
+		log.Printf("trial-email-scanner: skipping sub %s — tenant has no email", sub.Id)
+		return false
+	}
+
+	// Get usage data for personalized content.
+	salesCount, revenue := getTrialUsageSummary(sub)
+
+	// Calculate days remaining.
+	expiresAt := sub.GetDateTime("expires_at").Time()
+	daysRemaining := int(time.Until(expiresAt).Hours() / 24)
+	if daysRemaining < 0 {
+		daysRemaining = 0
+	}
+
+	// Build the email body with usage data.
+	locale := detectLocale(tenant)
+	subject := milestone.SubjectEN
+	body := formatTrialMilestoneBody(milestone.BodyEN, salesCount, revenue, daysRemaining)
+	if locale == "id" {
+		subject = milestone.SubjectID
+		body = formatTrialMilestoneBody(milestone.BodyID, salesCount, revenue, daysRemaining)
+	}
+
+	// Send the email.
+	if err := sendTrialEmail(toEmail, subject, body); err != nil {
+		log.Printf("trial-email-scanner: failed to send email to %s for sub %s day %d: %v",
+			maskEmail(toEmail), sub.Id, milestone.DayOffset, err)
+		return false
+	}
+
+	// Log for idempotency.
+	if err := logTrialEmailSent(app, sub.Id, milestone.DayOffset); err != nil {
+		log.Printf("trial-email-scanner: warning — email sent but log write failed for sub %s day %d: %v",
+			sub.Id, milestone.DayOffset, err)
+	}
+
+	log.Printf("trial-email-scanner: sent %s day-%d email to %s", segment, milestone.DayOffset, maskEmail(toEmail))
+	return true
 }
 
 // isTrialSubscription reports whether a subscription row is a trial:

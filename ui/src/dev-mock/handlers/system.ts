@@ -614,6 +614,28 @@ function enforceMockWebhookCap(storeId: string): void {
   }
 }
 
+function parseMockWebhookUrl(url: unknown, destinationClass: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(String(url ?? ''));
+  } catch {
+    throw new Error('webhook destination refused: unparseable_url');
+  }
+  const schemeOk = destinationClass === 'public_https'
+    ? parsed.protocol === 'https:'
+    : parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  if (!schemeOk) throw new Error('webhook destination refused: scheme_not_allowed');
+  return parsed;
+}
+
+function resolveMockWebhookEventTypes(raw: unknown): string[] {
+  const eventTypes = Array.isArray(raw) ? [...new Set(raw as string[])] : [];
+  if (eventTypes.length === 0) throw new Error('webhook endpoint must subscribe to at least one event type');
+  const rejected = eventTypes.filter((t) => !MOCK_WEBHOOK_EVENTS.includes(t));
+  if (rejected.length > 0) throw new Error(`event types outside the webhook vocabulary: ${rejected.join(', ')}`);
+  return eventTypes;
+}
+
 function validateMockWebhookInput(input: {
   name?: unknown; url?: unknown; destinationClass?: unknown; eventTypes?: unknown;
 }): { name: string; url: string; host: string; destinationClass: string; eventTypes: string[] } {
@@ -623,20 +645,8 @@ function validateMockWebhookInput(input: {
   if (destinationClass !== 'public_https' && destinationClass !== 'private') {
     throw new Error(`unknown destination class: ${destinationClass} (expected public_https or private)`);
   }
-  let parsed: URL;
-  try {
-    parsed = new URL(String(input.url ?? ''));
-  } catch {
-    throw new Error('webhook destination refused: unparseable_url');
-  }
-  const schemeOk = destinationClass === 'public_https'
-    ? parsed.protocol === 'https:'
-    : parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  if (!schemeOk) throw new Error('webhook destination refused: scheme_not_allowed');
-  const eventTypes = Array.isArray(input.eventTypes) ? [...new Set(input.eventTypes as string[])] : [];
-  if (eventTypes.length === 0) throw new Error('webhook endpoint must subscribe to at least one event type');
-  const rejected = eventTypes.filter((t) => !MOCK_WEBHOOK_EVENTS.includes(t));
-  if (rejected.length > 0) throw new Error(`event types outside the webhook vocabulary: ${rejected.join(', ')}`);
+  const parsed = parseMockWebhookUrl(input.url, destinationClass);
+  const eventTypes = resolveMockWebhookEventTypes(input.eventTypes);
   return { name, url: parsed.toString(), host: parsed.hostname, destinationClass, eventTypes };
 }
 
@@ -732,21 +742,72 @@ function mockLanMintIdentity(): void {
   ).toISOString();
 }
 
+function isPrivateIpv4(parts: number[]): boolean {
+  if (parts.length !== 4) return false;
+  if (!parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return false;
+  if (parts[0] === 10) return true;
+  if (parts[0] === 172) return (parts[1] ?? -1) >= 16 && (parts[1] ?? -1) <= 31;
+  return parts[0] === 192 && parts[1] === 168;
+}
+
 function validateMockLanBind(bind: unknown): string {
   const value = typeof bind === 'string' ? bind.trim() : '';
   const parts = value.split('.').map(Number);
-  const privateIp =
-    parts.length === 4 &&
-    parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) &&
-    (parts[0] === 10 ||
-      (parts[0] === 172 && (parts[1] ?? -1) >= 16 && (parts[1] ?? -1) <= 31) ||
-      (parts[0] === 192 && parts[1] === 168));
-  if (!privateIp) {
+  if (!isPrivateIpv4(parts)) {
     throw new Error(
       `LAN bind address ${value || '(empty)'} is not a private IP literal; enter the private IP address of the shop-LAN interface`,
     );
   }
   return value;
+}
+
+// Mirror api_key_doors::create_key refusals (ADR-87 slice 6):
+// exactly one scope choice, known preset, and an expiry choice
+// that is never-expire XOR a 1..=3650-day lifetime (365 default).
+function resolveMockKeyPermissions(input: MockKeyInput): string[] {
+  const preset = typeof input.preset === 'string' ? input.preset.trim() : null;
+  const explicit = Array.isArray(input.permissions) ? (input.permissions as string[]) : null;
+  if (preset !== null && explicit !== null) {
+    throw new Error('choose a preset or an explicit permission list, not both');
+  }
+  if (preset === null && explicit === null) {
+    throw new Error('choose a preset or an explicit permission list');
+  }
+  if (preset === null) return explicit as string[];
+  const resolved = LOCAL_API_PRESETS[preset];
+  if (!resolved) {
+    throw new Error(
+      `unknown API key preset: ${preset} (expected one of ${Object.keys(LOCAL_API_PRESETS).join(', ')})`,
+    );
+  }
+  return [...resolved];
+}
+
+function resolveMockKeyExpiresAt(input: MockKeyInput): string | null {
+  const expiresInDays = typeof input.expiresInDays === 'number' ? input.expiresInDays : null;
+  if (input.neverExpires && expiresInDays !== null) {
+    throw new Error('choose never-expire or an expiry in days, not both');
+  }
+  if (expiresInDays !== null && (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 3650)) {
+    throw new Error(`expires_in_days must be between 1 and 3650, got ${expiresInDays}`);
+  }
+  if (input.neverExpires) return null;
+  return new Date(Date.now() + (expiresInDays ?? 365) * 24 * 3600_000).toISOString();
+}
+
+function validateMockLanPort(port: number): void {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 3099) {
+    throw new Error(`LAN port ${port} is not usable; choose a port between 1024 and 65535 other than the loopback port`);
+  }
+}
+
+function assertMockLanEnableAllowed(bind: string | null): void {
+  if (!bind) throw new Error('LAN mode needs a bind address; enter the private IP address of the shop-LAN interface');
+  if (mockLanTierAccess() === 'none') {
+    throw new Error(
+      'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode',
+    );
+  }
 }
 
 const localApiHandlers: Record<string, MockHandler> = {
@@ -797,36 +858,8 @@ const localApiHandlers: Record<string, MockHandler> = {
   'local_api_create_key_scoped': (payload) => {
     const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
     const input: MockKeyInput = raw.args ?? raw;
-    // Mirror api_key_doors::create_key refusals (ADR-87 slice 6):
-    // exactly one scope choice, known preset, and an expiry choice
-    // that is never-expire XOR a 1..=3650-day lifetime (365 default).
-    const preset = typeof input.preset === 'string' ? input.preset.trim() : null;
-    const explicit = Array.isArray(input.permissions) ? (input.permissions as string[]) : null;
-    if (preset !== null && explicit !== null) {
-      throw new Error('choose a preset or an explicit permission list, not both');
-    }
-    if (preset === null && explicit === null) {
-      throw new Error('choose a preset or an explicit permission list');
-    }
-    let permissions: string[];
-    if (preset !== null) {
-      const resolved = LOCAL_API_PRESETS[preset];
-      if (!resolved) {
-        throw new Error(
-          `unknown API key preset: ${preset} (expected one of ${Object.keys(LOCAL_API_PRESETS).join(', ')})`,
-        );
-      }
-      permissions = [...resolved];
-    } else {
-      permissions = explicit as string[];
-    }
-    const expiresInDays = typeof input.expiresInDays === 'number' ? input.expiresInDays : null;
-    if (input.neverExpires && expiresInDays !== null) {
-      throw new Error('choose never-expire or an expiry in days, not both');
-    }
-    if (expiresInDays !== null && (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 3650)) {
-      throw new Error(`expires_in_days must be between 1 and 3650, got ${expiresInDays}`);
-    }
+    const permissions = resolveMockKeyPermissions(input);
+    const expiresAt = resolveMockKeyExpiresAt(input);
     const id = `mock-key-${localApiKeys.length + 1}`;
     const key = {
       id,
@@ -835,9 +868,7 @@ const localApiHandlers: Record<string, MockHandler> = {
       keyPrefix: 'kasir_mock00',
       permissions,
       createdAt: new Date().toISOString(),
-      expiresAt: input.neverExpires
-        ? null
-        : new Date(Date.now() + (expiresInDays ?? 365) * 24 * 3600_000).toISOString(),
+      expiresAt,
       revokedAt: null as string | null,
       lastUsedAt: null,
       createdBy: 'mock-user',
@@ -1023,17 +1054,10 @@ const localApiHandlers: Record<string, MockHandler> = {
     const input = raw.args ?? raw;
     const enabled = Boolean(input.enabled);
     const port = Number(input.port ?? 3100);
-    if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 3099) {
-      throw new Error(`LAN port ${port} is not usable; choose a port between 1024 and 65535 other than the loopback port`);
-    }
+    validateMockLanPort(port);
     const bind = input.bind == null || input.bind === '' ? null : validateMockLanBind(input.bind);
     if (enabled) {
-      if (!bind) throw new Error('LAN mode needs a bind address; enter the private IP address of the shop-LAN interface');
-      if (mockLanTierAccess() === 'none') {
-        throw new Error(
-          'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode',
-        );
-      }
+      assertMockLanEnableAllowed(bind);
       if (!localApiLanState.fingerprint) mockLanMintIdentity();
       localApiLanState.enabled = true;
       localApiLanState.running = true;

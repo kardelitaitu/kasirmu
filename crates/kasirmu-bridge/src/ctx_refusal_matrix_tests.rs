@@ -1181,13 +1181,12 @@ fn s30d_empty_restaurant_pos_id_falls_back_to_session_store() {
 // drive). The seams are the three small helpers below; every
 // assertion is on the observable outcome, never a log message.
 
-/// Ordered field name/value pairs per captured event.
-type CapturedEvents = Vec<Vec<(String, String)>>;
-
 /// Thread-scoped capturing subscriber (same shape as data_tests):
 /// records ordered field name/value pairs per event.
+type S31cEvents = Vec<Vec<(String, String)>>;
+
 #[derive(Clone, Default)]
-struct S31cCapture(Arc<std::sync::Mutex<CapturedEvents>>);
+struct S31cCapture(Arc<std::sync::Mutex<S31cEvents>>);
 
 impl S31cCapture {
     fn token_fields(&self) -> Vec<String> {

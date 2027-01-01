@@ -1360,7 +1360,7 @@ describe('ADR #7: reads are session-scoped when a workspace token exists', () =>
   // hides the Refunded badge and the Previous Refunds section (the evidence), while
   // the Refund button -- gated on sale status and session, never on this list --
   // stays enabled. create_refund bounds a refund by the cumulative total already
-  // refunded (crates/kasirmu-core/src/db/refunds.rs:119-143), so the attempt is
+  // refunded (crates/kasirmu-core/src/db/refunds.rs:366-385), so the attempt is
   // refused for a reason the operator cannot see on screen.
 
   /** Open the detail modal for the first sample sale. */

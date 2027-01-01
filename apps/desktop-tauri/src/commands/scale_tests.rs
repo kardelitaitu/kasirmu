@@ -117,7 +117,7 @@ async fn an_empty_register_answers_no_scale_and_no_devices() {
     let devices = list_scale_devices_scoped("owner-token".into(), state.clone())
         .await
         .expect("the snapshot answers empty");
-    assert!(devices.is_empty());
+    assert_eq!(devices.len(), 0);
 }
 
 #[tokio::test]
@@ -200,7 +200,7 @@ async fn exact_permission_holders_open_only_their_own_door() {
     let devices = list_scale_devices_scoped("sales-token".into(), state.clone())
         .await
         .expect("sales:process lists devices at checkout");
-    assert!(devices.is_empty());
+    assert_eq!(devices.len(), 0);
 
     // inventory:view alone weighs for stock but must not enumerate
     // devices: the list discloses serials and needs settings:read
@@ -220,7 +220,7 @@ async fn exact_permission_holders_open_only_their_own_door() {
     let devices = list_scale_devices_scoped("settings-token".into(), state.clone())
         .await
         .expect("settings:read lists devices");
-    assert!(devices.is_empty());
+    assert_eq!(devices.len(), 0);
     let read = read_scale_weight_scoped("settings-token".into(), state.clone()).await;
     assert!(
         matches!(read, Err(AppError::PermissionDenied(_))),

@@ -79,6 +79,9 @@ pub mod machine_id;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos;
 pub mod mask;
+/// Pre-pull backup naming/retention/disposal (moved from kasirmu-bridge
+/// 2026-12-27; the bridge re-exports this as `sync::backup`).
+pub mod pre_pull_backup;
 // Deliberately NOT platform-gated: the Linux backend that consumes this is
 // compiled only on Linux, so orchestration living beside it would be
 // untested on every other host and unmeasured where the service is absent.

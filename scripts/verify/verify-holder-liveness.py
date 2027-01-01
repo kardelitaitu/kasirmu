@@ -185,6 +185,62 @@ def _blank(out: list[str], a: int, b: int) -> None:
             out[k] = " "
 
 
+def _ident_boundary(src: str, i: int) -> bool:
+    return i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+
+
+def _line_comment_end(src: str, i: int) -> int:
+    j = src.find("\n", i)
+    return len(src) if j < 0 else j
+
+
+def _block_comment_end(src: str, i: int) -> int:
+    depth, j, n = 1, i + 2, len(src)
+    while j < n and depth:
+        if src[j:j + 2] == "/*":
+            depth += 1
+            j += 2
+        elif src[j:j + 2] == "*/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
+def _raw_string_end(src: str, i: int) -> int | None:
+    m = RAW_STRING_RE.match(src, i)
+    if not m or not _ident_boundary(src, i):
+        return None
+    close = '"' + (m.group(1) or "")
+    j = src.find(close, m.end())
+    return len(src) if j < 0 else j + len(close)
+
+
+def _string_end(src: str, i: int) -> int | None:
+    n = len(src)
+    byte_string = (src[i] == "b" and i + 1 < n and src[i + 1] == '"'
+                   and _ident_boundary(src, i))
+    if src[i] != '"' and not byte_string:
+        return None
+    j = i + 1 if src[i] == '"' else i + 2
+    while j < n:
+        if src[j] == "\\":
+            j += 2
+            continue
+        if src[j] == '"':
+            return j + 1
+        j += 1
+    return j
+
+
+def _char_end(src: str, i: int) -> int | None:
+    if src[i] != "'":
+        return None
+    m = CHAR_RE.match(src, i)
+    return m.end() if m else None
+
+
 def strip_views(src: str) -> tuple[str, str]:
     """Two offset-preserving views of one source file.
 
@@ -198,57 +254,19 @@ def strip_views(src: str) -> tuple[str, str]:
     i, n = 0, len(src)
     while i < n:
         two = src[i:i + 2]
-        if two == "//":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
+        if two in ("//", "/*"):
+            j = (_line_comment_end(src, i) if two == "//"
+                 else _block_comment_end(src, i))
             _blank(clean, i, j)
             _blank(sql, i, j)
             i = j
             continue
-        if two == "/*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if src[j:j + 2] == "/*":
-                    depth += 1
-                    j += 2
-                elif src[j:j + 2] == "*/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            _blank(clean, i, j)
-            _blank(sql, i, j)
-            i = j
-            continue
-        m = RAW_STRING_RE.match(src, i)
-        if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            close = '"' + (m.group(1) or "")
-            j = src.find(close, m.end())
-            j = n if j < 0 else j + len(close)
+        j = (_raw_string_end(src, i) or _string_end(src, i)
+             or _char_end(src, i))
+        if j is not None:
             _blank(clean, i, j)
             i = j
             continue
-        if src[i] == '"' or (
-                src[i] == "b" and i + 1 < n and src[i + 1] == '"'
-                and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))):
-            j = i + 1 if src[i] == '"' else i + 2
-            while j < n:
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == '"':
-                    j += 1
-                    break
-                j += 1
-            _blank(clean, i, j)
-            i = j
-            continue
-        if src[i] == "'":
-            m2 = CHAR_RE.match(src, i)
-            if m2:
-                _blank(clean, i, m2.end())
-                i = m2.end()
-                continue
         i += 1
     return "".join(clean), "".join(sql)
 
@@ -291,58 +309,78 @@ def param_names(sig: str) -> str:
     return ",".join(names)
 
 
+def _sig_end(clean: str, start: int) -> int | None:
+    """Index of the closing paren of a signature whose opening paren
+    is at `start` (FN_RE ends on it), or None if unbalanced."""
+    i, depth = start, 0
+    while i < len(clean):
+        if clean[i] == "(":
+            depth += 1
+        elif clean[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _body_brace(clean: str, sig_close: int) -> int | None:
+    """Opening brace of a fn body after its signature, or None for a
+    declaration (`;`) or no brace within the scan window."""
+    j = sig_close + 1
+    while j < len(clean) and j < sig_close + 800:
+        if clean[j] == "{":
+            return j
+        if clean[j] == ";":
+            return None
+        j += 1
+    return None
+
+
+def _is_cfg_test_fn(clean: str, start: int) -> bool:
+    before = clean[max(0, start - 200):start]
+    return bool(re.search(
+        r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*"
+        r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?$",
+        before))
+
+
+def _own_body(view: str, r: dict, raw: list[dict]) -> str:
+    """One fn's body with nested fn spans blanked, so a door is graded
+    on its own statements, not a nested helper's."""
+    body = list(view[r["brace"] + 1:r["end"]])
+    for o in raw:
+        if o is r or not (r["brace"] < o["start"]
+                          and o["end"] <= r["end"]):
+            continue
+        for k in range(o["start"] - r["brace"] - 1,
+                       o["end"] - r["brace"]):
+            if 0 <= k < len(body) and body[k] != "\n":
+                body[k] = " "
+    return "".join(body)
+
+
 def extract_fns(src: str) -> list[dict]:
     clean, sql = strip_views(src)
-    test_spans = []
-    for m in CFG_TEST_MOD_RE.finditer(clean):
-        test_spans.append((m.start(), matching_brace(clean, m.end() - 1)))
+    test_spans = [(m.start(), matching_brace(clean, m.end() - 1))
+                  for m in CFG_TEST_MOD_RE.finditer(clean)]
     raw = []
     for m in FN_RE.finditer(clean):
-        i, depth = m.end() - 1, 0
-        while i < len(clean):
-            if clean[i] == "(":
-                depth += 1
-            elif clean[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        if i >= len(clean):
-            continue
-        sig = clean[m.start():i + 1]
-        brace, j = None, i + 1
-        while j < len(clean) and j < i + 800:
-            if clean[j] == "{":
-                brace = j
-                break
-            if clean[j] == ";":
-                break
-            j += 1
+        i = _sig_end(clean, m.end() - 1)
+        brace = _body_brace(clean, i) if i is not None else None
         if brace is None:
             continue
-        before = clean[max(0, m.start() - 200):m.start()]
-        cfg_test_fn = bool(re.search(
-            r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*"
-            r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?$", before))
         raw.append({
-            "name": m.group(1), "sig": sig, "brace": brace,
+            "name": m.group(1), "sig": clean[m.start():i + 1],
+            "brace": brace,
             "end": matching_brace(clean, brace), "start": m.start(),
             "line": clean.count("\n", 0, m.start()) + 1,
-            "in_test": cfg_test_fn or any(
+            "in_test": _is_cfg_test_fn(clean, m.start()) or any(
                 a <= m.start() <= b for a, b in test_spans),
         })
     for r in raw:
-        for view, key in ((clean, "body"), (sql, "sql_body")):
-            body = list(view[r["brace"] + 1:r["end"]])
-            for o in raw:
-                if o is r:
-                    continue
-                if r["brace"] < o["start"] and o["end"] <= r["end"]:
-                    for k in range(o["start"] - r["brace"] - 1,
-                                   o["end"] - r["brace"]):
-                        if 0 <= k < len(body) and body[k] != "\n":
-                            body[k] = " "
-            r[key] = "".join(body)
+        r["body"] = _own_body(clean, r, raw)
+        r["sql_body"] = _own_body(sql, r, raw)
     return raw
 
 
@@ -569,6 +607,31 @@ def key_of(entry: dict) -> tuple[str, str, str, str]:
             entry.get("detail", ""))
 
 
+def _entry_problem(e: object) -> str | None:
+    """First shape problem with one baseline entry, or None."""
+    if not isinstance(e, dict) or not e.get("path") or not e.get("fn"):
+        return f"baseline entry missing path/fn: {e!r}"
+    if e.get("tier") not in ("bypass", "session-only"):
+        return (f"baseline entry {e['path']} {e['fn']} tier "
+                f"{e.get('tier')!r} is not baselinable: only "
+                "bypass and session-only carry entries, seam "
+                "and seam-weak never do")
+    if e["tier"] == "session-only" and e["fn"] != "*":
+        return (f"baseline entry {e['path']} session-only fn "
+                "must be '*' (the per-file count aggregate)")
+    if e["tier"] == "bypass" and e["fn"] == "*":
+        return (f"baseline entry {e['path']} bypass fn must "
+                "name the fn copying the predicate")
+    if len(str(e.get("reason", "")).strip()) < 20:
+        return (f"baseline entry {e['path']} {e['fn']} needs a "
+                "checkable reason (20+ chars)")
+    if "count" in e and (type(e["count"]) is not int
+                         or e["count"] < 1):
+        return (f"baseline entry {e['path']} {e['fn']} count "
+                f"must be a positive integer (got {e['count']!r})")
+    return None
+
+
 def load_baseline(path: Path) -> tuple[list[dict] | None, str | None]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -579,27 +642,9 @@ def load_baseline(path: Path) -> tuple[list[dict] | None, str | None]:
         return None, f"baseline {path} has no entries list"
     seen = set()
     for e in entries:
-        if not isinstance(e, dict) or not e.get("path") or not e.get("fn"):
-            return None, f"baseline entry missing path/fn: {e!r}"
-        if e.get("tier") not in ("bypass", "session-only"):
-            return None, (f"baseline entry {e['path']} {e['fn']} tier "
-                          f"{e.get('tier')!r} is not baselinable: only "
-                          "bypass and session-only carry entries, seam "
-                          "and seam-weak never do")
-        if e["tier"] == "session-only" and e["fn"] != "*":
-            return None, (f"baseline entry {e['path']} session-only fn "
-                          "must be '*' (the per-file count aggregate)")
-        if e["tier"] == "bypass" and e["fn"] == "*":
-            return None, (f"baseline entry {e['path']} bypass fn must "
-                          "name the fn copying the predicate")
-        if len(str(e.get("reason", "")).strip()) < 20:
-            return None, (f"baseline entry {e['path']} {e['fn']} needs a "
-                          "checkable reason (20+ chars)")
-        if "count" in e and (type(e["count"]) is not int
-                             or e["count"] < 1):
-            return None, (f"baseline entry {e['path']} {e['fn']} count "
-                          f"must be a positive integer (got "
-                          f"{e['count']!r})")
+        problem = _entry_problem(e)
+        if problem:
+            return None, problem
         if key_of(e) in seen:
             return None, f"duplicate baseline entry {key_of(e)}"
         seen.add(key_of(e))

@@ -363,6 +363,8 @@ impl LruTracker {
             else {
                 break;
             };
+            // INVARIANT: index came from position() on this same entries
+            // collection, with no mutation between the search and here.
             let (hash, size) = self.entries.remove(index).expect("index from position");
             self.total_bytes = self.total_bytes.saturating_sub(size);
             to_delete.push((hash, size));
@@ -956,134 +958,185 @@ impl ImageDownloadManager {
                 return false;
             }
         };
-        let mut files: Vec<(u128, String, u64)> = Vec::new();
-        let mut complete = true;
-        for entry in entries {
-            // `flatten()` dropped mid-scan entry errors silently:
-            // the scan then seeded whatever it happened to see and
-            // still reported complete.
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "image download: LRU seed scan failed mid-scan, retrying next cycle"
-                    );
-                    complete = false;
-                    continue;
-                }
-            };
-            let path = entry.path();
-            // A crash between the temp write and the rename leaves
-            // `.{hash}.dl-tmp` behind, and nothing else ever retired
-            // it: the scans skip non-`.webp` names and the LRU never
-            // counts it, so each abandoned hash leaked up to 48 KiB
-            // outside the cache budget. Seeding runs before this
-            // process's first download, so no live writer owns these;
-            // retire exactly this module's temp grammar, nothing else.
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix('.'))
-                .and_then(|name| name.strip_suffix(".dl-tmp"))
-                .is_some_and(is_valid_hash16)
-            {
-                let _ = std::fs::remove_file(&path);
-                continue;
-            }
-            // Only content-addressed cache files enter the LRU: a
-            // stray file under a foreign name must not be
-            // tracked — or later evicted — as if it were an image.
-            if path.extension().and_then(|e| e.to_str()) != Some("webp") {
-                continue;
-            }
-            let name = match path.file_stem().and_then(|s| s.to_str()) {
-                Some(n) if is_valid_hash16(n) => n.to_owned(),
-                _ => continue,
-            };
-            // `symlink_metadata`, not `metadata`: the latter follows
-            // links, so a hash-named symlink entered the LRU at its
-            // target's size/mtime and eviction deleted real images
-            // for bytes outside the cache. The present scan already
-            // refuses links via `file_type`; judge the entry itself.
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(m) if m.is_file() => m,
-                // Proven foreign (symlink, directory, FIFO): not a
-                // cached image, and the present scan owns retiring
-                // a squatter on a referenced name.
-                Ok(_) => continue,
-                // Vanished between listing and stat: proven absent.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    tracing::warn!(
-                        hash = %name,
-                        error = %e,
-                        "image download: LRU seed entry unreadable, retrying next cycle"
-                    );
-                    complete = false;
-                    continue;
-                }
-            };
-            // Never fabricate an mtime. `.unwrap_or(0)` stamped an
-            // unreadable mtime as 1970 -- the OLDEST possible -- so
-            // the sort just below put the file at the front of the
-            // LRU and `evict()` discarded it first. For an entry
-            // that was very likely just downloaded, that throws the
-            // download away over a metadata read. But skipping it in
-            // a scan that still marks seeded is the opposite error:
-            // its bytes stay outside the LRU, never evicted, for
-            // the life of the process. An unreadable mtime makes
-            // the scan partial instead -- rank nothing, retry next
-            // cycle.
-            // A readable pre-epoch mtime proves the file oldest,
-            // not unreadable: clamp to 0 and count it.
-            let mtime = match meta.modified() {
-                Ok(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()),
-                Err(e) => {
-                    tracing::warn!(
-                        hash = %name,
-                        error = %e,
-                        "image download: LRU seed mtime unreadable, retrying next cycle"
-                    );
-                    complete = false;
-                    continue;
-                }
-            };
-            files.push((mtime, name, meta.len()));
-        }
-        if !complete {
+        let Some(files) = scan_seed_entries(entries) else {
             // Apply nothing from a partial scan: no touches, no
             // seed-time eviction on a subset. Crash-leftover temps
-            // retired above stay retired -- proven by name grammar
-            // alone, independent of scan completeness.
+            // retired during the scan stay retired -- proven by name
+            // grammar alone, independent of scan completeness.
             return false;
-        }
+        };
+        self.apply_seed_lru(&img_dir, files, protected);
+        true
+    }
+
+    /// Rank a complete seed scan into the LRU and enforce the budget.
+    fn apply_seed_lru(
+        &mut self,
+        img_dir: &std::path::Path,
+        mut files: Vec<(u128, String, u64)>,
+        protected: &std::collections::HashSet<&str>,
+    ) {
         // Oldest first (least-recently-used at the front).
         files.sort_by_key(|(mtime, _, _)| *mtime);
         for (_mtime, hash, size) in files {
             self.lru.touch(&hash, size);
         }
         // Evict anything already over budget, sparing referenced
-        // hashes (see the fn doc).
-        let mut failed_evictions = Vec::new();
-        for (hash, size) in self.lru.evict_except(protected) {
-            match std::fs::remove_file(img_dir.join(format!("{hash}.webp"))) {
-                Ok(()) => {}
-                // Proven absent: the tracking may retire.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    tracing::warn!(
-                        hash = %hash,
-                        error = %e,
-                        "image download: seed eviction delete failed, keeping the entry tracked"
-                    );
-                    failed_evictions.push((hash, size));
-                }
+        // hashes (see the `seed_lru` doc).
+        let failed_evictions = delete_seed_evictions(img_dir, self.lru.evict_except(protected));
+        self.lru.restore_failed_evictions(failed_evictions);
+    }
+}
+
+/// How one seed-scan entry is judged.
+enum SeedEntry {
+    /// Proven foreign (non-hash name, non-regular file), proven
+    /// absent, or a retired crash-leftover temp: skip it without
+    /// making the scan partial.
+    Skip,
+    /// A hash-named regular file: (mtime in epoch millis, hash, size).
+    File(u128, String, u64),
+    /// A hash-named file whose metadata/mtime cannot be read: the
+    /// scan is partial and the next cycle must retry it.
+    Incomplete,
+}
+
+/// Scan the seed directory entries into rankable files.
+///
+/// Returns `None` for a partial scan -- a mid-scan entry error, or
+/// an unreadable hash-named file -- so the caller applies nothing
+/// and retries next cycle (see the `seed_lru` doc). Crash-leftover
+/// download temps are retired as they are met, complete scan or
+/// not: their name grammar alone proves them.
+fn scan_seed_entries(entries: std::fs::ReadDir) -> Option<Vec<(u128, String, u64)>> {
+    let mut files: Vec<(u128, String, u64)> = Vec::new();
+    let mut complete = true;
+    for entry in entries {
+        // `flatten()` dropped mid-scan entry errors silently:
+        // the scan then seeded whatever it happened to see and
+        // still reported complete.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "image download: LRU seed scan failed mid-scan, retrying next cycle"
+                );
+                complete = false;
+                continue;
+            }
+        };
+        match classify_seed_entry(&entry) {
+            SeedEntry::Skip => {}
+            SeedEntry::File(mtime, name, size) => files.push((mtime, name, size)),
+            SeedEntry::Incomplete => complete = false,
+        }
+    }
+    complete.then_some(files)
+}
+
+/// Judge one seed-scan entry (see [`SeedEntry`]).
+fn classify_seed_entry(entry: &std::fs::DirEntry) -> SeedEntry {
+    let path = entry.path();
+    // A crash between the temp write and the rename leaves
+    // `.{hash}.dl-tmp` behind, and nothing else ever retired
+    // it: the scans skip non-`.webp` names and the LRU never
+    // counts it, so each abandoned hash leaked up to 48 KiB
+    // outside the cache budget. Seeding runs before this
+    // process's first download, so no live writer owns these;
+    // retire exactly this module's temp grammar, nothing else.
+    if entry
+        .file_name()
+        .to_str()
+        .and_then(|name| name.strip_prefix('.'))
+        .and_then(|name| name.strip_suffix(".dl-tmp"))
+        .is_some_and(is_valid_hash16)
+    {
+        let _ = std::fs::remove_file(&path);
+        return SeedEntry::Skip;
+    }
+    // Only content-addressed cache files enter the LRU: a
+    // stray file under a foreign name must not be
+    // tracked -- or later evicted -- as if it were an image.
+    if path.extension().and_then(|e| e.to_str()) != Some("webp") {
+        return SeedEntry::Skip;
+    }
+    let name = match path.file_stem().and_then(|s| s.to_str()) {
+        Some(n) if is_valid_hash16(n) => n.to_owned(),
+        _ => return SeedEntry::Skip,
+    };
+    // `symlink_metadata`, not `metadata`: the latter follows
+    // links, so a hash-named symlink entered the LRU at its
+    // target's size/mtime and eviction deleted real images
+    // for bytes outside the cache. The present scan already
+    // refuses links via `file_type`; judge the entry itself.
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => m,
+        // Proven foreign (symlink, directory, FIFO): not a
+        // cached image, and the present scan owns retiring
+        // a squatter on a referenced name.
+        Ok(_) => return SeedEntry::Skip,
+        // Vanished between listing and stat: proven absent.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SeedEntry::Skip,
+        Err(e) => {
+            tracing::warn!(
+                hash = %name,
+                error = %e,
+                "image download: LRU seed entry unreadable, retrying next cycle"
+            );
+            return SeedEntry::Incomplete;
+        }
+    };
+    // Never fabricate an mtime. `.unwrap_or(0)` stamped an
+    // unreadable mtime as 1970 -- the OLDEST possible -- so
+    // the sort put the file at the front of the
+    // LRU and `evict()` discarded it first. For an entry
+    // that was very likely just downloaded, that throws the
+    // download away over a metadata read. But skipping it in
+    // a scan that still marks seeded is the opposite error:
+    // its bytes stay outside the LRU, never evicted, for
+    // the life of the process. An unreadable mtime makes
+    // the scan partial instead -- rank nothing, retry next
+    // cycle.
+    // A readable pre-epoch mtime proves the file oldest,
+    // not unreadable: clamp to 0 and count it.
+    let mtime = match meta.modified() {
+        Ok(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()),
+        Err(e) => {
+            tracing::warn!(
+                hash = %name,
+                error = %e,
+                "image download: LRU seed mtime unreadable, retrying next cycle"
+            );
+            return SeedEntry::Incomplete;
+        }
+    };
+    SeedEntry::File(mtime, name, meta.len())
+}
+
+/// Delete seed-evicted files, returning the victims whose delete
+/// failed so the caller can keep them tracked.
+fn delete_seed_evictions(
+    img_dir: &std::path::Path,
+    evictions: Vec<(String, u64)>,
+) -> Vec<(String, u64)> {
+    let mut failed_evictions = Vec::new();
+    for (hash, size) in evictions {
+        match std::fs::remove_file(img_dir.join(format!("{hash}.webp"))) {
+            Ok(()) => {}
+            // Proven absent: the tracking may retire.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(
+                    hash = %hash,
+                    error = %e,
+                    "image download: seed eviction delete failed, keeping the entry tracked"
+                );
+                failed_evictions.push((hash, size));
             }
         }
-        self.lru.restore_failed_evictions(failed_evictions);
-        true
     }
+    failed_evictions
 }
 
 #[cfg(test)]

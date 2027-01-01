@@ -381,7 +381,7 @@ fn kernel_new_initial_state() {
     assert_eq!(kernel.module_count(), 0);
     assert!(!kernel.is_loaded());
     assert!(!kernel.is_started());
-    assert!(kernel.module_ids().is_empty());
+    assert_eq!(kernel.module_ids(), [] as [&str; 0]);
 }
 
 #[test]

@@ -100,7 +100,7 @@ fn a_missing_block_is_absent_not_broken() {
     let minimal = r#"{ "status": "ok", "db_connected": true, "db_error": "" }"#;
     let parsed = body(minimal);
     assert!(parsed.paddle.is_none() && parsed.midtrans.is_none() && parsed.smtp.is_none());
-    assert!(parsed.broken_subsystems().is_empty());
+    assert_eq!(parsed.broken_subsystems(), [] as [&str; 0]);
     let (state, _) = classify_license_health(200, Some(&parsed));
     assert_eq!(state, HealthState::Operational);
 }

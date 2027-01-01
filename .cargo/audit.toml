@@ -43,6 +43,18 @@
 # (no vulnerability); direct dependency across the workspace, so the
 # jiff/time migration is workspace-wide. Re-justify or schedule it by
 # expiry.
+#
+# zbus 5.19.0 (RUSTSEC-2026-0724, unknown D-Bus header field stops the
+# read loop) — Expires: 2027-01-26. No fixed 5.x exists yet
+# (`cargo update -p zbus` locks 0 packages, measured 2026-12-27) and
+# tauri-plugin-opener 2.7.3 pins zbus ^5.9, so bumping the workspace
+# kasirmu-security `zbus = "5"` alone cannot clear the graph. Exposure:
+# client-side only — kasirmu-security speaks to the session secret
+# service (org.freedesktop.secrets) and the opener plugin to the
+# desktop portal; the app serves no D-Bus name, so the cut-off needs a
+# hostile message the session bus itself forwards, and the impact is
+# loss of that connection, not data exposure. Remove when a fixed zbus
+# reaches both dependents, or re-justify by expiry.
 ignore = [
     "RUSTSEC-2026-0367", # zip: SUID/SGID bits preserved during extract()
     "RUSTSEC-2026-0368", # zip: extract() symlinks escape destination
@@ -51,6 +63,7 @@ ignore = [
     "RUSTSEC-2026-0545", # zip: AES entries returned without auth check
     "RUSTSEC-2026-0548", # zip: ZipStreamReader local-header name mismatch
     "RUSTSEC-2026-0543", # chrono: unmaintained (informational)
+    "RUSTSEC-2026-0724", # zbus: unknown header field cuts off D-Bus read loop
 ]
 
 # Informational warnings (unmaintained/unsound/yanked gtk-rs bindings,

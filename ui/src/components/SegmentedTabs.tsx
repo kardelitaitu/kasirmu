@@ -86,6 +86,15 @@ export interface SegmentedTabsProps<T extends string> {
   className?: string;
 }
 
+/** Where a navigation key lands from `currentIdx`, wrapping at the ends. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function nextTabIndex(key: string, currentIdx: number, tabCount: number): number {
+  if (key === 'ArrowRight') return (currentIdx + 1) % tabCount;
+  if (key === 'ArrowLeft') return (currentIdx - 1 + tabCount) % tabCount;
+  if (key === 'Home') return 0;
+  return tabCount - 1;
+}
+
 /** A single-select tab strip with one sliding thumb. */
 export function SegmentedTabs<T extends string>({
   items,
@@ -116,11 +125,7 @@ export function SegmentedTabs<T extends string>({
     const currentIdx = tabs.findIndex((t) => t === document.activeElement);
     if (currentIdx < 0) return;
     e.preventDefault();
-    let nextIdx = currentIdx;
-    if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % tabs.length;
-    else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else nextIdx = tabs.length - 1;
+    const nextIdx = nextTabIndex(e.key, currentIdx, tabs.length);
     const nextItem = items[nextIdx];
     if (!nextItem) return;
     // Chromium does not scroll an overflow viewport for programmatic focus

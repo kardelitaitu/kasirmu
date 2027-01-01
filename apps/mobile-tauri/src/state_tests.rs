@@ -1120,7 +1120,13 @@ fn hardware_profile_terminal_id_path_shaped_id_registers_no_profile() {
     // id interpolated unsanitised, so a separator-shaped id escapes
     // the profile directory and could register a planted profile's
     // printer. Minted ids never carry a separator; refuse the shape.
-    for id in ["../planted", "..\\planted", "/tmp/planted", "a/b", "a\\b"] {
+    for id in [
+        "../planted",
+        "..\\planted",
+        "/planted/profile",
+        "a/b",
+        "a\\b",
+    ] {
         assert_eq!(
             super::hardware_profile_terminal_id(Some(id.to_string())),
             None,
