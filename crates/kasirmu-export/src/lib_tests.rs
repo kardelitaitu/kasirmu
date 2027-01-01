@@ -800,6 +800,93 @@ fn bundle_csv_reexport_preserves_unrelated_files() {
     assert_eq!(parent_entries, vec!["bundle".to_string()]);
 }
 
+#[test]
+fn bundle_csv_refuses_case_variant_of_bundle_file_name() {
+    // A case variant of a bundle file name (Metadata.json,
+    // Daily_Revenue.csv) is not a bundle file, so the unrelated-file
+    // promise says it must survive. On a case-insensitive filesystem
+    // (default macOS/Windows) it is the SAME directory entry as the
+    // bundle file: the swap path installed the new bundle and then
+    // failed carry-over with the previous directory stranded aside,
+    // and a section the new bundle leaves empty would have its
+    // case variant deleted as stale. Refuse before touching
+    // anything, on every filesystem, so the bundle also stays safe
+    // to copy onto a case-insensitive one.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-casevariant");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("Metadata.json"), b"sentinel-metadata").unwrap();
+    std::fs::write(dest.join("Daily_Revenue.csv"), b"sentinel-daily").unwrap();
+    std::fs::write(dest.join("keep.txt"), b"keep").unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), dest.to_str().unwrap())
+        .expect_err("a case variant of a bundle file name must refuse");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert_eq!(
+        std::fs::read(dest.join("Metadata.json")).unwrap(),
+        b"sentinel-metadata",
+        "refused export must leave the case variant untouched"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("Daily_Revenue.csv")).unwrap(),
+        b"sentinel-daily"
+    );
+    assert_eq!(std::fs::read(dest.join("keep.txt")).unwrap(), b"keep");
+    let mut entries: Vec<_> = std::fs::read_dir(&dest)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec![
+            "Daily_Revenue.csv".to_string(),
+            "Metadata.json".to_string(),
+            "keep.txt".to_string()
+        ],
+        "refused export must install nothing"
+    );
+    let mut parent_entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    parent_entries.sort();
+    assert_eq!(
+        parent_entries,
+        vec!["bundle".to_string()],
+        "no staging/aside directories may be left behind"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_csv_symlinked_destination_refuses_case_variant() {
+    // The in-place install (symlinked destination) renames each
+    // staged file over the destination name, so on a
+    // case-insensitive filesystem it silently replaced the user's
+    // Metadata.json with the bundle marker and reported success.
+    // The same preflight refusal must cover this path.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-casevariant-link");
+    let real = scratch.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("Metadata.json"), b"sentinel-metadata").unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let err = write_analytics_bundle_csv(&empty_bundle(), link.to_str().unwrap())
+        .expect_err("a case variant behind a symlinked destination must refuse");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert_eq!(
+        std::fs::read(real.join("Metadata.json")).unwrap(),
+        b"sentinel-metadata",
+        "refused export must not clobber the case variant"
+    );
+    let mut entries: Vec<_> = std::fs::read_dir(&real)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["Metadata.json".to_string()]);
+}
+
 #[cfg(unix)]
 #[test]
 fn bundle_csv_symlinked_destination_writes_through_link() {

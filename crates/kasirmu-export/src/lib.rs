@@ -311,9 +311,13 @@ const BUNDLE_FILE_NAMES: [&str; 11] = [
 /// (metadata.json last, as the completeness marker) and swapped into
 /// place by rename, so a failure while writing leaves the previous
 /// bundle at the destination untouched instead of a partial mix of
-/// old and new sections. A destination that is a file, or that holds
-/// a directory squatting on a bundle file name, is refused before
-/// anything is touched. A symlinked destination (or one with no file
+/// old and new sections. A destination that is a file, that holds
+/// a directory squatting on a bundle file name, or that holds a
+/// case variant of a bundle file name (`Metadata.json` — the same
+/// directory entry as `metadata.json` on a case-insensitive
+/// filesystem, so installing would clobber or strand a file that
+/// is not the bundle's) is refused before anything is touched.
+/// A symlinked destination (or one with no file
 /// name, like `.`) cannot be swapped without replacing the link
 /// itself, so it is staged inside the destination and installed file
 /// by file, marker last; the same in-place install is the fallback
@@ -396,6 +400,39 @@ pub fn write_analytics_bundle_csv(
             {
                 return Err(ExportError::Internal(format!(
                     "export path {name} in {dir} is a directory; refusing to replace it"
+                )));
+            }
+        }
+        // A case variant of a bundle file name is not a bundle file,
+        // so it must survive like any unrelated entry — but on a
+        // case-insensitive filesystem (default macOS/Windows) it IS
+        // the bundle file's directory entry: the in-place install
+        // renames over it and reports success, the swap installs the
+        // new bundle and then strands the previous directory aside
+        // at carry-over, and a now-empty section's variant is
+        // deleted as stale. Windows additionally strips trailing
+        // dots/spaces, so `metadata.json.` conflates the same way.
+        // Refuse before touching anything, on every filesystem, so
+        // a bundle directory also stays safe to copy onto a
+        // case-insensitive one. Failing to list the destination
+        // refuses too: without the listing, no variant can be
+        // ruled out.
+        let entries = fs::read_dir(root).map_err(|e| {
+            ExportError::Internal(format!("failed to read export directory {dir}: {e}"))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                ExportError::Internal(format!("failed to read export directory {dir}: {e}"))
+            })?;
+            let entry_name = entry.file_name().to_string_lossy().into_owned();
+            let folded = entry_name.trim_end_matches(['.', ' ']);
+            if let Some(bundle_name) = BUNDLE_FILE_NAMES
+                .iter()
+                .find(|name| folded.eq_ignore_ascii_case(name))
+                && entry_name != *bundle_name
+            {
+                return Err(ExportError::Internal(format!(
+                    "export directory {dir} holds {entry_name}, which collides with                      bundle file {bundle_name} on a case-insensitive filesystem;                      refusing to replace it"
                 )));
             }
         }
