@@ -558,6 +558,54 @@ fn recall_with_an_implausible_target_status_moves_nothing() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn recalled_event_at(occurred_at: &str) -> crate::lan_server::KdsSyncEvent {
+    let crate::lan_server::KdsSyncEvent::Recalled(mut recalled) = recalled_event(None) else {
+        unreachable!("recalled_event builds a Recalled event")
+    };
+    recalled.occurred_at = occurred_at.to_string();
+    crate::lan_server::KdsSyncEvent::Recalled(recalled)
+}
+
+#[test]
+fn recall_with_an_unbelievable_stamp_moves_nothing() {
+    // The stamp is the stale-recall guard's only input: core
+    // discards a recall no newer than `served_at`, and an
+    // unreadable stamp counts as not newer. A far-future stamp
+    // defeats that guard outright -- a recall generated before
+    // the ticket was served, buffered by a peer whose clock is
+    // broken far ahead, reads as newer than any `served_at` and
+    // un-serves the finished ticket. The pending -> preparing
+    // spelling has no core stamp check at all, so a garbled or
+    // pre-floor stamp moved that ticket too. No producer mints
+    // such a stamp; refuse whole, like the placed-ticket and
+    // table-claim doors. The foundation default tolerance (24h)
+    // applies: a peer clock minutes fast still recalls.
+    for stamp in [
+        "9999-12-31T23:59:59Z",
+        "not-a-timestamp",
+        "1999-12-31T23:59:59Z",
+        "",
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        apply_uplink_kds_event(&db, &recalled_event_at(stamp));
+        assert_eq!(
+            ticket_status(&db),
+            "served",
+            "stamp {stamp:?} must not un-serve the ticket"
+        );
+
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_pending_line(&db);
+        apply_uplink_kds_event(&db, &recalled_event_at(stamp));
+        assert_eq!(
+            ticket_status(&db),
+            "pending",
+            "stamp {stamp:?} must not move a pending ticket"
+        );
+    }
+}
+
 fn seed_pending_line(db: &rusqlite::Connection) {
     seed_served_ticket(db);
     db.execute_batch(
