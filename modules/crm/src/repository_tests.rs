@@ -1314,3 +1314,70 @@ fn blank_erased_at_tombstone_never_resurrects_or_frees_id() {
         );
     }
 }
+
+/// The read door shares the create door's canonicaliser, so a stored
+/// stamp that canonicalises outside the canonical UTC-millis space
+/// refuses by field name instead of projecting: an expanded year
+/// (10000, or before 0000) sorts before every digit-year stamp and
+/// cannot be re-supplied to the create door, and a leap second
+/// canonicalises to `:60`, which downstream readers such as JS `Date`
+/// reject. A padded spelling is likewise not a stamp the create door
+/// could have planted. Boundary stamps inside the space read back
+/// verbatim with their balances intact.
+#[test]
+fn get_customer_refuses_stored_stamp_outside_canonical_space() {
+    let conn = fresh();
+    for (id, created_at, updated_at) in [
+        (
+            "cust-ts-read-year-over",
+            "9999-12-31T23:00:00-02:00",
+            "9999-12-31T23:59:59.999Z",
+        ),
+        (
+            "cust-ts-read-year-under",
+            "0000-01-01T00:00:00.000Z",
+            "0000-01-01T00:30:00+01:00",
+        ),
+        (
+            "cust-ts-read-leap-second",
+            "2025-06-30T23:59:60Z",
+            "2025-07-01T00:00:00.000Z",
+        ),
+        (
+            "cust-ts-read-padded",
+            " 2025-01-02T03:04:05.000Z ",
+            "2025-01-02T03:04:05.000Z",
+        ),
+        (
+            "cust-ts-read-boundary",
+            "0000-01-01T00:00:00.000Z",
+            "9999-12-31T23:59:59.999Z",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+             VALUES (?1, 'Stored', 40, 12345, 'IDR', '', ?2, ?3)",
+            rusqlite::params![id, created_at, updated_at],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for (id, field) in [
+        ("cust-ts-read-year-over", "created_at"),
+        ("cust-ts-read-year-under", "updated_at"),
+        ("cust-ts-read-leap-second", "created_at"),
+        ("cust-ts-read-padded", "created_at"),
+    ] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field: f, .. } if f == field),
+            "expected Validation on {field} for {id}, got {err:?}"
+        );
+    }
+    let boundary = repo.get_customer("cust-ts-read-boundary").unwrap().unwrap();
+    assert_eq!(boundary.created_at, "0000-01-01T00:00:00.000Z");
+    assert_eq!(boundary.updated_at, "9999-12-31T23:59:59.999Z");
+    assert_eq!(boundary.loyalty_points, 40);
+    assert_eq!(boundary.total_spent_minor, 12345);
+}
