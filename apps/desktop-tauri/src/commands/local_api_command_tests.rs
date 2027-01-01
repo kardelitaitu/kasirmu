@@ -2143,6 +2143,73 @@ async fn set_store_empty_reset_refuses_when_primary_moves_after_gate() {
     );
 }
 
+/// A stopped enable is gated on the store it will serve (the
+/// primary, when no selection is persisted), but the start
+/// re-resolves that store when it acts: a primary reassignment
+/// landing between gate and start (the locations door takes no
+/// lifecycle op lock) must not let a branch-scoped editor expose
+/// the foreign branch that became primary after their gate judged
+/// their own — the set_store empty-reset twin. The image-dir
+/// closure runs in exactly that gate-to-act gap, so it flips the
+/// primary there.
+#[tokio::test]
+async fn stopped_enable_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so enabling the stopped API is legitimate and serves store-1.
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_enabled_door(&state, "branch-token", true, dir)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+    set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+
+    // Same enable, but the primary moves to store-b after the gate
+    // judged store-1: the start must refuse whole, leaving the API
+    // stopped and the enabled intent off.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = set_enabled_door(&state, "branch-token", true, flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "stopped enable gated on store-1 exposed the new primary store-b: {result:?}"
+    );
+    assert!(
+        state.local_api.lock().await.is_none(),
+        "a refused enable must not leave a server running"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.0.as_deref(),
+        Some("0"),
+        "a refused enable must not persist the enabled intent"
+    );
+}
+
 /// Status names the served store and its loopback port/base URL, so
 /// it is a read of THAT store, not just the session store: a
 /// branch-scoped `settings:read` holder assigned to store-1 must not
