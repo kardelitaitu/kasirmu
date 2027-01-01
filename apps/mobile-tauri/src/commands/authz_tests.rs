@@ -153,6 +153,41 @@ fn unmapped_bridge_errors_degrade_to_internal_without_losing_hardware_shape() {
     );
 }
 
+#[tokio::test]
+async fn session_and_resource_helpers_apply_permission_and_resource_gates() {
+    let state = AppState::for_test_with_conn(seeded_store());
+    let session = SessionContext::new(
+        "user-cashier".into(),
+        "role-lite".into(),
+        "terminal-1".into(),
+        "store-a".into(),
+        "instance-1".into(),
+        "pos".into(),
+        None,
+        0,
+    );
+    assert!(
+        require_permission_for_session(&state, &session, permissions::LOYALTY_VIEW)
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        require_permission_for_session(&state, &session, permissions::LOYALTY_MANAGE).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(
+        require_permission_for_session_resource(
+            &state,
+            &session,
+            permissions::LOYALTY_VIEW,
+            ScopeType::Organization,
+            "org-1",
+        )
+        .await
+        .is_ok()
+    );
+}
+
 #[test]
 fn owner_role_grants_loyalty_management() {
     let conn = seeded_store();

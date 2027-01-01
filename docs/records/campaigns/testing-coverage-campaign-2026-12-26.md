@@ -21074,3 +21074,9 @@ The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from
 Added focused tests for the scope-aware permission helper and BridgeError fallback/hardware mapping in apps/mobile-tauri/src/commands/authz_tests.rs. The tests pin global-assignment permission behavior and preserve hardware errors while degrading topology validation to Internal.
 
 The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 23/82 = 28.05% to 37/82 = 45.12%, with identical denominators and fourteen newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz486-before.json and /Volumes/External/kasirmu-tmp/authz486-after.json.
+
+### Round 487 — tablet authz session and resource gates
+
+Added session_and_resource_helpers_apply_permission_and_resource_gates to apps/mobile-tauri/src/commands/authz_tests.rs. The test covers session permission success and denial, then exercises the hierarchical resource gate for an organization scope.
+
+The clean same-filter pair for apps/mobile-tauri/src/commands/authz.rs rose from 37/82 = 45.12% to 72/82 = 87.80%, with identical denominators and 35 newly covered lines. Reports: /Volumes/External/kasirmu-tmp/authz487-before.json and /Volumes/External/kasirmu-tmp/authz487-after.json.
