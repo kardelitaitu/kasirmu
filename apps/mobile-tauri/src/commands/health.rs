@@ -98,11 +98,7 @@ pub(crate) async fn resolve_device_id(state: &crate::state::AppState) -> Result<
     // would live across the block and deadlock the repair lock.
     let cached_id = state.terminal_id.lock().await.clone();
     if let Some(id) = trimmed_identity_strict_control(cached_id) {
-        let mut cached = state.terminal_id.lock().await;
-        if cached.as_deref() != Some(id.as_str()) {
-            *cached = Some(id.clone());
-        }
-        return Ok(id);
+        return Ok(settle_device_id_cache(state, id).await);
     }
 
     let is_android = cfg!(target_os = "android");
@@ -111,9 +107,30 @@ pub(crate) async fn resolve_device_id(state: &crate::state::AppState) -> Result<
         resolve_persistent_device_id(&conn, is_android)?
     };
 
+    Ok(settle_device_id_cache(state, id).await)
+}
+
+/// Write `candidate` into the cache only if the cache still names no
+/// terminal. The cache has another writer -- enabling MultiTerminal
+/// auto-registers this device and stamps it with the terminal row id
+/// (bridge features) -- and this resolve drops the cache lock while it
+/// waits on the db, so a fresher binding can land in between.
+/// Overwriting it would split the tablet in two: consumers that
+/// already read the cache name the fresher terminal while
+/// `get_device_id` names this resolve's answer. A fresher valid
+/// identity therefore wins (its padded spelling repaired in place,
+/// like the cache-hit path above); only an empty or garbled cache
+/// takes the candidate.
+async fn settle_device_id_cache(state: &crate::state::AppState, candidate: String) -> String {
     let mut cached = state.terminal_id.lock().await;
-    *cached = Some(id.clone());
-    Ok(id)
+    if let Some(current) = trimmed_identity_strict_control(cached.clone()) {
+        if cached.as_deref() != Some(current.as_str()) {
+            *cached = Some(current.clone());
+        }
+        return current;
+    }
+    *cached = Some(candidate.clone());
+    candidate
 }
 
 // The identity this root writer may return or persist is classified

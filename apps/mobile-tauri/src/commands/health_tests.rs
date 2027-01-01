@@ -591,3 +591,48 @@ fn resolve_persistent_device_id_blank_setting_adopts_the_provisioned_row() {
         "adoption must repair the blank stored value"
     );
 }
+
+#[tokio::test]
+async fn resolve_device_id_does_not_clobber_a_fresher_cached_identity() {
+    // The cache has another writer: enabling MultiTerminal auto-registers
+    // this device and stamps `terminal_id` with the terminal row id
+    // (bridge features). A resolve that read an empty cache and then
+    // waits on the db lock must not overwrite that fresher binding with
+    // its own persistent answer when it finally runs -- consumers that
+    // already read the cache would keep naming one terminal while
+    // get_device_id names another. The fresher cached identity wins,
+    // trimmed like every other cache read.
+    use std::future::Future as _;
+
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "stored-tablet-01").unwrap();
+    let state = crate::state::AppState::for_test_with_conn(conn);
+    assert!(state.terminal_id.lock().await.is_none());
+
+    // Hold the db lock so the resolve parks after its cache miss,
+    // exactly where the race window opens.
+    let db_guard = state.db.lock().await;
+    let mut resolve = std::pin::pin!(resolve_device_id(&state));
+    let first_poll =
+        std::future::poll_fn(|cx| std::task::Poll::Ready(resolve.as_mut().poll(cx))).await;
+    assert!(
+        first_poll.is_pending(),
+        "the resolve must park on the held db lock for this race to be exercised"
+    );
+
+    // The fresher writer lands while the resolve is parked.
+    *state.terminal_id.lock().await = Some("  fresh-terminal-02  ".to_string());
+    drop(db_guard);
+
+    assert_eq!(
+        resolve.await.unwrap(),
+        "fresh-terminal-02",
+        "a fresher cached identity must win over the parked resolve"
+    );
+    assert_eq!(
+        state.terminal_id.lock().await.as_deref(),
+        Some("fresh-terminal-02"),
+        "the fresher binding must not be clobbered, and its padded spelling repaired"
+    );
+}
