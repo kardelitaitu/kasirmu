@@ -8537,8 +8537,9 @@ export type MenuEngineeringRow = {
 	 *  USD line and an IDR line produced one total that was not money in any
 	 *  currency — and the screen, having no code to read, formatted it with
 	 *  the workspace default. Rows are now grouped per (product, currency)
-	 *  and this field is what lets the UI label them correctly. It is always
-	 *  non-empty: `sale_lines.currency` is NOT NULL.
+	 *  and this field is what lets the UI label them correctly. It is a
+	 *  validated ISO-4217 code: a stored garbage code refuses the report
+	 *  rather than denominating the row's money in no currency.
 	 */
 	currency: string,
 };
@@ -12046,6 +12047,14 @@ export type SaleLineMargin = {
 	 *  total — a 20% discount read as a margin above 100% of revenue.
 	 */
 	margin_minor: number,
+	/**
+	 *  Normalised ISO-4217 code denominating every minor-unit figure
+	 *  on this row, from the line's stored currency. The row carried
+	 *  no code before, so consumers formatted the margin with the
+	 *  sale total's currency — wrong whenever the line's stored code
+	 *  differed, and unlabelled money when it was garbage.
+	 */
+	currency: string,
 	/**
 	 *  Margin as a percentage of the line total (`margin / total × 100`).
 	 *  0.0 when the line total is non-positive. Negative for loss-leader lines.
