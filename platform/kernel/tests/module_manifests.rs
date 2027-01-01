@@ -173,6 +173,27 @@ fn dependency_graph_is_acyclic() {
 }
 
 #[test]
+fn semver_rejects_leading_zero_components() {
+    for version in ["01.0.0", "1.01.0", "1.0.01"] {
+        let manifest = ModuleManifest {
+            id: "probe".into(),
+            name: "Probe".into(),
+            version: version.into(),
+            description: String::new(),
+            author: String::new(),
+            dependencies: Vec::new(),
+            permissions: Vec::new(),
+            capabilities: vec!["read:probe".into()],
+            database_namespace: String::new(),
+        };
+        assert!(
+            manifest.validate().is_err(),
+            "invalid SemVer {version} was accepted"
+        );
+    }
+}
+
+#[test]
 fn every_manifest_declares_at_least_one_capability() {
     // Capability declarations are now part of the module boot contract. An
     // empty list would silently enter the legacy compatibility path and skip

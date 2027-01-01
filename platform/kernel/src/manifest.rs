@@ -167,9 +167,11 @@ impl ModuleManifest {
         }
         let parts: Vec<&str> = self.version.split('.').collect();
         if parts.len() != 3
-            || parts
-                .iter()
-                .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+            || parts.iter().any(|p| {
+                p.is_empty()
+                    || !p.bytes().all(|b| b.is_ascii_digit())
+                    || (p.len() > 1 && p.starts_with('0'))
+            })
         {
             return Err(KernelError::ManifestParseError {
                 module: self.id.clone(),
