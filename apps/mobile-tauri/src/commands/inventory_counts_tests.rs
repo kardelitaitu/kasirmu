@@ -322,7 +322,7 @@ async fn the_local_status_door_refuses_a_no_op_draft_transition() {
 
 #[tokio::test]
 async fn updating_a_completed_count_is_refused_as_no_longer_editable() {
-    let (app, _dir) = counts_state().await;
+    let (app, _dir) = counts_state();
     let state = app.state::<crate::state::AppState>();
     let token = SHIM_TOKEN.to_string();
     let count = counts_ok(

@@ -1010,11 +1010,13 @@ async fn audit_retention_tick_sweeps_stores_when_the_global_sweep_fails() {
         "the store purge must not be blocked by the global failure"
     );
 
-    let conn = store_conn.lock().expect("lock the store");
-    let remaining: i64 = conn
-        .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
-        .expect("count");
-    assert_eq!(remaining, 0, "the store audit row was purged on schedule");
+    {
+        let conn = store_conn.lock().expect("lock the store");
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(remaining, 0, "the store audit row was purged on schedule");
+    }
 
     let conn = db.lock().await;
     let global_remaining: i64 = conn

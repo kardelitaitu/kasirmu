@@ -166,7 +166,7 @@ fn write_rejects_blank_codes_labels_duplicates_and_bad_scope() {
     let mut r = rail(" ", "QRIS", true);
     assert!(
         store
-            .replace_local_payment_methods("legal_entity", "ent-1", &[r.clone()], NOW)
+            .replace_local_payment_methods("legal_entity", "ent-1", std::slice::from_ref(&r), NOW)
             .is_err()
     );
     r.rail_code = "qris".into();

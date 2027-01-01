@@ -199,11 +199,17 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
     };
     let store = SyncStore::sqlite(conn.clone());
     assert!(matches!(
-        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
         PushOutcome::Accepted
     ));
     assert!(matches!(
-        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
         PushOutcome::Rejected { .. }
     ));
     let db = conn.lock().await;
@@ -301,7 +307,10 @@ async fn sqlite_push_batch_rejects_ledger_account_code_collision() {
         ..sample_item("ledger-account-a")
     };
     assert!(matches!(
-        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
         PushOutcome::Accepted
     ));
     let mut collision = item;

@@ -210,10 +210,11 @@ fn serialized_len(payload: &QrisPayload) -> usize {
             &ad.customer_label,
             &ad.terminal_label,
             &ad.purpose,
-        ] {
-            if let Some(value) = value {
-                add(field(value));
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            add(field(value));
         }
         for (_, value) in &ad.extra {
             add(field(value));

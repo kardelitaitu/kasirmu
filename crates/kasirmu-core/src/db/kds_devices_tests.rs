@@ -242,7 +242,7 @@ fn register_refuses_inexact_identities_and_writes_nothing() {
             i.restaurant_pos_id = "pos 1".into();
         }),
         ("restaurant_pos_id", |i| {
-            i.restaurant_pos_id = String::default()
+            i.restaurant_pos_id = String::default();
         }),
         ("station_ids", |i| {
             i.station_ids = vec![" station-grill".into()];

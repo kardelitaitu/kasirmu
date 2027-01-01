@@ -543,6 +543,11 @@ fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
     Some((target.trim_end_matches('/').to_owned(), token))
 }
 
+/// What one download cycle may run on: the optional sync config
+/// (absent sits downloads out) plus the referenced image hashes
+/// with their sizes; `None` sits the whole cycle out.
+type CycleInputs = Option<(Option<SyncConfig>, Vec<(String, i32)>)>;
+
 /// Judge the two phase-1 store reads: the inputs a cycle may run
 /// on, or `None` to sit this cycle out entirely.
 ///
@@ -565,7 +570,7 @@ fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
 fn cycle_inputs<E1: std::fmt::Display, E2: std::fmt::Display>(
     config: Result<Option<SyncConfig>, E1>,
     referenced: Result<Vec<(String, i32)>, E2>,
-) -> Option<(Option<SyncConfig>, Vec<(String, i32)>)> {
+) -> CycleInputs {
     let referenced = match referenced {
         Ok(referenced) => referenced,
         Err(e) => {
