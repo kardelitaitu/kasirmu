@@ -28,13 +28,13 @@ use crate::error::CoreError;
 /// without producing false positives on slow or paused devices.
 const CLOCK_SKEW_TOLERANCE_SECONDS: i64 = 30;
 
-/// The signature the initial schema seeds for an install that has never
-/// consulted a licence server.
+/// The signature an install that has never consulted a licence server
+/// once carried.
 ///
-/// Seeded at `crates/kasirmu-core/migrations/20260813_init.sql:1514` — whose
-/// generated PostgreSQL twin repeats it at `20260813_init.pg.sql:2101`, so
-/// edit the `.sql` and re-run `scripts/db/generate-pg-migration.py` — which means
-/// it is present on every fresh install, desktop and tablet alike.
+/// The initial schema no longer seeds it: the removal is recorded at
+/// `crates/kasirmu-core/migrations/20260813_init.sql:1512`, and a
+/// provisioned terminal gets a real signed subscription instead. The
+/// marker survives for rows that already carry it.
 ///
 /// It is not a signature. It is a marker meaning "no licence has been
 /// activated here yet", and [`TenantSubscription::verify_signature`] is the
