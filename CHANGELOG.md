@@ -92,6 +92,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (to be written and 
 
 - **Desktop sync bootstrap never label-mints over a failed pairing persist**: if a server-accepted pairing cannot be persisted locally, bootstrap stops with the install unconfigured and retryable instead of provisioning via label mint, which would have marked the install configured and stranded the stale pairing forever.
 
+- **Tablet KDS announces nothing for tickets ingest refuses whole**: placed-event plausibility now also judges the carried identities (optional store, station targets, line id/sku, line's parent ticket), so a garbled one no longer announces a board change that never landed; absent store and broadcast stations stay legitimate, and ingest still runs either way.
+
 - **Local exchange-rate reads never serve legacy same-currency or non-canonical-date rates**: SQLite list/latest/pair/as-of reads skip stored same-currency rows and rows whose `effective_date` is not zero-padded `YYYY-MM-DD` shape, falling back to the newest usable rate.
 
 - **CRM mirror refuses erased-id reuse as Validation**: recreating a customer under an erased id answers `Validation` on `id`, never the storage conflict a live duplicate produces.
