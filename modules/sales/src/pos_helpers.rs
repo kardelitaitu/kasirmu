@@ -283,6 +283,17 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
         if let Some(status) = &mut split.gateway_status {
             *status = status.trim().to_ascii_lowercase();
         }
+        // The reference is trimmed for the same verbatim-match
+        // reason, without the lowercasing: it is an identity, not
+        // vocabulary. For a credit tender it carries the customer
+        // name and the credit-ceiling check sums outstanding debt
+        // by exact reference equality, so a padded name
+        // matched no stored row and bypassed the ceiling; the
+        // gift-card number rides the same field and is trimmed at
+        // redemption, so the stored row carries that spelling.
+        if let Some(reference) = &mut split.gateway_reference {
+            *reference = reference.trim().to_owned();
+        }
         if split.gateway_status.is_none() {
             split.gateway_status = Some(split.effective_gateway_status());
         }

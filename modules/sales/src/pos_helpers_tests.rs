@@ -1118,3 +1118,36 @@ fn stamp_tender_states_canonicalizes_padded_explicit_gateway_status() {
         "explicit states keep their meaning in the stored vocabulary spelling"
     );
 }
+
+#[test]
+fn stamp_tender_states_trims_padded_gateway_reference() {
+    // The reference is matched verbatim downstream, never trimmed:
+    // for a credit tender it carries the customer name, and the
+    // credit-ceiling check sums outstanding debt with
+    // `p.gateway_reference = ?name` (sales_checkout), so a padded
+    // name (" Budi ") matches no stored row and the ceiling is
+    // bypassed one padded spelling at a time -- new debt granted
+    // past the configured limit while the sale completes. The
+    // gift-card number rides the same field and is trimmed at
+    // redemption, so the stored row must carry that spelling too.
+    // Trim only: a reference is an identity, not vocabulary, so
+    // case and interior spacing are preserved.
+    let mut credit = split("credit");
+    credit.gateway_reference = Some("  Budi Santoso  ".into());
+    let mut card = split("card");
+    card.gateway_reference = Some(" Gw-123 ".into());
+    let mut splits = vec![credit, card];
+    stamp_tender_states(&mut splits);
+    assert_eq!(
+        splits[0].gateway_reference.as_deref(),
+        Some("Budi Santoso"),
+        "a padded credit name must stamp to the spelling the ceiling sum matches"
+    );
+    assert_eq!(splits[0].gateway_status.as_deref(), Some("pending"));
+    assert_eq!(
+        splits[1].gateway_reference.as_deref(),
+        Some("Gw-123"),
+        "reference case is identity and stays untouched"
+    );
+    assert_eq!(splits[1].gateway_status.as_deref(), Some("confirmed"));
+}
