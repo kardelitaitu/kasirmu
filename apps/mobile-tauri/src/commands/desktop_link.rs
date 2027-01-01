@@ -278,13 +278,31 @@ pub async fn poll_device_pairing(
     // terminal polls as "pending"), so a claimed reply missing either
     // half is malformed. Answering Ok would let the wizard toast
     // success and activate against tenant "" with no credential
-    // stored -- a pairing that never happened.
+    // stored -- a pairing that never happened. Attached is not yet
+    // issued, either: the payload finishClaim attaches is
+    // {issued:false, reason} when terminal registration failed
+    // server-side, and the wizard acts on exact "claimed" alone
+    // without reading `issued`, while the store leg no-ops on
+    // unissued and swallows a missing-halves fault. Judge the
+    // terminal by the same foundation rule the store leg uses, so
+    // only an issued credential with both halves can answer
+    // claimed; the server-supplied reason is never echoed.
+    let credential_issued = resp.terminal.as_ref().is_some_and(|terminal| {
+        matches!(
+            foundation::sync_dto::judge_linked_terminal(
+                terminal.issued,
+                terminal.terminal_id.as_deref(),
+                terminal.device_secret.as_deref(),
+            ),
+            foundation::sync_dto::LinkedTerminalCredential::Present { .. }
+        )
+    });
     if resp.status == "claimed"
         && (resp
             .tenant_id
             .as_deref()
             .is_none_or(|tenant| tenant.trim().is_empty())
-            || resp.terminal.is_none())
+            || !credential_issued)
     {
         return Err(AppError::Internal(
             "pairing claimed without a tenant or terminal credential".into(),

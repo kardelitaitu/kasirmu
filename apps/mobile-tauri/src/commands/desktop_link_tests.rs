@@ -491,6 +491,83 @@ mod doors {
     }
 
     #[tokio::test]
+    async fn a_claimed_poll_without_an_issued_credential_is_not_a_pairing() {
+        // finishClaim attaches whatever terminalPayloadForLink shaped,
+        // and that payload is {issued:false, reason} when terminal
+        // registration failed server-side -- so "claimed" with a
+        // terminal attached is not yet a credential. The wizard acts
+        // on exact "claimed" alone (success toast, tenant activated)
+        // and never reads `issued`, while the store leg no-ops on
+        // unissued and swallows the missing-halves fault: answering
+        // Ok here pairs the tablet in name only, with no sync
+        // credential stored and no surface saying so. Refuse every
+        // claimed reply whose terminal is not an issued credential
+        // with both halves, without echoing the server reason.
+        let _guard = env_lock().await;
+        let claimed = |terminal: &str| {
+            format!(
+                r#"{{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{terminal}}}"#
+            )
+        };
+        let (origin, server) = multi_shot_server(vec![
+            (
+                "HTTP/1.1 200 OK",
+                claimed(r#"{"issued":false,"reason":"register exploded"}"#),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                claimed(r#"{"issued":true,"terminalId":"mach-tablet-1"}"#),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                claimed(r#"{"issued":true,"terminalId":"  ","deviceSecret":"sec-123"}"#),
+            ),
+        ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let mut replies = Vec::new();
+        for _ in 0..3 {
+            replies.push(poll_device_pairing("token-xyz".into(), state.clone()).await);
+        }
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        for (label, reply) in [
+            ("unissued", &replies[0]),
+            ("missing secret", &replies[1]),
+            ("blank terminal id", &replies[2]),
+        ] {
+            let err = reply.as_ref().expect_err(label);
+            assert!(
+                matches!(err, AppError::Internal(msg)
+                    if msg.contains("claimed") && !msg.contains("exploded")),
+                "{label}: {err:?}"
+            );
+        }
+        let stored: i64 = state
+            .db
+            .lock()
+            .await
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'sync_terminal_id'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count stored credential");
+        assert_eq!(stored, 0, "an unissued claim stores no credential");
+    }
+
+    #[tokio::test]
     async fn an_unrecognised_poll_status_is_refused_and_stores_nothing() {
         // The wire vocabulary is exactly "pending" | "claimed": the
         // server maps its internal "claiming" to "pending" and answers
