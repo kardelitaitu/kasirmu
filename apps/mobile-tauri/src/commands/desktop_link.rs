@@ -75,7 +75,12 @@ pub async fn link_device_google(
         }
     };
     // The link earned a sync credential whenever the server could issue one; store it now so
-    // the device is ready to sync (ADR #54 §2.5 step 7).
+    // the device is ready to sync (ADR #54 §2.5 step 7). Spell the tenant as the store leg
+    // records it (trimmed), so the wizard never provisions under a padded spelling.
+    // Tablet twin of the desktop shell door.
+    account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
+        .unwrap_or_default()
+        .to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -124,6 +129,10 @@ pub async fn link_device_email_consume(
         &code,
     )
     .await?;
+    // As link_device_google: answer the tenant trimmed, as recorded.
+    account.tenant_id = foundation::identity::trimmed_identity_ref(Some(&account.tenant_id))
+        .unwrap_or_default()
+        .to_string();
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
         &state.bridge_ctx(),
         Some(&account.tenant_id),
@@ -309,6 +318,19 @@ pub async fn poll_device_pairing(
         ));
     }
     if resp.status == "claimed" && resp.terminal.is_some() {
+        // Spell the tenant as the store leg records it: the tenant
+        // judgement is foundation's tolerant discipline (padding is
+        // trimmed), so a padded wire spelling must not reach the
+        // wizard verbatim -- it hands tenant_id to provisioning,
+        // where the padded spelling would never match the trimmed
+        // recorded binding. The email is judged the same way: it is
+        // the only account identity the wizard shows before
+        // provisioning, and its generic fallback fires only on an
+        // absent field, so a blank-after-trim spelling must read as
+        // absent rather than as an account, and a padded one as the
+        // address itself. Tablet twin of the desktop shell door.
+        resp.tenant_id = foundation::identity::trimmed_identity(resp.tenant_id.take());
+        resp.email = foundation::identity::trimmed_identity(resp.email.take());
         let terminal = resp.terminal.clone();
         kasirmu_bridge::desktop_link_guard::store_earned_credential(
             &state.bridge_ctx(),

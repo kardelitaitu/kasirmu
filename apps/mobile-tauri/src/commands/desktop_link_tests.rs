@@ -866,4 +866,51 @@ mod doors {
             seen[3]
         );
     }
+
+    #[tokio::test]
+    async fn claimed_and_consumed_identities_answer_trimmed_as_recorded() {
+        // The store leg records the tenant trimmed (foundation tolerant
+        // discipline), and the wizard provisions under the tenant_id the
+        // door answers: a padded wire spelling would never match the
+        // trimmed recorded binding. The poll email is the only account
+        // identity shown before provisioning, so blank-after-trim must
+        // read as absent. Tablet twin of the desktop shell doors.
+        let _guard = env_lock().await;
+        let (origin, server) = multi_shot_server(vec![
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"  tenant-99  ","email":"  owner@kasir.mu  ","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"tenant-99","email":"   ","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"tenantId":"  t-9  ","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
+            ),
+        ]);
+        // SAFETY: env_lock held for the whole case; removed before release.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+        let claimed = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a claimed poll answers");
+        let blank_email = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a claimed poll with a blank email answers");
+        let seeded = seeded_app();
+        let seeded_state = seeded.state::<AppState>();
+        let account = link_device_email_consume("ABCD-1234".into(), seeded_state.clone())
+            .await
+            .expect("the consume door answers with the proved account");
+        let _ = server.join().expect("server thread");
+        // SAFETY: env_lock guard still held here.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        assert_eq!(claimed.tenant_id.as_deref(), Some("tenant-99"));
+        assert_eq!(claimed.email.as_deref(), Some("owner@kasir.mu"));
+        assert_eq!(blank_email.email, None);
+        assert_eq!(account.tenant_id, "t-9");
+    }
 }
