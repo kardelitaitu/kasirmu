@@ -1562,3 +1562,78 @@ fn set_commit_failure_surfaces_and_preserves_the_prior_row() {
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Corrupt-row read refusal (2027-01-01): the write door asks the
+/// canonical typed-value gate, but the read door presented whatever
+/// another door, a peer, or a legacy build seeded — a negative
+/// `credit.max_limit` (reads as no ceiling at checkout), a garbage
+/// `currency.default` (re-denominates the store), an unknown
+/// `tax.rounding_mode` (silently falls back at tax time) all came
+/// back `Ok`. The mirror already refuses seeded credential rows and
+/// non-text values on read; typed money/tax rows get the same
+/// fail-closed answer, asking the same gate the write door asks.
+/// A valid but non-canonical seeded spelling reads canonicalised,
+/// exactly as the write door would have stored it; ordinary keys
+/// stay verbatim and an absent typed key stays `None`.
+#[test]
+fn get_refuses_corrupt_typed_rows_seeded_by_another_door() {
+    use kasirmu_core::settings::keys::{CREDIT_MAX_LIMIT, DEFAULT_CURRENCY, TAX_ROUNDING_MODE};
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    assert_eq!(
+        repo.get(CREDIT_MAX_LIMIT).unwrap(),
+        None,
+        "absent typed key stays unset, not a refusal"
+    );
+
+    for (key, value) in [
+        (CREDIT_MAX_LIMIT, "-1"),
+        (CREDIT_MAX_LIMIT, "lots"),
+        (CREDIT_MAX_LIMIT, ""),
+        (DEFAULT_CURRENCY, "us d"),
+        (TAX_ROUNDING_MODE, "HALF_UP"),
+    ] {
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '') \
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+        let err = repo
+            .get(key)
+            .expect_err("corrupt typed row must not read back as a value");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "value", .. }),
+            "expected value-field validation refusal for {key}={value:?}, got {err:?}"
+        );
+    }
+
+    // Valid spellings another door stored non-canonically read as the
+    // canonical value the write door would have stored.
+    for (key, seeded, canonical) in [
+        (CREDIT_MAX_LIMIT, " +007500 ", "7500"),
+        (DEFAULT_CURRENCY, " idr ", "IDR"),
+        (TAX_ROUNDING_MODE, "truncate", "truncate"),
+    ] {
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '') \
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            rusqlite::params![key, seeded],
+        )
+        .unwrap();
+        assert_eq!(
+            repo.get(key).unwrap().as_deref(),
+            Some(canonical),
+            "seeded {key}={seeded:?} must read canonicalised"
+        );
+    }
+
+    // Ordinary keys are not typed: verbatim read is unchanged.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('store.name', '  Toko  ', '')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("  Toko  "));
+}
