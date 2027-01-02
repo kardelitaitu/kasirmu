@@ -2627,3 +2627,77 @@ fn sale_store_scope_admits_agreement_on_blank_store_identity() {
         "denomination still refuses behind the blank store agreement"
     );
 }
+
+#[test]
+fn unchallenged_denomination_still_refuses_at_redeem_and_top_up_doors() {
+    // Parity pin for the caller-currency-absent cell of the
+    // denomination doors: `None` means the caller could not name
+    // its currency, not that the stored denomination is waived.
+    // The agreed-garbage pin above always presents the garbage
+    // code from both sides, and the replay/due pin covers the two
+    // doors that take a bare denomination string; neither reaches
+    // a redemption or top-up whose caller passes no currency at
+    // all against a corrupt/synced stored row. A door that treats
+    // an absent caller currency as agreement (or skips the check
+    // when unchallenged) would move stored value in a
+    // denomination with no defined minor-unit exponent exactly
+    // when nobody is watching it -- and the frozen top-up cell is
+    // the reactivation path, so the same gap would also resurrect
+    // a frozen garbage-denomination card to active. Lower-case
+    // and padded stored codes refuse rather than canonicalising,
+    // because the issue door mints canonical and anything else is
+    // a corrupt row.
+    for noncanonical in ["", "ID", "garbage!", "idr", " IDR", "IDR "] {
+        assert_eq!(
+            refusal_field(models::refuse_currency_mismatch(None, noncanonical)),
+            "currency",
+            "unchallenged non-canonical denomination {noncanonical:?} must refuse"
+        );
+        let mut card = gift_card(5_000, "active", None);
+        card.currency = noncanonical.into();
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(&card, 100, None)),
+            "currency",
+            "redemption with no caller currency against {noncanonical:?} must refuse"
+        );
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&card, None)),
+            "currency",
+            "top-up with no caller currency against {noncanonical:?} must refuse"
+        );
+        let mut frozen = gift_card(5_000, "frozen", None);
+        frozen.currency = noncanonical.into();
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&frozen, None)),
+            "currency",
+            "frozen top-up with no caller currency against {noncanonical:?} must refuse"
+        );
+    }
+
+    // A blank caller currency is not agreement either: against a
+    // canonical stored denomination it refuses as a mismatch
+    // naming the blank caller, on both money doors, rather than
+    // reading as "no currency named" and falling through to the
+    // unchallenged path.
+    let funded = gift_card(5_000, "active", None);
+    assert_eq!(
+        models::validate_card_for_redemption(&funded, 100, Some("")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), String::new()),
+        "blank caller currency mismatches a canonical card at redemption"
+    );
+    assert_eq!(
+        models::validate_card_for_top_up(&funded, Some("")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), String::new()),
+        "blank caller currency mismatches a canonical card at top-up"
+    );
+
+    // Controls: an absent caller currency against a canonical
+    // stored denomination passes every door, frozen top-up
+    // included, so the refusals above are specifically the stored
+    // denomination's validity, not the absent caller.
+    assert!(models::refuse_currency_mismatch(None, "IDR").is_ok());
+    assert!(models::validate_card_for_redemption(&funded, 100, None).is_ok());
+    assert!(models::validate_card_for_top_up(&funded, None).is_ok());
+    let frozen = gift_card(5_000, "frozen", None);
+    assert!(models::validate_card_for_top_up(&frozen, None).is_ok());
+}
