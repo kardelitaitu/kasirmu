@@ -35,6 +35,7 @@ import { getTableBillTiming } from './tableBillTiming';
 import { getReservationDetails } from './tableReservationDetails';
 import { getJoinedTableLabel } from './tableJoinedLabel';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
+import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -93,14 +94,6 @@ export interface TableReservationModalState {
 
 export type { ReservationDetails } from './tableReservationDetails';
 import type { ReservationDetails } from './tableReservationDetails';
-
-/** TBL-07: finite status enum → localized Fluent message id. */
-const STATUS_LABEL_IDS: Record<string, string> = {
-  available: 'tables-available',
-  occupied: 'tables-occupied',
-  reserved: 'tables-reserved',
-  cleaning: 'tables-cleaning',
-};
 
 export interface TableManagementScreenProps {
   /** Optional callback when a table is selected for assigning to the active cart / order. */
@@ -304,7 +297,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
   const statusLabel = useCallback(
-    (status: string) => l10n.getString(STATUS_LABEL_IDS[status] ?? 'tables-status-unknown'),
+    (status: string) => getTableStatusLabel(l10n, status),
     [l10n],
   );
 
