@@ -59,6 +59,7 @@ fn test_acquire_general() {
     match acquire() {
         Acquisition::Acquired(_guard) => {}
         Acquisition::AlreadyRunning => {}
+        Acquisition::Failed(error) => panic!("single-instance acquisition failed: {error:?}"),
     }
 }
 
