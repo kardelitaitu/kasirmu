@@ -601,6 +601,23 @@ fn open_store_refuses_symlinked_database_path() {
 
 #[cfg(unix)]
 #[test]
+fn store_db_exists_rejects_symlinked_database_path() {
+    use std::os::unix::fs::symlink;
+
+    let (manager, dir) = setup();
+    let victim = dir.path().join("victim.sqlite");
+    std::fs::write(&victim, b"database").unwrap();
+    let link = manager.store_db_path("symlinked-exists");
+    symlink(&victim, &link).unwrap();
+
+    assert!(
+        !manager.store_db_exists("symlinked-exists"),
+        "a symlinked database path must not count as an existing store"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn open_store_hardens_db_file_and_data_dir() {
     use std::os::unix::fs::PermissionsExt;
     let (manager, dir) = setup();

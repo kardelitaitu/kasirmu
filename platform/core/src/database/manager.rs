@@ -301,7 +301,12 @@ impl StoreDatabaseManager {
     /// keeps the callers that use this as a guard from being where a bad id surfaces.
     pub fn store_db_exists(&self, store_id: &str) -> bool {
         self.checked_store_db_path(store_id)
-            .is_ok_and(|path| path.exists())
+            .and_then(|path| {
+                std::fs::symlink_metadata(path).map_err(|_| {
+                    PlatformError::Internal("failed to inspect store database path".into())
+                })
+            })
+            .is_ok_and(|metadata| metadata.file_type().is_file())
     }
 
     /// Delete a store's database file and its WAL/SHM sidecars.
