@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21427,
+   "lines": 21435,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16938,7 +16938,8 @@
     "Round 132 — terminal binding keyring failures (2027-01-02, mobile)",
     "Round 133 — terminal binding wrapper propagates keyring failures (2027-01-02, mobile)",
     "Round 134 — updater records database write failures (2027-01-02, mobile)",
-    "Round 135 — healthy session sweep takes the non-poisoned lock path (2027-01-02, mobile)"
+    "Round 135 — healthy session sweep takes the non-poisoned lock path (2027-01-02, mobile)",
+    "Round 137 — unusable boot lock refuses before restore (2027-01-02, mobile)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas opname outlet pajak passed pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
