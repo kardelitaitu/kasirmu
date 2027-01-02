@@ -1658,3 +1658,76 @@ fn get_product_refuses_type_variant_id_rows() {
         );
     }
 }
+
+/// Barcode-claimant twin of the duplicate-id refusal above:
+/// `uq_products_barcode` makes the barcode a global scanner
+/// identity, and the catalog batch door
+/// (`map_products_to_dtos`) already refuses two entries sharing
+/// one barcode, but this single-product door forwarded its row
+/// even when a second row claimed the same barcode at a
+/// different price. A restored/imported table rebuilt without
+/// the unique index can carry that pair; the scanner lookup
+/// (`query_row` on `barcode = ?`) then resolves whichever row
+/// it scans first, so the charged price and the stock deducted
+/// can differ from the product this door presented. A padded
+/// twin spelling collides the same way once this mapper trims
+/// it through `Barcode::new`. Refuse by field name; a distinct
+/// neighbouring barcode and absent barcodes (which many
+/// products legitimately share) keep resolving.
+#[test]
+fn get_product_refuses_a_barcode_claimed_by_another_row() {
+    let conn = fresh();
+    seed_product(&conn, "p-bar", "SKU-BAR-1", "Widget", 1500, "USD");
+    seed_product(&conn, "p-bar-twin", "SKU-BAR-2", "Widget Twin", 9999, "USD");
+    seed_product(&conn, "p-bar-neighbour", "SKU-BAR-3", "Gadget", 700, "USD");
+    seed_product(&conn, "p-no-bar", "SKU-NO-BAR", "Plain", 300, "USD");
+    seed_product(&conn, "p-no-bar-2", "SKU-NO-BAR-2", "Plain Two", 400, "USD");
+    conn.execute_batch(
+        "UPDATE products SET barcode = 'BAR-1' WHERE id = 'p-bar';
+         UPDATE products SET barcode = 'BAR-2' WHERE id = 'p-bar-twin';
+         UPDATE products SET barcode = 'BAR-3' WHERE id = 'p-bar-neighbour';
+         ALTER TABLE products RENAME TO products_full;
+         CREATE TABLE products AS SELECT * FROM products_full;",
+    )
+    .expect("rebuild products without the barcode unique index");
+    let repo = InventoryRepository::new(&conn);
+
+    // Sanity: singly-claimed and absent barcodes resolve in the
+    // rebuilt table, so the refusal below is about the second
+    // claimant, not the rebuild shape.
+    assert_eq!(
+        repo.get_product("p-bar")
+            .unwrap()
+            .unwrap()
+            .price
+            .minor_units,
+        1500
+    );
+    assert!(repo.get_product("p-no-bar").unwrap().is_some());
+    assert!(repo.get_product("p-no-bar-2").unwrap().is_some());
+
+    for twin_barcode in ["BAR-1", " BAR-1 "] {
+        conn.execute(
+            "UPDATE products SET barcode = ?1 WHERE id = 'p-bar-twin'",
+            rusqlite::params![twin_barcode],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-bar")
+            .expect_err("a barcode claimed by another row must refuse, not pick a price");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "barcode"),
+            "twin barcode {twin_barcode:?}: the refusal must be a typed Validation naming barcode, got: {err:?}"
+        );
+    }
+
+    // A distinct neighbouring barcode is unaffected.
+    assert_eq!(
+        repo.get_product("p-bar-neighbour")
+            .unwrap()
+            .unwrap()
+            .price
+            .minor_units,
+        700
+    );
+}

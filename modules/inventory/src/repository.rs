@@ -112,7 +112,14 @@ impl<'a> InventoryRepository<'a> {
     /// that twin, so without the claimant check the lookup would
     /// present the text row's price while another row claims the
     /// identity at a different one. A type-variant row with no
-    /// text twin still resolves for no spelling.
+    /// text twin still resolves for no spelling. A second row
+    /// claiming the returned product's barcode (verbatim or
+    /// space-padded, which this mapper trims to the same scanner
+    /// identity) likewise refuses: `uq_products_barcode` makes
+    /// the barcode a global identity and the catalog batch door
+    /// already refuses the pair, so forwarding one row here
+    /// would present a price the scanner lookup may not resolve
+    /// to. An absent barcode is claimed by nobody.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
         if id.trim().is_empty()
             || id.trim() != id
@@ -168,6 +175,41 @@ impl<'a> InventoryRepository<'a> {
                     "id",
                     "multiple products share this id; refusing to pick one",
                 ));
+            }
+        }
+        // Barcode-claimant check, twin of the duplicate-id guard
+        // above and of the catalog batch door's duplicate-barcode
+        // refusal (`map_products_to_dtos`): `uq_products_barcode`
+        // makes the barcode a global scanner identity, but a
+        // restored/imported table rebuilt without the unique
+        // index can carry a second row claiming the same barcode
+        // at a different price. The scanner lookup resolves
+        // `barcode = ?` with `query_row`, whichever row it scans
+        // first, so forwarding this row would present a price
+        // (and a stock identity) the scan may not ring up.
+        // `TRIM` catches the space-padded twin spelling, which
+        // this mapper trims through `Barcode::new` to the same
+        // identity; the id arm keeps the presented row itself
+        // out of the claimant set (duplicate ids already refused
+        // above), and an absent barcode is claimed by nobody, so
+        // barcode-less products never collide. The barcode
+        // itself is not echoed in the refusal.
+        if let Some(product) = rows.first() {
+            if let Some(barcode) = &product.barcode {
+                let barcode_claimants: Vec<()> = self.ns.own().query(
+                    "SELECT id FROM products
+                     WHERE TRIM(barcode) = ?1 COLLATE BINARY
+                       AND NOT (id = ?2 COLLATE BINARY)
+                     LIMIT 1",
+                    rusqlite::params![barcode.as_str(), id],
+                    |_row| Ok(()),
+                )?;
+                if !barcode_claimants.is_empty() {
+                    return Err(InventoryError::validation(
+                        "barcode",
+                        "multiple products share this barcode; refusing to pick one",
+                    ));
+                }
             }
         }
         Ok(rows.into_iter().next())
