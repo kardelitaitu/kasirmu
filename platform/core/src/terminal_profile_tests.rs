@@ -404,6 +404,30 @@ fn save_refuses_a_directory_at_the_profile_path() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn save_refuses_a_symlinked_temp_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "temp-link");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let temp_path = path.with_extension("tmp");
+    let outside = external.path().join("redirected.json");
+    std::fs::write(&outside, b"sentinel").unwrap();
+    symlink(&outside, &temp_path).unwrap();
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(result.is_err(), "save must refuse a symlinked temp path");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"sentinel");
+    assert!(
+        !path.exists(),
+        "refused save must not create the final profile"
+    );
+}
+
 #[test]
 fn pc4_save_under_a_file_parent_is_err() {
     // The parent chain runs through a regular file, so the profile

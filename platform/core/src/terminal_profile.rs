@@ -333,7 +333,16 @@ impl TerminalProfile {
             }
         }
 
-        // Phase 1: Write to temp file.
+        // Phase 1: Write to temp file. Refuse a planted symlink or non-file
+        // at the temporary path before fs::write follows it.
+        if let Ok(metadata) = fs::symlink_metadata(&tmp_path) {
+            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+                return Err(PlatformError::Internal(format!(
+                    "refusing terminal profile temp path that is not a regular file: {}",
+                    tmp_path.display()
+                )));
+            }
+        }
         let json = serde_json::to_string_pretty(self).map_err(|e| {
             PlatformError::Internal(format!("failed to serialize terminal profile: {e}"))
         })?;
