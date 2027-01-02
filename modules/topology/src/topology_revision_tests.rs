@@ -2127,3 +2127,73 @@ fn sweep_refuses_branch_with_duplicate_revision_rows_and_deflates_none_of_it() {
         ]
     );
 }
+
+/// The pin result's `pruned_by_next_sweep` is a biconditional with
+/// the sweep, so it must predict the sweep's duplicate-identity
+/// refusal too: when duplicate (branch_id, revision) rows exist at
+/// OTHER revisions of the branch, the sweep refuses the whole
+/// branch and deflates nothing, however far past the keep budget
+/// the unpinned row sits. Warning anyway tells the operator the
+/// snapshot is about to vanish when the next sweep will in fact
+/// preserve every row in the branch (and surface the ambiguity).
+/// The duplicate probe matches branch identity exactly, like the
+/// sweep's: a case-variant branch's row at the same revision under
+/// a rebuilt `COLLATE NOCASE` table is a different branch, not a
+/// duplicate, so the warning still fires and the sweep still drops
+/// the row.
+#[test]
+fn unpinning_does_not_warn_of_pruning_the_sweep_refuses_for_duplicate_rows() {
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "BINARY", false);
+    // 22 revisions against a keep budget of 20 puts revision 1 past
+    // the cutoff; the duplicate of the newest revision makes the
+    // sweep refuse the branch whole.
+    for revision in 1..=22 {
+        insert_revision_row(&conn, &format!("row-{revision}"), "branch-case", revision);
+    }
+    insert_revision_row(&conn, "row-22-twin", "branch-case", 22);
+
+    let result = set_topology_revision_pinned(&conn, "branch-case", 1, false).unwrap();
+    assert_eq!(result.status, "updated");
+    assert!(result.restorable);
+    assert!(
+        !result.pruned_by_next_sweep,
+        "the sweep refuses this branch for duplicate rows and deflates \
+         nothing, so the pin result must not warn of pruning"
+    );
+
+    // The prediction is accurate, not decorative: the sweep refuses
+    // and revision 1 keeps its snapshot.
+    let err = cleanup_old_topology_revisions(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP)
+        .expect_err("duplicate revision identity must refuse the branch");
+    assert!(
+        matches!(err, TopologyError::Invalid(_)),
+        "ambiguous identity refusal, got {err:?}"
+    );
+    assert!(
+        is_restorable(&conn, "branch-case", 1),
+        "a refused sweep deflates nothing in the branch"
+    );
+
+    // Exact identity: under `COLLATE NOCASE`, a case-variant
+    // branch's revision 22 is not a duplicate of this branch's, so
+    // the warning fires and the sweep drops revision 1.
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "NOCASE", false);
+    for revision in 1..=22 {
+        insert_revision_row(&conn, &format!("row-{revision}"), "branch-case", revision);
+    }
+    insert_revision_row(&conn, "row-22-variant", "BRANCH-CASE", 22);
+
+    let result = set_topology_revision_pinned(&conn, "branch-case", 1, false).unwrap();
+    assert!(
+        result.pruned_by_next_sweep,
+        "a case-variant branch row is not a duplicate, so the \
+         past-budget warning must still fire"
+    );
+    cleanup_old_topology_revisions(&conn, TOPOLOGY_REVISION_RESTORABLE_KEEP).unwrap();
+    assert!(
+        !is_restorable(&conn, "branch-case", 1),
+        "the warned-of sweep drops the past-budget row"
+    );
+}
