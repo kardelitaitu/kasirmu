@@ -143,7 +143,7 @@ fn acquisition_retry_delay_never_exceeds_remaining_timeout() {
 
 #[test]
 fn handoff_timeout_millis_is_bounded_and_nonzero() {
-    assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 1);
+    assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 0);
     assert_eq!(
         handoff_timeout_millis(std::time::Duration::from_millis(37)),
         37

@@ -219,7 +219,7 @@ fn classify_mutex_result(
 /// Convert a handoff deadline to the bounded millisecond value Win32 accepts.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn handoff_timeout_millis(timeout: std::time::Duration) -> u32 {
-    timeout.as_millis().clamp(1, u32::MAX as u128) as u32
+    timeout.as_millis().min(u32::MAX as u128) as u32
 }
 
 /// Bound the contention retry sleep by the remaining acquisition deadline.
