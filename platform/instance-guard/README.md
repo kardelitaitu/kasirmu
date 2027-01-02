@@ -42,7 +42,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
   It is pinned by test on every platform.
 - **The Windows argument handoff is time-bounded.** The second launch sends
   `WM_COPYDATA` via `SendMessageTimeoutW` with `SMTO_ABORTIFHUNG` and only the
-  remainder of the 2 s acquisition budget (clamped to at least 1 ms), so a hung
+  remainder of the 2 s acquisition budget (a zero remainder stays zero, never rounded up to 1 ms; the contention retry sleep is likewise capped at the remaining budget, 50 ms at most, so acquisition cannot overshoot the deadline — pinned by `acquisition_retry_delay_never_exceeds_remaining_timeout`), so a hung
   primary cannot block the secondary launch indefinitely; the send result is not
   checked and the secondary still exits as `AlreadyRunning`, so a timed-out
   handoff loses the forwarded arguments rather than delaying exit.

@@ -760,7 +760,7 @@ curl -X POST https://license.kasir.mu/api/v1/license/activate \
   -d '{
     "key": "OZ-PRO-TEST-ABCD-EFGH-IJKL",
     "tenant_id": "test-tenant-001",
-    "machine_id": "machine-001",
+    "machine_id": "0123456789abcde",
     "business_name": "Test Cafe",
     "contact_name": "John Doe",
     "email": "john@testcafe.com"

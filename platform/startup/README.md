@@ -44,6 +44,7 @@ The background sync daemon stays in each shell because it depends on that shell'
   until restart. `apply_config` itself stays additive (it is also called per
   EDC row), and ids the profile does not own (discovered scanners, EDC
   terminals, KDS routing printers) are never touched.
+- **Card-terminal rows are normalised before registration.** `connection_type`/`transport` match trimmed and ASCII-case-insensitively (`wired`+`serial|usb`, `wireless`+`bluetooth|tcp`); anything else rejects the row. The registered device address is the trimmed connection address, not the raw stored spelling. Pinned by `padded_case_insensitive_wired_pair_maps_to_a_terminal`, `registered_terminal_info_uses_normalized_connection_address`.
 - **A daemon that panics is logged, not fatal.** `spawn_daemon` isolates panics.
 - **The pending-sale reaper runs on its own connection**, every 60 seconds, and a
   failure there is non-fatal.
@@ -52,7 +53,7 @@ The background sync daemon stays in each shell because it depends on that shell'
   through `init_rate_sync_at`, which discards the daemon handle: dropping
   the handle does not stop the worker (it holds its own shutdown sender),
   so rates keep refreshing and enabling `rate_sync.enabled` after boot
-  takes effect without a restart; `stop()` through a kept handle signals shutdown and waits up to 100 ms for the worker to actually exit; if the worker is still blocked past that bound, `stop()` returns with the handle still marked stopping and a restart stays gated until the worker exits and clears it (pinned by `stop_timeout_keeps_stopping_until_blocked_worker_exits`). Concurrent `start()` calls on one handle are serialized
+  takes effect without a restart; `stop()` through a kept handle signals shutdown and waits up to 100 ms for the worker to actually exit; if the worker is still blocked past that bound, `stop()` returns with the handle still marked stopping and a restart stays gated until the worker exits and clears it (pinned by `stop_timeout_keeps_stopping_until_blocked_worker_exits`). `stop()` on a handle with no worker is a no-op that clears the stopping flag, so a later `start()` still spawns (pinned by `daemon_stop_when_not_running_allows_a_later_restart`). Concurrent `start()` calls on one handle are serialized
   (`start_gate`): exactly one worker spawns and the rest no-op as
   already-running, so a later `stop()` stops that sole worker (pinned by
   `concurrent_daemon_starts_leave_one_stoppable_worker`); `stop()` itself
