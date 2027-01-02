@@ -8,6 +8,7 @@ import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
 import {
   removeSectionFromList,
+  normalizedSectionRename,
   renameSectionInList,
   restoreSectionAt,
   rollbackRenamedSection,
@@ -1419,8 +1420,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   const handleRenameSection = useCallback(
     async (oldName: string, newName: string) => {
-      const trimmed = newName.trim();
-      if (!trimmed || trimmed === oldName || !sessionToken) {
+      const trimmed = normalizedSectionRename(oldName, newName, sectionsRef.current);
+      if (!trimmed || !sessionToken) {
         setEditingSectionName(null);
         return;
       }
@@ -1432,7 +1433,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // treats a duplicate as "that section exists"; rename must not be the
       // one path that creates the duplicate. Read the live mirror, not the
       // closure, for the same reason the replacement array below does.
-      if (sectionsRef.current.includes(trimmed)) return;
       // Re-entry guard, taken AFTER every refusal above so an ordinary tap
       // still reaches it; see renamingSectionRef.
       if (renamingSectionRef.current.has(oldName)) return;

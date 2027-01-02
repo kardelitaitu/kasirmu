@@ -2,6 +2,12 @@ export function renameSectionInList(sections: string[], oldName: string, newName
   return sections.map((section) => (section === oldName ? newName : section));
 }
 
+export function normalizedSectionRename(oldName: string, newName: string, sections: string[]): string | null {
+  const trimmed = newName.trim();
+  if (!trimmed || trimmed === oldName || sections.includes(trimmed)) return null;
+  return trimmed;
+}
+
 export function mergeSectionLists(customSections: string[], dbSections: string[]): string[] {
   return Array.from(new Set(['Main', ...customSections, ...dbSections]));
 }
