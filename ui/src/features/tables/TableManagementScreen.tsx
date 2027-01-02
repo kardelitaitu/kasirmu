@@ -33,7 +33,7 @@ import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
 import {
-  adjustTableSize,
+  adjustTableSizeFromRecord,
   moveTableFromPointer,
   pointerDeltaPercent,
   resizeTableFromPointer,
@@ -1206,10 +1206,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    const { width: newW, height: newH } = adjustTableSize(
+    const { width: newW, height: newH } = adjustTableSizeFromRecord(
+      currentTable,
       currentTable.shape,
-      tableSizeFromRecord(currentTable).width,
-      tableSizeFromRecord(currentTable).height,
       deltaW,
       deltaH,
     );
