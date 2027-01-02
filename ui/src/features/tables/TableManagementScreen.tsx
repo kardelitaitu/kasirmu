@@ -16,6 +16,7 @@ import { TabConflictWarning } from './TabConflictWarning';
 import { ReleaseConfirmation } from './ReleaseConfirmation';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { QuickSeatSelector } from './QuickSeatSelector';
+import { ReserveTableAction } from './ReserveTableAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2351,27 +2352,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                       {selected.status === 'occupied' ? 'Release' : selected.status === 'available' ? 'Mark Reserved' : 'Mark Available'}
                     </Localized>
                   </Button>
-                  {selected.status === 'available' && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      data-testid="tables-open-reserve-btn"
-                      onClick={() => {
-                        setReserveModal({
-                          table: selected,
-                          guestName: '',
-                          phone: '',
-                          partySize: selected.capacity || 4,
-                          time: '',
-                          notes: '',
-                        });
-                      }}
-                    >
-                      <Localized id="tables-reserve-table">
-                        <span>Reserve Table</span>
-                      </Localized>
-                    </Button>
-                  )}
+                  {selected.status === 'available' && <ReserveTableAction onOpen={() => setReserveModal({ table: selected, guestName: '', phone: '', partySize: selected.capacity || 4, time: '', notes: '' })} />}
+
                   {selected.status === 'cleaning' && (
                     <Button
                       variant="primary"
