@@ -281,6 +281,16 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "[::ffff:0.0.0.0]:9180",
         "[::ffff:255.255.255.255]:9180",
         "[::ffff:224.0.0.1]:9180",
+        // The reserved 240.0.0.0/4 block (limited broadcast above is
+        // its top address): IANA-reserved, never assigned to a host,
+        // so no desktop can ever hold one -- a stored reserved host
+        // counted as configured and was dialled forever, identity
+        // minted, exactly like the non-hosts above. The mapped
+        // spelling names the same non-host through the bracket door.
+        "240.0.0.1:9180",
+        "250.1.2.3:9180",
+        "255.255.255.254:9180",
+        "[::ffff:240.0.0.1]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -311,6 +321,15 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         "223.255.255.255:9180",
         "[::ffff:192.168.1.50]:9180",
         "192.168.1.255:9180",
+        // Link-local and CGNAT stay dialable, deliberately: a
+        // desktop whose DHCP failed self-assigns an APIPA
+        // 169.254.0.0/16 address and is a real peer on the same
+        // link -- refusing it would kill LAN sync in exactly the
+        // degraded-network case an offline-first POS must survive
+        // -- and 100.64.0.0/10 is where overlay networks (Tailscale)
+        // address real peers. Neither is a never-a-peer range.
+        "169.254.10.20:9180",
+        "100.64.1.50:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
         assert_eq!(

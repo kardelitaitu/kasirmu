@@ -198,17 +198,25 @@ pub(crate) fn server_addr_from_read<E>(
 /// same grounds: unspecified and the `0.0.0.0/8` source-only range
 /// (a connect to either lands on this tablet, not the desktop --
 /// cleartext to whatever local service answers, on an unset-key
-/// LAN), the limited broadcast, and multicast, including the
+/// LAN), the limited broadcast, multicast, and the reserved
+/// `240.0.0.0/4` block -- IANA-reserved and never assigned to a
+/// host, so no desktop can ever hold one -- including the
 /// IPv4-mapped spellings of each. Loopback still dials (a
-/// same-device server is a real peer), and a `.255` host still
-/// dials: directed broadcast cannot be told from a host without
-/// the subnet.
+/// same-device server is a real peer), a `.255` host still
+/// dials (directed broadcast cannot be told from a host without
+/// the subnet), and so do link-local `169.254.0.0/16` (a desktop
+/// whose DHCP failed self-assigns an APIPA address and is a real
+/// peer on the same link) and CGNAT `100.64.0.0/10` (where
+/// overlay networks address real peers): neither is a
+/// never-a-peer range, and refusing APIPA would kill LAN sync in
+/// exactly the degraded-network case this product must survive.
 fn dialable_server_addr(addr: &str) -> bool {
     // An IPv4 address that names no single host: the 0.0.0.0/8
     // source-only range (0.0.0.0 itself included), the limited
-    // broadcast, or multicast.
+    // broadcast, multicast, or the reserved 240.0.0.0/4 block
+    // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable).
     fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
-        ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast()
+        ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240
     }
     fn dialable_port(port: &str) -> bool {
         !port.is_empty()
