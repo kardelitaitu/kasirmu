@@ -1797,7 +1797,7 @@ A `Refused` reason names the failing check. Only a candidate that no longer vali
 
 ### 11.4 The verdict enum — never a bare bool
 
-`CandidateVerdict` (`platform/core/src/database/recovery.rs:137-146`, re-exported by `kasirmu_core::db::recovery`) has exactly four values,
+`CandidateVerdict` (`platform/core/src/database/recovery.rs:210-219`, re-exported by `kasirmu_core::db::recovery`) has exactly four values,
 each carrying a human-readable `reason`. The wire names are spelled out rather than derived
 from `Debug`, so a refactor cannot silently change what the file and the IPC surface say
 (`crates/kasirmu-bridge/src/data/restore.rs:101-108`).
@@ -1810,13 +1810,13 @@ from `Debug`, so a refactor cannot silently change what the file and the IPC sur
 | `Corrupt` | Could not be opened, or failed `PRAGMA integrity_check`. | **no** | Refuses. |
 
 `OlderButAcceptable` is what keeps a **pre-migration snapshot restorable**
-(`platform/core/src/database/recovery.rs:28-40`) — which is the reason §10 and this section
+(`platform/core/src/database/recovery.rs:40-47`) — which is the reason §10 and this section
 compose: the file §10 protects is a legal restore candidate under §11.
 
 ### 11.5 The pre-restore snapshot and the lock
 
-- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `platform/core/src/database/recovery.rs:65`,
-  path derived by `pre_restore_snapshot_path` at `platform/core/src/database/recovery.rs:946-948`. Taken after the candidate is staged, **before** the swap, and
+- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `platform/core/src/database/recovery.rs:73`,
+  path derived by `pre_restore_snapshot_path` at `platform/core/src/database/recovery.rs:1022-1024`. Taken after the candidate is staged, **before** the swap, and
   only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
@@ -1854,11 +1854,11 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `platform/core/src/database/recovery.rs:1070-1225`; the `kasirmu_core::db::recovery` shim supplies this build's candidate policy). Those are plain filesystem operations with
+  (`restore_from` at `platform/core/src/database/recovery.rs:1146-1301`; the `kasirmu_core::db::recovery` shim supplies this build's candidate policy). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from
-  `<db>.pre-restore.db` and returns an error (the `swapped` match at `platform/core/src/database/recovery.rs:1191-1224`, rollback helper `rollback_restore` at `platform/core/src/database/recovery.rs:1238-1273`),
+  `<db>.pre-restore.db` and returns an error (the `swapped` match at `platform/core/src/database/recovery.rs:1267-1300`, rollback helper `rollback_restore` at `platform/core/src/database/recovery.rs:1314-1349`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot on the tablet; on desktop it is moved back to the pending path, or, if that path is occupied or the move fails, remains archived at the path the refusal names.

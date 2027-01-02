@@ -324,24 +324,24 @@ impl TerminalProfile {
 
         // An existing final path must be a regular file. Refuse directories and
         // other non-regular entries before creating the temp file or backup.
-        if let Ok(metadata) = fs::symlink_metadata(path) {
-            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-                return Err(PlatformError::Internal(format!(
-                    "refusing terminal profile path that is not a regular file: {}",
-                    path.display()
-                )));
-            }
+        if let Ok(metadata) = fs::symlink_metadata(path)
+            && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
+        {
+            return Err(PlatformError::Internal(format!(
+                "refusing terminal profile path that is not a regular file: {}",
+                path.display()
+            )));
         }
 
         // Phase 1: Write to temp file. Refuse a planted symlink or non-file
         // at the temporary path before fs::write follows it.
-        if let Ok(metadata) = fs::symlink_metadata(&tmp_path) {
-            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-                return Err(PlatformError::Internal(format!(
-                    "refusing terminal profile temp path that is not a regular file: {}",
-                    tmp_path.display()
-                )));
-            }
+        if let Ok(metadata) = fs::symlink_metadata(&tmp_path)
+            && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
+        {
+            return Err(PlatformError::Internal(format!(
+                "refusing terminal profile temp path that is not a regular file: {}",
+                tmp_path.display()
+            )));
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| {
             PlatformError::Internal(format!("failed to serialize terminal profile: {e}"))

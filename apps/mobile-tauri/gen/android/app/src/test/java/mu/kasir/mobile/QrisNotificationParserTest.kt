@@ -2107,7 +2107,7 @@ class QrisNotificationParserTest {
                 postTime = 1726400000000L
             )
             assertNotNull(text, settled)
-            assertEquals(text, 50000L, settled!!.amountMinor)
+            assertEquals(text, 50000L, requireNotNull(settled) { text }.amountMinor)
         }
     }
 

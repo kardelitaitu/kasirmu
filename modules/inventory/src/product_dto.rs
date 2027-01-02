@@ -135,15 +135,14 @@ pub fn map_products_to_dtos(
     // internal-label convention) resolves to itself at every
     // door and stays legitimate.
     for pwd in &products {
-        if let Some(barcode) = &pwd.product.barcode {
-            if let Some(owner_id) = sku_owners.get(barcode.as_str()) {
-                if *owner_id != pwd.product.id.as_str() {
-                    return Err(CoreError::Validation {
-                        field: "barcode",
-                        message: "a product barcode equals a different product's SKU; refusing to forward a code that resolves to different products at the scanner and typed-code doors".to_string(),
-                    });
-                }
-            }
+        if let Some(barcode) = &pwd.product.barcode
+            && let Some(owner_id) = sku_owners.get(barcode.as_str())
+            && *owner_id != pwd.product.id.as_str()
+        {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message: "a product barcode equals a different product's SKU; refusing to forward a code that resolves to different products at the scanner and typed-code doors".to_string(),
+            });
         }
     }
     let skus: Vec<String> = products

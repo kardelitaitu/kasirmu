@@ -2298,7 +2298,7 @@ fn statement_column_count_is_capped_whatever_the_host_configured() {
     // into the one JSON entry, as they always have).
     let at_cap = format!(
         "SELECT {} FROM plugin_4_test_items",
-        vec!["id"; 2000].join(", ")
+        ["id"; 2000].join(", ")
     );
     assert_eq!(db.query(&at_cap).unwrap(), r#"[{"id":1}]"#);
 
@@ -2309,19 +2309,13 @@ fn statement_column_count_is_capped_whatever_the_host_configured() {
     let db = PluginDb::new(conn, "test");
     db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
         .unwrap();
-    let eleven = format!(
-        "SELECT {} FROM plugin_4_test_items",
-        vec!["id"; 11].join(", ")
-    );
+    let eleven = format!("SELECT {} FROM plugin_4_test_items", ["id"; 11].join(", "));
     let err = db.query(&eleven).unwrap_err();
     assert!(
         matches!(err, PluginError::PermissionDenied(_)),
         "host-tightened column limit must still refuse, got: {err:?}"
     );
-    let ten = format!(
-        "SELECT {} FROM plugin_4_test_items",
-        vec!["id"; 10].join(", ")
-    );
+    let ten = format!("SELECT {} FROM plugin_4_test_items", ["id"; 10].join(", "));
     assert_eq!(db.query(&ten).unwrap(), "[]");
 }
 
