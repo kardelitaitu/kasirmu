@@ -222,6 +222,22 @@ pub fn classify_identity_allowing_whitespace(id: &str) -> Result<(), IdentityFau
     Ok(())
 }
 
+/// The spelling a stored identity almost names: edge whitespace
+/// and edge control characters stripped. Bearing comparisons judge
+/// whether an inexact stored spelling would name a given identity
+/// if it were exact — trimming whitespace alone misses an
+/// edge-control spelling (an ESC suffix is control, not
+/// whitespace), which then silently misses its exact-match row
+/// instead of refusing. Interior characters are part of the
+/// spelling and stay, so an interior control or interior
+/// whitespace names a different identity and does not bear. For
+/// bearing comparisons only: never normalise a stored identity
+/// into its bearing core, which would mint the identity the
+/// stored spelling did not name.
+pub fn identity_bearing_core(value: &str) -> &str {
+    value.trim_matches(|c: char| c.is_whitespace() || c.is_control())
+}
+
 /// Whether an identity carries no visible character at all, and so
 /// names nothing. [`trimmed_identity_ref`] only removes Unicode
 /// whitespace; format characters (the invisible set the QRIS

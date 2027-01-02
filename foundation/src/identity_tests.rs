@@ -341,3 +341,30 @@ fn invisible_only_identity_is_blank_but_visible_plus_format_is_not() {
         assert!(!is_blank_identity(real), "{real:?} must not be blank");
     }
 }
+
+#[test]
+fn identity_bearing_core_strips_edge_whitespace_and_controls_only() {
+    // Exact spelling is its own bearing core.
+    assert_eq!(identity_bearing_core("cat-food"), "cat-food");
+    // Edge whitespace padding.
+    assert_eq!(identity_bearing_core("  cat-food  "), "cat-food");
+    // Edge control characters (ESC is control, not whitespace, so
+    // a whitespace trim alone would miss these).
+    assert_eq!(identity_bearing_core("\u{1b}cat-food\u{1b}"), "cat-food");
+    // Mixed edge whitespace and controls, both ends.
+    assert_eq!(
+        identity_bearing_core(" \u{1b}\t cat-food \u{7} "),
+        "cat-food"
+    );
+    // Interior control is part of the spelling: a different
+    // identity, not a near-miss of the core.
+    assert_eq!(identity_bearing_core("cat-\u{1b}food"), "cat-\u{1b}food");
+    // Interior whitespace likewise stays.
+    assert_eq!(
+        identity_bearing_core(" front register 1 "),
+        "front register 1"
+    );
+    // Nothing but edge material bears on no identity.
+    assert_eq!(identity_bearing_core("\u{1b} \u{7}"), "");
+    assert_eq!(identity_bearing_core(""), "");
+}

@@ -956,3 +956,141 @@ fn stored_inexact_product_category_refuses_at_resolve_instead_of_zone_fallback()
         "the corrected stored category routes by its rule again"
     );
 }
+
+#[test]
+fn stored_edge_control_spellings_refuse_at_resolve_instead_of_misrouting() {
+    // Edge-control twin of the padded-spelling gates above: the
+    // bearing comparisons trimmed whitespace only, so a stored
+    // spelling carrying a control character at its edge (ESC
+    // suffix/prefix, not whitespace) was never recognised as
+    // bearing on the line. A product category "cat-food<ESC>"
+    // silently missed the exact category rule and fell back to
+    // the zone, a rule matcher "cat-food<ESC>" never matched the
+    // exact category, and a device station "grill<ESC>" claimed
+    // nothing so the ticket broadcast through the catch-all.
+    // Resolution must refuse by field for each; an interior
+    // control names a different spelling altogether (not a
+    // near-miss of the rule), and an unrelated edge-control
+    // device entry cannot misroute this order, so both stay
+    // legitimate.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let set_category = |category_id: &str| {
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (id, name, colour, icon, created_at, updated_at) VALUES (?1, ?1, '#06b6d4', '', '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+            rusqlite::params![category_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE products SET category_id = ?1 WHERE sku = 'BURGER'",
+            rusqlite::params![category_id],
+        )
+        .unwrap();
+    };
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Category,
+            matcher_value: "cat-food".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .unwrap();
+
+    set_category("cat-food\u{1b}");
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "category_id",
+                ..
+            }
+        ),
+        "stored edge-control category_id bearing on a line must refuse by field: {err:?}"
+    );
+
+    set_category("cat-\u{1b}food");
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "an interior control names a different category, so the zone routes"
+    );
+
+    set_category("cat-food");
+    save_rules(&conn, "pos-main", &[]).unwrap();
+    conn.execute(
+        "INSERT INTO kds_routing_rules \
+         (id, restaurant_pos_id, priority, matcher_kind, matcher_value, \
+          target_station, is_active, created_at, updated_at) \
+         VALUES ('rule-edge-control', 'pos-main', 1, 'category', ?1, \
+                 'bar', 1, '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+        rusqlite::params!["cat-food\u{1b}"],
+    )
+    .unwrap();
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "matcher_value",
+                ..
+            }
+        ),
+        "stored edge-control matcher bearing on a line must refuse by field: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE kds_routing_rules SET matcher_kind = 'sku', matcher_value = ?1 \
+         WHERE id = 'rule-edge-control'",
+        rusqlite::params!["\u{1b}BURGER"],
+    )
+    .unwrap();
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "matcher_value",
+                ..
+            }
+        ),
+        "stored edge-control SKU matcher bearing on a line must refuse by field: {err:?}"
+    );
+
+    conn.execute("DELETE FROM kds_routing_rules", []).unwrap();
+    conn.execute(
+        "UPDATE kds_devices SET station_ids = ?1 WHERE id = ?2",
+        rusqlite::params![r#"["grill\u001b"]"#, grill],
+    )
+    .unwrap();
+    let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "station_ids",
+                ..
+            }
+        ),
+        "stored edge-control device station bearing on a line must refuse by field: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE kds_devices SET station_ids = '[\"grill\"]' WHERE id = ?1",
+        rusqlite::params![grill],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE kds_devices SET station_ids = ?1 WHERE id = ?2",
+        rusqlite::params![r#"["cocktail\u001b"]"#, bar],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "an unrelated edge-control station entry does not block this order"
+    );
+}

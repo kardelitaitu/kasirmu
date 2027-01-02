@@ -42,7 +42,7 @@ use crate::error::KitchenError;
 /// padded/control matcher or station spelling that bears on a line
 /// of this order, when a line's stored product `category_id` is
 /// padded/control-bearing and an active category rule naming its
-/// trimmed spelling would win or tie-break the line if it were
+/// bearing core would win or tie-break the line if it were
 /// exact, when the product `kitchen_zone` a line falls
 /// back to is blank-but-present or padded/control-bearing, or when
 /// an active device's stored `station_ids`
@@ -113,8 +113,8 @@ pub fn resolve_targets(
     // in the table. Two shapes must not reach the pure router when
     // they bear on a line of this order:
     //
-    // 1. An inexact (padded/control) matcher spelling whose trimmed
-    //    form names this line's SKU or category. It never matches
+    // 1. An inexact (padded/control) matcher spelling whose bearing
+    //    core names this line's SKU or category. It never matches
     //    verbatim, so the line would silently fall back to the zone
     //    default and the station the operator named never sees the
     //    ticket. A matcher that matches nothing on this order, an
@@ -132,8 +132,8 @@ pub fn resolve_targets(
     //    to every display instead of the named station. A
     //    lower-ranked disagreement or inexact station stays
     //    legitimate because it cannot win the line.
-    // 3. The fact-side twin of (1) for categories: a stored padded
-    //    product `category_id` whose trimmed spelling an active
+    // 3. The fact-side twin of (1) for categories: a stored inexact
+    //    product `category_id` whose bearing core an active
     //    category rule names. It never matches that rule verbatim,
     //    so the line silently falls back to the zone (or a
     //    lower-ranked rule) and the named station never sees the
@@ -155,7 +155,7 @@ pub fn resolve_targets(
                 KdsRuleMatcher::Tag => None,
             };
             if let Some(fact) = fact
-                && rule.matcher_value.trim() == fact
+                && foundation::identity::identity_bearing_core(&rule.matcher_value) == fact
                 && foundation::identity::validate_identity_exact(
                     "matcher_value",
                     &rule.matcher_value,
@@ -197,10 +197,10 @@ pub fn resolve_targets(
             )
         };
         if let Some(category) = sku_to_category.get(&item.sku).cloned().flatten()
-            && !category.trim().is_empty()
+            && !foundation::identity::identity_bearing_core(&category).is_empty()
             && foundation::identity::validate_identity_exact("category_id", &category).is_err()
         {
-            let trimmed = category.trim();
+            let core = foundation::identity::identity_bearing_core(&category);
             let top = matching.iter().map(|rule| rank(rule)).min();
             let top_station = top.and_then(|top| {
                 let mut stations = matching
@@ -215,7 +215,7 @@ pub fn resolve_targets(
                 .filter(|rule| {
                     rule.is_active
                         && matches!(rule.matcher, KdsRuleMatcher::Category)
-                        && rule.matcher_value == trimmed
+                        && rule.matcher_value == core
                 })
                 .any(|rule| match top {
                     None => true,
@@ -311,7 +311,7 @@ pub fn resolve_targets(
     // stay legitimate because none of them misroutes this order.
     for device in &active_devices {
         for station_id in &device.station_ids {
-            let trimmed = station_id.trim();
+            let trimmed = foundation::identity::identity_bearing_core(station_id);
             if needed_stations.iter().any(|station| station == trimmed)
                 && !device.station_ids.iter().any(|claim| claim == trimmed)
                 && foundation::identity::validate_identity_exact("station_ids", station_id).is_err()
