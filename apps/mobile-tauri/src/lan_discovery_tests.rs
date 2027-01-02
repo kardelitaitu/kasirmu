@@ -678,3 +678,53 @@ fn duplicated_snapshot_table_ids_are_refused_per_id() {
     assert_eq!(landed[0].id, "table-1");
     assert_eq!(landed[0].status, "occupied");
 }
+
+/// The (status, sale link) pair is the state core's snapshot apply
+/// stores verbatim: it judges the status vocabulary but not the
+/// pair, so a snapshot row occupied with no sale wedged this
+/// tablet occupied-yet-unopenable and a free status carrying a
+/// link wedged it free-yet-owned, on every reconnect snapshot.
+/// The live table-status arm already refuses that pair whole
+/// (`table_status_may_apply`, same rule), the mobile uplink
+/// producer refuses to publish it, and core's doors never mint it
+/// (occupied is reached only through assign, which links the
+/// sale), so no legitimate snapshot carries one. Refuse per row,
+/// clean rows beside it still landing; the consistent pairs --
+/// occupied with its sale, each free status without one -- still
+/// apply.
+#[test]
+fn inconsistent_snapshot_table_pairs_are_refused_per_row() {
+    for (status, sale) in [
+        ("occupied", None),
+        ("available", Some("sale-1")),
+        ("reserved", Some("sale-1")),
+        ("cleaning", Some("sale-1")),
+    ] {
+        let mut garbled = snapshot_table();
+        garbled.status = status.into();
+        garbled.active_sale_id = sale.map(str::to_string);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "status {status:?} with sale link {sale:?} must be refused before the store"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "status {status:?}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    assert!(discovered_table_may_apply(&snapshot_table()));
+    for status in ["available", "reserved", "cleaning"] {
+        let mut free = snapshot_table();
+        free.status = status.into();
+        free.active_sale_id = None;
+        assert!(
+            discovered_table_may_apply(&free),
+            "free status {status:?} without a sale link still applies"
+        );
+    }
+}
