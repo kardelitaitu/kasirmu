@@ -450,6 +450,35 @@ object QrisNotificationParser {
             """|will\s+be\s+(?:settled|credited|received))\b"""
     )
 
+    // Bound/approximate amount phrasing ("hingga/sampai dengan/
+    // maksimal Rp ...", "minimal/lebih dari/setidaknya Rp ...",
+    // "sekitar/kurang lebih Rp ...", "Rp ... atau lebih", "up to/
+    // at least/at most/more than/approximately Rp ..."): the figure
+    // is a limit or an estimate, not the amount that settled, but
+    // the text carries the same qris/pembayaran/diterima keywords
+    // and round Rp figure as a settled payment, so it read as
+    // exactly that figure arriving and could auto-confirm a
+    // pending sale against money that may be less, more, or never
+    // paid at all. The qualifier must sit directly before the
+    // currency token (or "atau lebih" directly after the figure),
+    // so a settled text using the same words elsewhere ("lebih
+    // cepat dari biasanya", "minimalisir biaya") still parses. A
+    // pattern, not REJECT_KEYWORDS entries, for the same parity
+    // reason as TOP_UP_REGEX; porting this pattern to the Rust
+    // twin is owed, as with the payment-request and scheduled
+    // patterns above. Refusing is fail-safe -- a settled payment
+    // whose text also carries a bound figure falls back to manual
+    // confirmation.
+    private val BOUND_QUALIFIER_REGEX = Regex(
+        """\b(?:hingga|sampai\s+dengan|maksimal|maks\.?|minimal""" +
+            """|min\.?|lebih\s+dari|kurang\s+dari|kurang\s+lebih""" +
+            """|sekitar|setidaknya|paling\s+(?:banyak|sedikit)""" +
+            """|up\s+to|at\s+(?:least|most)|more\s+than""" +
+            """|less\s+than|approximately|approx\.?|around)\s+""" +
+            """(?:rp\.?|idr)\b""" +
+            """|\b(?:rp\.?|idr)\s*\d[\d.,]*\s+atau\s+lebih\b"""
+    )
+
     // Outgoing direction without an anda/kamu subject: the reject
     // phrases above are subject-anchored ("anda membayar", "kamu
     // kirim") so sender-subject incoming text still parses, but a
@@ -677,6 +706,11 @@ object QrisNotificationParser {
         }
         if (refusalTexts.any {
                 SCHEDULED_SETTLEMENT_REGEX.containsMatchIn(it)
+            }) {
+            return null
+        }
+        if (refusalTexts.any {
+                BOUND_QUALIFIER_REGEX.containsMatchIn(it)
             }) {
             return null
         }
