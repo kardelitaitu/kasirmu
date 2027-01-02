@@ -296,7 +296,9 @@ impl Kernel {
 
     /// IDs of all registered modules.
     pub fn module_ids(&self) -> Vec<&'static str> {
-        self.modules.keys().copied().collect()
+        let mut ids: Vec<_> = self.modules.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// Get the runtime status of a registered module.

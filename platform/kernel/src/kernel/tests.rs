@@ -390,6 +390,18 @@ fn module_ids_returns_registered_ids() {
 }
 
 #[test]
+fn module_ids_are_deterministic_without_caller_sorting() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("zeta"))).unwrap();
+    kernel.register(Box::new(TestModule::new("alpha"))).unwrap();
+    kernel
+        .register(Box::new(TestModule::new("middle")))
+        .unwrap();
+
+    assert_eq!(kernel.module_ids(), vec!["alpha", "middle", "zeta"]);
+}
+
+#[test]
 fn get_module_returns_registered_module() {
     let mut kernel = Kernel::new();
     kernel.register(Box::new(TestModule::new("test"))).unwrap();
