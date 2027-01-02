@@ -186,9 +186,23 @@ impl TerminalProfile {
     ///
     /// Returns `<base_dir>/terminal_profiles/<terminal_id>.json`.
     pub fn profile_path(base_dir: &Path, terminal_id: &str) -> PathBuf {
+        // Terminal ids normally come from the UUID-minted database row, but this
+        // public helper also serves recovery tooling. Keep malformed ids as a
+        // filename under the profile directory rather than allowing traversal.
+        let safe_id: String = terminal_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_id = safe_id.replace("..", "__");
         base_dir
             .join("terminal_profiles")
-            .join(format!("{terminal_id}.json"))
+            .join(format!("{safe_id}.json"))
     }
 
     /// Load a profile from disk. Returns `Ok(Some(profile))` if the file
