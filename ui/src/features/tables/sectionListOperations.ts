@@ -14,6 +14,11 @@ export function normalizeSectionName(name: string): string {
   return name.trim();
 }
 
+export function canRenameSectionInput(sections: string[], newName: string): boolean {
+  const trimmed = newName.trim();
+  return Boolean(trimmed) && !sections.includes(trimmed);
+}
+
 export function normalizedSectionRename(oldName: string, newName: string, sections: string[]): string | null {
   const trimmed = newName.trim();
   if (!trimmed || trimmed === oldName || sections.includes(trimmed)) return null;
