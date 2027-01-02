@@ -1761,3 +1761,43 @@ fn map_products_to_dtos_duplicate_identity_refusal_does_not_echo_the_identity() 
         message.chars().count()
     );
 }
+
+/// A catalog larger than SQLite's bound-variable limit
+/// (`SQLITE_MAX_VARIABLE_NUMBER`, 32,766 on the bundled 3.4x) must
+/// still map: the batch tax read builds one `?N` placeholder per
+/// SKU, so an unchunked read fails the WHOLE catalog load with
+/// "too many SQL variables" once the catalog crosses the limit --
+/// the POS grid goes empty for exactly the large catalogs the
+/// batch read exists to serve. Tax assignments at both ends of
+/// the list must still resolve to their own SKUs.
+#[test]
+fn map_products_to_dtos_maps_a_catalog_beyond_the_sqlite_variable_limit() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO tax_rates (id, name, rate_bps) VALUES ('r-vat', 'VAT', 1100);
+         INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES
+            ('SKU-00000', 'r-vat'), ('SKU-32766', 'r-vat');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let mut base = store.get_product("LATTE").unwrap().unwrap();
+    base.product.barcode = None;
+    let products: Vec<_> = (0..=32_766)
+        .map(|i| {
+            let mut pwd = base.clone();
+            pwd.product.id = format!("p-{i}");
+            pwd.product.sku = foundation::Sku::new(format!("SKU-{i:05}"));
+            pwd
+        })
+        .collect();
+
+    let dtos = map_products_to_dtos(&store, products)
+        .expect("a catalog beyond the SQLite variable limit must still map");
+    assert_eq!(dtos.len(), 32_767);
+    assert_eq!(dtos[0].tax_rate_ids, vec!["r-vat".to_string()]);
+    assert_eq!(dtos[32_766].sku, "SKU-32766");
+    assert_eq!(dtos[32_766].tax_rate_ids, vec!["r-vat".to_string()]);
+    assert!(dtos[1].tax_rate_ids.is_empty());
+}

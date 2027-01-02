@@ -149,7 +149,21 @@ pub fn map_products_to_dtos(
         .iter()
         .map(|pwd| pwd.product.sku.to_string())
         .collect();
-    let tax_rates_by_sku = store.get_product_tax_rates_batch(&skus)?;
+    // Chunked tax read: the batch query binds one placeholder per
+    // SKU, and SQLite caps bound variables (32,766 on the bundled
+    // 3.4x, 999 before 3.32), so one unchunked read fails the
+    // WHOLE catalog load once the catalog crosses the cap. 900
+    // stays under even the pre-3.32 cap (the same conservative
+    // bound the image-refs IN-list uses). Duplicate SKUs were
+    // refused above, so each SKU lands in exactly one chunk and
+    // merging the per-chunk maps cannot split one product's
+    // assignments across chunks; per-SKU order is the query
+    // ORDER BY within its single chunk.
+    let mut tax_rates_by_sku: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for chunk in skus.chunks(900) {
+        tax_rates_by_sku.extend(store.get_product_tax_rates_batch(chunk)?);
+    }
     products
         .into_iter()
         .map(|pwd| {
