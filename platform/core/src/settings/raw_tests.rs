@@ -2578,19 +2578,19 @@ fn total_bytes_cap_refuses_growth_but_admits_shrink() {
 fn portable_package_refuses_destination_bearing_keys() {
     let conn = fresh();
     for key in [
+        "auth.token_revocations",
         "report_schedule",
         "cloud_export_config",
         "report_delivery:2026-01",
         " Report_Schedule ",
     ] {
-        assert!(
-            !IngestPolicy::PortablePackage.admits(key),
-            "package must refuse destination key {key:?}"
-        );
-        assert!(
-            !Settings::set_with_policy(&conn, key, "planted", IngestPolicy::PortablePackage)
-                .unwrap()
-        );
+        for policy in [IngestPolicy::PortablePackage, IngestPolicy::RemoteSync] {
+            assert!(
+                !policy.admits(key),
+                "{policy:?} must refuse protected key {key:?}"
+            );
+            assert!(!Settings::set_with_policy(&conn, key, "planted", policy).unwrap());
+        }
     }
     Settings::set(&conn, "report_schedule", "own").unwrap();
     assert!(
