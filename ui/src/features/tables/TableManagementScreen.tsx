@@ -4,6 +4,7 @@ import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
+import { FloorplanState } from './FloorplanState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -65,19 +66,7 @@ export interface ReservationDetails {
   notes?: string | undefined;
 }
 
-/** Vector Grid icon for empty floor plan state */
-function GridIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="32" height="32" aria-hidden="true">
-      <rect x="3" y="3" width="7" height="7" rx="1" />
-      <rect x="14" y="3" width="7" height="7" rx="1" />
-      <rect x="14" y="14" width="7" height="7" rx="1" />
-      <rect x="3" y="14" width="7" height="7" rx="1" />
-    </svg>
-  );
-}
-
-/** TBL-07: finite status enum → localized Fluent message id. Unknown values fall back to a safe localized label. */
+/** TBL-07: finite status enum → localized Fluent message id. */
 const STATUS_LABEL_IDS: Record<string, string> = {
   available: 'tables-available',
   occupied: 'tables-occupied',
@@ -2277,41 +2266,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         role="list"
         aria-label={l10n.getString('tables-floorplan-label')}
       >
-        {loading && tables.length === 0 && (
-          <div className="tables-loading" role="status">
-            <span className="tables-loading-spinner" aria-hidden="true" />
-            <Localized id="loading">Loading…</Localized>
-          </div>
-        )}
-
-        {showEmpty && section === null && (
-          <div className="tables-empty">
-            <span className="tables-empty-icon" aria-hidden="true"><GridIcon /></span>
-            <p className="tables-empty-title"><Localized id="tables-empty">No tables configured yet.</Localized></p>
-            <p className="tables-empty-desc"><Localized id="tables-empty-desc">Add tables to build your floor plan.</Localized></p>
-            <Button
-              variant="primary"
-              size="sm"
-              style={{ marginTop: '12px' }}
-              data-testid="tables-empty-add-table-btn"
-              onClick={openAddTableModal}
-            >
-              <Localized id="tables-add-table">
-                <span>+ Add Table</span>
-              </Localized>
-            </Button>
-          </div>
-        )}
-
-        {showEmpty && section !== null && (
-          <div className="tables-empty">
-            <span className="tables-empty-icon" aria-hidden="true"><GridIcon /></span>
-            <p className="tables-empty-title"><Localized id="tables-empty-filtered">No tables in this section.</Localized></p>
-            <Button variant="ghost" size="sm" onClick={() => setSection(null)}>
-              <Localized id="tables-all">All</Localized>
-            </Button>
-          </div>
-        )}
+        <FloorplanState loading={loading} hasTables={tables.length > 0} showEmpty={showEmpty} selectedSection={section} onAddTable={openAddTableModal} onShowAll={() => setSection(null)} />
 
         {!showEmpty && visibleTables.map((t) => {
           const shape = t.shape || 'circle';
