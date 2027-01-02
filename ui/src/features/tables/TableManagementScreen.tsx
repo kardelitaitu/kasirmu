@@ -81,6 +81,7 @@ import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings
 import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
 import { normalizeReservationFields } from './normalizeReservationFields';
+import { buildOpenBillHoldArgs } from './tableOpenBillPayload';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -815,15 +816,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
         const label = reservationBillLabel(table.name, guestName, time, partySize);
 
-        await holdCartScoped(sessionToken, {
+        await holdCartScoped(sessionToken, buildOpenBillHoldArgs({
           label,
-          cart_data: JSON.stringify(reservationPayload),
-          item_count: 0,
-          total_minor: 0,
+          cartData: JSON.stringify(reservationPayload),
           currency: storeCurrency,
-          bill_type: 'open_bill',
-          customer_name: guestName,
-        });
+          customerName: guestName,
+        }));
 
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
@@ -1283,15 +1281,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       try {
         const walkInPayload = walkInCartRecord(table.name, partySize);
         const customerName = walkInPayload.customerName;
-        await holdCartScoped(sessionToken, {
+        await holdCartScoped(sessionToken, buildOpenBillHoldArgs({
           label: tableBillLabel(table.name, customerName),
-          cart_data: JSON.stringify(walkInPayload),
-          item_count: 0,
-          total_minor: 0,
+          cartData: JSON.stringify(walkInPayload),
           currency: storeCurrency,
-          bill_type: 'open_bill',
-          customer_name: customerName,
-        });
+          customerName,
+        }));
 
         let updated: Table = table;
         try {
