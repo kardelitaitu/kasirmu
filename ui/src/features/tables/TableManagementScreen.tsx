@@ -18,7 +18,7 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { getReservationDetails } from './tableReservationDetails';
+import { getReservationDetails, mergeReservationDetailsFromCartData } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
@@ -246,18 +246,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       resPromise
         .then((full) => {
           if (cancelled || !full || !full.cart_data) return;
-          try {
-            const data = JSON.parse(full.cart_data);
-            setSelectedReservation({
-              guestName: data.customerName || initial?.guestName || 'Guest',
-              phone: data.phone || initial?.phone,
-              partySize: typeof data.partySize === 'number' ? data.partySize : initial?.partySize,
-              time: data.reservationTime || initial?.time,
-              notes: data.notes || initial?.notes,
-            });
-          } catch {
-            // keep initial
-          }
+          setSelectedReservation(mergeReservationDetailsFromCartData(full.cart_data, initial));
         })
         .catch(() => {
           // keep initial

@@ -15,3 +15,20 @@ export function getReservationDetails(bill: HeldCartRow | undefined): Reservatio
   const partyMatch = bill.label.match(/\[(\d+)p\]/);
   return { guestName: guest.split('(')[0]?.split('[')[0]?.trim() || guest, phone: undefined, partySize: partyMatch ? parseInt(partyMatch[1]!, 10) : undefined, time: timeMatch ? timeMatch[1] : undefined, notes: undefined };
 }
+
+export function mergeReservationDetailsFromCartData(cartData: string, fallback: ReservationDetails | null): ReservationDetails {
+  try {
+    const parsed: unknown = JSON.parse(cartData);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return fallback ?? { guestName: 'Guest' };
+    const data = parsed as Record<string, unknown>;
+    return {
+      guestName: typeof data['customerName'] === 'string' && data['customerName'] ? data['customerName'] : fallback?.guestName ?? 'Guest',
+      phone: typeof data['phone'] === 'string' && data['phone'] ? data['phone'] : fallback?.phone,
+      partySize: typeof data['partySize'] === 'number' ? data['partySize'] : fallback?.partySize,
+      time: typeof data['reservationTime'] === 'string' && data['reservationTime'] ? data['reservationTime'] : fallback?.time,
+      notes: typeof data['notes'] === 'string' && data['notes'] ? data['notes'] : fallback?.notes,
+    };
+  } catch {
+    return fallback ?? { guestName: 'Guest' };
+  }
+}
