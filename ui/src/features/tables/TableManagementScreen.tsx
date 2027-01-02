@@ -11,6 +11,7 @@ import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
 import { ReservationModal } from './ReservationModal';
+import { ReservationDetailsCard } from './ReservationDetailsCard';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2280,33 +2281,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             <p><Localized id="tables-status-label" vars={{ status: statusLabel(selected.status) }}><span>Status: {statusLabel(selected.status)}</span></Localized></p>
             <p><Localized id="tables-section-label" vars={{ section: selected.section || '—' }}><span>Section: {selected.section || '—'}</span></Localized></p>
 
-            {reservation && (
-              <div className="tables-reservation-card" data-testid="tables-reservation-card">
-                <div className="tables-reservation-header">
-                  <span className="tables-reservation-icon" aria-hidden="true">📅</span>
-                  <div>
-                    <h3 className="tables-reservation-guest">{reservation.guestName}</h3>
-                    {reservation.time && (
-                      <span className="tables-reservation-time">
-                        {reservation.time} {reservation.partySize ? `(${reservation.partySize}p)` : ''}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                {reservation.phone && (
-                  <div className="tables-reservation-row">
-                    <span className="tables-reservation-label">{l10n.getString('tables-reserve-phone-label')}:</span>
-                    <span>{reservation.phone}</span>
-                  </div>
-                )}
-                {reservation.notes && (
-                  <div className="tables-reservation-row">
-                    <span className="tables-reservation-label">{l10n.getString('tables-reserve-notes-label')}:</span>
-                    <span>{reservation.notes}</span>
-                  </div>
-                )}
-              </div>
-            )}
+            {reservation && <ReservationDetailsCard reservation={reservation} l10n={l10n} />}
 
             {activeBill && !reservation && (
               <div className="tables-active-bill-info">
