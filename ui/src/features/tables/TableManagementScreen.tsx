@@ -41,7 +41,7 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { heldCartLines, parseHeldCartRecord } from './parseHeldCartRecord';
+import { combinedGuestCount, heldCartLines, parseHeldCartRecord } from './parseHeldCartRecord';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
@@ -766,12 +766,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         delete destParsed.includedTaxMinor;
       }
 
-      const srcPax = parseInt(srcParsed.guestCount || '', 10);
-      const destPax = parseInt(destParsed.guestCount || '', 10);
-      if (!isNaN(srcPax) && srcPax > 0) {
-        const combinedPax = (isNaN(destPax) || destPax <= 0 ? 0 : destPax) + srcPax;
-        destParsed.guestCount = String(combinedPax);
-      }
+      const combinedPax = combinedGuestCount(srcParsed.guestCount, destParsed.guestCount);
+      if (combinedPax) destParsed.guestCount = combinedPax;
 
       const originalCustomer = destParsed.customerName;
       const joinedTag = `[+T${bareTableNumber(mergeTableModal.name)}]`;
