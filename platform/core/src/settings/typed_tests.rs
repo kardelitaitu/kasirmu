@@ -707,6 +707,27 @@ fn typed_printer_connection_rejects_unknown_value_and_preserves_existing() {
 }
 
 #[test]
+fn set_default_currency_rolls_back_new_key_when_legacy_cleanup_fails() {
+    let conn = fresh();
+    seed(&conn, keys::OLD_DEFAULT_CURRENCY, "USD");
+    conn.execute_batch(
+        "CREATE TRIGGER reject_legacy_currency_delete
+         BEFORE DELETE ON settings WHEN OLD.key = 'store.default_currency'
+         BEGIN SELECT RAISE(ABORT, 'legacy cleanup blocked'); END;",
+    )
+    .unwrap();
+
+    let err = Settings::set_default_currency(&conn, " IDR ")
+        .expect_err("legacy cleanup failure must fail the canonical migration");
+    assert!(err.to_string().contains("legacy cleanup blocked"));
+    assert_eq!(raw(&conn, keys::DEFAULT_CURRENCY), None);
+    assert_eq!(
+        raw(&conn, keys::OLD_DEFAULT_CURRENCY).as_deref(),
+        Some("USD")
+    );
+}
+
+#[test]
 fn rate_sync_interval_canonicalizes_and_rejects_out_of_bounds_values() {
     let conn = fresh();
     Settings::set_rate_sync_interval(&conn, " 60  people").unwrap_err();

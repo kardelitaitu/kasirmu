@@ -154,9 +154,31 @@ impl Settings {
                     "code must be a three-letter ISO-4217 currency code; got {code:?}"
                 ),
             })?;
-        Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
-        let _ = Self::remove(conn, keys::OLD_DEFAULT_CURRENCY);
-        Ok(())
+        if !conn.is_autocommit() {
+            Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
+            Self::remove(conn, keys::OLD_DEFAULT_CURRENCY)?;
+            return Ok(());
+        }
+
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| {
+            Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
+            Self::remove(conn, keys::OLD_DEFAULT_CURRENCY)?;
+            Ok::<(), PlatformError>(())
+        })();
+        match result {
+            Ok(()) => match conn.execute_batch("COMMIT") {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(error.into())
+                }
+            },
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 
     /// Get the store branch name.
