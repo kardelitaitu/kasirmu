@@ -1932,3 +1932,90 @@ async fn a_garbled_registration_response_never_provisions_via_label_mint() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_server_that_answers_on_a_later_attempt_still_provisions() {
+    // The bounded probe retry exists for a cold-start container that is
+    // still warming up when the app boots: the first health probe fails,
+    // a later one answers, and the bootstrap must go on to provision.
+    // Every other orchestrator test either answers on the first attempt
+    // or never answers, so a loop that gave up after one failed probe
+    // would pass them all while silently never auto-provisioning a
+    // slow-starting dev stack.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = paths.clone();
+    let task = tokio::spawn(async move {
+        for _ in 0..4 {
+            // Idle timeout above the 2s probe-retry delay: a bootstrap
+            // that stops after the first failed probe must fail its
+            // assertions, never hang the test on `task.await`.
+            let accepted =
+                tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept()).await;
+            let Ok(Ok((mut socket, _))) = accepted else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 16 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_string();
+            let health_seen = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(path.clone());
+                seen.iter().filter(|p| *p == "/health").count()
+            };
+            let (status, body) = match path.as_str() {
+                // Still warming up on the first probe, answering after.
+                "/health" if health_seen == 1 => (503u16, r#"{"status":"starting"}"#.to_string()),
+                "/health" => (200u16, r#"{"status":"ok"}"#.to_string()),
+                // Pairing refused: fall back to the open mint.
+                "/api/v1/terminals" => (500u16, "{}".to_string()),
+                _ => (
+                    200u16,
+                    r#"{"token":{"token":"jwt-after-retry","expires_at":null,"token_id":"t1"}}"#
+                        .to_string(),
+                ),
+            };
+            let response = format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    task.await.unwrap();
+
+    let seen = paths.lock().unwrap().clone();
+    assert_eq!(
+        seen.iter().filter(|p| *p == "/health").count(),
+        2,
+        "a failed first probe must be retried, not treated as final: {seen:?}"
+    );
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some(url.as_str()),
+        "a server answering on a later attempt must still provision the URL"
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("jwt-after-retry"),
+        "the mint after the retried probe must persist its key"
+    );
+    assert!(
+        Settings::is_sync_enabled(&conn).unwrap(),
+        "provisioning after a retried probe must enable sync"
+    );
+}
