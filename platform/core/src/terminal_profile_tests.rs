@@ -143,6 +143,14 @@ fn profile_path_uses_terminal_id() {
 }
 
 #[test]
+fn profile_path_keeps_distinct_ids_in_distinct_files() {
+    let base = Path::new("/data");
+    let slash = TerminalProfile::profile_path(base, "a/b");
+    let underscore = TerminalProfile::profile_path(base, "a_b");
+    assert_ne!(slash, underscore, "distinct terminal IDs must not collide");
+}
+
+#[test]
 fn profile_path_keeps_traversal_ids_inside_profile_directory() {
     let dir = temp_dir();
     let base = dir.path();

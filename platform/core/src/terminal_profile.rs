@@ -189,17 +189,18 @@ impl TerminalProfile {
         // Terminal ids normally come from the UUID-minted database row, but this
         // public helper also serves recovery tooling. Keep malformed ids as a
         // filename under the profile directory rather than allowing traversal.
-        let safe_id: String = terminal_id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let safe_id = safe_id.replace("..", "__");
+        // Encode disallowed bytes instead of replacing them: replacement would
+        // make distinct IDs (for example `a/b` and `a_b`) collide. The `~HH`
+        // form is injective because `~` itself is encoded.
+        let mut safe_id = String::with_capacity(terminal_id.len());
+        for byte in terminal_id.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+                safe_id.push(byte as char);
+            } else {
+                use std::fmt::Write as _;
+                write!(&mut safe_id, "~{byte:02X}").expect("writing to String cannot fail");
+            }
+        }
         base_dir
             .join("terminal_profiles")
             .join(format!("{safe_id}.json"))
