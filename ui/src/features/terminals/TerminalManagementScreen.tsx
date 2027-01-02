@@ -224,7 +224,15 @@ export default function TerminalManagementScreen() {
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Two errors, two claims. The list read failing means the screen
+  // cannot say what terminals exist; a form refusal means one write
+  // did not land. One shared slot let each impersonate the other:
+  // opening Register cleared a failed load into a false empty state,
+  // and a refused save replaced the loaded table with the failed-
+  // load card. Only load() writes loadError; only the form writes
+  // formError.
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Add / Edit modal
   const [showModal, setShowModal] = useState(false);
@@ -315,12 +323,12 @@ export default function TerminalManagementScreen() {
     const seq = ++loadSeq.current;
     const stale = () => loadSeq.current !== seq;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const data = await listTerminalsScoped(sessionToken);
       if (!stale()) setTerminals(asArray<typeof data[number]>(data));
     } catch {
-      if (!stale()) setError(l10n.getString('terminal-error-load'));
+      if (!stale()) setLoadError(l10n.getString('terminal-error-load'));
     } finally {
       if (!stale()) setLoading(false);
     }
@@ -333,7 +341,7 @@ export default function TerminalManagementScreen() {
   const openCreate = useCallback(() => {
     setForm(EMPTY_FORM);
     setEditingId(null);
-    setError(null);
+    setFormError(null);
     setShowModal(true);
   }, []);
 
@@ -346,7 +354,7 @@ export default function TerminalManagementScreen() {
       isActive: terminal.isActive,
     });
     setEditingId(terminal.id);
-    setError(null);
+    setFormError(null);
     setOverrides([]);
     setOverridesError(null);
     setShowModal(true);
@@ -471,7 +479,7 @@ export default function TerminalManagementScreen() {
 
   const closeModal = useCallback(() => {
     setShowModal(false);
-    setError(null);
+    setFormError(null);
     setOverrides([]);
     setOverridesError(null);
     setBinding(null);
@@ -649,11 +657,11 @@ export default function TerminalManagementScreen() {
     const deviceId = form.deviceId.trim();
 
     if (!name) {
-      setError(l10n.getString('terminal-error-name-required'));
+      setFormError(l10n.getString('terminal-error-name-required'));
       return;
     }
     if (!deviceId) {
-      setError(l10n.getString('terminal-error-device-id-required'));
+      setFormError(l10n.getString('terminal-error-device-id-required'));
       return;
     }
 
@@ -663,7 +671,7 @@ export default function TerminalManagementScreen() {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
-    setError(null);
+    setFormError(null);
     try {
       if (editingId) {
         await updateTerminalScoped(sessionToken, {
@@ -696,7 +704,7 @@ export default function TerminalManagementScreen() {
       await load();
     } catch (err) {
       if (writeSuperseded(sessionToken)) return;
-      setError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
+      setFormError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -783,7 +791,7 @@ export default function TerminalManagementScreen() {
             </table>
           </div>
         </div>
-      ) : error ? (
+      ) : loadError ? (
         <Card shadow="sm">
           <div className="terminal-mgmt-empty">
             <Localized id="terminal-management-error">
@@ -894,7 +902,7 @@ export default function TerminalManagementScreen() {
         open={showModal}
         onClose={closeModal}
         title={l10n.getString(isEditing ? 'terminal-edit-title' : 'terminal-register-title')}
-        error={error}
+        error={formError}
         saving={saving}
         onSave={handleSave}
         saveLabel={l10n.getString(isEditing ? 'terminal-save' : 'terminal-register-action')}
