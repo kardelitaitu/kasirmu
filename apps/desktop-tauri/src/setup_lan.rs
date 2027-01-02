@@ -7,7 +7,16 @@
 
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, validate_optional_identity_exact};
+use kasirmu_bridge::ctx::EventSink;
 use tauri::{Emitter, Manager};
+
+struct LanEventSink<R: tauri::Runtime>(tauri::AppHandle<R>);
+
+impl<R: tauri::Runtime> EventSink for LanEventSink<R> {
+    fn emit(&self, event: &'static str, payload: serde_json::Value) {
+        let _ = self.0.emit(event, payload);
+    }
+}
 
 /// The lease provider handed to the LAN forwarder: current time, then the
 /// tracker's live leases.
@@ -27,10 +36,11 @@ pub(crate) fn uplink_handler_from<R: tauri::Runtime>(
     table_leases: std::sync::Arc<std::sync::RwLock<kasirmu_lan::TableLeaseTracker>>,
     forwarder_handle: kasirmu_lan::LanForwarderHandle,
 ) -> crate::lan_server::UplinkHandler {
+    let event_sink = LanEventSink(app_handle.clone());
     std::sync::Arc::new(move |raw_msg: String| {
         let emit_kds_changed = || crate::ipc_specta::emit_kds_orders_changed(&app_handle);
-        let emit = |name: &str, payload: serde_json::Value| {
-            let _ = app_handle.emit(name, payload);
+        let emit = |name: &'static str, payload: serde_json::Value| {
+            event_sink.emit(name, payload);
         };
         let broadcast = |msg: String| forwarder_handle.broadcast(msg);
         let ctx = UplinkContext {
@@ -252,7 +262,6 @@ pub(crate) fn configure<R: tauri::Runtime>(
     let handle = forwarder.handle();
 
     let uplink_db_manager = app.state::<AppState>().db_manager.clone();
-    let uplink_app_handle = app.handle().clone();
     let uplink_kds_cache = app.state::<AppState>().kds_queue_cache.clone();
     let uplink_table_leases = app.state::<AppState>().table_lease_tracker.clone();
     let uplink_forwarder_handle = handle.clone();
@@ -329,7 +338,7 @@ pub(crate) struct UplinkContext<'a> {
     /// Re-broadcast a frame to the other connected peers.
     pub broadcast: &'a dyn Fn(String),
     /// Emit a named UI event with a JSON payload.
-    pub emit: &'a dyn Fn(&str, serde_json::Value),
+    pub emit: &'a dyn Fn(&'static str, serde_json::Value),
     /// Announce that the KDS board changed.
     pub emit_kds_changed: &'a dyn Fn(),
 }
