@@ -16,6 +16,7 @@ import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from
 import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
 import { tableStatusMutation } from './tableStatusMutation';
 import { aggregateTables } from './tableAggregation';
+import { tablesForSection } from './tableVisibility';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -499,7 +500,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // "no tables in this section" branch was unreachable while any table existed, and a section
   // whose every table was deleted would have shown the wrong empty message.
   const visibleTables = useMemo(
-    () => (section === null ? tables : tables.filter((table) => (table.section || 'Main') === section)),
+    () => tablesForSection(tables, section),
     [tables, section],
   );
   const showEmpty = !loading && !error && visibleTables.length === 0;
