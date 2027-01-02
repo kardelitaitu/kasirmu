@@ -19,7 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { findTableBill, findTableReservation, tableBillLabel } from './tableBillLookup';
+import { findTableBill, findTableReservation, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
@@ -669,7 +669,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         total_minor: full.total_minor,
         currency: full.currency || storeCurrency,
         bill_type: 'open_bill',
-        customer_name: parsed.customerName || (destTable.name ? `Table ${bareTableNumber(destTable.name)}` : ''),
+        customer_name: tableCustomerName(destTable.name, parsed.customerName),
         ...(full.deduction_location_id ? { deduction_location_id: full.deduction_location_id } : {}),
       });
 
@@ -831,7 +831,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       const originalCustomer = destParsed.customerName;
       const joinedTag = `[+T${bareTableNumber(mergeTableModal.name)}]`;
-      const baseCustomer = originalCustomer || (destTable.name ? `Table ${bareTableNumber(destTable.name)}` : '');
+      const baseCustomer = tableCustomerName(destTable.name, originalCustomer);
       const mergedCustomer = baseCustomer.includes(joinedTag) ? baseCustomer : `${baseCustomer} ${joinedTag}`.trim();
       destParsed.customerName = mergedCustomer;
 
