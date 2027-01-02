@@ -41,7 +41,6 @@ import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
-import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
@@ -54,6 +53,7 @@ import {
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
 import { useTableBillLookup } from './useTableBillLookup';
+import { useTableStatusLabel } from './useTableStatusLabel';
 import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -228,10 +228,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   );
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
-  const statusLabel = useCallback(
-    (status: string) => getTableStatusLabel(l10n, status),
-    [l10n],
-  );
+  const statusLabel = useTableStatusLabel(l10n);
 
   // Section loading is owned by useSectionListState.
 
