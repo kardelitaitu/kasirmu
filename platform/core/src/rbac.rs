@@ -340,12 +340,7 @@ impl RolePreset {
     ///
     /// Returns e.g. `"[\"sales:process\",\"sales:view\"]"`.
     pub fn permissions_json(&self) -> String {
-        let items: Vec<String> = self
-            .permissions
-            .iter()
-            .map(|p| format!("\"{p}\""))
-            .collect();
-        format!("[{}]", items.join(","))
+        serde_json::to_string(self.permissions).unwrap_or_else(|_| "[]".to_owned())
     }
 
     /// Build a [`Role`] from this preset, filling timestamps with the

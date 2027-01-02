@@ -93,6 +93,21 @@ fn presets_contain_no_retired_roles() {
 }
 
 #[test]
+fn permissions_json_escapes_permission_strings() {
+    let preset = RolePreset {
+        id: "custom",
+        name: "Custom",
+        description: "",
+        permissions: &[r#"odd"permission"#],
+    };
+
+    let json = preset.permissions_json();
+    let parsed: Vec<String> =
+        serde_json::from_str(&json).expect("permission strings must remain valid JSON");
+    assert_eq!(parsed, vec![r#"odd"permission"#]);
+}
+
+#[test]
 fn permissions_json_is_valid() {
     for preset in ROLE_PRESETS {
         let json = preset.permissions_json();
