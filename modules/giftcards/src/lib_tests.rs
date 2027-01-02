@@ -2553,7 +2553,7 @@ fn sale_store_scope_admits_agreement_on_blank_store_identity() {
     // the legacy unstamped sale still admit, so the hazard is
     // specifically agreement on an unvalidated identity.
     let mut blank_stamped = settlement_row(10_000);
-    blank_stamped.store_id = Some(String::new());
+    blank_stamped.store_id = Some(String::default());
     for resolved in [None, Some("store-1")] {
         assert_eq!(
             refusal_field(models::validate_sale_for_redemption(

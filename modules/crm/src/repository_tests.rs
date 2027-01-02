@@ -2013,7 +2013,7 @@ fn create_refuses_erased_id_behind_a_live_duplicate_row() {
             matches!(err, CrmError::Validation { field, .. } if field == "id"),
             "{id}: an erased twin retires the id in either scan order, got {err:?}"
         );
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM customers WHERE id = ?1",

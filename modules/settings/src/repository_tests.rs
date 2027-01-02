@@ -2335,7 +2335,7 @@ fn set_stamps_after_the_write_lock_wait_not_before_it() {
             )",
         )
         .unwrap();
-    drop(setup);
+    drop(setup); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // The rival holds the reserved lock; the mirror writer must wait
     // for it inside BEGIN IMMEDIATE (busy_timeout), exactly as a
@@ -2383,7 +2383,7 @@ fn set_stamps_after_the_write_lock_wait_not_before_it() {
         updated_at >= released_at,
         "updated_at {updated_at} predates the lock release {released_at}"
     );
-    drop(conn);
-    drop(rival);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(rival); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }

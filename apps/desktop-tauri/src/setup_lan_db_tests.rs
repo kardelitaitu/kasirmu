@@ -887,7 +887,7 @@ fn a_garbled_stamp_status_change_is_not_rebroadcast_to_peers() {
         height: 80.0,
         status: "occupied".to_string(),
         active_sale_id: None,
-        section: String::new(),
+        section: String::default(),
         active: true,
         sort_order: 0,
         created_at: now(),
