@@ -64,6 +64,8 @@ Money doors refuse an agreed non-canonical denomination: when card and sale/top-
 
 Known hazard, pinned not fixed: top-up amounts are capped per amount at the money ceiling (1,000,000,000,000 minor units), but no door bounds the cumulative balance — the amount door sees no balance and the card door takes no amount — so a card already at the ceiling accepts another full-ceiling top-up, and repeats mint stored value bounded only by the core UPDATE's i64-overflow guard. The durable fix gives the card door the amount (refuse when balance + amount exceeds the ceiling, checked) or adds the ceiling to that UPDATE predicate. Pinned by `top_up_doors_never_bound_the_cumulative_balance_against_the_money_ceiling`.
 
+Known hazard, pinned not fixed: the sale-scope door checks the store stamp only for agreement with the resolved store, so a blank (or padded) store stamp agreeing with an equally blank (or padded) resolved store admits settlement onto a sale whose store origin is unknown — agreement is not validity, the store twin of the agreed-garbage denomination the money doors now refuse. The durable fix refuses a blank store stamp or blank resolved store in the sale door. Pinned by `sale_store_scope_admits_agreement_on_blank_store_identity`.
+
 ## Promotion Checklist
 
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure

@@ -2501,3 +2501,129 @@ fn expiry_offset_instant_agrees_across_issue_redeem_and_top_up_doors() {
         }
     }
 }
+
+#[test]
+fn sale_store_scope_admits_agreement_on_blank_store_identity() {
+    // Hazard pin, store-scope twin of the agreed-garbage
+    // denomination the money doors now refuse: every other identity
+    // in the sale door is checked against something fixed -- the
+    // tenant against the local tenant constant, the status against
+    // the open set, the denomination for canonical form -- but the
+    // store stamp is checked only for AGREEMENT with the resolved
+    // store. Agreement is not validity here either: a sale stamped
+    // with a blank store id (a corrupt/synced row; both checkout
+    // doors leave the stamp unset or stamp a real store) settles
+    // whenever the resolved store is blank in the same way, whether
+    // that blank came from the caller's explicit store argument or
+    // a blank primary-location id. Stored value then tenders onto
+    // a sale whose store origin is unknown, booking the tender to
+    // whichever store this database happens to be. A padded stamp
+    // agreeing with a padded resolved store admits the same way,
+    // so the gap is the unvalidated identity, not one spelling.
+    // The durable fix belongs in the sale door itself (refuse a
+    // blank store stamp or blank resolved store, the foundation
+    // blank-identity rule its sibling doors use); when it lands,
+    // the Ok assertions below must flip deliberately.
+    for blank in ["", "  "] {
+        let mut sale = settlement_row(10_000);
+        sale.store_id = Some(blank.into());
+        assert!(
+            models::validate_sale_for_redemption(&sale, "sale-1", "IDR", Some(blank)).is_ok(),
+            "hazard: blank store stamp {blank:?} agreeing with blank resolved store admits"
+        );
+    }
+    let mut padded = settlement_row(10_000);
+    padded.store_id = Some(" store-1 ".into());
+    assert!(
+        models::validate_sale_for_redemption(&padded, "sale-1", "IDR", Some(" store-1 ")).is_ok(),
+        "hazard: padded store identity agreeing with itself admits"
+    );
+
+    // Controls: the door is not blanket Ok, and the comparison is
+    // exact -- a blank stamp refuses against no resolved store and
+    // against a real one, a real stamp refuses against a blank
+    // resolved store, and a padded stamp does not trim-match the
+    // real store it pads. A real stamp agreeing with itself and
+    // the legacy unstamped sale still admit, so the hazard is
+    // specifically agreement on an unvalidated identity.
+    let mut blank_stamped = settlement_row(10_000);
+    blank_stamped.store_id = Some(String::new());
+    for resolved in [None, Some("store-1")] {
+        assert_eq!(
+            refusal_field(models::validate_sale_for_redemption(
+                &blank_stamped,
+                "sale-1",
+                "IDR",
+                resolved
+            )),
+            "store_id",
+            "blank stamp against {resolved:?} refuses"
+        );
+    }
+    let mut real_stamped = settlement_row(10_000);
+    real_stamped.store_id = Some("store-1".into());
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &real_stamped,
+            "sale-1",
+            "IDR",
+            Some("")
+        )),
+        "store_id",
+        "real stamp against blank resolved store refuses"
+    );
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &padded,
+            "sale-1",
+            "IDR",
+            Some("store-1")
+        )),
+        "store_id",
+        "padded stamp does not trim-match the real store"
+    );
+    assert!(
+        models::validate_sale_for_redemption(&real_stamped, "sale-1", "IDR", Some("store-1"))
+            .is_ok(),
+        "real stamp agreeing with itself admits"
+    );
+    let unstamped = settlement_row(10_000);
+    assert!(
+        models::validate_sale_for_redemption(&unstamped, "sale-1", "IDR", None).is_ok(),
+        "legacy unstamped sale belongs to the local store"
+    );
+
+    // Blank-store agreement does not waive the other scope doors:
+    // tenant, open status, and denomination still refuse in door
+    // order on the same blank-stamped sale.
+    let mut foreign = blank_stamped.clone();
+    foreign.tenant_id = "other-tenant".into();
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &foreign,
+            "sale-1",
+            "IDR",
+            Some("")
+        )),
+        "tenant_id",
+        "tenant scope still refuses ahead of the blank store agreement"
+    );
+    let mut closed = blank_stamped.clone();
+    closed.status = "completed".into();
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &closed,
+            "sale-1",
+            "IDR",
+            Some("")
+        )),
+        "sale_id",
+        "closed status still refuses behind the blank store agreement"
+    );
+    assert_eq!(
+        models::validate_sale_for_redemption(&blank_stamped, "sale-1", "USD", Some(""))
+            .unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("USD".into(), "IDR".into()),
+        "denomination still refuses behind the blank store agreement"
+    );
+}
