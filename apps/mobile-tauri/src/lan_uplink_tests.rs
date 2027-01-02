@@ -204,6 +204,51 @@ fn table_status_without_sale_link_publishes_absent_link() {
     assert_eq!(v["table"]["active_sale_id"], serde_json::Value::Null);
 }
 
+/// The (status, sale link) pair is the state peers store: core's
+/// remote apply writes both verbatim and judges only that the status
+/// is in the floor-plan vocabulary, so an occupied row with no sale
+/// wedged the peer floor plan occupied-yet-unopenable, and a free
+/// status carrying a sale link wedged it free-yet-owned (shown
+/// available, refused by assign as held and by delete as linked).
+/// Core's own doors never mint either shape (TBL-01: occupied is
+/// reached only through assign, which links the sale; leaving
+/// occupied with a link is refused, freeing is release's job), and
+/// an unknown status is refused by every core table door, so none
+/// of them may leave this producer. Refuse whole, like the blank
+/// link above: publishing the pair as absent/available would invent
+/// a transition that never committed. The consistent pairs --
+/// occupied with its sale, and each free status without one --
+/// still publish.
+#[test]
+fn table_status_with_unknown_or_inconsistent_pair_publishes_nothing() {
+    for (status, sale) in [
+        ("occupied", None),
+        ("available", Some("sale-42")),
+        ("reserved", Some("sale-42")),
+        ("cleaning", Some("sale-42")),
+        ("seated", None),
+        (" occupied", Some("sale-42")),
+        ("", None),
+    ] {
+        let mut t = table();
+        t.status = status.to_string();
+        t.active_sale_id = sale.map(str::to_string);
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+            "status {status:?} with sale link {sale:?} must publish nothing"
+        );
+    }
+    for status in ["available", "reserved", "cleaning"] {
+        let mut t = table();
+        t.status = status.to_string();
+        t.active_sale_id = None;
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_some(),
+            "free status {status:?} without a sale link still publishes"
+        );
+    }
+}
+
 /// A claim naming a table publishes `table.lock_acquired` keyed by
 /// that table (the key peers match), with the tab as held cart, this
 /// terminal as holder and label, and the default lease TTL — and the

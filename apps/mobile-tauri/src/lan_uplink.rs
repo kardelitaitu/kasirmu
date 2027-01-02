@@ -135,8 +135,25 @@ pub(crate) fn kds_line_bumped_uplink(
 /// and a blank/garbled identity names no row or sale a peer holds, so
 /// nothing publishes. An absent sale link stays absent (a free table);
 /// a present-but-blank link is not published as absent, which would
-/// hand peers an occupied row with no sale.
+/// hand peers an occupied row with no sale. The (status, sale link)
+/// pair itself is judged the same way: it is the state peers store
+/// verbatim (core's remote apply writes both and judges only the
+/// status vocabulary), so an occupied row with no sale wedged the
+/// peer floor plan occupied-yet-unopenable and a free status
+/// carrying a link wedged it free-yet-owned, while an unknown status
+/// is a frame every peer refuses. Core's doors never mint either
+/// shape (TBL-01: occupied is reached only through assign, which
+/// links the sale; leaving occupied with a link is refused), so a
+/// row carrying one -- a legacy or discovery-ingested row whose pair
+/// no door reconciled -- publishes nothing rather than wedging
+/// every peer; publishing it as available/absent would invent a
+/// transition that never committed.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
+    if kasirmu_core::TableStatus::from_str(&table.status).is_none()
+        || (table.status == "occupied") != table.active_sale_id.is_some()
+    {
+        return None;
+    }
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
     table.active_sale_id = match table.active_sale_id {
