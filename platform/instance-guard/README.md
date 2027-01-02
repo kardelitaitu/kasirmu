@@ -32,6 +32,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 - **Acquire before the runtime, not after.** Both shells do this; a new shell must
   too.
 - **`AlreadyRunning` is an exit, not an error to retry.** A null `CreateMutexW` handle is never reported as contention: it answers `Failed` with the `GetLastError` code (pinned by `mutex_creation_failure_is_not_classified_as_contention`).
+- **Dropping the Windows guard releases ownership, on the acquiring thread.** `InstanceGuard` owns the mutex (`CreateMutexW` `bInitialOwner=1`); drop calls `ReleaseMutex` then `CloseHandle`, so a later launch in the same session can acquire. The guard is neither `Send` nor `Sync` on Windows (raw handle) and must be dropped on the thread that acquired it, as `ReleaseMutex` requires. A handle from an already-exists result is not owned and is only closed. Pinned by `test_mutex_acquisition_and_release` (Windows-only).
 - `#![deny(unsafe_op_in_unsafe_fn)]` at the crate root. This is the one crate
   under `platform/` that may carry `unsafe`, and the reason is documented in its
   module doc.
