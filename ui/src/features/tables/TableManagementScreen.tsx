@@ -10,6 +10,7 @@ import { SectionManager } from './SectionManager';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
+import { ReservationModal } from './ReservationModal';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2625,123 +2626,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       {mergeTableModal && <MergeTableModal source={mergeTableModal} tables={activeTableList} getBill={getTableBill} selectedId={selectedMergeDestTableId} merging={mergingTable} l10n={l10n} onSelect={setSelectedMergeDestTableId} onConfirm={() => void handleConfirmMergeTable()} onClose={() => setMergeTableModal(null)} />}
 
-      {reserveModal && (
-        <div
-          className="tables-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tables-reserve-modal-title"
-        >
-          <div className="tables-modal-dialog">
-            <div className="tables-modal-header">
-              <h2 id="tables-reserve-modal-title">
-                <Localized id="tables-reserve-table-title" vars={{ table: reserveModal.table.name }}>
-                  <span>Reserve Table {reserveModal.table.name}</span>
-                </Localized>
-              </h2>
-              <button
-                type="button"
-                className="tables-modal-close-btn"
-                onClick={() => setReserveModal(null)}
-                aria-label={requiredLocalized(l10n, 'close')}
-              >
-                ✕
-              </button>
-            </div>
-            <form onSubmit={handleConfirmReservation} className="tables-modal-form">
-              <div className="tables-modal-field">
-                <label htmlFor="reserve-modal-name">
-                  {l10n.getString('tables-reserve-name-label')}
-                  <input
-                    id="reserve-modal-name"
-                    type="text"
-                    required
-                    value={reserveModal.guestName}
-                    onChange={(e) => setReserveModal({ ...reserveModal, guestName: e.target.value })}
-                    placeholder={l10n.getString('tables-reserve-name-placeholder')}
-                  />
-                </label>
-              </div>
-
-              <div className="tables-modal-row">
-                <div className="tables-modal-field" style={{ flex: 1 }}>
-                  <label htmlFor="reserve-modal-phone">
-                    {l10n.getString('tables-reserve-phone-label')}
-                    <input
-                      id="reserve-modal-phone"
-                      type="text"
-                      value={reserveModal.phone}
-                      onChange={(e) => setReserveModal({ ...reserveModal, phone: e.target.value })}
-                      placeholder={l10n.getString('tables-reserve-phone-placeholder')}
-                    />
-                  </label>
-                </div>
-
-                <div className="tables-modal-field" style={{ flex: 1 }}>
-                  <label htmlFor="reserve-modal-party">
-                    {l10n.getString('tables-capacity-input-label')}
-                    <input
-                      id="reserve-modal-party"
-                      type="number"
-                      min="1"
-                      max="50"
-                      value={reserveModal.partySize}
-                      onChange={(e) => setReserveModal({ ...reserveModal, partySize: Math.max(1, parseInt(e.target.value, 10) || 1) })}
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="tables-modal-row">
-                <div className="tables-modal-field" style={{ flex: 1 }}>
-                  <label htmlFor="reserve-modal-time">
-                    {l10n.getString('tables-reserve-time-label')}
-                    <input
-                      id="reserve-modal-time"
-                      type="text"
-                      value={reserveModal.time}
-                      onChange={(e) => setReserveModal({ ...reserveModal, time: e.target.value })}
-                      placeholder={l10n.getString('tables-reserve-time-placeholder')}
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="tables-modal-field">
-                <label htmlFor="reserve-modal-notes">
-                  {l10n.getString('tables-reserve-notes-label')}
-                  <input
-                    id="reserve-modal-notes"
-                    type="text"
-                    value={reserveModal.notes}
-                    onChange={(e) => setReserveModal({ ...reserveModal, notes: e.target.value })}
-                    placeholder={l10n.getString('tables-reserve-notes-placeholder')}
-                  />
-                </label>
-              </div>
-
-              <div className="tables-modal-footer">
-                <Button
-                  variant="primary"
-                  type="submit"
-                  state={reservingTable ? 'processing' : 'ready'}
-                  disabled={!reserveModal.guestName.trim() || reservingTable}
-                  data-testid="tables-reserve-confirm-btn"
-                >
-                  <Localized id="tables-reserve-confirm"><span>Confirm Reservation</span></Localized>
-                </Button>
-                <Button
-                  variant="ghost"
-                  type="button"
-                  onClick={() => setReserveModal(null)}
-                >
-                  <Localized id="cancel"><span>Cancel</span></Localized>
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={(next) => setReserveModal({ ...next, phone: next.phone ?? '', partySize: next.partySize ?? 1, time: next.time ?? '', notes: next.notes ?? '' })} onSubmit={handleConfirmReservation} onClose={() => setReserveModal(null)} />}
 
       {/* Consent for the destructive section delete. Replaces the `window.confirm()`
           this handler used to raise: themed, localized through the app's own bundles,
