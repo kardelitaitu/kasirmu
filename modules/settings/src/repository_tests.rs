@@ -2534,3 +2534,60 @@ fn set_stamps_after_the_write_lock_wait_not_before_it() {
     drop(rival);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The API token-revocation record (`auth.token_revocations`,
+/// kasirmu-api's `revocation::SETTINGS_KEY`) is application-owned
+/// security state in the settings table: a global cutoff, per-terminal
+/// cutoffs, and a jti denylist, consulted on every authenticated
+/// request. No canonical predicate the mirror asks names it — it is
+/// not a credential, not manager-owned, not device identity, not a
+/// peer hazard — so the unpermissioned mirror admitted overwriting
+/// it, and an empty value parses as an empty record on the reader:
+/// one write un-revokes every token, including a revoke-all issued
+/// for a compromised signing secret. The exact name (folded, like
+/// the audit-sweep marker) must refuse on write; the seeded record
+/// must survive byte-for-byte, reads stay open (jtis and terminal
+/// ids are not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_token_revocation_record_but_get_still_reads_it() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let record = "{\"global_cutoff\":1700000000,\"terminals\":{},\"denied\":{}}";
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params!["auth.token_revocations", record],
+    )
+    .unwrap();
+
+    for key in ["auth.token_revocations", "AUTH.TOKEN_REVOCATIONS"] {
+        for value in ["", "{\"global_cutoff\":0,\"terminals\":{},\"denied\":{}}"] {
+            let err = repo
+                .set(key, value)
+                .expect_err("revocation record must refuse on the mirror write door");
+            assert!(
+                matches!(err, SettingsError::Validation { field: "key", .. }),
+                "expected key-field validation refusal for {key}, got {err:?}"
+            );
+            assert!(
+                !format!("{err}").contains("1700000000"),
+                "refusal must not echo the stored record: {err}"
+            );
+        }
+    }
+
+    assert_eq!(
+        repo.get("auth.token_revocations").unwrap().as_deref(),
+        Some(record),
+        "the seeded revocation record survives every refused overwrite"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land through the mirror");
+
+    repo.set("auth.token_revocations_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("auth.token_revocations_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
