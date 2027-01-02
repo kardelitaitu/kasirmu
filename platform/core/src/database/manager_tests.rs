@@ -573,6 +573,34 @@ fn pc4_close_unknown_store_and_open_store_ids() {
 
 #[cfg(unix)]
 #[test]
+fn open_store_refuses_symlinked_database_path() {
+    use std::os::unix::fs::symlink;
+
+    let (manager, dir) = setup();
+    let victim = dir.path().join("victim.sqlite");
+    let victim_conn = rusqlite::Connection::open(&victim).unwrap();
+    victim_conn
+        .execute("CREATE TABLE victim (id INTEGER PRIMARY KEY)", [])
+        .unwrap();
+    drop(victim_conn);
+    let link = manager.store_db_path("symlinked");
+    symlink(&victim, &link).unwrap();
+
+    let result = manager.open_store("symlinked");
+
+    assert!(
+        result.is_err(),
+        "a symlinked store database must be refused"
+    );
+    let verify = rusqlite::Connection::open(&victim).unwrap();
+    let count: i64 = verify
+        .query_row("SELECT COUNT(*) FROM victim", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn open_store_hardens_db_file_and_data_dir() {
     use std::os::unix::fs::PermissionsExt;
     let (manager, dir) = setup();
