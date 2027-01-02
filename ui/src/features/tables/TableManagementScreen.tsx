@@ -13,20 +13,11 @@ import { ReservationModal } from './ReservationModal';
 import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
-import { QuickSeatSelector } from './QuickSeatSelector';
-import { ReserveTableAction } from './ReserveTableAction';
-import { AssignTableToOrderAction } from './AssignTableToOrderAction';
-import { SeatReservedGuestsAction } from './SeatReservedGuestsAction';
-import { MarkTableCleanedAction } from './MarkTableCleanedAction';
-import { TableStatusAction } from './TableStatusAction';
-import { PrintTableBillAction } from './PrintTableBillAction';
-import { TableTransferActions } from './TableTransferActions';
-import { TableEditDeleteActions } from './TableEditDeleteActions';
-import { CloseTableDetailAction } from './CloseTableDetailAction';
 import { TableActionError } from './TableActionError';
 import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
+import { TableDetailActions } from './TableDetailActions';
 import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
@@ -2049,29 +2040,29 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             {showDeleteConfirm && <DeleteTableConfirmation tableName={selected.name} pending={pendingId === selected.id} onConfirm={() => void handleDeleteTable(selected.id)} onCancel={() => setShowDeleteConfirm(false)} />}
 
 
-            <div className="tables-detail-actions">
-              {onSelectTable && <AssignTableToOrderAction hasActiveBill={Boolean(activeBill)} onSelect={() => { onSelectTable(selected.name); closeDetail(); }} />}
-              {!showReleaseConfirm && !showDeleteConfirm && (
-                <>
-                  {selected.status === 'reserved' && <SeatReservedGuestsAction pending={pendingId === selected.id} onSeat={() => void handleSeatReservedGuests(selected)} />}
-
-                  <TableStatusAction status={selected.status} pending={pendingId === selected.id} onActivate={() => { if (selected.status === 'occupied' && activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }} />
-
-                  {selected.status === 'available' && <ReserveTableAction onOpen={() => setReserveModal({ table: selected, guestName: '', phone: '', partySize: selected.capacity || 4, time: '', notes: '' })} />}
-
-                  {selected.status === 'cleaning' && <MarkTableCleanedAction pending={pendingId === selected.id} onMarkCleaned={() => void handleQuickMarkCleaned(selected)} />}
-
-                    <QuickSeatSelector pending={pendingId === selected.id} onSeat={(size) => void handleQuickSeatWalkin(selected, size)} />
-
-                  {activeBill && printBillEnabled !== false && <PrintTableBillAction printing={printingBill} onPrint={() => void handlePrintBillForTable(selected)} />}
-
-                  {activeBill && tableTransferEnabled !== false && <TableTransferActions onMove={() => handleOpenMoveTable(selected)} onMerge={() => handleOpenMergeTable(selected)} />}
-
-                  <TableEditDeleteActions canDelete={!activeBill && selected.status !== 'occupied'} onEdit={() => openEditTableModal(selected)} onDelete={() => setShowDeleteConfirm(true)} />
-                </>
-              )}
-              <CloseTableDetailAction onClose={closeDetail} />
-            </div>
+            <TableDetailActions
+              table={selected}
+              hasActiveBill={Boolean(activeBill)}
+              pending={pendingId === selected.id}
+              printingBill={printingBill}
+              printBillEnabled={printBillEnabled}
+              tableTransferEnabled={tableTransferEnabled}
+              showReleaseConfirm={showReleaseConfirm}
+              showDeleteConfirm={showDeleteConfirm}
+              hasSelectTableHandler={Boolean(onSelectTable)}
+              onSelectTable={() => { onSelectTable?.(selected.name); closeDetail(); }}
+              onSeatReservedGuests={() => void handleSeatReservedGuests(selected)}
+              onActivateStatus={() => { if (selected.status === 'occupied' && activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }}
+              onReserve={() => setReserveModal({ table: selected, guestName: '', phone: '', partySize: selected.capacity || 4, time: '', notes: '' })}
+              onMarkCleaned={() => void handleQuickMarkCleaned(selected)}
+              onQuickSeat={(size) => void handleQuickSeatWalkin(selected, size)}
+              onPrintBill={() => void handlePrintBillForTable(selected)}
+              onMoveTable={() => handleOpenMoveTable(selected)}
+              onMergeTable={() => handleOpenMergeTable(selected)}
+              onEditTable={() => openEditTableModal(selected)}
+              onDeleteTable={() => setShowDeleteConfirm(true)}
+              onClose={closeDetail}
+            />
           </div>
         );
       })()}
