@@ -568,6 +568,46 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun triliunMultiplierNeverTruncatesToSmallFigure() {
+        // The multiplier refusal spelled ribu/juta/miliar (and the
+        // colloquial rebu/mio/milyar), but the next magnitude up was
+        // missing: "triliun", its old spelling "trilyun", and the
+        // finance shorthand "T" (the counterpart of "M" for miliar).
+        // None matched, so "Rp 2 triliun" read as a 2-rupiah payment
+        // and "Rp2T" likewise. A truncated figure is a wrong amount
+        // that could auto-confirm a mismatched sale, so these
+        // abbreviated figures refuse like the smaller magnitudes,
+        // "-an"/"-nya" forms included.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 2 triliun berhasil diterima",
+            "Pembayaran QRIS Rp2triliun berhasil diterima",
+            "Pembayaran QRIS Rp2triliunan berhasil diterima",
+            "Pembayaran QRIS Rp 2 trilyun berhasil diterima",
+            "Pembayaran QRIS Rp2trilyunnya berhasil diterima",
+            "Pembayaran QRIS Rp2T berhasil diterima",
+            "Pembayaran QRIS Rp 2 T berhasil diterima",
+            "Pembayaran QRIS Rp1,5T berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, and ordinary t-words after a plain figure are
+        // not multipliers.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp2T. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 transfer dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima"))
+    }
+
+    @Test
     fun nonSettledQrisStatesNeverParseAsPayment() {
         // Merchant apps also notify the non-settled states of a QRIS
         // invoice: awaiting payment, processing, failed, cancelled,
