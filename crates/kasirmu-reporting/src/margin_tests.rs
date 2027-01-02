@@ -822,3 +822,57 @@ fn margin_query_legacy_line_resolves_product_with_padded_stored_sku() {
     );
     assert_eq!(rows[0].margin_minor, 700);
 }
+
+/// The cost basis is judged at this read door too: every write
+/// door refuses a negative product cost (COST-SIGN-01), and the
+/// inventory read door refuses a stored negative cost because
+/// revenue minus a negative cost reads as inflated profit. Neither
+/// cost column carries a CHECK and this query reads `sale_lines`
+/// and the legacy product row directly, so a row planted by a raw
+/// import, restore, or sync replay bypassed those doors and
+/// projected here: cost -300 on a 2 x 1000 line reported margin
+/// 2600 (130% of revenue). Refuse by field name, snapshot and
+/// legacy alike; cost 0 (unset HPP) stays legitimate.
+#[test]
+fn margin_query_refuses_stored_negative_cost_the_write_doors_refuse() {
+    let cases: [(&str, &str, &str); 2] = [
+        (
+            "negative snapshot cost",
+            "UPDATE sale_lines SET cost_minor = -300 WHERE sale_id = ?1",
+            "cost_minor",
+        ),
+        (
+            "negative legacy product cost",
+            "UPDATE sale_lines SET cost_minor = NULL WHERE sale_id = ?1",
+            "cost_minor",
+        ),
+    ];
+    for (label, corrupt, expected_field) in cases {
+        let conn = fresh();
+        seed_product(&conn, "BASIS", 1000, 300);
+        let sale_id = complete_sale(&conn, &[("BASIS", 2, 1000)]);
+        if label == "negative legacy product cost" {
+            conn.execute(
+                "UPDATE products SET cost_minor = -300 WHERE sku = 'BASIS'",
+                [],
+            )
+            .unwrap();
+        }
+        conn.execute(corrupt, params![sale_id]).unwrap();
+        let err = query_sale_lines_with_margin(&conn, &sale_id)
+            .expect_err("stored margin basis outside the write-door bounds must refuse");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == expected_field),
+            "{label}: expected Validation on `{expected_field}`, got {err:?}"
+        );
+    }
+
+    // Control: cost 0 (unset HPP) still resolves, margin
+    // equal to the line total.
+    let conn = fresh();
+    seed_product(&conn, "BASIS-OK", 1000, 0);
+    let sale_id = complete_sale(&conn, &[("BASIS-OK", 1, 1000)]);
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows[0].margin_minor, 1000);
+    assert!((rows[0].margin_percent - 100.0).abs() < 1e-9);
+}

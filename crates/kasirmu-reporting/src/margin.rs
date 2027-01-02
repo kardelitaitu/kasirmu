@@ -158,6 +158,25 @@ pub fn query_sale_lines_with_margin(
             unit_cost_minor,
             stored_currency,
         ) = row?;
+        // The cost basis must meet the bound every write door
+        // enforces: a product cost is non-negative (COST-SIGN-01),
+        // and the inventory read door refuses a stored negative
+        // cost for the same reason. Neither `sale_lines.cost_minor`
+        // nor `products.cost_minor` carries a CHECK, and this query
+        // reads the stored rows directly, so a row a raw import,
+        // restore, or sync replay planted past those doors would
+        // otherwise project here -- a negative cost (snapshot or
+        // legacy product row) turns the cost term into profit,
+        // reporting a margin above the line total. Refuse by
+        // field name instead.
+        if unit_cost_minor < 0 {
+            return Err(CoreError::Validation {
+                field: "cost_minor",
+                message: format!(
+                    "sale line {sale_line_id} cost must be non-negative, got {unit_cost_minor}"
+                ),
+            });
+        }
         // MONEY-BOUNDS: the margin is computed here, not in SQL.
         // SQLite turns an overflowing integer product into a REAL,
         // so `line_minor - cost * qty` in the query made a line
