@@ -105,7 +105,14 @@ impl<'a> InventoryRepository<'a> {
     /// table declares, or a case-variant spelling (`COLLATE
     /// NOCASE`) or a stored padded id (`COLLATE RTRIM`) would
     /// resolve the row — price included — that the exact spelling
-    /// alone may name.
+    /// alone may name. A second row claiming the same id under
+    /// another SQLite storage type (a BLOB carrying the id bytes,
+    /// an integer/real whose cast spelling is the id) likewise
+    /// refuses beside the text row: text equality never returns
+    /// that twin, so without the claimant check the lookup would
+    /// present the text row's price while another row claims the
+    /// identity at a different one. A type-variant row with no
+    /// text twin still resolves for no spelling.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
         if id.trim().is_empty()
             || id.trim() != id
@@ -135,6 +142,33 @@ impl<'a> InventoryRepository<'a> {
                 "id",
                 "multiple products share this id; refusing to pick one",
             ));
+        }
+        // Type-variant claimant check, twin of the duplicate
+        // guard above: the text equality cannot see a second row
+        // whose id is stored as a BLOB carrying the id bytes or
+        // as an integer/real whose cast spelling is the id (a
+        // restored/imported table rebuilt without column
+        // affinity), so that twin would claim the identity at a
+        // different price unseen. `CAST(id AS TEXT)` names all
+        // three spellings; the `typeof` arm keeps the text row
+        // itself out of the claimant set, and the check only
+        // refuses beside a row the lookup would present, so a
+        // lone type-variant row still resolves for no spelling.
+        if !rows.is_empty() {
+            let type_variant_claimants: Vec<()> = self.ns.own().query(
+                "SELECT id FROM products
+                 WHERE typeof(id) <> 'text'
+                   AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                 LIMIT 1",
+                rusqlite::params![id],
+                |_row| Ok(()),
+            )?;
+            if !type_variant_claimants.is_empty() {
+                return Err(InventoryError::validation(
+                    "id",
+                    "multiple products share this id; refusing to pick one",
+                ));
+            }
         }
         Ok(rows.into_iter().next())
     }

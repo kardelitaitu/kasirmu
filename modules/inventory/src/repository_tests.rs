@@ -1553,3 +1553,108 @@ fn get_product_refuses_garbled_stored_stamps_and_canonicalises_offsets() {
     assert_eq!(p.updated_at, "2025-01-02T03:04:05.000Z");
     assert_eq!(p.price_updated_at, "");
 }
+
+/// Type-variant twin of the duplicate-id refusal above: the
+/// duplicate check only sees rows the text equality returns, so a
+/// second row claiming the same id under another SQLite storage
+/// type — a BLOB carrying the id bytes, or an integer/real whose
+/// cast spelling is the id — sat beside the text row unseen in a
+/// restored/imported table rebuilt without column affinity, and
+/// the lookup presented the text row's price while its twin
+/// claimed the same identity at a different price (the terminal
+/// and CRM exact-id doors already refuse this shape). Refuse as
+/// ambiguous identity; a type-variant row with no text twin still
+/// resolves for no spelling, and a singly-claimed product on the
+/// same rebuilt schema still resolves.
+#[test]
+fn get_product_refuses_type_variant_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE products;
+         CREATE TABLE products (
+             id, sku TEXT NOT NULL,
+             name TEXT NOT NULL, price_minor INTEGER NOT NULL,
+             currency TEXT NOT NULL, category_id TEXT, barcode TEXT,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             price_updated_at TEXT NOT NULL DEFAULT '2025-01-01T00:00:00.000Z',
+             track_serial INTEGER NOT NULL DEFAULT 0, product_type TEXT,
+             version INTEGER NOT NULL DEFAULT 1,
+             cost_minor INTEGER NOT NULL DEFAULT 0,
+             brand TEXT, rack_location TEXT, notes TEXT, unit TEXT,
+             is_active INTEGER NOT NULL DEFAULT 1,
+             default_supplier_id TEXT,
+             popularity_score REAL NOT NULL DEFAULT 0, image_hash TEXT
+         );",
+    )
+    .unwrap();
+    // `id_literal` is a SQL literal fragment so each twin is stored
+    // under its own storage type; every other column is identical
+    // except the SKU and the price the twin would sell at.
+    let insert = |id_literal: &str, sku: &str, price: i64| {
+        conn.execute_batch(&format!(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at)
+             VALUES ({id_literal}, '{sku}', 'Widget', {price}, 'USD', 'retail',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');"
+        ))
+        .unwrap();
+    };
+    insert("'p-blob'", "BLOB-LIVE", 1500);
+    insert("x'702d626c6f62'", "BLOB-TWIN", 9999);
+    insert("'12345'", "NUM-LIVE", 1500);
+    insert("12345", "NUM-TWIN", 9999);
+    insert("'678.0'", "REAL-LIVE", 1500);
+    insert("678.0", "REAL-TWIN", 9999);
+    insert("'p-single'", "SINGLE-1", 700);
+    insert("x'702d6465636f79'", "DECOY-BLOB", 9999);
+    insert("99999", "DECOY-NUM", 9999);
+    insert("555.0", "DECOY-REAL", 9999);
+
+    // Setup proof, so the test cannot pass vacuously: the twins
+    // really are stored under other types, and plain text equality
+    // really does return only the text row for each claimed id.
+    for (sku, stored_type) in [
+        ("BLOB-TWIN", "blob"),
+        ("NUM-TWIN", "integer"),
+        ("REAL-TWIN", "real"),
+    ] {
+        let got: String = conn
+            .query_row(
+                "SELECT typeof(id) FROM products WHERE sku = ?1",
+                rusqlite::params![sku],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, stored_type, "{sku} must be stored as {stored_type}");
+    }
+    for id in ["p-blob", "12345", "678.0"] {
+        let text_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text_rows, 1, "text equality must miss the {id} twin");
+    }
+
+    let repo = InventoryRepository::new(&conn);
+    for id in ["p-blob", "12345", "678.0"] {
+        let err = repo
+            .get_product(id)
+            .expect_err("a type-variant second id row must refuse, not pick a price");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "id"),
+            "{id}: the refusal must be a typed Validation naming id, got: {err:?}"
+        );
+    }
+
+    let single = repo.get_product("p-single").unwrap().unwrap();
+    assert_eq!(single.price.minor_units, 700);
+    for spelling in ["p-decoy", "99999", "555.0"] {
+        assert!(
+            repo.get_product(spelling).unwrap().is_none(),
+            "a lone type-variant id must resolve for no spelling: {spelling}"
+        );
+    }
+}
