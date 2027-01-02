@@ -693,6 +693,63 @@ fn image_push_disable_is_not_registered_as_a_dead_daemon() {
     );
 }
 
+/// Spawn-kind census for this module: every registration, classified
+/// by whether the handed-over future loops or returns.
+///
+/// A one-shot launcher registered as a daemon reads exited/dead on
+/// every boot (the prune bug pinned above); the converse is just as
+/// wrong and behaviourally invisible while healthy -- a looping
+/// future registered as a one-shot reads Running either way, but if
+/// the loop ever returns or panics it lands as Completed instead of
+/// dead, so daemon health never sees the death. Only the source
+/// census can pin that direction, so this table is the contract:
+/// adding a spawn, dropping one, or flipping a kind must update it
+/// deliberately, with the loop evidence re-checked.
+///
+/// Classification evidence, re-derived 2027-01-02: "prune daemon" is
+/// the only one-shot -- `start_prune_task` spawns its own loop and
+/// returns. "image push" loops inside `ImagePushScheduler::run` and
+/// "email report scheduler" inside `run_scheduler_loop`; the other
+/// seven futures carry an explicit `loop` around their interval
+/// tick in this file.
+#[test]
+fn spawn_kinds_match_the_loop_classification_census() {
+    let source = include_str!("setup_daemons.rs");
+    let mut census: Vec<(&str, &str)> = Vec::new();
+    for (at, _) in source.match_indices("spawn_") {
+        let rest = &source[at..];
+        let kind = if rest.starts_with("spawn_daemon(\"") {
+            "spawn_daemon"
+        } else if rest.starts_with("spawn_once(\"") {
+            "spawn_once"
+        } else {
+            continue;
+        };
+        let name_start = kind.len() + 2;
+        let name_end = rest[name_start..]
+            .find('"')
+            .expect("spawn name is a string literal")
+            + name_start;
+        census.push((kind, &rest[name_start..name_end]));
+    }
+    assert_eq!(
+        census,
+        vec![
+            ("spawn_daemon", "image push"),
+            ("spawn_once", "prune daemon"),
+            ("spawn_daemon", "email report scheduler"),
+            ("spawn_daemon", "session cleanup"),
+            ("spawn_daemon", "kds health monitoring"),
+            ("spawn_daemon", "memo expiry sweep"),
+            ("spawn_daemon", "topology revision retention"),
+            ("spawn_daemon", "audit retention sweep"),
+            ("spawn_daemon", "trash purge sweep"),
+            ("spawn_daemon", "audit chain verification"),
+        ],
+        "every spawn in setup_daemons.rs must match its loop/one-shot classification"
+    );
+}
+
 // ── memo daemon phase 1 (round 397) ────────────────────────────────────
 //
 // The three local sweeps and the outbound snapshot used to live inside a
