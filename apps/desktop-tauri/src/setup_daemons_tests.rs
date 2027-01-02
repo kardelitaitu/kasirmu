@@ -1540,3 +1540,55 @@ async fn audit_retention_tick_isolates_a_store_whose_sweep_fails() {
     let global_conn = db.lock().await;
     assert_eq!(count(&global_conn), 0, "the global row was purged");
 }
+
+#[tokio::test]
+async fn audit_chain_verify_tick_global_failure_does_not_mask_a_broken_store() {
+    // The global database and each open store are verified
+    // independently: if the global query itself fails (its audit
+    // table gone after an interrupted migration), the tick must
+    // still walk the stores, or one broken global table would
+    // suppress every store tamper finding for as long as it stays
+    // broken. A store whose own query fails is skipped, not
+    // counted as broken -- an unreadable chain is not evidence of
+    // tampering, and inflating the count would train operators to
+    // ignore the critical log line.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE audit_log")
+            .expect("drop the global audit table");
+    }
+    let (manager, _dir) = daemon_store_manager("chain-global-broken");
+    {
+        let conn = manager
+            .open_store("store-tampered")
+            .expect("open the tampered store");
+        let store_db = conn.lock().expect("lock the tampered store");
+        store_db
+            .execute(
+                "INSERT INTO audit_log (id, user_id, action, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params!["aud-t1", "user-1", "audit.write", NOW, "deadbeef"],
+            )
+            .expect("seed a tampered store row");
+    }
+    {
+        let conn = manager
+            .open_store("store-unreadable")
+            .expect("open the unreadable store");
+        let store_db = conn.lock().expect("lock the unreadable store");
+        store_db
+            .execute_batch("DROP TABLE audit_log")
+            .expect("drop the store audit table");
+    }
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(
+        global_checked, 0,
+        "a failed global query checks no rows and must not invent a count"
+    );
+    assert_eq!(
+        broken_stores, 1,
+        "the tampered store still counts despite the global failure; \
+         the unreadable store does not"
+    );
+}
