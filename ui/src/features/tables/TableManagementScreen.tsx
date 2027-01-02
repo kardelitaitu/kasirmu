@@ -55,6 +55,7 @@ import { useTableBillLookup } from './useTableBillLookup';
 import { useTableStatusLabel } from './useTableStatusLabel';
 import { useTableSectionCounts } from './useTableSectionCounts';
 import { useTableRefresh } from './useTableRefresh';
+import { useTableDetailPanel } from './useTableDetailPanel';
 import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -262,21 +263,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // TBL-06: opening the dialog remembers the trigger so focus can be restored
   // on close. The shared useFocusTrap provides initial focus, Tab trapping,
   // Escape-to-close, and body scroll lock.
-  const openDetail = useCallback((t: Table) => {
-    triggerRef.current = document.activeElement as HTMLElement | null;
-    setActionError(null);
-    setShowReleaseConfirm(false);
-    setShowDeleteConfirm(false);
-    setSelected(t);
-  }, []);
-
-  const closeDetail = useCallback(() => {
-    setSelected(null);
-    setActionError(null);
-    setShowReleaseConfirm(false);
-    setShowDeleteConfirm(false);
-    triggerRef.current?.focus();
-  }, []);
+  const { openDetail, closeDetail } = useTableDetailPanel({
+    setSelected,
+    setActionError,
+    setShowReleaseConfirm,
+    setShowDeleteConfirm,
+    triggerRef,
+  });
 
   // Escape closes the panel, not the floor plan.
   //
