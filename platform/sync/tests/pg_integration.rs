@@ -69,7 +69,8 @@ async fn reset_schema(client: &Client) -> Result<(), tokio_postgres::Error> {
                  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                  synced_at TIMESTAMPTZ,
                  origin_terminal_id TEXT,
-                 sale_id TEXT
+                 sale_id TEXT,
+                 v BIGINT NOT NULL DEFAULT 1
              );
              CREATE TABLE products (
                  id TEXT PRIMARY KEY,
