@@ -38,6 +38,31 @@ fn attested_origin_is_persisted_when_sync_url_unset() {
 }
 
 #[test]
+fn attested_origin_derivation_never_enables_sync() {
+    // Deriving the URL must not flip `enabled`: the status probe asks a
+    // public endpoint, so an install with a derived URL but no working
+    // credential would draw a green pill over failing pushes if this
+    // write also enabled sync. The URL alone starts nothing; enabling
+    // stays with the linking path that supplies a credential.
+    let conn = kasirmu_core::migrations::fresh_db();
+    assert!(!kasirmu_core::Settings::is_sync_enabled(&conn).unwrap());
+
+    let written =
+        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu"), false)
+            .unwrap();
+
+    assert!(written);
+    assert_eq!(
+        stored_sync_url(&conn),
+        Some("https://fallback.kasir.mu".to_string())
+    );
+    assert!(
+        !kasirmu_core::Settings::is_sync_enabled(&conn).unwrap(),
+        "deriving a sync URL must never enable sync without a credential"
+    );
+}
+
+#[test]
 fn attested_origin_never_overwrites_an_operator_sync_url() {
     let conn = kasirmu_core::migrations::fresh_db();
     kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example.test").unwrap();
