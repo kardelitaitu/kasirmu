@@ -115,6 +115,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
+  const applyTableCollections = useCallback((next: { tables: Table[]; tablePool: Table[] }) => {
+    setTables(next.tables);
+    setTablePool(next.tablePool);
+  }, []);
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -356,8 +360,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           height,
         });
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
       } else {
         const count = tables.length;
@@ -382,8 +385,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           updated_at: '',
         });
         const nextCollections = appendTableToCollections(tables, tablePool, created);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
       }
 
       if (trimmedSection && !sections.includes(trimmedSection)) {
@@ -396,7 +398,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       savePendingRef.current = false;
       setTableModalSaving(false);
     }
-  }, [tableModal, sessionToken, tables, tablePool, sections, l10n, addToast, setSections]);
+  }, [tableModal, sessionToken, tables, tablePool, sections, l10n, addToast, setSections, applyTableCollections]);
 
   const handleDeleteTable = useCallback(async (tableId: string) => {
     if (!sessionToken) {
@@ -447,8 +449,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // mutation never changes `section`, so the table stays in the right
         // filtered list.
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
       } catch (err) {
         setActionError(l10nErrorMessage(err, l10n, 'app-error-generic'));
       } finally {
@@ -456,7 +457,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, l10n, tables, tablePool],
+    [sessionToken, l10n, tables, tablePool, applyTableCollections],
   );
 
   // ⚠️ THE FLOOR PLAN HONOURS THE SECTION FILTER HERE, and until round 244 it did not.
@@ -830,8 +831,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
 
         addToast({
@@ -865,7 +865,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setReservingTable(false);
       }
     },
-    [reserveModal, sessionToken, tables, tablePool, l10n, addToast, loadTables, storeCurrency],
+    [reserveModal, sessionToken, tables, tablePool, l10n, addToast, loadTables, storeCurrency, applyTableCollections],
   );
 
   const handleSeatReservedGuests = useCallback(
@@ -964,8 +964,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         let updated: Table = table;
         updated = await occupyTableWithFallback(sessionToken, table.id, updateTableStatusScoped);
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
         setSelected(null);
 
         addToast({
@@ -994,7 +993,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, openBills, onSelectTable, l10n, addToast, loadTables, storeCurrency, tables, tablePool],
+    [sessionToken, openBills, onSelectTable, l10n, addToast, loadTables, storeCurrency, tables, tablePool, applyTableCollections],
   );
 
   const handlePointerDownTable = useCallback((e: React.PointerEvent<HTMLButtonElement>, t: Table) => {
@@ -1184,8 +1183,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const { width: w, height: h } = tableSizeForShape(currentTable, newShape);
     const updated = buildArrangeGeometryUpdate(currentTable, { shape: newShape, width: w, height: h });
     const nextCollections = buildArrangeCollectionsUpdate(tables, tablePool, updated);
-    setTables(nextCollections.tables);
-    setTablePool(nextCollections.tablePool);
+    applyTableCollections(nextCollections);
     // Mirror synchronously (see handleAdjustArrangeSize): a second inspector
     // tap dispatched before the re-render reads tablesRef, not state.
     tablesRef.current = replaceTableById(tablesRef.current, updated);
@@ -1195,7 +1193,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       rollbackArrangeGeometry(currentTable, updated);
       addToast({ message: l10nErrorMessage(err, l10n, 'tables-action-error'), type: 'error' });
     }
-  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry, tables, tablePool]);
+  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry, tables, tablePool, applyTableCollections]);
 
   const handleAdjustArrangeSize = useCallback(async (deltaW: number, deltaH: number) => {
     if (!sessionToken || !arrangeSelectedTableId) return;
@@ -1209,8 +1207,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     );
     const updated = buildArrangeGeometryUpdate(currentTable, { shape: currentTable.shape, width: newW, height: newH });
     const nextCollections = buildArrangeCollectionsUpdate(tables, tablePool, updated);
-    setTables(nextCollections.tables);
-    setTablePool(nextCollections.tablePool);
+    applyTableCollections(nextCollections);
     // Mirror the optimistic step into tablesRef NOW, not on the re-render
     // that assigns it from state: the next tap reads its base width from
     // tablesRef, so two taps dispatched before that render both stepped
@@ -1224,7 +1221,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       rollbackArrangeGeometry(currentTable, updated);
       addToast({ message: l10nErrorMessage(err, l10n, 'tables-action-error'), type: 'error' });
     }
-  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry, tables, tablePool]);
+  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry, tables, tablePool, applyTableCollections]);
 
   const handleQuickMarkCleaned = useCallback(
     async (table: Table) => {
@@ -1243,8 +1240,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       try {
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
         setSelected(null);
         addToast({
           message: l10n.getString('tables-toast-cleaned', { table: table.name }),
@@ -1261,7 +1257,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, addToast, l10n, loadTables, tables, tablePool],
+    [sessionToken, addToast, l10n, loadTables, tables, tablePool, applyTableCollections],
   );
 
   const handleQuickSeatWalkin = useCallback(
@@ -1289,8 +1285,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           updated = table;
         }
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
-        setTables(nextCollections.tables);
-        setTablePool(nextCollections.tablePool);
+        applyTableCollections(nextCollections);
         setSelected(null);
 
         addToast({
@@ -1312,7 +1307,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, addToast, l10n, onSelectTable, loadTables, storeCurrency, tables, tablePool],
+    [sessionToken, addToast, l10n, onSelectTable, loadTables, storeCurrency, tables, tablePool, applyTableCollections],
   );
 
   const [showLegend, setShowLegend] = useState(false);
