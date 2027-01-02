@@ -269,6 +269,10 @@ pub fn run() {
         platform_instance_guard::Acquisition::AlreadyRunning => {
             std::process::exit(0);
         }
+        platform_instance_guard::Acquisition::Failed(error) => {
+            tracing::error!(?error, "failed to acquire single-instance guard");
+            std::process::exit(1);
+        }
     };
 
     // Initialise tokio-console before any other tracing setup.

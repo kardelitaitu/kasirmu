@@ -95,6 +95,20 @@ fn primary_instance_mutex_name_is_pinned() {
 }
 
 #[test]
+fn mutex_creation_failure_is_not_classified_as_contention() {
+    assert_eq!(
+        classify_mutex_result(false, 5),
+        Err(AcquisitionError::MutexCreationFailed(5))
+    );
+}
+
+#[test]
+fn mutex_result_classification_distinguishes_existing_and_new() {
+    assert_eq!(classify_mutex_result(true, ERROR_ALREADY_EXISTS), Ok(false));
+    assert_eq!(classify_mutex_result(true, 0), Ok(true));
+}
+
+#[test]
 fn handoff_timeout_millis_is_bounded_and_nonzero() {
     assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 1);
     assert_eq!(
