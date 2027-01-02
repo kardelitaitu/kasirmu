@@ -34,6 +34,7 @@ import { TableResizeHandle } from './TableResizeHandle';
 import { getTableBillTiming } from './tableBillTiming';
 import { getReservationDetails } from './tableReservationDetails';
 import { getJoinedTableLabel } from './tableJoinedLabel';
+import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -100,30 +101,6 @@ const STATUS_LABEL_IDS: Record<string, string> = {
   reserved: 'tables-reserved',
   cleaning: 'tables-cleaning',
 };
-
-/**
- * Parse a held cart's stored record, or `null` when it is not one.
- *
- * `cart_data` is written as a JSON object by every screen that parks a tab.
- * Anything else -- unparseable text, a JSON array, a bare scalar -- is a
- * record this screen cannot read, NOT an empty tab. The move/merge/seat
- * handlers below replace the stored record and then delete the original, so
- * treating an unreadable record as `{}` held an empty cart at the stored
- * total and destroyed the only copy of the lines: money remained, the items
- * it was for did not. Those handlers refuse on `null` before any write,
- * the same contract the seat handler already had for a failed read
- * (RESERVATION-SEAT-READ-FAILS-OPEN-01).
- */
-function parseHeldCartRecord(cartData: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(cartData);
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 export interface TableManagementScreenProps {
   /** Optional callback when a table is selected for assigning to the active cart / order. */
