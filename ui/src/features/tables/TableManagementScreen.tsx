@@ -11,7 +11,7 @@ import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
 import { ReservationModal } from './ReservationModal';
-import { ReservationDetailsCard } from './ReservationDetailsCard';
+import { TableDetailSummary } from './TableDetailSummary';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2276,30 +2276,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         const reservation = selected.status === 'reserved' ? (selectedReservation ?? getTableReservation(selected.name)) : null;
         return (
           <div className="tables-detail" ref={detailRef} role="dialog" aria-modal="true" aria-label={l10n.getString('tables-detail-label')}>
-            <h2>{selected.name}</h2>
-            <p><Localized id="tables-capacity-label" vars={{ capacity: selected.capacity }}><span>Capacity: {selected.capacity}</span></Localized></p>
-            <p><Localized id="tables-status-label" vars={{ status: statusLabel(selected.status) }}><span>Status: {statusLabel(selected.status)}</span></Localized></p>
-            <p><Localized id="tables-section-label" vars={{ section: selected.section || '—' }}><span>Section: {selected.section || '—'}</span></Localized></p>
-
-            {reservation && <ReservationDetailsCard reservation={reservation} l10n={l10n} />}
-
-            {activeBill && !reservation && (
-              <div className="tables-active-bill-info">
-                <div className="tables-active-bill-title">
-                  <Localized id="tables-active-tab-label" vars={{ label: activeBill.label }}>
-                    <span>Active Tab: {activeBill.label}</span>
-                  </Localized>
-                </div>
-                <div className="tables-active-bill-meta">
-                  {l10n.getString('retail-cart-items', { count: activeBill.item_count }, `${activeBill.item_count} items`)} · {formatMoney({ minor_units: activeBill.total_minor, currency: activeBill.currency })}
-                  {activeBill.created_at && (
-                    <> · ⏱️ {Math.max(0, Math.floor((Date.now() - new Date(activeBill.created_at).getTime()) / 60000))}m</>
-                  )}
-                </div>
-              </div>
-            )}
-
+            <TableDetailSummary table={selected} statusLabel={statusLabel(selected.status)} activeBill={activeBill ?? null} reservation={reservation} l10n={l10n} />
             {activeBill && (() => {
+
               const conflictLease = getConflict(activeBill.id);
               if (!conflictLease) return null;
               return (
