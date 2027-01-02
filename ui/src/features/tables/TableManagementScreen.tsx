@@ -6,6 +6,7 @@ import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
+import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -23,7 +24,7 @@ import {
   printSalesReceipt,
   type HeldCartRow,
 } from '@/api/sales';
-import { getSettingScoped, setSettingScoped } from '@/api/settings';
+import { getSettingScoped } from '@/api/settings';
 import {
   listTablesScoped,
   listSectionsScoped,
@@ -121,23 +122,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
-  const [sections, setSections] = useState<string[]>([]);
-  /** Mirror of `sections` for the two handlers that must COMPUTE the next array
-   *  and then await a write carrying it.
-   *
-   *  A functional `setSections(prev => …)` reads like the safe way to get the
-   *  live list, but its result is not available on the same pass: React runs the
-   *  updater eagerly only when the fiber has no pending lanes, and both callers
-   *  queue state first — `confirmDeleteSection` runs from the consent dialog,
-   *  which sets `pendingSectionDelete` and `deletingSection` immediately before
-   *  it. MEASURED 2026-12-26: deleting a section wrote `[]` to
-   *  `restaurant.table_sections`, dropping every section from the setting (the
-   *  plan still looked right only because the delete re-reads the table list
-   *  afterwards). The ref is assigned during render, so it always names the
-   *  array the operator is looking at.
-   */
-  const sectionsRef = useRef<string[]>([]);
-  sectionsRef.current = sections;
+  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList } = useSectionListState();
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -193,54 +178,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  section mid-flight is not swallowed; released in `finally` so a
    *  refused add can be retried. */
   const addingSectionRef = useRef<Set<string>>(new Set());
-  /** Serialises the whole-array `restaurant.table_sections` writes.
-   *
-   *  Add/rename/delete each persist the ENTIRE section list, computed from
-   *  the live mirror at mutation time, and nothing stopped two mutations
-   *  being in flight at once (the keyed guards above deliberately allow a
-   *  different section mid-flight). Unserialised, whichever write landed
-   *  LAST at the backend won regardless of order: add Patio (slow), then
-   *  Teras (fast), and Patio's earlier snapshot overwrote Teras's — Teras
-   *  stayed on screen, toasted as added, and vanished on reload. The same
-   *  shape resurrects a deleted section when a rename's earlier snapshot
-   *  lands after the delete's. Chaining the writes makes them land in
-   *  mutation order, and every snapshot already includes every earlier
-   *  mutation (each is computed from the live mirror), so the last write
-   *  to land is the newest list. The token and snapshot are captured at
-   *  enqueue time, so a queued write still belongs to the session that
-   *  made the mutation even if the operator switches store meanwhile.
-   *  A refused write does not poison the chain: the stored tail swallows
-   *  the rejection (the awaiting handler still sees it), so later writes
-   *  proceed. When a later snapshot was queued behind a refused write it
-   *  still names the rolled-back section, so the add/rename/delete
-   *  rollbacks enqueue a corrective write in that case — and only that
-   *  case, which
-   *  `sectionListWriteSeqRef` lets them tell: a handler captures
-   *  `seq + 1` before persisting, and a higher seq at refusal time means
-   *  a later write is queued behind it. With nothing queued behind, the
-   *  refused write changed nothing in the setting and no corrective
-   *  write is owed. An idle chain issues immediately, as the handlers
-   *  did before serialisation. */
-  const sectionListWriteChainRef = useRef<Promise<void> | null>(null);
-  const sectionListWriteSeqRef = useRef(0);
-  const persistSectionList = useCallback(
-    (token: string, updated: string[]): Promise<void> => {
-      sectionListWriteSeqRef.current += 1;
-      const write = () =>
-        setSettingScoped(token, 'restaurant.table_sections', JSON.stringify(updated));
-      const chain = sectionListWriteChainRef.current;
-      const run = chain ? chain.then(write) : write();
-      const tail = run.catch(() => undefined);
-      sectionListWriteChainRef.current = tail;
-      void tail.then(() => {
-        if (sectionListWriteChainRef.current === tail) {
-          sectionListWriteChainRef.current = null;
-        }
-      });
-      return run;
-    },
-    [],
-  );
+  // Section list writes are serialized by useSectionListState.
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -441,7 +379,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     } catch {
       if (seq === sectionsSeqRef.current) setSections(['Main']);
     }
-  }, [sessionToken]);
+  }, [sessionToken, setSections]);
 
   useEffect(() => {
     void loadSections();
@@ -718,7 +656,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       savePendingRef.current = false;
       setTableModalSaving(false);
     }
-  }, [tableModal, sessionToken, tables, sections, l10n, addToast]);
+  }, [tableModal, sessionToken, tables, sections, l10n, addToast, setSections]);
 
   const handleDeleteTable = useCallback(async (tableId: string) => {
     if (!sessionToken) {
@@ -1867,7 +1805,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         addingSectionRef.current.delete(trimmed);
       }
     },
-    [newSectionInput, sessionToken, addToast, l10n, persistSectionList],
+    [newSectionInput, sessionToken, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
   );
 
   const handleRenameSection = useCallback(
@@ -2013,7 +1951,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     // `sections` is deliberately ABSENT: both handlers now read the live array
     // through the updater, never the render closure, so depending on it would only
     // re-create the callbacks (and re-arm the very staleness this guards against).
-    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList],
+    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
   );
 
   // CONSENT IS THE DESIGNED DIALOG, NOT AN OS ONE.
@@ -2149,7 +2087,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     // `sections` is deliberately ABSENT: both handlers now read the live array
     // through the updater, never the render closure, so depending on it would only
     // re-create the callbacks (and re-arm the very staleness this guards against).
-    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList],
+    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
   );
 
   // The REQUEST half. It asks; it does not delete. Kept as its own callback so every
