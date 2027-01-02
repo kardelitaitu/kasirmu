@@ -1679,6 +1679,95 @@ fn create_sale_tx_refuses_tax_breakdown_that_does_not_allocate_line_tax() {
     }
 }
 
+/// Tax-breakdown rate-shape invariant: allocation alone does not
+/// make a breakdown row an audit trail. The core producer stamps
+/// every row with an integer `rate_bps` inside the authoring
+/// ceiling `0..=MAX_TAX_RATE_BPS` and a boolean `is_inclusive`
+/// (both the DB-rate and Lua-override arms), so a row allocating
+/// the line tax exactly while claiming a negative, over-ceiling,
+/// fractional, or non-boolean rate persists per-rate reporting
+/// that no tax computation could have produced -- a rate a
+/// filing consumer would read back as fact.
+#[test]
+fn create_sale_tx_refuses_tax_breakdown_rows_with_unproducible_rates() {
+    for (label, breakdown) in [
+        (
+            "negative rate_bps",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":-500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "over-ceiling rate_bps",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":1000001,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "fractional rate_bps",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500.5,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "string rate_bps",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":\"500\",\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "missing rate_bps",
+            "[{\"rate_id\":\"r1\",\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "non-boolean is_inclusive",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":\"false\",\"tax_minor\":35}]",
+        ),
+        (
+            "missing is_inclusive",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"tax_minor\":35}]",
+        ),
+        (
+            "second row unproducible",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":20},{\"rate_id\":null,\"rate_bps\":-1,\"is_inclusive\":true,\"tax_minor\":15}]",
+        ),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].tax_amount.minor_units = 35;
+        sale.tax_total.minor_units = 35;
+        sale.lines[0].tax_breakdown_json = Some(breakdown.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a breakdown row with an unproducible rate must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "tax_breakdown_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `tax_breakdown_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: boundary rates the producer can stamp persist --
+    // 0 bps and the authoring ceiling itself, inclusive or not.
+    for breakdown in [
+        "[{\"rate_id\":null,\"rate_bps\":0,\"is_inclusive\":true,\"tax_minor\":35}]",
+        "[{\"rate_id\":\"r1\",\"rate_bps\":1000000,\"is_inclusive\":false,\"tax_minor\":35}]",
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].tax_amount.minor_units = 35;
+        sale.tax_total.minor_units = 35;
+        sale.lines[0].tax_breakdown_json = Some(breakdown.to_string());
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("breakdown {breakdown:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        assert_eq!(count_rows(&conn, "sale_lines"), 2);
+    }
+}
+
 /// Modifier-blob invariant: a present, non-empty `modifiers_json`
 /// must decode as the modifier list the KDS fanout reads
 /// (`Vec<KdsModifier>`). That consumer refuses an unreadable blob
