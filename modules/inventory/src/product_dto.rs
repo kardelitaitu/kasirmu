@@ -52,7 +52,10 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// `category_id` or
 /// `default_supplier_id` reference rather than forwarding a
 /// sellable entry whose category tax / supplier silently
-/// resolve to nothing, and a `category_id` whose joined
+/// resolve to nothing, a barcode that equals a different
+/// product's SKU rather than forwarding one code that resolves
+/// to different products at the scanner and typed-code doors,
+/// and a `category_id` whose joined
 /// category name disagrees (one present, the other absent)
 /// rather than forwarding an entry whose displayed category
 /// and charged category tax diverge.
@@ -76,7 +79,7 @@ pub fn map_products_to_dtos(
     // read; distinct identities stay legitimate, and an absent
     // barcode is not an identity many products share.
     let mut seen_ids = std::collections::HashSet::with_capacity(products.len());
-    let mut seen_skus = std::collections::HashSet::with_capacity(products.len());
+    let mut sku_owners = std::collections::HashMap::with_capacity(products.len());
     let mut seen_barcodes = std::collections::HashSet::with_capacity(products.len());
     for pwd in &products {
         if !seen_ids.insert(pwd.product.id.as_str()) {
@@ -88,7 +91,10 @@ pub fn map_products_to_dtos(
                 ),
             });
         }
-        if !seen_skus.insert(pwd.product.sku.as_str()) {
+        if sku_owners
+            .insert(pwd.product.sku.as_str(), pwd.product.id.as_str())
+            .is_some()
+        {
             return Err(CoreError::Validation {
                 field: "sku",
                 message: format!(
@@ -106,6 +112,35 @@ pub fn map_products_to_dtos(
                         barcode.as_str()
                     ),
                 });
+            }
+        }
+    }
+    // Cross-identity guard, twin of the duplicate guard above:
+    // per-kind uniqueness does not stop one product's barcode
+    // from equalling a different product's SKU, and no producer
+    // door cross-checks the two kinds (create/update rely on the
+    // per-kind unique indexes), so a restored/imported table or
+    // a caller-constructed list can carry the collision. The
+    // code-entry doors then resolve that one code to different
+    // products depending on how it arrives: the scanner door
+    // matches barcode only, while typed code entry matches
+    // `sku == code || barcode == code` first-in-list, so the
+    // same code can ring up either product's price and deduct
+    // either product's stock. Refuse by field name before any
+    // tax read, in either list order (hence the second pass);
+    // the code itself is not echoed, as it is caller-controlled.
+    // A barcode equalling its OWN product's SKU (the
+    // internal-label convention) resolves to itself at every
+    // door and stays legitimate.
+    for pwd in &products {
+        if let Some(barcode) = &pwd.product.barcode {
+            if let Some(owner_id) = sku_owners.get(barcode.as_str()) {
+                if *owner_id != pwd.product.id.as_str() {
+                    return Err(CoreError::Validation {
+                        field: "barcode",
+                        message: "a product barcode equals a different product's SKU; refusing to forward a code that resolves to different products at the scanner and typed-code doors".to_string(),
+                    });
+                }
             }
         }
     }

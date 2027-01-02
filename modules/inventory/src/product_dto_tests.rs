@@ -1631,3 +1631,58 @@ fn map_dto_refuses_control_bearing_brand_rack_location_and_unit() {
     assert_eq!(dto.unit.as_deref(), Some("kg"));
     assert_eq!(dto.notes.as_deref(), Some("line one\nline two"));
 }
+
+/// Cross-identity twin of the duplicate id/SKU/barcode refusal
+/// above: uniqueness within each identity kind does not stop one
+/// product's barcode from equalling a DIFFERENT product's SKU.
+/// The code-entry doors then resolve that one code to different
+/// products depending on how it arrives -- the scanner door
+/// matches barcode only, while typed code entry matches
+/// `sku == code || barcode == code` first-in-list -- so the same
+/// code can ring up either product's price and deduct either
+/// product's stock. No producer door cross-checks the two
+/// identity kinds (create/update rely on the per-kind unique
+/// indexes), so a restored/imported or caller-constructed catalog
+/// can carry the collision. The batch mapper must refuse it in
+/// either list order; a product whose barcode equals its OWN SKU
+/// (the internal-label convention) resolves to itself at every
+/// door and stays legitimate.
+#[test]
+fn map_products_to_dtos_refuses_barcode_that_is_another_products_sku() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        latte.product.barcode.as_ref().unwrap().as_str(),
+        "4901234567890"
+    );
+
+    // A second product whose SKU is the latte's barcode, at a
+    // different price: one code, two sellable identities.
+    let mut impostor = latte.clone();
+    impostor.product.id = "p-impostor".to_string();
+    impostor.product.sku = foundation::Sku::new("4901234567890");
+    impostor.product.barcode = None;
+    impostor.product.price.minor_units = 999;
+
+    for products in [
+        vec![latte.clone(), impostor.clone()],
+        vec![impostor, latte.clone()],
+    ] {
+        let err = map_products_to_dtos(&store, products)
+            .expect_err("a barcode that is another product's SKU must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "barcode"),
+            "the refusal must be a typed Validation naming barcode, got: {err:?}"
+        );
+    }
+
+    // Own barcode == own SKU stays legitimate.
+    let mut own_label = latte.clone();
+    own_label.product.barcode = Some(foundation::Barcode::new("LATTE").unwrap());
+    let dtos = map_products_to_dtos(&store, vec![own_label])
+        .expect("a product whose barcode equals its own SKU must still map");
+    assert_eq!(dtos.len(), 1);
+    assert_eq!(dtos[0].barcode.as_deref(), Some("LATTE"));
+}
