@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use modules_currency::repository::CurrencyRepository;
 use serde::Deserialize;
-use tokio::sync::{Mutex, RwLock, watch};
+use tokio::sync::{Mutex, Notify, RwLock, watch};
 use tracing;
 
 /// A reference to a shared DB connection, used by the daemon to create
@@ -173,6 +173,7 @@ pub struct RateSyncDaemon {
     shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     start_gate: Arc<Mutex<()>>,
     stopping: Arc<AtomicBool>,
+    worker_done: Arc<Notify>,
 }
 
 impl RateSyncDaemon {
@@ -184,6 +185,7 @@ impl RateSyncDaemon {
             shutdown_tx: Arc::new(Mutex::new(None)),
             start_gate: Arc::new(Mutex::new(())),
             stopping: Arc::new(AtomicBool::new(false)),
+            worker_done: Arc::new(Notify::new()),
         }
     }
 
@@ -195,6 +197,7 @@ impl RateSyncDaemon {
             shutdown_tx: Arc::new(Mutex::new(None)),
             start_gate: Arc::new(Mutex::new(())),
             stopping: Arc::new(AtomicBool::new(false)),
+            worker_done: Arc::new(Notify::new()),
         }
     }
 
@@ -232,6 +235,7 @@ impl RateSyncDaemon {
         *self.shutdown_tx.lock().await = Some(tx);
 
         let daemon_status = Arc::clone(&self.status);
+        let worker_done = Arc::clone(&self.worker_done);
 
         {
             let mut s = daemon_status.write().await;
@@ -292,6 +296,7 @@ impl RateSyncDaemon {
 
             let mut s = daemon_status.write().await;
             s.running = false;
+            worker_done.notify_waiters();
         });
     }
 
@@ -627,8 +632,10 @@ impl RateSyncDaemon {
         let _start_guard = self.start_gate.lock().await;
         let tx = self.shutdown_tx.lock().await.take();
         if let Some(tx) = tx {
+            // Register before signalling so an immediate worker exit cannot be missed.
+            let worker_done = self.worker_done.notified();
             let _ = tx.send(true);
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let _ = tokio::time::timeout(Duration::from_millis(100), worker_done).await;
         }
         self.stopping.store(false, Ordering::Release);
     }
