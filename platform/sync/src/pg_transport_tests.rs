@@ -558,6 +558,15 @@ fn decode_pull_cursor_missing_or_malformed() {
 }
 
 #[test]
+fn decode_pull_cursor_rejects_extra_separator() {
+    assert_eq!(
+        decode_pull_cursor(Some("2026-01-01T00:00:00Z|item-42|extra")),
+        (None, None),
+        "cursor IDs must not smuggle an extra separator into the composite key"
+    );
+}
+
+#[test]
 fn build_pull_sql_filters_on_created_at_not_synced_at() {
     // The strict `synced_at > anchor` filter skipped any row sharing the
     // anchor's exact timestamp. Anchoring on created_at (the composite

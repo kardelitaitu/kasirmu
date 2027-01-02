@@ -350,7 +350,12 @@ fn classify_anchor_expiry(
 /// remote rejects the empty bind outright, so honouring it would fail
 /// every pull behind the same poison cursor instead of restarting.
 fn decode_pull_cursor(cursor: Option<&str>) -> (Option<String>, Option<String>) {
-    match cursor.and_then(|c| c.split_once('|')) {
+    match cursor.and_then(|c| {
+        let mut parts = c.split('|');
+        let ts = parts.next()?;
+        let id = parts.next()?;
+        (parts.next().is_none()).then_some((ts, id))
+    }) {
         Some((ts, id)) if !ts.is_empty() && !id.is_empty() => {
             (Some(ts.to_owned()), Some(id.to_owned()))
         }
