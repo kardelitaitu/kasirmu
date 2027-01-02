@@ -112,6 +112,7 @@ The selected language is remembered on the device when storage is available. If 
 - A heartbeat dated more than 5 minutes in the future does **not** count as online, and the panel shows that future date instead of "Just now". That usually means the sending device's clock is wrong — fix its date/time, then let it report in again rather than deleting and re-registering the terminal.
 - A terminal with no heartbeat, or an unreadable one, counts as offline.
 - If the signed-in session switches while a terminal register/edit dialog or delete confirmation is open, the dialog closes and its typed values are discarded; reopen it under the new session to make the change.
+- While a terminal register/edit save, feature-override save or reset, device bind, or delete is still processing, the dialog cannot be dismissed — Escape, the close button, and clicking outside it are ignored until the write finishes, so a refusal is shown inside the dialog instead of being lost. Once the write settles, the dialog closes or can be dismissed normally.
 
 ## LAN terminal approval
 
