@@ -14,6 +14,7 @@ import { ReservationModal } from './ReservationModal';
 import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
 import { ReleaseConfirmation } from './ReleaseConfirmation';
+import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2297,28 +2298,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
             {showReleaseConfirm && activeBill && <ReleaseConfirmation total={{ minor_units: activeBill.total_minor, currency: activeBill.currency }} pending={pendingId === selected.id} onConfirm={() => { setShowReleaseConfirm(false); void statusAction(selected); }} onCancel={() => setShowReleaseConfirm(false)} />}
 
-            {showDeleteConfirm && (
-              <div className="tables-warning-banner">
-                <div className="tables-warning-title">
-                  <Localized id="tables-delete-confirm" vars={{ name: selected.name }}>
-                    <span>Are you sure you want to delete table {selected.name}?</span>
-                  </Localized>
-                </div>
-                <div className="tables-warning-actions">
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    state={pendingId === selected.id ? 'processing' : 'ready'}
-                    onClick={() => void handleDeleteTable(selected.id)}
-                  >
-                    <Localized id="delete"><span>Delete</span></Localized>
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setShowDeleteConfirm(false)}>
-                    <Localized id="cancel"><span>Cancel</span></Localized>
-                  </Button>
-                </div>
-              </div>
-            )}
+            {showDeleteConfirm && <DeleteTableConfirmation tableName={selected.name} pending={pendingId === selected.id} onConfirm={() => void handleDeleteTable(selected.id)} onCancel={() => setShowDeleteConfirm(false)} />}
+
 
             <div className="tables-detail-actions">
               {onSelectTable && (
