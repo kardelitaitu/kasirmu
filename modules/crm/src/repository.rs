@@ -179,6 +179,58 @@ fn is_blank_customer_identity(identity: &str) -> bool {
     foundation::identity::is_blank_identity(&stripped)
 }
 
+/// Whether a live and/or an erased stored id bearing on `id` is
+/// edged with NUL (alone or mixed with other edge whitespace or
+/// controls).
+///
+/// SQLite `TRIM` is NUL-blind — both its subject and its trim set
+/// stop at the first NUL byte — so the SQL twin predicates in the
+/// read and create doors cannot judge a `cust-1<NUL>` spelling,
+/// even though it is the same non-canonical bearing identity as a
+/// padded or control-edged one. This scan fetches only text ids
+/// whose hex carries a `00` pair (a superset of the NUL-bearing
+/// spellings; a `00` spanning a byte boundary is a false candidate
+/// the Rust judgement below discards) and strips edge whitespace
+/// and edge controls in Rust, where NUL is an ordinary control
+/// character. An interior NUL stays part of the spelling and bears
+/// on nothing. The verdict can only turn an absent or present
+/// answer into a refusal, never present a balance the SQL counts
+/// did not judge.
+fn nul_edged_twin_presence(ns: &NamespacedStore<'_>, id: &str) -> Result<(bool, bool), CrmError> {
+    let candidates = ns.own().query(
+        "SELECT CAST(id AS BLOB), erased_at FROM customers
+          WHERE typeof(id) = 'text'
+            AND id <> ?1 COLLATE BINARY
+            AND hex(id) LIKE '%00%'",
+        rusqlite::params![id],
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, rusqlite::types::Value>(1)?,
+            ))
+        },
+    )?;
+    let mut live = false;
+    let mut erased = false;
+    for (stored_bytes, erased_at) in candidates {
+        let Ok(stored) = std::str::from_utf8(&stored_bytes) else {
+            continue;
+        };
+        if !stored.contains('\0') {
+            continue;
+        }
+        let bearing_core = stored.trim_matches(|c: char| c.is_whitespace() || c.is_control());
+        if bearing_core == id {
+            if matches!(erased_at, rusqlite::types::Value::Null) {
+                live = true;
+            } else {
+                erased = true;
+            }
+        }
+    }
+    Ok((live, erased))
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -259,7 +311,9 @@ impl<'a> CrmRepository<'a> {
     /// the create door refuses any control-bearing id, so a stored
     /// `cust-1<ESC>` is the same non-canonical legacy spelling as a
     /// padded one; an interior control stays part of the spelling
-    /// and bears on nothing.
+    /// and bears on nothing. A NUL edge bears the same way, but
+    /// SQLite `TRIM` is NUL-blind, so that spelling is judged by
+    /// the Rust-side scan in `nul_edged_twin_presence` instead.
     ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
@@ -534,7 +588,8 @@ impl<'a> CrmRepository<'a> {
                 rusqlite::params![id],
                 |row| row.get::<_, i64>(0),
             )?;
-            if variant_live.into_iter().next().unwrap_or(0) > 0 {
+            let (nul_live, _) = nul_edged_twin_presence(&self.ns, id)?;
+            if variant_live.into_iter().next().unwrap_or(0) > 0 || nul_live {
                 return Err(CrmError::validation(
                     "id",
                     format!(
@@ -550,13 +605,14 @@ impl<'a> CrmRepository<'a> {
                 format!("customer id {id} matches more than one row; identity is ambiguous"),
             ));
         }
-        if erased_rows > 0 || variant_erased > 0 {
+        let (nul_live, nul_erased) = nul_edged_twin_presence(&self.ns, id)?;
+        if erased_rows > 0 || variant_erased > 0 || nul_erased {
             return Err(CrmError::validation(
                 "id",
                 format!("customer {id} has been erased and its id cannot be reused"),
             ));
         }
-        if variant_live > 0 {
+        if variant_live > 0 || nul_live {
             return Err(CrmError::validation(
                 "id",
                 format!(
@@ -744,7 +800,10 @@ impl<'a> CrmRepository<'a> {
         // (`cust-1<ESC>`) is judged the same way: create refuses any
         // control-bearing id, so it is equally non-canonical legacy
         // material bearing on the exact identity, while an interior
-        // control remains part of a distinct spelling.
+        // control remains part of a distinct spelling. A NUL edge
+        // bears the same way, but SQLite `TRIM` is NUL-blind, so
+        // that spelling is judged by the Rust-side scan in
+        // `nul_edged_twin_presence` over this same transaction.
         let existing_rows = ns.own().query(
             "SELECT erased_at FROM customers
               WHERE id = ?1 COLLATE BINARY
@@ -768,9 +827,11 @@ impl<'a> CrmRepository<'a> {
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
-        if existing_rows
-            .iter()
-            .any(|value| !matches!(value, rusqlite::types::Value::Null))
+        let (nul_live, nul_erased) = nul_edged_twin_presence(&ns, &customer.id)?;
+        if nul_erased
+            || existing_rows
+                .iter()
+                .any(|value| !matches!(value, rusqlite::types::Value::Null))
         {
             return Err(CrmError::validation(
                 "id",
@@ -789,7 +850,7 @@ impl<'a> CrmRepository<'a> {
         // no door can resolve. Produce the same storage conflict
         // the key would have, so the classification a live
         // duplicate gets does not depend on the rebuilt schema.
-        if !existing_rows.is_empty() {
+        if !existing_rows.is_empty() || nul_live {
             return Err(CrmError::Namespace(NamespaceError::Db(
                 "UNIQUE constraint failed: customers.id".to_owned(),
             )));
