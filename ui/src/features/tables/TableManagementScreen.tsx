@@ -14,7 +14,7 @@ import {
 } from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { normalizeTableModalState } from './tableModalState';
-import { tableStatusMutation } from './tableStatusMutation';
+import { occupyTableWithFallback, tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
 import { findTableBill, mergedTableCustomerName, reservationBillLabel, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import { tablesForSection } from './tableVisibility';
@@ -630,12 +630,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       await deleteHeldCartScoped(sessionToken, activeBill.id);
 
       await releaseTableScoped(sessionToken, moveTableModal.id);
-      try {
-        await updateTableStatusScoped(sessionToken, destTable.id, 'occupied');
-      } catch {
-        // TBL-01 fallback: backend rejects 'occupied' without an active sale
-        await updateTableStatusScoped(sessionToken, destTable.id, 'available');
-      }
+      await occupyTableWithFallback(sessionToken, destTable.id, updateTableStatusScoped);
       await loadTables();
 
       addToast({
@@ -1025,14 +1020,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         }
 
         let updated: Table = table;
-        try {
-          updated = await updateTableStatusScoped(sessionToken, table.id, 'occupied');
-        } catch {
-          // TBL-01 fallback: backend rejects 'occupied' without an active sale (seating
-          // creates an open bill / held cart, not a completed sale).
-          // Set status to 'available' with the open bill attached.
-          updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
-        }
+        updated = await occupyTableWithFallback(sessionToken, table.id, updateTableStatusScoped);
         const nextCollections = replaceTableInCollections(tables, tablePool, updated);
         setTables(nextCollections.tables);
         setTablePool(nextCollections.tablePool);
