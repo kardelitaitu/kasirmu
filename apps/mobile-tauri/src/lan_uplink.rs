@@ -35,7 +35,17 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// `kds_order_id` match, so a legacy row holding padded spellings
 /// published a frame no peer could match while the local transition
 /// answered Ok, and a blank/garbled identity names no ticket a peer
-/// holds, so nothing publishes.
+/// holds, so nothing publishes. The ready frame's informational
+/// fields get the believability judgement the placed/discovered
+/// doors apply, with the bumper's outcome: a non-positive
+/// `display_number` (daily counter from 1, or `None` legacy) and a
+/// blank, garbled, pre-floor, or far-future `ready_at` publish as
+/// absent rather than verbatim -- shapes every other KDS door
+/// refuses as implausible must not leave this producer for a
+/// consumer to trust -- while the transition itself still reaches
+/// peers, who apply it by ticket identity. A believable stamp
+/// publishes in the canonical spelling peers store and compare as
+/// text, not an offset spelling that sorts on the wrong side.
 pub(crate) fn kds_status_uplink(
     order: &KdsOrder,
     terminal_id: Option<String>,
@@ -50,8 +60,12 @@ pub(crate) fn kds_status_uplink(
             kds_order_id,
             sale_id,
             stations: vec![],
-            display_number: order.display_number,
-            ready_at: order.ready_at.clone(),
+            display_number: order.display_number.filter(|n| *n >= 1),
+            ready_at: order
+                .ready_at
+                .as_deref()
+                .filter(|stamp| !stamp.trim().is_empty())
+                .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
             bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
             occurred_at,
         }),
