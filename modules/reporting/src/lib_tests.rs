@@ -956,3 +956,36 @@ fn reporting_shell_code_lines_stay_exactly_the_log_only_shell() {
         ]
     );
 }
+
+#[test]
+fn reporting_lib_doc_names_only_the_real_stub_verticals() {
+    // The crate doc justifies keeping this shell by analogy with the
+    // repo's stub verticals. That analogy must name the verticals
+    // that are actually stubs: `purchasing` and `promotions`
+    // self-declare stub status, while `giftcards` and `kitchen` own
+    // live domain code (gift-card models; kitchen orders, devices,
+    // and routing). Naming the latter as manifest-and-id shells with
+    // no domain logic sends the next maintainer looking for logic
+    // that supposedly does not exist, and understates what deleting
+    // or rewiring those verticals would break.
+    let lib = include_str!("lib.rs");
+    let lines: Vec<&str> = lib.lines().collect();
+    let start = lines
+        .iter()
+        .position(|line| line.contains("stub verticals"))
+        .expect("lib.rs doc must keep the stub-vertical analogy");
+    let claim = lines[start..start + 2].join(" ");
+    for stub in ["`purchasing`", "`promotions`"] {
+        assert!(
+            claim.contains(stub),
+            "lib.rs stub-vertical claim dropped {stub}: {claim}"
+        );
+    }
+    for live in ["`giftcards`", "`kitchen`"] {
+        assert!(
+            !claim.contains(live),
+            "lib.rs claims live vertical {live} is a stub with no \
+             domain logic: {claim}"
+        );
+    }
+}
