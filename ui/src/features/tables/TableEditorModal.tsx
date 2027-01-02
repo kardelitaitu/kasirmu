@@ -3,6 +3,7 @@ import { Localized, type ReactLocalization } from "@fluent/react";
 import { requiredLocalized } from "@/components";
 import { Button } from "@/components/Button";
 import type { TableModalState } from "./tableModalState";
+import { parseReservationPartySize } from "./parseReservationPartySize";
 interface TableEditorModalProps {
   tableModal: TableModalState;
   sections: string[];
@@ -108,7 +109,7 @@ export function TableEditorModal({
                   onChange={(e) =>
                     onChange({
                       ...tableModal,
-                      capacity: Math.max(1, parseInt(e.target.value, 10) || 1),
+                      capacity: parseReservationPartySize(e.target.value),
                     })
                   }
                 />
