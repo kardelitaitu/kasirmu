@@ -380,6 +380,28 @@ fn list_loyalty_accounts_empty() {
 }
 
 #[test]
+fn list_loyalty_accounts_excludes_erased_customers() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-active", "Alice");
+    seed_customer(&conn, "cust-erased", "Bob");
+    let s = store(&conn);
+    s.get_or_create_loyalty_account("cust-active").unwrap();
+    s.get_or_create_loyalty_account("cust-erased").unwrap();
+    s.erase_customer("cust-erased").unwrap();
+
+    let accounts = s.list_loyalty_accounts().unwrap();
+
+    assert_eq!(
+        accounts
+            .iter()
+            .map(|entry| entry.account.customer_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["cust-active"],
+        "management listing must hide erased customer tombstones"
+    );
+}
+
+#[test]
 fn earn_points_validation_zero_total() {
     let conn = fresh();
     seed_customer(&conn, "cust-1", "Alice");

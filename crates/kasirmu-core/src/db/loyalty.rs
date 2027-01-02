@@ -284,8 +284,11 @@ impl Store<'_> {
     /// List all loyalty accounts with details for management.
     pub fn list_loyalty_accounts(&self) -> Result<Vec<LoyaltyAccountWithDetails>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, customer_id, MAX(points, 0) AS points, MAX(lifetime_points, 0) AS lifetime_points, tier_id, updated_at, created_at
-             FROM loyalty_accounts ORDER BY lifetime_points DESC",
+            "SELECT loyalty_accounts.id, loyalty_accounts.customer_id, MAX(loyalty_accounts.points, 0) AS points, MAX(loyalty_accounts.lifetime_points, 0) AS lifetime_points, loyalty_accounts.tier_id, loyalty_accounts.updated_at, loyalty_accounts.created_at
+             FROM loyalty_accounts
+             INNER JOIN customers ON customers.id = loyalty_accounts.customer_id
+                AND customers.erased_at IS NULL
+             ORDER BY loyalty_accounts.lifetime_points DESC",
         )?;
         let accounts: Vec<LoyaltyAccount> = stmt
             .query_map([], |row| {
